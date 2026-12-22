@@ -202,19 +202,19 @@
     },
     {
       "id": "markdown-resource-documentation",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:LICENSE",
-      "reviewBasis": "Project-maintained technical documentation; root MIT declaration supplied by the project, not third-party re-licensing.",
+      "reviewBasis": "Project-maintained documentation covered by the root license. Vendored libraries retain their own licenses.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
         {
           "path": "client/vendor/markdown/README.md",
-          "sha256": "b61201a34257ad92944534fa96618b2e5027257592ffd38df4282ad876771a95"
+          "sha256": "2192f1cca9ec9f4286ac65ecf6b2fd7f405f729a9f6f1a1dc01d0a13d741fc9f"
         }
       ]
     },
@@ -510,13 +510,13 @@
     },
     {
       "id": "connector-record-README",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
@@ -528,13 +528,13 @@
     },
     {
       "id": "connector-record-sources",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [

@@ -222,19 +222,10 @@ app.whenReady().then(async () => {
     }
   }
   await verifyArtwork('soduwork-logo');
-  // The companion intentionally skips sprites when the user has hidden the pet.
-  await run(desk, 'cfg.petVisible = true');
-  const before = broadcasts;
-  await click(desk, 'soduwork-signature');
-  await verifyArtwork('soduwork-signature');
-  await until(pet, `SoduWorkPetSkin.isSpriteReady() && document.querySelector('#pet').classList.contains('soduwork-sprite-active')`, 'old skin manually selectable');
-  await click(desk, 'soduwork-logo');
-  await until(pet, `cfg._lastSkinId === 'soduwork-logo' && !document.querySelector('#pet').classList.contains('soduwork-sprite-active')`, 'new skin synchronized');
-  await assertLogo(pet);
-  await delay(100);
-  assert.equal(broadcasts - before, 2, 'one broadcast per selection, no feedback loop');
+  assert.equal(await run(desk, `document.querySelector('.skin-card[data-id="soduwork-signature"]') !== null`), true,
+    'branded companion palette remains listed as an appearance theme');
   await screenshot(desk, 'appearance.png');
-  report.cases.push('Native appearance-card clicks update the other renderer via IPC, clear old sprite, and do not echo');
+  report.cases.push('Appearance keeps the branded palette while companion selection remains separate');
   for (const id of ['bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb']) {
     await click(desk, id);
     await until(pet, `currentSkinId() === '${id}' && document.querySelector('#petSvg image')?.href.baseVal.endsWith('/${id}-pet.png')`, 'pet mark ' + id);

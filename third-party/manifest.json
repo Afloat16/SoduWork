@@ -3,6 +3,15 @@
   "description": "审核过的原始许可快照；许可文件需随各自交付物分发，不能用此清单代替全文。",
   "notices": [
     {
+      "id": "soduwork-legacy-mit",
+      "name": "SoduWork material previously distributed under MIT",
+      "version": "9725624f276512ce6898a9cb8e1a6b4bdef91f83",
+      "license": "MIT",
+      "source": "https://github.com/mdiri-ai/SoduWork/blob/9725624f276512ce6898a9cb8e1a6b4bdef91f83/LICENSE",
+      "path": "third-party/licenses/soduwork-legacy-MIT.txt",
+      "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+    },
+    {
       "id": "cordis-core",
       "name": "@cordisjs/core",
       "version": "3.18.1",
@@ -1290,7 +1299,7 @@
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/writing-skills/UPSTREAM.md",
-      "sha256": "0d614c1675c00f12edb204dbca60b7e3bc6d06ac4dc56cae44160a181546bfc5"
+      "sha256": "b85a31f58b8f7025cda2d8c3b874eeb89c49e144c3eef744813457955aa1505c"
     },
     {
       "name": "Superpowers development skill: writing-skills",

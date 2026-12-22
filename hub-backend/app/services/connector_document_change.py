@@ -4,16 +4,16 @@ from __future__ import annotations
 from urllib.parse import quote, urlencode
 
 from . import connector_database_extra as db
-from .connector_database_change import TYPES, ddl, fields, scalar
+from .connector_database_change import TYPES, ddl, fields, readback, same_value, scalar
 from .connector_database_extra import InputError, _identifier, _json
 
 
-def _redis(env, args, timeout):
+def _redis(env, args, timeout, *, allow_read):
     op, key = args["operation"], args["key"]
     with db._redis_connection(env, timeout) as conn:
         if op == "insert":
             from .connector_document_insert import create_text
-            create_text(conn, key, args["text"], args.get("ttl_seconds", 86400))
+            create_text(conn, key, args["text"], args.get("ttl_seconds", 86400), allow_read=allow_read)
             return
         # A concurrent change must abort the operation, never retry it.
         with conn.pipeline() as pipe:
@@ -27,9 +27,13 @@ def _redis(env, args, timeout):
                 pipe.delete(key)
             if pipe.execute() != [1]:
                 raise InputError("未确认 Redis 键变更")
+        if op == "delete":
+            return readback(allow_read, lambda: conn.type(key) == b"none")
+        value = args["text"].encode("utf-8")
+        return readback(allow_read, lambda: conn.getrange(key, 0, len(value)) == value and conn.type(key) == b"string")
 
 
-def _mongo(env, args, timeout):
+def _mongo(env, args, timeout, *, allow_read):
     from bson import ObjectId
 
     op, name = args["operation"], args["collection"]
@@ -51,20 +55,35 @@ def _mongo(env, args, timeout):
             collection.drop_index([(args["column"], 1)])
         elif op == "insert":
             from .connector_document_insert import insert_document
-            return insert_document(database, name, dict(args["values"]))
+            return insert_document(database, name, dict(args["values"]), allow_read=allow_read)
         else:
             key = args["where"]["_id"]
             if isinstance(key, dict):
                 key = ObjectId(key["$oid"])
+            options = db.mongo_id_options(key)
+
+            def check():
+                expected = args.get("values", {})
+                document = collection.find_one({"_id": key}, {"_id": 1, **dict.fromkeys(expected, 1)}, **options)
+                if op == "delete":
+                    return document is None
+                return (document is not None and same_value(document.get("_id"), key)
+                        and all(k in document and same_value(document[k], v) for k, v in expected.items()))
+
             if op == "update":
-                count = collection.update_one({"_id": key}, {"$set": args["values"]}).matched_count
-            else:
-                count = collection.delete_one({"_id": key}).deleted_count
-            if count != 1:
+                result = collection.update_one({"_id": key}, {"$set": args["values"]}, **options)
+                if result.matched_count != 1:
+                    raise InputError("没有匹配的文档")
+                modified = result.modified_count
+                if type(modified) is not int or modified not in (0, 1):
+                    raise InputError("无法确认实际修改数量，请核对原文档，不要重复提交")
+                return {"matchedCount": 1, "modifiedCount": modified, **readback(allow_read, check)}
+            if collection.delete_one({"_id": key}, **options).deleted_count != 1:
                 raise InputError("没有匹配的文档")
+            return readback(allow_read, check)
 
 
-def _elastic(env, args, timeout):
+def _elastic(env, args, timeout, *, allow_read):
     op, index = args["operation"], args["index"]
     headers = {**db._es_headers(env), "Content-Type": "application/json"}
 
@@ -100,6 +119,26 @@ def _elastic(env, args, timeout):
                     {"doc": data} if op == "update" else data)
     if reply.get("result") not in accepted or reply.get("_id") != args["id"] or reply.get("_index") != index:
         raise InputError("文档变更未确认")
+    if op in ("update", "delete"):
+        def check():
+            path = "/" + index + "/_doc/" + quote(args["id"], safe="")
+            path += "?_source=false" if op == "delete" else "?_source_includes=" + ",".join(data)
+            current = db._http(env, "ES_URL", "GET", path, None, headers, timeout, allow_not_found=True)
+            if (current.get("error") or current.get("_id") != args["id"] or current.get("_index") != index
+                    or type(current.get("found")) is not bool):
+                return None
+            if op == "delete":
+                return not current["found"]
+            if not current["found"]:
+                return False
+            source = current.get("_source")
+            if isinstance(source, dict):
+                return all(k in source and same_value(source[k], v) for k, v in data.items())
+
+        detail = readback(allow_read, check)
+        if op == "update":
+            detail["modifiedCount"] = int(reply["result"] == "updated")
+        return detail
 
 
 def _bind(settings, value):
@@ -154,8 +193,13 @@ def _clickhouse(env, args, timeout):
     else:
         sql = ddl("clickhouse", target, args)
     request(sql, write=True)
+    if op in ("update", "delete"):
+        # The earlier SELECT and the mutation do not share a snapshot.
+        return {"affectedRows": None, "notice": "变更已执行，排序键不保证唯一，实际影响行数未知。请核对结果，不要重复提交。"}
 
 
-def execute(kind, env, args, timeout):
-    return {"redis": _redis, "mongodb": _mongo, "elasticsearch": _elastic,
-            "clickhouse": _clickhouse}[kind](env, args, timeout)
+def execute(kind, env, args, timeout, *, allow_read=False):
+    if kind == "clickhouse":
+        return _clickhouse(env, args, timeout)
+    return {"redis": _redis, "mongodb": _mongo, "elasticsearch": _elastic}[kind](
+        env, args, timeout, allow_read=allow_read)

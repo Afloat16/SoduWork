@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import re
+from urllib.request import parse_http_list
 
 from pydantic import Field
 
@@ -91,16 +91,49 @@ async def _document(*urls, route=None):
     return None
 
 
+def _bearer_hints(challenge):
+    """Read only the selected scheme's parameters, including combined header fields."""
+    if len(challenge) > 4096:
+        raise ValueError(_INVALID)
+    bearer = seen = False
+    hints = {}
+    for part in parse_http_list(challenge):
+        key, sep, value = part.partition("=")
+        words = key.lower().split()
+        if not words:
+            raise ValueError(_INVALID)
+        if not sep or len(words) > 1:
+            bearer = words.pop(0) == "bearer"
+            if bearer and seen:
+                raise ValueError(_INVALID)
+            seen |= bearer
+        if not bearer or not words or words[0] not in ("scope", "resource_metadata"):
+            continue
+        name = words[0]
+        value = value.strip()
+        if len(words) != 1 or name in hints:
+            raise ValueError(_INVALID)
+        if len(value) >= 3 and value[0] == value[-1] == '"' and '"' not in value[1:-1]:
+            value = value[1:-1]
+        elif not re.fullmatch(r"[!#$%&'*+.^_`|~a-zA-Z0-9-]+", value):
+            raise ValueError(_INVALID)
+        if not value.strip() or any(ord(c) < 32 for c in value):
+            raise ValueError(_INVALID)
+        hints[name] = value
+    return hints
+
+
 async def _protected(url, route=None):
     locations = protocol.resource_metadata_urls(url)
     # Do not send any credential, cookie, client ID or redirect URI during discovery.
     challenge = await protocol._request(url, public=True, challenge=True, route=route,
                                         headers={"Accept": "text/event-stream"})
-    hint = re.search(r'\bresource_metadata\s*=\s*"([^"]+)"', challenge, re.I)
+    hints = _bearer_hints(challenge)
+    hint = hints.get("resource_metadata")
     if hint:
-        if _origin(hint[1]) != _origin(url) or (route and hint[1] not in locations):
+        if _origin(hint) != _origin(url) or (route and hint not in locations):
             raise ValueError(_INVALID)
-        obj = await _document(hint[1], route=route)
+        obj = await _document(hint, route=route)
         if not obj:
             raise ValueError(_INVALID)
     else:
@@ -110,8 +143,7 @@ async def _protected(url, route=None):
                             or ("bearer_methods_supported" in obj
                                 and not protocol._contains(obj, "bearer_methods_supported", "header"))):
         raise ValueError(_INVALID)
-    scope = re.search(r'\bscope\s*=\s*"([^"]+)"', challenge, re.I)
-    return obj, scope[1].split() if scope else []
+    return obj, hints.get("scope", "").split()
 
 
 async def _server(issuer, route=None):
@@ -137,12 +169,17 @@ async def recheck(app):
     await protocol.public_addresses(app["authorizationUrl"], route=protocol.personal_route(app))
 
 
-def _client(request, server, issuer, route):
+def _client(request, server, issuer, route, registrations):
     # This adapter never borrows the client ID of a website or impersonates its redirect URI.
-    if request.clientId:
-        if not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", request.clientId):
+    known = {item["clientId"] for item in registrations if item["clientId"] and item["issuer"] == issuer
+             and item["redirectUri"] == _callback(route)
+             and item["authorizationUrl"] == server.get("authorization_endpoint")
+             and item["tokenUrl"] == server.get("token_endpoint")}
+    client_id = request.clientId or (known.pop() if len(known) == 1 else "")
+    if client_id:
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", client_id):
             raise ValueError(_CLIENT)
-        return "registered", request.clientId, ""
+        return "registered", client_id, ""
     if server.get("client_id_metadata_document_supported") is True and registry.callback_url().startswith("https://"):
         return "metadata", metadata(route)["client_id"], ""
     if server.get("registration_endpoint"):
@@ -150,7 +187,7 @@ def _client(request, server, issuer, route):
     return "client", "", ""
 
 
-async def _resolve(request):
+async def _resolve(request, registrations=()):
     registry.cipher()
     callback = registry.callback_url()
     _permitted(request.url)
@@ -167,6 +204,7 @@ async def _resolve(request):
         raise ValueError(_INVALID)
     pair = (request.url, approved) if approved else None
     protected, suggested = await _protected(request.url, pair)
+    registrations = [r for r in registrations if r["protected"] == bool(protected)]
     issuer = approved or request.issuer
     if protected:
         choices = protected["authorization_servers"]
@@ -185,8 +223,12 @@ async def _resolve(request):
             protocol._url(choice)
             if len(choice) > 256:
                 raise ValueError(_INVALID)
-        return {"mode": "issuer", "redirectUri": callback,
-                "issuers": protected["authorization_servers"] if protected else []}, None
+        # A saved issuer is only a user-selectable hint. Never replace a live server list.
+        result = {"mode": "issuer", "redirectUri": callback,
+                  "issuers": protected["authorization_servers"] if protected else []}
+        if not protected and not request.website and registrations:
+            result.update(issuers=sorted({r["issuer"] for r in registrations})[:8], issuerSource="saved")
+        return result, None
     if len(issuer) > 256:
         raise ValueError(_INVALID)
     server = await _server(issuer, pair)
@@ -194,7 +236,7 @@ async def _resolve(request):
     route = ("" if server.get("authorization_response_iss_parameter_supported") is True
              else hashlib.sha256(issuer.encode()).hexdigest())
     callback = _callback(route)
-    mode, client_id, registration = _client(request, server, issuer, route)
+    mode, client_id, registration = _client(request, server, issuer, route, registrations)
     if protected and "scopes_supported" in protected and not protocol._contains(protected, "scopes_supported"):
         raise ValueError(_INVALID)
     scopes = request.scopes or suggested or (protected or {}).get("scopes_supported", [])
@@ -222,15 +264,32 @@ async def _resolve(request):
     protocol._check_server(app, server)
     protocol.validate({**app, "clientId": app["clientId"] or "pending"})
     await protocol.public_addresses(app["authorizationUrl"], route=protocol.personal_route(app))
+    # A service may advertise optional permissions alongside the basic ones.
+    # Without a challenge or user selection, do not pin all of them for consent.
+    if not request.scopes and not suggested and len(scopes) > 1:
+        return {"mode": "scope", "issuer": issuer, "redirectUri": callback, "scopeOptions": scopes}, None
     pins = {"request": request.model_dump(), "application": app, "registration": registration, "mode": mode}
     preview = {key: app[key] for key in ("issuer", "authorizationUrl", "redirectUri", "resource", "scopes", "clientId")}
     return {**preview, "mode": mode, "revision": mcp_company_write.revision(pins)}, pins
 
 
+async def _preview(session, client, request):
+    # Rebuild these hints at consent time. No grant, gateway key, scope or tool
+    # selection from a different connection may be carried into a new one.
+    registrations = []
+    if not request.clientId or not request.issuer:
+        async for _, binding, app, public_id in _connections(session, client, resource=request.url):
+            if (binding.organizationHeader or "").lower() == request.header.lower():
+                endpoints = {key: app[key] for key in (
+                    "issuer", "authorizationUrl", "tokenUrl", "redirectUri", "protected")}
+                registrations.append({**endpoints, "clientId": public_id})
+    return await _resolve(request, registrations)
+
+
 async def discover(session, client, body):
     await policies.member(session, client)
     async with asyncio.timeout(25):
-        preview, _ = await _resolve(Request.model_validate(body))
+        preview, _ = await _preview(session, client, Request.model_validate(body))
     return preview
 
 
@@ -273,7 +332,7 @@ async def prepare(session, client, provider, connector_id, spec, previous):
     try:
         request = Request.model_validate(spec.get("personal"))
         async with asyncio.timeout(25):
-            preview, pins = await _resolve(request)
+            preview, pins = await _preview(session, client, request)
     except (ValueError, TimeoutError):
         raise ValueError(_INVALID) from None
     if (not pins or preview["mode"] == "client" or spec.get("revision") != preview["revision"]
@@ -310,12 +369,13 @@ def resolve(record, deployment=None):
     return binding, app
 
 
-async def catalog(session, client, summary, provider, deployment):
+async def _connections(session, client, provider=None, deployment=None, *, resource=None):
     from . import mcp_servers
-    result = []
     for item in mcp_servers.personal_load(client) if getattr(client, "mcp_servers", None) else ():
         key = item["templateKey"]
         if not owns(key) or provider and provider != key:
+            continue
+        if resource and (item.get("url") != resource or not item.get("enabled") or not item.get("approved")):
             continue
         try:
             token = oauth.unpack(await oauth.row_for(session, "token", item["oauth"]["connectionId"]))
@@ -323,12 +383,22 @@ async def catalog(session, client, summary, provider, deployment):
             binding, app = resolve(token, deployment)
             if binding.provider != key or token["connectorId"] != item["id"] or not binding.tools:
                 continue
+            if resource and (binding.url != resource or token.get("state") != "connected"):
+                continue
+            public_id = app["clientId"] if token["personalProfile"]["mode"] != "metadata" else ""
         except (ValueError, KeyError, TypeError):
             continue
+        yield item, binding, app, public_id
+
+
+async def catalog(session, client, summary, provider, deployment):
+    result = []
+    async for item, binding, app, public_id in _connections(session, client, provider, deployment):
+        key = item["templateKey"]
         info = {"id": key, "label": item["name"], "actor": "user", "environment": "OAuth", "personal": True}
         if not summary:
             info.update({k: app[k] for k in ("authorizationUrl", "redirectUri", "clientId", "resource", "scopes", "revision")})
-            info.update(issuer=app["issuer"], registeredClient=(app["clientId"] if token["personalProfile"]["mode"] != "metadata" else ""))
+            info.update(issuer=app["issuer"], registeredClient=public_id)
             info.update(flow=binding.flow, managed=True, available=True, transport=binding.transport,
                         url=binding.url, tools=binding.names, credentialHeaders=["Authorization"] +
                         ([binding.organizationHeader] if binding.organizationHeader else []))
@@ -338,35 +408,9 @@ async def catalog(session, client, summary, provider, deployment):
 
 def _project(tool, profile, secrets):
     from . import connector_model_policy
-
-    name = tool.get("name")
-    schema = tool.get("inputSchema")
-    hints = tool.get("annotations")
-    if (not isinstance(name, str) or not connector_model_policy.allowed(profile["request"], name)
-            or not isinstance(hints, dict) or hints.get("readOnlyHint") is not True
-            or hints.get("destructiveHint", False) is not False
-            or not isinstance(schema, dict) or schema.get("type") != "object"):
-        return
-    properties = schema.get("properties", {})
-    required = schema.get("required", [])
-    if (not isinstance(properties, dict) or len(properties) > 32 or not isinstance(required, list)
-            or any(not isinstance(k, str) or k not in properties for k in required)
-            or len(set(required)) != len(required) or any(not isinstance(p, dict) for p in properties.values())):
-        return
-    # Drop server-authored instructions and defaults. Project only simple, non-secret parameter names.
-    fields = [name, *properties]
-    if (any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key) for key in properties)
-            or any(re.search(r"password|secret|credential|access_?token|api_?key|authorization", key, re.I)
-                   for key in properties)
-            or any(s and s in field for s in secrets for field in fields)):
-        return
-    try:
-        encoded = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        return policies.Read(name=name, readOnly=True, scope="resource", required=required,
-                             parameters={k: p.get("type") for k, p in properties.items()},
-                             schemaDigest=hashlib.sha256(encoded).hexdigest()).model_dump()
-    except (ValueError, RecursionError):
-        return
+    read = connector_model_policy.project_read(tool, profile["request"], secrets)
+    if read:
+        return policies.Read(**read, readOnly=True, scope="resource").model_dump()
 
 
 async def review(session, client, connection_id):

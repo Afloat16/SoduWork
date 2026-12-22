@@ -32,6 +32,8 @@
     get pinnedChats() { return pinnedChats; },
     get chats() { return chats; },
     get _empty() { return _empty; },
+    get _historyLoading() { return _historyLoading; },
+    get _clearHistoryLoading() { return _clearHistoryLoading; },
     get chatsLoading() { return chatsLoading; }, set chatsLoading(value) { chatsLoading = value; },
   };
 
@@ -120,7 +122,7 @@
   };
   const META = {
     aidesk: ['AI 团队', '实时查看 AI 员工、需求进展与交付'],
-    create: ['新对话', '交给它做一件事，或者先聊一聊'],
+    create: ['新任务', '交给它做一件事，或者先聊一聊'],
     pichat: ['新建对话', '直接问它，不用先建需求'],
     history: ['需求池', '收集需求，安排执行，跟进交付'], add: ['创建需求', '把目标交给团队或 AI'],
     briefs: ['简报', '查看个人日报、周报与团队概况'],
@@ -132,6 +134,7 @@
     library: ['资料库', '保存和整理个人笔记、图片与文档'],
     usage: ['我的用量', '查看个人 AI 消耗、工作场景与 Agent 分布'],
     notices: ['通知', '回看需求与审批提醒'], skin: ['外观', '选择皮肤与界面风格'],
+    companions: ['桌面伙伴', '选择悬浮球或动态助手'],
     account: ['个人信息', '管理个人资料、账号安全与登录设备', '个人信息'],
     settings: ['设置', '管理客户端与工作目录'], shortcuts: ['快捷键', '编辑高频动作的按键组合'], detail: ['需求详情', '查看完整过程、证据与下一步'],
     archive: ['归档会话', '查看、恢复或彻底删除归档的会话和项目'],
@@ -159,7 +162,7 @@
     ['个人账户', ['account', 'usage'], 'personalAccount'],
     ['AI 与执行', ['models', 'agents', 'cloud', 'codeacct'], 'aiExecution'],
     ['记忆与数据', ['memory', 'archive'], 'memoryData'],
-    ['偏好设置', ['settings', 'skin', 'shortcuts'], 'settingsPreferences'],
+    ['偏好设置', ['settings', 'skin', 'companions', 'shortcuts'], 'settingsPreferences'],
   ];
   const SETTINGS_KEYS = new Set(SETTINGS_GROUPS.reduce((a, g) => a.concat(g[1]), []));
   /* Primary destinations stay in one predictable order. Keep the rail flat so
@@ -239,6 +242,11 @@
       '<circle cx="12" cy="12" r="5"/>' +
       '<path d="M12 7a5 5 0 0 1 0 10Z" stroke="none" fill="var(--nav-detail)" opacity=".7"/>' +
       '<path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>'
+    ),
+    companions: navArt('companions',
+      '<rect x="4.5" y="6.5" width="15" height="13" rx="5"/>' +
+      '<path d="M12 3v3.5M2 11v3m20-3v3"/>' +
+      '<path d="M9 11v2m6-2v2m-4.5 3q1.5 1 3 0" stroke="var(--nav-detail)" stroke-width="1.8"/>'
     ),
     shortcuts: navArt('shortcuts',
       '<path fill="none" stroke-width="1.65" d="M8.75 8.75H6a2.75 2.75 0 1 1 2.75-2.75v12A2.75 2.75 0 1 1 6 15.25h12A2.75 2.75 0 1 1 15.25 18V6A2.75 2.75 0 1 1 18 8.75Z"/>'
@@ -335,7 +343,7 @@
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
-  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
+  const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
     updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
     subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
@@ -388,7 +396,7 @@
     if (finishSidebarDrag) finishSidebarDrag();
     restoreSidebarWidth(key);
     html.dataset.workspaceLayout = layout;
-    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,52px)');
+    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,48px)');
     else html.style.removeProperty('--ws-main-left');
   }
 
@@ -548,7 +556,7 @@
     });
     const chatNav = root.querySelector('.ws-new-chat');
     if (chatNav) {
-      chatNav.setAttribute('aria-label', wsT('newChat', '新对话'));
+      chatNav.setAttribute('aria-label', navLabel('create'));
       const label = chatNav.querySelector('[data-view="create"] > span');
       if (label) label.textContent = navLabel('create');
     }
@@ -579,7 +587,7 @@
           '<span>返回主页</span></button>' +
         '<div id="wsHubState" role="status" hidden><span>服务连接已中断</span>' +
           '<button type="button" id="wsRetry" class="sw-btn sw-btn-subtle">重试</button></div>' +
-        '<nav class="ws-new-chat" aria-label="新对话">' + navHtml([['', ['create']]]) + '</nav>' +
+        '<nav class="ws-new-chat" aria-label="' + navLabel('create') + '">' + navHtml([['', ['create']]]) + '</nav>' +
         '<div class="ws-side-scroll" id="wsSideScroll" tabindex="0" aria-label="工作区导航与会话">' +
         '<nav class="ws-nav" id="wsNav"></nav>' +
         '<section class="ws-list ws-pinned ws-chat-group" id="wsPinnedBox" hidden>' +
@@ -629,7 +637,7 @@
       root, getItems: () => chatItems, render: renderChats, legacyPins: legacyPinnedIds,
     });
     if (document.documentElement.dataset.deskPanel === 'workspace') {
-      document.documentElement.style.setProperty('--ws-rail-w', '52px');
+      document.documentElement.style.setProperty('--ws-rail-w', '48px');
     }
     syncWorkspaceLayout(document.documentElement.dataset.workspaceView || 'create');
     renderRail();
@@ -806,7 +814,36 @@
   }
 
   /* Render independent empty states without changing the parallel scroll hierarchy. */
+  function _clearHistoryLoading(box) {
+    box?.querySelectorAll?.('.ws-history-skeleton-list').forEach(node => node.remove());
+  }
+  function _historyLoading(box, label = '正在加载聊天…') {
+    if (!box) return;
+    _clearHistoryLoading(box);
+    const status = document.createElement('div');
+    status.className = 'ws-history-skeleton-list';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-label', label);
+    const widths = [68, 45, 60, 52, 74, 40, 56, 64, 48, 70, 44, 58];
+    widths.forEach((width, index) => {
+      const row = document.createElement('div');
+      row.className = 'ws-history-skeleton';
+      row.setAttribute('aria-hidden', 'true');
+      row.style.setProperty('--ws-skeleton-title-width', `${width}%`);
+      row.style.setProperty('--ws-skeleton-delay', `${index * -0.1}s`);
+      const avatar = document.createElement('span');
+      avatar.className = 'ws-history-skeleton-avatar';
+      const title = document.createElement('span');
+      title.className = 'ws-history-skeleton-title';
+      const time = document.createElement('span');
+      time.className = 'ws-history-skeleton-time';
+      row.append(avatar, title, time);
+      status.appendChild(row);
+    });
+    box.appendChild(status);
+  }
   function _empty(box, text) {
+    _clearHistoryLoading(box);
     const d = document.createElement('div'); d.className = 'ws-list-empty'; d.textContent = text;
     box.appendChild(d);
   }
@@ -940,7 +977,7 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
+  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

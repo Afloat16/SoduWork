@@ -88,37 +88,78 @@
   }
   // Ownership and edits require the exact workspace path. A basename fallback
   // is useful for prose links, but must never attach another directory's diff.
-  function workspaceFileTarget(value, files, cwd) {
-    const clean = value => {
-      let text = String(value || '');
-      if (/^file:\/\//i.test(text)) try {
-        const uri = new URL(text); text = decodeURIComponent(uri.pathname);
-        if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
-        else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
-      } catch (_) { return ''; }
-      text = text.replace(/\\/g, '/').replace(/^\.\//, '');
-      return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
-    };
-    const root = clean(cwd), raw = clean(value);
+  function cleanWorkspacePath(value) {
+    let text = String(value || '');
+    if (/^file:\/\//i.test(text)) try {
+      const uri = new URL(text); text = decodeURIComponent(uri.pathname);
+      if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
+      else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
+    } catch (_) { return ''; }
+    text = text.replace(/\\/g, '/').replace(/^\.\//, '');
+    return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
+  }
+  const absolutePath = text => /^(?:[a-z]:\/|\/)/i.test(text);
+  const stagedPath = target => target.split('/').includes('.soduwork-drafts');
+  function workspacePaths(cwd, raw = '') {
+    const root = cleanWorkspacePath(cwd);
     const prefix = root.endsWith('/') ? root : root + '/';
     const windows = /^[a-z]:\//i.test(root || raw) || (root || raw).startsWith('//');
     const fold = text => windows ? text.toLowerCase() : text;
-    const absolute = text => /^(?:[a-z]:\/|\/)/i.test(text);
     const relative = text => {
-      text = clean(text);
+      text = cleanWorkspacePath(text);
       if (text.split('/').includes('..')) return '';
-      if (!absolute(text)) return fold(text);
+      if (!absolutePath(text)) return fold(text);
       return root && fold(text).startsWith(fold(prefix)) ? fold(text.slice(prefix.length)) : '';
     };
-    const target = relative(raw);
-    if (!absolute(raw) && target.split('/').includes('.soduwork-drafts')) return stagedTarget(raw, files);
+    const inScope = file => !(root && file.path && absolutePath(cleanWorkspacePath(file.path)) && !relative(file.path));
+    const fileKey = file => inScope(file) ? relative(file.relative || file.path || file.name) : '';
+    // Absolute paths may also match file.path directly. Staging paths need a
+    // live delivery receipt. Keep both on the original exact-match path.
+    const journalKey = value => {
+      const path = cleanWorkspacePath(value);
+      const target = relative(path);
+      return absolutePath(path) || stagedPath(target) ? null : target;
+    };
+    return { fold, relative, inScope, fileKey, journalKey };
+  }
+  function workspaceFileTarget(value, files, cwd) {
+    const raw = cleanWorkspacePath(value);
+    const { fold, relative, inScope, fileKey } = workspacePaths(cwd, raw);
+    const target = relative(raw), absolute = absolutePath(raw);
+    if (!absolute && stagedPath(target)) return stagedTarget(raw, files);
     const matches = asFiles(files).filter(file => {
-      if (root && file.path && absolute(clean(file.path)) && !relative(file.path)) return false;
-      if (absolute(raw) && file.path && fold(clean(file.path)) === fold(raw)) return true;
-      const name = file.relative || file.path || file.name;
-      return target && relative(name) === target;
+      if (absolute && file.path && fold(cleanWorkspacePath(file.path)) === fold(raw)) return inScope(file);
+      return target && fileKey(file) === target;
     });
     return matches.length === 1 ? matches[0] : null;
+  }
+  function workspaceLookup(files, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const byPath = new Map();
+    let scanned = 0;
+    return value => {
+      const target = journalKey(value);
+      if (target === null) return workspaceFileTarget(value, files, cwd);
+      if (!target) return null;
+      // A merge only appends files. Duplicate paths stay ambiguous.
+      while (scanned < files.length) {
+        const file = files[scanned++], path = fileKey(file);
+        if (path) byPath.set(path, byPath.has(path) ? null : file);
+      }
+      return byPath.get(target) || null;
+    };
+  }
+  // Delivery checks ask whether each individual file has a journal entry.
+  // Unlike a lookup across files, they do not choose among duplicate names.
+  function workspaceJournalMatcher(values, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const keys = new Set(), special = [];
+    for (const value of values) {
+      const target = journalKey(value);
+      if (target === null) special.push(value);
+      else if (target) keys.add(target);
+    }
+    return file => keys.has(fileKey(file)) || special.some(value => workspaceFileTarget(value, [file], cwd) === file);
   }
   function fileTarget(value, files, pathOf = normalize) {
     files = asFiles(files);
@@ -239,15 +280,18 @@
     const journalOrigin = { cwd: changeSet.cwd, turnId: changeSet.turnId, userMessageIndex: changeSet.userMessageIndex };
     const frozen = changeSet.turnId ? current.filter(file => file.versionId && file.turnId === changeSet.turnId)
       .map(({ artifactId, relative, deliveryRelativePath }) => ({ artifactId, relative, deliveryRelativePath })) : [];
+    const lookup = rows => changes.length > 1 ? workspaceLookup(rows, changeSet.cwd)
+      : value => workspaceFileTarget(value, rows, changeSet.cwd);
+    const findWorkspace = lookup(workspace), findFrozen = frozen.length && lookup(frozen);
     changes.forEach(change => {
       const raw = String(change && change.path || '');
       const target = normalize(raw);
       if (!target) return;
       // The journal describes working files. Several immutable versions can
       // have the very same path. They must never receive a later edit or delete.
-      let file = workspaceFileTarget(raw, workspace, changeSet.cwd);
+      let file = findWorkspace(raw);
       if (!file) {
-        if (workspaceFileTarget(raw, frozen, changeSet.cwd) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
+        if (findFrozen && findFrozen(raw) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
         const name = raw.split(/[\\/]/).pop() || raw;
         const after = change.after || {};
         const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
@@ -1105,7 +1149,7 @@
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
       install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = file.skillPackage ? '提交 Hub 预检' : '检查并安装';
+      install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;
@@ -1505,56 +1549,12 @@
   // History and evidence galleries share the same full-resolution preview
   // bridge. Keep only nearby cards eligible, including while waiting for a slot.
   let imageQueue;
-  function createImageQueue() {
-    const waiting = new Map(), nearby = new Set();
-    let active = 0;
-    const observer = global.IntersectionObserver && new global.IntersectionObserver(entries => {
-      for (const { target, isIntersecting } of entries) {
-        if (!waiting.has(target)) continue;
-        if (!target.isConnected) remove(target).resolve('');
-        else if (isIntersecting) nearby.add(target);
-        else nearby.delete(target);
-      }
-      drain();
-    }, { rootMargin: '320px' });
-    function remove(node) {
-      const task = waiting.get(node);
-      waiting.delete(node); nearby.delete(node);
-      observer?.unobserve(node);
-      return task;
-    }
-    function drain() {
-      for (const node of nearby) {
-        if (active >= 4) break;
-        const { read, resolve } = remove(node);
-        active++;
-        resolve(read().finally(() => { active--; drain(); }));
-      }
-    }
-    return {
-      enqueue(node, read) {
-        return new Promise(resolve => {
-          waiting.set(node, { read, resolve });
-          if (observer) observer.observe(node);
-          else { nearby.add(node); drain(); }
-        });
-      },
-      sweep() {
-        for (const node of waiting.keys()) if (!node.isConnected) remove(node).resolve('');
-      },
-      reset() {
-        observer?.disconnect();
-        for (const task of waiting.values()) task.resolve('');
-        waiting.clear(); nearby.clear();
-      },
-    };
-  }
   function hydrateImages(root, files, options = {}) {
     if (global.ChatMedia) {
       imageQueue?.sweep();
       const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
       if (!cards.length) return;
-      const queue = imageQueue ||= createImageQueue(), index = new Map();
+      const queue = imageQueue ||= global.ChatMedia.createImageQueue(global), index = new Map();
       for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
       cards.forEach(node => {
         const owner = node.closest('[data-output-image]');
@@ -1979,7 +1979,7 @@
     imageQueue?.reset();
     imageQueue = null;
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,workspaceJournalMatcher,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
     isPluginDraft,pluginDrafts,connectorDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};

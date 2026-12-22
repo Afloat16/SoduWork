@@ -114,7 +114,7 @@ if (typeof electron === 'string') {
     report.cases.push('Pi and every production Runner adapter archive through real preload/IPC and durable archive-state');
     for (const locale of ['en-US', 'zh-CN', 'en-US']) {
       await js('SoduWorkI18n.setLocale(' + JSON.stringify(locale) + ');void 0;');
-      await until('document.querySelector("#archiveHistoryTitle").textContent===' + JSON.stringify(locale === 'en-US' ? 'Archived conversations' : '归档会话'));
+      await until('document.querySelector("#archiveHistoryTitle").textContent===' + JSON.stringify(locale === 'en-US' ? 'Archives' : '归档管理'));
       assert.equal(await js('Array.from(document.querySelectorAll(".archive-history-item-title")).some(e=>e.textContent==="设置")'), true, 'user chat title must not be translated');
     }
     await click('#archiveHistorySortTrigger'); await click('[data-archive-sort="alpha"]');

@@ -88,6 +88,63 @@ test('database changes require a signed preview and clearly identify destructive
   assert.equal((await approved.invoke()).isError, true);
 });
 
+test('SQL previews never replace the original proof or execution arguments', async t => {
+  const insert = { table: 'orders', values: { title: "O'Brien", quantity: 3 } };
+  for (const [provider, tool, input, pattern] of [
+    ['mysql', 'insert_row', insert, /INSERT INTO `orders`.*\nVALUES \(:p1, 3\);\n-- :p1 = "O'Brien"/],
+    ['postgres', 'database_change', { operation: 'insert', ...insert }, /INSERT INTO "public"\."orders"/],
+    ['sqlite', 'database_change', { operation: 'delete', table: 'orders', where: { id: 37 } }, /DELETE FROM main\."orders"\nWHERE "id" = 37;/],
+    ['clickhouse', 'database_change', { operation: 'update', table: 'orders', where: { id: 37 }, values: { quantity: 3 } },
+      /排序键不保证唯一.*\n\nALTER TABLE `orders`\nUPDATE `quantity` = 3\nWHERE `id` = 37;/],
+  ]) {
+    const { events, invoke } = await proposal(t, { provider, tool, input });
+    assert.equal((await invoke()).isError, false);
+    assert.equal(events[0].preview.previewFormat, 'sql');
+    assert.match(events[0].preview.preview, pattern);
+    assert.deepEqual(events[1].body.arguments, input);
+    assert.deepEqual(events[2].body.params.arguments.arguments, input);
+  }
+});
+
+test('MongoDB updates preserve the selected id and types from preview through dispatch', async t => {
+  const oid = '0123456789abcdef01234567';
+  const values = { monthlyValue: '84.80', total: 84.8 };
+  for (const id of [{ $oid: oid }, oid, 17]) {
+    const where = { _id: id };
+    const change = { operation: 'update', collection: 'REPORT_1', where, values };
+    for (const input of [change, { operation: 'update', collection: 'REPORT_1', filter: where, update: { $set: values } }]) {
+      const { invoke, events } = await proposal(t, { provider: 'mongodb', tool: 'database_change', input });
+      assert.equal((await invoke()).isError, false);
+      const [question, proof, dispatch] = events;
+      assert.deepEqual(JSON.parse(question.preview.preview), change);
+      assert.deepEqual(proof.body.arguments, change);
+      assert.deepEqual(dispatch.body.params.arguments.arguments, change);
+      assert.equal((await invoke()).isError, true);
+      assert.equal(events.length, 3);
+    }
+  }
+});
+
+test('MongoDB never drops a predicate or an update operator to make a write fit', async t => {
+  const update = { $set: { total: 12 } };
+  const change = { operation: 'update', collection: 'reports', filter: { _id: 12 }, update };
+  for (const extra of [
+    { filter: {} }, { filter: { _id: 12, owner: 1 } }, { filter: { _id: { $in: [12] } } },
+    { filter: { _id: { $oid: 'not-an-objectid' } } }, { where: { _id: 13 } }, { upsert: true },
+    { update: { ...update, $inc: { count: 1 } } }, { update: { $set: { _id: 13 } } },
+    { update: { $set: {} } }, { update: { $set: { 'owner.name': 'example' } } },
+  ]) {
+    const { invoke, events } = await proposal(t, { provider: 'mongodb', tool: 'database_change', input: { ...change, ...extra } });
+    const result = await invoke();
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /where.*values/);
+    assert.deepEqual(events, []);
+  }
+  const cancelled = await proposal(t, { provider: 'mongodb', tool: 'database_change', input: change, answer: 'cancel' });
+  assert.equal((await cancelled.invoke()).isError, true);
+  assert.equal(cancelled.events.length, 1);
+});
+
 test('unsupported confirmation protocol cannot grant a write lease', async t => {
   await assert.rejects(proposal(t, { confirmation: 2 }), /更新客户端/);
 });

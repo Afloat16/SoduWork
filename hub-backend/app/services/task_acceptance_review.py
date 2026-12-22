@@ -58,7 +58,7 @@ async def _subject(session, task):
         am.ApprovalRequest.task_id == task.id,
         am.ApprovalRequest.artifact_version_id == artifact.id,
         am.ApprovalRequest.action == "review",
-    ).order_by(am.ApprovalRequest.created_at.desc()))).scalars().all())
+    ).order_by(am.ApprovalRequest.created_at.desc(), am.ApprovalRequest.id.desc()))).scalars().all())
     request = next((row for row in rows if row.status == "pending"), rows[0] if rows else None)
     other_pending = await session.scalar(select(am.ApprovalRequest.id).where(
         am.ApprovalRequest.task_id == task.id, am.ApprovalRequest.action == "review",
@@ -86,13 +86,13 @@ def _criteria(task, request):
     return [{"id": f"criterion-{index + 1}", "label": label} for index, label in enumerate(labels)]
 
 
-async def _packet(session, task, artifact, request):
+async def _packet(session, task, artifact, request, *, attachment_rows=None):
     if request is None:
         # Do not add preview objects to the session or implicitly create approval requests.
         request = am.ApprovalRequest(id="direct:" + task.id, task_id=task.id,
             artifact_version_id=artifact.id, action="review", environment_id="",
             policy_snapshot={}, context={"acceptanceCriteria": task.acceptance_criteria or []})
-    return await gate_contract.packet(session, task, request, artifact)
+    return await gate_contract.packet(session, task, request, artifact, attachment_rows=attachment_rows)
 
 
 async def context(session, client, tid):
@@ -105,20 +105,21 @@ async def context(session, client, tid):
         raise HTTPException(403, "这项验收未分配给你")
     if task.status == "cancel" or task.archived_at:
         raise HTTPException(409, "已取消或归档的需求不能启动验收")
-    gate = await _packet(session, task, artifact, request)
-    rows = list((await session.execute(select(models.Attachment).where(
-        models.Attachment.task_id == task.id))).scalars().all())
+    rows = list(await session.scalars(select(models.Attachment).where(
+        models.Attachment.task_id == task.id).order_by(*models.Attachment.chronological_order())))
+    gate = await _packet(session, task, artifact, request, attachment_rows=rows)
     # Gate evidence remains auditable, but only fixed deliverables are mandatory model inputs.
     selected = delivery_bundle.select_artifact(rows, artifact) if artifact.kind != "code" else []
     selected_ids = {row.id for row in selected}
     optional = [row for row in rows if execution and row.id not in selected_ids and
                 attachment_to_api(row)["role"] in {"input", "process", "verification", "output"}]
+    summary = await tasks.task_to_api_live(session, task) if execution else requirement_review_access.review_summary(task)
     bundle = None
     if len(selected) >= 2:
-        bundle = {"filename": delivery_bundle.archive_filename(task.title), "artifactVersionId": artifact.id,
+        bundle = {"filename": delivery_bundle.archive_filename(summary["title"]), "artifactVersionId": artifact.id,
                   "attachmentIds": [row.id for row in selected], "fileCount": len(selected)}
     timeline = await requirement_timeline.packet(session, client, task)
-    return {"task": await tasks.task_to_api_live(session, task) if execution else requirement_review_access.review_summary(task),
+    return {"task": summary,
             "approvalId": request.id if request else "direct:" + task.id,
             "artifactVersionId": artifact.id, "requirementVersion": task.requirement_version,
             "criteria": _criteria(task, request), "evidence": gate.get("evidence") or [],
@@ -196,12 +197,17 @@ async def _apply(session, client, tid, body):
         raise HTTPException(422, "自动验收需要 Agent 实际核验后的逐项报告，不能仅按附件存在批准")
     task, actor = await _identity(session, client, tid, lock=True)
     artifact, request = await _subject(session, task)
-    if not await _allowed(session, task, request, actor, artifact):
+    # A committed vote ends a review-only assignment. A retry may still read
+    # the actor's own recorded result, without renewing access to the packet.
+    saved = dict(dict(dict(request.context or {}).get("aiAcceptanceReports") or {}).get(actor.id) or {}) if request else {}
+    prior = (await session.execute(select(am.ApprovalDecision).where(
+        am.ApprovalDecision.request_id == request.id,
+        am.ApprovalDecision.user_id == actor.id))).scalars().first() if request is not None else None
+    if not (prior is not None and saved) and not await _allowed(session, task, request, actor, artifact):
         raise HTTPException(403, "这项验收未分配给你")
     if task.status == "cancel" or task.archived_at:
         raise HTTPException(409, "已取消或归档的需求不能自动验收")
     expected = request.id if request else "direct:" + tid
-    saved = dict(dict(dict(request.context or {}).get("aiAcceptanceReports") or {}).get(actor.id) or {}) if request else {}
     direct_retry = (body.get("approvalId") == "direct:" + tid and
                     saved.get("sourceApprovalId") == body.get("approvalId") and
                     saved.get("artifactVersionId") == artifact.id and
@@ -210,11 +216,6 @@ async def _apply(session, client, tid, body):
             body.get("requirementVersion") != task.requirement_version or
             (body.get("approvalId") != expected and not direct_retry)):
         raise HTTPException(409, "需求、交付版本或验收票已经变化，请重新发起验收")
-    # A committed retry must not depend on a referenced attachment still being
-    # present. Read the prior decision before resolving optional evidence.
-    prior = (await session.execute(select(am.ApprovalDecision).where(
-        am.ApprovalDecision.request_id == request.id,
-        am.ApprovalDecision.user_id == actor.id))).scalars().first() if request is not None else None
     report = validate_report(body, _criteria(task, request))
     if report["verdict"] == "approve" and gate_contract.requires_manual_confirmation(artifact):
         raise HTTPException(422, "本轮没有可自动核验的交付物，请使用手动验收确认实际结果")
@@ -256,7 +257,7 @@ async def _apply(session, client, tid, body):
         note += "\n未通过项：" + "；".join(item["label"] + "：" + item["evidence"] for item in failures)[:500]
     was_reviewed = bool(task.reviewed_at)
     result = await release_control.decide(session, task, actor, action="review",
-        decision=report["verdict"], note=note, artifact_version_id=artifact.id)
+        decision=report["verdict"], note=note, artifact_version_id=artifact.id, request_id=request.id)
     if not result.get("ok"):
         raise HTTPException(403 if result.get("reason") == "forbidden" else 409,
                             result.get("detail") or "验收版本或证据已经变化，请重新核验")
@@ -266,7 +267,7 @@ async def _apply(session, client, tid, body):
         # Return to the unstarted requirement pool only when a human explicitly selects that option.
         rework = await task_rework.resume_after_rejection(
             session, task, note, artifact_version_id=artifact.id,
-            request_id=request.id, actor=who, fallback_on_missing_ref=True, wait_for_executor=True)
+            request_id=request.id, actor=who, fallback_on_missing_ref=True, wait_for_executor=True, automatic_review=True)
     elif request.status == "approved":
         applied = await task_status.mark(session, task, "done", why="AI 逐项验收通过")
         # Support legacy done-before-review projections, but never treat done alone as approval evidence.

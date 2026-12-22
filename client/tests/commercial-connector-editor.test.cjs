@@ -35,7 +35,7 @@ function setup(initial, options = {}) {
   openModal:open,closeModal(){calls.close++;revision++;layer.hidden=true;},viewRevision:()=>revision,
   load(){},render(){calls.render++;},mcp:{personal:initial?[initial]:[]},companyMcp:new Set(),data,
   setState(mcp,data){calls.state++;ctx.mcp=mcp;ctx.data=data;}};
- function reopen(value=initial){window.SoduWorkCapabilityEditors.create(ctx).openMcpEditor(value,value?null:template,{onSaved(){calls.onSaved++;return options.onSaved?.();}});}
+ function reopen(value=initial){window.SoduWorkCapabilityEditors.create(ctx).openMcpEditor(value,value?null:template,{onSaved(...args){calls.onSaved++;return options.onSaved?.(...args);}});}
  reopen();
  if(!initial&&!options.database){nodes.get('field:TENANT').value='company';nodes.get('field:TOKEN').value='private-token';}
  return {nodes,layer,calls,api,reopen,get saved(){return saved;},get html(){return html;},get notice(){return notices.at(-1)||'';},
@@ -110,6 +110,27 @@ test('editing rehydrates the catalog and preserves masked credential and write p
  const f=setup({id:'one',name:'saved',type:'stdio',templateKey:'connector-test',canEdit:true,env:{TOKEN:'••••••••',TENANT:'company',ALLOW_WRITES:'true'},enabled:true});
  assert.equal(f.nodes.get('field:TOKEN').value,'••••••••');assert.equal(f.nodes.get('field:ALLOW_WRITES').checked,true);
  await f.click('#capMcpSave');assert.equal(f.saved[0].env.ALLOW_WRITES,'true');assert.equal(f.saved[0].env.TENANT,'company');assert.equal(f.calls.original.id,'one');assert.equal(f.calls.original.env.TOKEN,'••••••••');
+});
+test('connector editor enables the existing disabled connection on save',async()=>{
+ const f=setup({id:'disabled',name:'saved',type:'stdio',templateKey:'connector-test',canEdit:true,
+   env:{TOKEN:'••••••••',TENANT:'company'},enabled:false});
+ assert.match(f.html,/启用并连接/);
+ await f.click('#capMcpSave');
+ assert.equal(f.saved[0].id,'disabled');
+ assert.equal(f.saved[0].enabled,true);
+ assert.equal(f.calls.probe,1);
+});
+test('a saved connection blocked by Hub policy is not advertised as usable', async () => {
+ let completion;
+ const f=setup(null,{
+   save:async personal=>({ok:true,personal,warning:'untrusted server text'}),
+   onSaved:(_result,status,available)=>{completion={status,available};},
+ });
+ await f.click('#capMcpSave');
+ assert.equal(f.saved[0].enabled,true);
+ assert.match(f.notice,/管理员尚未开放 mcp-tools/);
+ assert.doesNotMatch(f.notice,/直接使用|untrusted/);
+ assert.deepEqual(completion,{status:f.notice,available:false});
 });
 test('tool list validation does not claim vendor authorization or successful business use',async()=>{
  const f=setup(null,{probe:async()=>({ok:true,tools:['read'],authenticationTested:false})});await f.click('#capMcpCheck');assert.match(f.nodes.get('#capMcpProbe').innerHTML,/业务授权尚未验证/);

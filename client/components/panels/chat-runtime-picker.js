@@ -235,7 +235,7 @@
       button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-busy', String(saving || !!s.runtimeSwitching));
       button.setAttribute('role', 'button'); button.title = tx('切换 Agent · 保留当前对话和工作目录');
       if (taskRuntime) { button.title = tx('需求已保存工程、分支和模型配置；执行结束后可切换 Agent'); }
-      if (identity && !availability && !availabilityFlight) void loadAvailability().catch(() => {});
+      if (!s.devicePage && identity && !availability && !availabilityFlight) void loadAvailability().catch(() => {});
       if (!pop.hidden) position();
     }
     on(global, 'agent-runtimes-changed', refreshAvailability);

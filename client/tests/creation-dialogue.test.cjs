@@ -28,7 +28,7 @@ function fixture() {
   };
   const sandbox = { window, Event, URLSearchParams, setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
   for (const file of ['../../core/creator-registry', '../../core/connector-setup', 'connector-config', '../../core/connector-database-input',
-    'connector-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
+    'connector-chat-guide', 'package-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/' + file + '.js'), 'utf8'), sandbox);
   window.SoduWorkConnectorChat = { ...window.SoduWorkConnectorChat, start(local, data) {
     requests.push(data);
@@ -176,6 +176,52 @@ test('cancellation, expiry, account switch and navigation invalidate every conti
   }
 });
 
+test('package deliveries wait for a click even after the current turn settles and repaints', async () => {
+  for (const template of ['method', 'app', 'skill']) {
+    const f = fixture(), calls = [];
+    const skill = template === 'skill', kind = skill ? 'skill' : 'plugin';
+    const entry = f.window.SoduWorkCreatorRegistry.get(kind);
+    f.window.SoduWorkCreation.current = () => ({ kind });
+    f.user.plugins = [entry.pluginId];
+    f.window.soduWorkAPI = {
+      conversationSession: { async pluginDraft(ref, target, revision) {
+        calls.push([ref, target, revision]);
+        return skill ? { ok: true, kind, skillPackage: { name: 'test.skill', base64: 'YQ==' } } :
+          { ok: true, body: { key: 'sample', name: 'Sample', version: '1.0.0', template } };
+      } },
+      personalPlugins: { list: async () => ({ items: [] }) },
+    };
+    f.window.SoduWorkAPI.preflightPluginDraft = async manifest => {
+      calls.push(manifest.template);
+      return { ok: true, manifest };
+    };
+    f.window.SoduWorkAPI.preflightMySkill = async () => calls.push('upload');
+    const card = { dataset: { pluginDraftRevision: 'v1', skillPackage: String(skill) }, style: {} };
+    const button = { dataset: { installPluginDraft: 'version:package', pluginDraftRef: 'local' },
+      closest: selector => selector === '#nchatList' ? f.list : selector === entry.artifact.selector ? button :
+        selector === '.nplugin-draft' ? card : null };
+    f.list.querySelectorAll = selector => selector.endsWith(entry.artifact.selector) ? [button] : [];
+    f.sync(false); f.sync(); f.sync();
+    assert.deepEqual(calls, [], template);
+    assert.equal(f.root, undefined);
+    assert.notEqual(card.style.display, 'none');
+    assert.equal(f.dialogue.openTarget(f.ctx, button), true);
+    f.dialogue.openTarget(f.ctx, button);
+    f.sync();
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = [['local', 'version:package', 'v1']];
+    if (!skill) expected.push(template);
+    assert.deepEqual(calls, expected);
+    const choice = f.root.children.at(-1).children.at(-1).children[0];
+    assert.equal(choice.dataset.creationChoice, skill ? 'preflight' : 'install');
+    assert.equal(card.style.display, 'none');
+    f.send('取消');
+    f.sync();
+    assert.equal(card.style.display, '');
+    assert.deepEqual(calls, expected);
+  }
+});
+
 test('verified database drafts receive only the current user address and never borrow an assistant or prior account', () => {
   const f = fixture();
   const earlier = 'jdbc:postgresql://previous.invalid:6432/other?user=previous';
@@ -252,6 +298,28 @@ test('unloading a creator disposes a local turn and blocks replay after registra
   assert.equal(f.dialogue.active(f.ctx), true);
 });
 
+test('SQL stays in the local card and only an explicit click answers the checkpoint', () => {
+  const sql = "UPDATE orders\nSET note = '<em>原样</em>'\nWHERE id = 42;";
+  for (const warning of ['', '请核对目标。\n注意外键级联。']) {
+    const f = fixture(), answers = [];
+    f.ctx._api = () => ({ answerUi: async (_, data) => { answers.push({ ...data }); return { ok: true }; } });
+    f.ctx._snap.pendingUi = { method: 'connector', requestId: 'one', kind: 'confirm', title: '确认修改记录？',
+      label: 'Orders', previewFormat: 'sql', preview: warning ? warning + '\n\n' + sql : sql };
+    f.sync();
+    const card = f.root.children.at(-1);
+    const block = card.children.find(node => node.className === 'connector-sql');
+    assert.equal(block.dataset.userContent, '');
+    assert.deepEqual(block.children.map(node => node.textContent), ['Orders', warning, sql].filter(Boolean));
+    assert.equal(f.send('确认执行'), false);
+    assert.deepEqual(answers, []);
+    const approve = card.children.find(node => node.className === 'nask-btns').children[0];
+    approve.click();
+    approve.click();
+    assert.deepEqual(answers, [{ method: 'connector', requestId: 'one', action: 'approve' }]);
+    assert.doesNotMatch(JSON.stringify([f.ctx._snap.messages, f.notices]), /UPDATE|原样/);
+  }
+});
+
 test('a removed runtime handler can only cancel its existing checkpoint', async () => {
   const f = fixture(), registry = f.window.SoduWorkCreatorRegistry;
   const answers = [];
@@ -259,6 +327,9 @@ test('a removed runtime handler can only cancel its existing checkpoint', async 
   f.ctx._snap.pendingUi = { method: 'connector', requestId: 'one', kind: 'confirm', title: 'Review',
     preview: 'preview', label: 'Request', expiresAt: Date.now() + 10000 };
   f.sync();
+  const preview = f.root.children.at(-1).children.find(node => node.className === 'connector-preview');
+  assert.equal(preview.dataset.userContent, '');
+  assert.equal(preview.textContent, 'Request\npreview');
   assert.equal(f.send('确认执行'), false);
   const approve = f.root.children.at(-1).children.find(node => node.className === 'nask-btns').children[0];
   registry.remove(registry.get('connector'));
@@ -481,6 +552,7 @@ test('private cards cannot be filled via chat, never render answers and clear de
     f.flow.compact();
     f.flow.form('Setup', '', {
       fields: [{ key: 'ACCOUNT', label: 'Account' }, { key: 'KEY', label: 'Secret', secret: true, required: true }],
+      prefill: key => key === 'ACCOUNT' ? 'private-original' : undefined,
       check: data => data.KEY ? null : { key: 'KEY', message: 'Missing secret' },
       submit(data) {
         answers.push({ ...data });
@@ -492,6 +564,7 @@ test('private cards cannot be filled via chat, never render answers and clear de
     const [account, token] = item.children.at(-2).children.map(label => label.children[0]);
     const [next, cancel] = item.children.at(-1).children;
     assert.equal(account.autocomplete, 'off');
+    assert.equal(account.value, 'private-original');
     assert.equal(token.type, 'password');
     assert.equal(token.autocomplete, 'new-password');
     assert.equal(f.send('private-chat-response'), false);

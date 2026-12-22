@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -43,6 +44,173 @@ class ConnectorContracts(unittest.TestCase):
         self.assertNotIn("setup", capability_catalog.mcp_template("connector-github"))
         with self.assertRaises(ValueError):
             connector_catalog.configuration(postgres, {"setup": {"kind": "database"}})
+
+    def test_conversation_write_metadata_never_overrides_scope(self):
+        template = capability_catalog.mcp_template("connector-sqlite")
+        self.assertEqual(template["conversationWriteTool"], "insert_row")
+        self.assertNotIn("conversationWriteTool", template["template"])
+        with self.assertRaises(ValueError):
+            connector_catalog.configuration(template, {"conversationWriteTool": "insert_row"})
+        env = {"ALLOW_WRITES": "true", "SQLITE_INSERT_TABLES": "orders"}
+        row = {**template["template"], "templateKey": template["key"], "env": env, "enabled": True}
+        self.assertEqual(conversation_reads.write_tool(row), "insert_row")
+        env["DATA_WRITE_SCOPE"] = "*"
+        self.assertEqual(conversation_reads.write_tool(row), "database_change")
+        self.assertFalse(conversation_reads.write_tool({**row, "disabledTools": ["database_change"]}))
+
+    def test_desktop_and_hub_agree_on_bundled_and_malformed_conversation_declarations(self):
+        root = Path(__file__).resolve().parent.parent
+        providers = root / "skills/mcp-tools/connectors/providers"
+        cases, expected = [], []
+        for template in connector_catalog.templates():
+            cases.append([str(root), template["providerId"]])
+            expected.append([template.get("conversationResult"), template.get("conversationWriteTool")])
+            self.assertNotIn("conversationResult", template["template"])
+        gmail = connector_catalog.load_provider(providers / "gmail.json")
+        cursor_paths = {
+            "two-segments": ["paging", "after"],
+            "four-segments": ["data", "paging", "next", "after"],
+            "empty-path": [],
+            "array-of-one": ["after"],
+            "too-deep": ["result", "data", "paging", "next", "after"],
+            "reserved-path": ["paging", "__proto__", "after"],
+            "invalid-segment": ["paging", "next.after"],
+            "non-field": ["paging", 1],
+            "items-overlap": ["messages", "next"],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label in ("legacy", "no-page", "unknown", "proto", "duplicate", "wrong-tool", "unsafe-method",
+                          "wrong-type", "optional-id", "unbound-id", "bad-page", "missing-cursor", "wrong-cursor",
+                          "write-as-read", "read-as-write", "mail", "unmapped-reply", "recipient", "cc", "linked",
+                          *cursor_paths):
+                if label == "linked" and sys.platform == "win32":
+                    continue
+                directory = Path(folder) / label
+                path = directory / "skills/mcp-tools/connectors/providers/gmail.json"
+                path.parent.mkdir(parents=True)
+                doc = copy.deepcopy(gmail)
+                rule = doc["conversationResult"]
+                tools = {t["name"]: t for t in doc["tools"]}
+                listing, detail, send = tools[rule["list"]], tools[rule["get"]], tools["send_message"]
+                changes = {
+                    "legacy": lambda: doc.pop("conversationResult"),
+                    "no-page": lambda: rule.pop("page"),
+                    "unknown": lambda: rule.update(target="id"),
+                    "proto": lambda: rule.update(id="__proto__"),
+                    "duplicate": lambda: doc["tools"].append(detail),
+                    "wrong-tool": lambda: rule.update(get="list_labels"),
+                    "unsafe-method": lambda: listing.update(method="DELETE"),
+                    "wrong-type": lambda: detail["inputSchema"]["properties"]["message_id"].update(type="object"),
+                    "optional-id": lambda: detail["inputSchema"].update(required=[]),
+                    "unbound-id": lambda: detail.update(path="/other"),
+                    "bad-page": lambda: rule["page"].update(next="constructor"),
+                    "missing-cursor": lambda: listing["query"].pop("pageToken"),
+                    "wrong-cursor": lambda: rule["page"].update(argument="max_results"),
+                    "write-as-read": lambda: listing.update(readOnly=False),
+                    "read-as-write": lambda: doc.update(conversationWriteTool="list_messages"),
+                    "mail": lambda: send["inputSchema"]["properties"]["subject"].update(type="array"),
+                    "unmapped-reply": lambda: send["body"].pop("reply"),
+                    "recipient": lambda: send["body"].update(to="$from"),
+                    "cc": lambda: send["body"].update(cc="$to"),
+                    "linked": lambda: path.symlink_to(providers / "gmail.json"),
+                }
+                if label in cursor_paths:
+                    rule["page"]["next"] = cursor_paths[label]
+                else:
+                    changes[label]()
+                if label != "linked":
+                    path.write_text(json.dumps(doc), encoding="utf-8")
+                cases.append([str(directory), "gmail"])
+                if label in ("legacy", "no-page", "two-segments", "four-segments"):
+                    loaded = connector_catalog.load_provider(path)
+                    expected.append([loaded.get("conversationResult"), loaded["conversationWriteTool"]])
+                else:
+                    with self.subTest(label=label), self.assertRaises(ValueError):
+                        connector_catalog.load_provider(path)
+                    expected.append(None)
+            script = """
+            const { provider, resultBinding } = require('./client/main/conversation/connector-provider.cjs');
+            const cases = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+            console.log(JSON.stringify(cases.map(([root, id]) => {
+              process.resourcesPath = root;
+              const doc = provider(id);
+              return doc && [resultBinding(id), doc.conversationWriteTool];
+            })));
+            """
+            result = subprocess.run(["node", "-e", script], cwd=root, input=json.dumps(cases), text=True,
+                                    capture_output=True, check=True, timeout=15)
+            for case, actual, wanted in zip(cases, json.loads(result.stdout), expected, strict=True):
+                with self.subTest(case=case):
+                    self.assertEqual(actual, wanted)
+
+    def test_conversation_write_follows_the_bundled_provider_not_its_name(self):
+        template = capability_catalog.mcp_template("connector-github")
+        row = {**template["template"], "templateKey": template["key"], "enabled": True,
+               "env": {"ALLOW_WRITES": "true"}, "conversationWriteTool": "create_issue", "writeTool": "create_issue"}
+        template.pop("conversationWriteTool", None)
+        with patch.object(capability_catalog, "MCP_TEMPLATES", (template,)):
+            self.assertEqual(conversation_reads.write_tool(row), "")
+            with self.assertRaises(ValueError):
+                conversation_reads.restrict(dict(row), row, "create_issue")
+        plugin = {**template, "key": "connector-fixture", "providerId": "fixture",
+                  "template": {**template["template"], "args": ["fixture"]}, "conversationWriteTool": "create_issue"}
+        with patch.object(capability_catalog, "MCP_TEMPLATES", (plugin,)):
+            selected = {**row, "templateKey": plugin["key"], "args": ["fixture"]}
+            self.assertEqual(conversation_reads.write_tool(selected), "create_issue")
+            plugin["trust"] = "custom"
+            self.assertFalse(conversation_reads.write_tool(selected))
+
+    def test_conversation_writes_must_name_a_reviewed_mutation(self):
+        providers = Path(__file__).resolve().parent.parent / "skills/mcp-tools/connectors/providers"
+        with tempfile.TemporaryDirectory() as folder:
+            for kind, name in (("gmail", None), ("gmail", []), ("gmail", "list_messages"),
+                               ("gmail", "create_issue"), ("telegram", "send_message"),
+                               ("sqlite", "database_change"), ("mongodb", "insert_document")):
+                path = Path(folder) / (kind + ".json")
+                provider = json.loads((providers / path.name).read_text(encoding="utf-8"))
+                provider["conversationWriteTool"] = name
+                path.write_text(json.dumps(provider), encoding="utf-8")
+                with self.subTest(provider=kind, name=name), self.assertRaises(ValueError):
+                    connector_catalog.load_provider(path)
+            path = Path(folder) / "github.json"
+            provider = json.loads((providers / path.name).read_text(encoding="utf-8"))
+            for tool in provider["tools"]:
+                tool["readOnly"] = True
+            path.write_text(json.dumps(provider), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                connector_catalog.load_provider(path)
+
+    def test_reply_binding_is_optional_exact_and_reserved_for_gmail(self):
+        providers = Path(__file__).resolve().parent.parent / "skills/mcp-tools/connectors/providers"
+        gmail = connector_catalog.load_provider(providers / "gmail.json")
+        with tempfile.TemporaryDirectory() as folder:
+            for variant in ("renamed", "required", "unknown", "missing", "type", "unmapped", "legacy"):
+                provider = copy.deepcopy(gmail)
+                send = next(t for t in provider["tools"] if t["name"] == "send_message")
+                schema = send["inputSchema"]
+                reply = schema["properties"]["reply"]
+                if variant == "renamed":
+                    provider["id"] = "fixture"
+                elif variant == "required":
+                    schema["required"].append("reply")
+                elif variant == "unknown":
+                    reply["properties"]["cc"] = {"type": "string"}
+                elif variant == "missing":
+                    reply["required"].remove("threadId")
+                elif variant == "type":
+                    reply["properties"]["inReplyTo"]["type"] = "array"
+                else:
+                    del send["body"]["reply"]
+                    if variant == "legacy":
+                        del schema["properties"]["reply"]
+                path = Path(folder) / (provider["id"] + ".json")
+                path.write_text(json.dumps(provider), encoding="utf-8")
+                with self.subTest(variant=variant):
+                    if variant == "legacy":
+                        self.assertEqual(connector_catalog.load_provider(path)["conversationWriteTool"], "send_message")
+                    else:
+                        with self.assertRaises(ValueError):
+                            connector_catalog.load_provider(path)
 
     def test_config_validation_and_secret_mask_roundtrip(self):
         row = mcp_servers.personal_spec(self.row("jira", {"TENANT": "company", "JIRA_EMAIL": "user@example.com",

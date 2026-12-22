@@ -82,6 +82,51 @@ test('snapshot excludes runtime directories and does not follow symlinks', async
   await fs.rm(outside, { recursive: true, force: true });
 });
 
+test('snapshot bounds concurrent reads and spends file and text budgets in directory order', async t => {
+  const cwd = await tempDir();
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  await Promise.all(names.map(name => fs.writeFile(path.join(cwd, name), name)));
+  // Fix enumeration and stat order, then complete outstanding reads in reverse.
+  const entries = await fs.readdir(cwd, { withFileTypes: true });
+  t.mock.method(fs, 'readdir', async () => entries.sort((a, b) => a.name.localeCompare(b.name)));
+  t.mock.method(fs, 'stat', require('node:fs').statSync);
+  const pending = [], completed = [];
+  t.mock.method(fs, 'readFile', file => new Promise((resolve, reject) => {
+    const name = path.basename(file);
+    pending.push(() => {
+      completed.push(name);
+      if (name === 'b') reject(new Error('file disappeared'));
+      else resolve(Buffer.from(name));
+    });
+    if (pending.length === 1) setImmediate(() => {
+      while (pending.length) pending.pop()();
+    });
+  }));
+  const snap = await journal.snapshot(cwd, { maxFiles: 5, maxTotalTextBytes: 2 });
+  assert.deepEqual(completed, ['d', 'c', 'b', 'a', 'f', 'e']);
+  assert.deepEqual(Object.keys(snap.files), ['a', 'c', 'd', 'e', 'f']);
+  assert.equal(snap.truncated, true);
+  assert.deepEqual(Object.values(snap.files).map(f => [f.text, f.textTruncated]), [
+    ['a', false], ['c', false], [null, true], [null, true], [null, true],
+  ]);
+});
+
+test('snapshot propagates cancellation during prefetch instead of skipping the file', async t => {
+  const cwd = await tempDir();
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  await fs.writeFile(path.join(cwd, 'file.txt'), 'text');
+  const controller = new AbortController();
+  let signal;
+  t.mock.method(fs, 'readFile', async (_file, opts) => {
+    signal = opts?.signal;
+    controller.abort();
+    throw new Error('read cancelled');
+  });
+  await assert.rejects(journal.snapshot(cwd, { signal: controller.signal }), { name: 'AbortError', code: 'ABORT_ERR' });
+  assert.equal(signal, controller.signal);
+});
+
 test('a capped scan does not report unchanged displaced paths as deleted or created', async t => {
   const cwd = await tempDir();
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));

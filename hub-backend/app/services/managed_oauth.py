@@ -194,7 +194,7 @@ async def _request(url, *, headers=None, params=None, form=None, limit=65536, re
                             return response.headers.get("location", "")[:4096]
                         return ""
                     if challenge:
-                        return response.headers.get("www-authenticate", "")[:4096] if response.status_code == 401 else ""
+                        return response.headers.get("www-authenticate", "") if response.status_code == 401 else ""
                     if metadata and (response.status_code == 404 or (
                             public and response.status_code == 200
                             and response.headers.get("content-type", "").lower().startswith("text/html"))):
@@ -441,12 +441,12 @@ def tokens(value, app, previous=None):
             or value.get("iss", app["issuer"]) != app["issuer"]
             or not isinstance(value.get("access_token"), str) or not _BEARER.fullmatch(value["access_token"])
             or type(value.get("expires_in")) not in (str, int)
-            or ("scope" in value and (not isinstance(value["scope"], str)
-                                      or set(value["scope"].split()) != set(app["scopes"])))
             or ("refresh_token" in value and not _text(value["refresh_token"], 16384))):
         raise AuthorizationExpired("授权响应与平台配置不匹配，请重新连接")
     try:
         record = api.tokens(value, app, previous)
+    except AuthorizationExpired:
+        raise
     except ValueError:
         raise AuthorizationExpired("平台令牌响应无效，请重新连接") from None
     if app.get("flow", _USER) == _SERVICE:
@@ -466,10 +466,10 @@ async def identity(app, token):
     headers = {"Authorization": "Bearer " + token}
     current = (await _request(app["identityUrl"], headers=headers, public=True, route=personal_route(app))
                if app.get("personal") else await get_json(app["identityUrl"], headers))
-    return identity_value(current, app["identityPath"], [token]), ""
+    return identity_value(current, app["identityPath"], [token], allow_numeric=app.get("identitySource") != "oidc"), ""
 
 
-def identity_value(current, path, credentials):
+def identity_value(current, path, credentials, *, allow_numeric=True):
     """Apply the same identity proof checks to all credential combinations."""
     from .connector_oauth import AuthorizationExpired
 
@@ -478,7 +478,8 @@ def identity_value(current, path, credentials):
         raise AuthorizationExpired("平台未返回可验证的账号标识")
     for key in path:
         current = current.get(key) if isinstance(current, dict) else None
-    if type(current) is int:
+    # Resource APIs can use integer IDs. An OIDC subject must be a string.
+    if allow_numeric and type(current) is int:
         current = str(current)
     if (not _text(current, 256) or re.search(r"\s", current)
             or any(current in (v, v.removeprefix("Bearer ")) for v in credentials)):

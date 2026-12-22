@@ -13,7 +13,7 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
   let epoch = 0, cacheOwner = '', cacheBytes = 0;
   const pages = new Map(), readable = access.assertReadable || access.assertOwner;
   function clear() { pages.clear(); cacheBytes = 0; }
-  async function search(rawQuery) {
+  async function search(rawQuery, scopedRows) {
     const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
     const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
     const ticket = ++epoch, captured = access.actor(app), deadline = Date.now() + budgetMs;
@@ -26,7 +26,7 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
       if (Date.now() > deadline) throw Error('SEARCH_TIMEOUT');
     };
     guard();
-    const result = await session.history(app, Number.MAX_SAFE_INTEGER); guard();
+    const result = scopedRows ? { chats: scopedRows } : await session.history(app, Number.MAX_SAFE_INTEGER); guard();
     if (result?.ok === false) throw Error(result.reason || 'SEARCH_HISTORY_UNAVAILABLE');
     const titles = require('./titles');
     const visible = access.visible ? access.visible(app, result.chats || [], captured.identity) : result.chats || [];
@@ -99,6 +99,165 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
   }
   return { search, cancel() { epoch++; }, dispose() { epoch++; clear(); } };
 }
+// Trusted desktop only. Keep SQLite rows private and use the scoped reader
+// separately for downloaded copies. A local hit never needs a runtime handle.
+function desktopSearch({ app, session, store, access, scoped }) {
+  const { isLocalHistoryRow } = require('./local-history-store.cjs');
+  const { visibleDeviceBranch } = require('./requirement-partitions.cjs');
+  const titles = require('./titles'), origins = require('./app-origin.cjs');
+  const { automaticAccountCache } = require('./history-cache-policy.cjs');
+  const profile = app.getPath('userData');
+  let epoch = 0, loading;
+  function check() {
+    if (app.getPath('userData') !== profile || session.desktopHistoryStore() !== store) throw Error('SEARCH_CANCELLED');
+  }
+  function summary(row, hasApps) {
+    const title = titles.decorate(app, row).title || row.name || '';
+    return { id: row.id, title: typeof title === 'string' ? title : '', at: row.replicaUpdatedAt || 0,
+      adapterId: typeof row.adapterId === 'string' ? row.adapterId : 'pi', cloud: false,
+      deviceHistory: !hasApps || !origins.exists(app, row.id) };
+  }
+  async function readDirectory() {
+    const rows = [], hasApps = origins.hasBindings(app);
+    let after, workspace, catalogRevision, copies;
+    do {
+      check();
+      const page = await store.localHistoryPage({ after, limit: 200, workspace, catalogRevision });
+      check();
+      if (!page.ok) throw Error('SEARCH_HISTORY_UNAVAILABLE');
+      if (catalogRevision !== undefined && page.localCatalog.revision !== catalogRevision) throw Error('SEARCH_CANCELLED');
+      workspace = page.localCatalog.workspace;
+      catalogRevision = page.localCatalog.revision;
+      copies ??= (page.accountRows || []).filter(row => !row.archived && !row.deleted && !automaticAccountCache(row));
+      for (const row of page.chats) {
+        if (isLocalHistoryRow(row) && !row.archived && visibleDeviceBranch(app, row.id)) rows.push(summary(row, hasApps));
+      }
+      after = page.next;
+    } while (after && rows.length < 5000);
+    return { rows, copies, partial: !!after, workspace, catalogRevision };
+  }
+  // The renderer asks for matching bodies and title suggestions together.
+  // Share in-flight reads only. No cached result can outlive a deletion.
+  async function inventory(guard) {
+    loading ??= readDirectory().finally(() => { loading = null; });
+    const view = await loading;
+    guard();
+    return view;
+  }
+  async function confirm(view, guard) {
+    guard();
+    if (!store.catalogVersion) return;
+    const version = await store.catalogVersion();
+    guard();
+    if (version.workspace !== view.workspace || version.revision !== view.catalogRevision) throw Error('SEARCH_CANCELLED');
+  }
+  async function history() {
+    const view = await inventory(check);
+    // An empty pre-index installation may still have legacy archive entries.
+    if (!view.catalogRevision && !view.rows.length && !view.copies.length) return null;
+    const actor = access.actor(app);
+    const items = new Map(view.rows.map(row => [row.id, row]));
+    let partial = view.partial;
+    if (actor.readScope) {
+      const extra = [...view.copies];
+      let after;
+      do {
+        let page;
+        try { page = await session.history(app, { source: 'account', limit: 200, after }); }
+        catch { partial = true; break; }
+        check(); access.assertCurrent(app, actor);
+        if (!page?.ok) { partial = true; break; }
+        extra.push(...page.chats);
+        after = page.next;
+      } while (after && extra.length < 5000);
+      partial ||= !!after;
+      for (const row of require('./requirement-partitions.cjs').visibleRows(app, extra)) {
+        if (items.has(row.id) || row.deleted || row.archived) continue;
+        try { access.assertReadable(app, row.id, actor, row); } catch { continue; }
+        items.set(row.id, { id: String(row.id), title: String(row.title || row.name || ''),
+          at: typeof row.at === 'string' || Number.isFinite(row.at) ? row.at : 0,
+          adapterId: String(row.adapterId || 'pi'), cloud: row.cloud === true });
+      }
+    }
+    await confirm(view, check);
+    if (actor.readScope) access.assertCurrent(app, actor);
+    return { ok: true, items: [...items.values()].slice(0, 5000), partial: partial || items.size > 5000 };
+  }
+  async function search(rawQuery) {
+    const ticket = ++epoch, deadline = Date.now() + 15000;
+    const guard = () => {
+      check();
+      if (ticket !== epoch) throw Error('SEARCH_CANCELLED');
+      if (Date.now() > deadline) throw Error('SEARCH_TIMEOUT');
+    };
+    const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
+    const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
+    const matches = text => {
+      const lower = text.toLocaleLowerCase();
+      return words.every(word => lower.includes(word));
+    };
+    const view = await inventory(guard);
+    if (!view.catalogRevision && !view.rows.length && !view.copies.length) return null;
+    const chats = [];
+    let partial = view.partial;
+    for (const [index, row] of view.rows.entries()) {
+      guard();
+      if (matches(row.title)) { chats.push(row); continue; }
+      if (index >= 500) { partial = true; continue; }
+      try {
+        let before, revision;
+        for (let page = 0; page < 8; page++) {
+          const result = await store.localHistoryWindow(row.id, { limit: 200, before });
+          guard();
+          if (!result || result.row.id !== row.id || revision && revision !== result.pageRevision) throw Error('SEARCH_CHANGED');
+          revision = result.pageRevision;
+          let { items, start } = result;
+          if (result.source === 'missing' && !result.row.workOnly) {
+            const messages = await require('./desktop-history-reader.cjs').readDesktopArchive(app, result.row, guard);
+            guard();
+            if (!messages.length) { partial = true; break; }
+            start = Math.max(0, messages.length - 1600);
+            items = messages.slice(start);
+            partial ||= start > 0;
+          }
+          partial ||= !!result.partial;
+          let found = false;
+          for (const [offset, entry] of items.entries()) {
+            let item = entry;
+            if (item.historyDisplayTruncated) {
+              const expanded = await store.localHistoryWindow(row.id, { expand: true, before: start + offset + 1, limit: 1 });
+              guard();
+              if (expanded?.pageRevision !== revision) throw Error('SEARCH_CHANGED');
+              item = expanded.items[0];
+              partial ||= !!item.historyDisplayTruncated;
+            }
+            if (!matches(row.title + ' ' + item.text)) continue;
+            chats.push({ ...row, messageIndex: start + offset, serverMatched: true, text: excerpt(item.text, words),
+              ...(row.deviceHistory && result.source !== 'missing' ? { pageRevision: revision } : {}) });
+            found = true;
+            break;
+          }
+          if (found || !result.start) break;
+          if (before !== undefined && result.start >= before) throw Error('SEARCH_PAGING_STALLED');
+          before = result.start;
+          if (page === 7) partial = true;
+        }
+      } catch { guard(); partial = true; }
+    }
+    // Defer account capture until there is an actual copy to authorize.
+    const actor = view.copies.length ? access.actor(app) : null;
+    if (actor?.readScope) {
+      const other = await scoped.search(query, view.copies);
+      access.assertCurrent(app, actor);
+      chats.push(...require('./requirement-partitions.cjs').visibleRows(app, other.chats));
+      partial ||= other.partial;
+    }
+    await confirm(view, guard);
+    if (actor?.readScope) access.assertCurrent(app, actor);
+    return { ok: true, chats, partial: !!query && partial };
+  }
+  return { store, search, history, cancel() { epoch++; } };
+}
 function localSession(local) {
   return {
     history: (...args) => local.history(...args),
@@ -130,22 +289,39 @@ function install({ app, ipcMain, BrowserWindow, getRendererRoot }) {
     assertCurrent: (profile, captured) => accessDefault.assertLocalCurrent(profile, captured) };
   const metadata = require('../app-readonly-history.cjs').create({ app, session, access });
   const searches = new Map();
-  ipcMain.handle('conversation-search', async (event, query) => {
-    if (!trusted(event)) throw Error('Search requires a trusted application window');
+  function serviceFor(event) {
     let service = searches.get(event.sender.id);
     if (!service) {
-      service = create({ app, session: local, access, readIndexed: session.readIndexedHistory, read: require('../app-readonly-history.cjs').create({ app, session: local, access,
+      const scoped = create({ app, session: local, access, readIndexed: session.readIndexedHistory, read: require('../app-readonly-history.cjs').create({ app, session: local, access,
         readCloud: async () => { throw Error('SEARCH_CLOUD_BODY_UNAVAILABLE'); } }) });
+      service = { scoped, cancel() { this.desktop?.cancel(); scoped.cancel(); },
+        dispose() { this.desktop?.cancel(); scoped.dispose(); } };
       searches.set(event.sender.id, service);
       event.sender.once('destroyed', () => { service.dispose(); searches.delete(event.sender.id); });
     }
-    const actor = access.actor(app), result = await service.search(query);
+    const store = session.desktopHistoryStore?.();
+    if (service.desktop?.store !== store) {
+      service.desktop?.cancel();
+      service.desktop = store && desktopSearch({ app, session, store, access, scoped: service.scoped });
+    }
+    return service;
+  }
+  ipcMain.handle('conversation-search', async (event, query) => {
+    if (!trusted(event)) throw Error('Search requires a trusted application window');
+    const service = serviceFor(event);
+    const page = await service.desktop?.search(query);
+    if (!trusted(event)) throw Error('SEARCH_CANCELLED');
+    if (page) return page;
+    const actor = access.actor(app), result = await service.scoped.search(query);
     access.assertCurrent(app, actor);
     if (!trusted(event)) throw Error('SEARCH_CANCELLED');
     return { ...result, chats: require('./requirement-partitions.cjs').visibleRows(app, result.chats, actor) };
   });
   ipcMain.handle('conversation-search-history', async event => {
     if (!trusted(event)) throw Error('Search requires a trusted application window');
+    const page = await serviceFor(event).desktop?.history();
+    if (!trusted(event)) throw Error('SEARCH_CANCELLED');
+    if (page) return page;
     const actor = access.actor(app);
     const reader = actor.readScope ? metadata : require('../app-readonly-history.cjs').create({ app, session: local, access, localOnly: true });
     const result = await reader('conversations.list', { limit: 5000 }, () => {

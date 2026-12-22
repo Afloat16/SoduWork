@@ -105,10 +105,15 @@ def _url(value):
     return parts
 
 
-def _write_scope(key, values):
+def _write_scope(key, values, *, validate=False):
     if values.get("ALLOW_WRITES") != "true":
         return set()
-    return {item.strip() for item in values.get(key, "").split(",") if item.strip()}
+    raw = values.get(key, "").strip()
+    if "*" in raw and raw != "*":
+        if validate:
+            raise InputError("全部资源请单独填写 *，不能和指定名称混用")
+        return set()
+    return {item.strip() for item in raw.split(",") if item.strip()}
 
 
 def write_scope(kind, key, values):
@@ -126,7 +131,7 @@ def _mongo_scope(values):
 
 def _validate_redis(values):
     _number(int(values["REDIS_PORT"]), 1, 65535)
-    for item in _write_scope("REDIS_INSERT_PREFIXES", values):
+    for item in _write_scope("REDIS_INSERT_PREFIXES", values, validate=True):
         if item != "*" and (len(item) > 256 or any(char in item for char in "*?[]")):
             raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
     _number(int(values["REDIS_DB"]), 0, 15)
@@ -136,7 +141,7 @@ def _validate_redis(values):
 
 def _validate_mongo(values):
     _number(int(values["MONGO_PORT"]), 1, 65535)
-    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values):
+    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values, validate=True):
         if item != "*":
             _identifier(item)
     if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):
@@ -219,10 +224,19 @@ def _sqlite_connection(values, timeout, *, writable=False):
         conn.close()
 
 
-def _sqlite(values, name, args, timeout):
+def page_identity(columns, keys):
+    """Expose key names only when all components are already present in the result."""
+    if keys and len(set(columns)) == len(columns) and set(keys).issubset(columns):
+        return {"primaryKey": keys}
+    return {}
+
+
+def _sqlite(values, name, args, timeout, *, include_keys=False):
     target_name = values.get("VERIFY_TABLE") if name == "ping" else args.get("table")
     allowed = read_tables("sqlite", values, table=target_name or None)
     with _sqlite_connection(values, timeout) as conn:
+        if include_keys:
+            conn.execute("BEGIN")
         if allowed and target_name:
             row = conn.execute("SELECT 1 FROM pragma_table_list(?) WHERE schema='main' AND name=? "
                                "AND type IN ('table', 'view')", (target_name, target_name)).fetchone()
@@ -277,7 +291,11 @@ def _sqlite(values, name, args, timeout):
             if total > MAX_BYTES:
                 raise InputError("数据库结果超过 2 MB，请缩小范围")
             rows.append(row)
-        return {"columns": columns, "rows": rows, "limit": limit, "offset": offset,
+        keys = []
+        if include_keys and rows:
+            keys = [row[0] for row in conn.execute(
+                "SELECT name FROM pragma_table_xinfo(?) WHERE pk > 0 ORDER BY pk", (table,))]
+        return {**page_identity(columns, keys), "columns": columns, "rows": rows, "limit": limit, "offset": offset,
                 "notice": "有界读取，非快照；分页需使用唯一排序字段，数据变动仍可能影响分页。"}
 
 
@@ -303,14 +321,14 @@ def _redis_connection(values, timeout):
     return redis.Redis(**kwargs)
 
 
-def _redis(values, name, args, timeout):
+def _redis(values, name, args, timeout, *, allow_read=False):
     scope = _redis_scope(values)
     if name == "create_text" and "*" not in scope and not args["key"].startswith(tuple(scope)):
         raise InputError("此连接未授权向该键前缀新增文本")
     with _redis_connection(values, timeout) as conn:
         if name == "create_text":
             from .connector_document_insert import create_text
-            return create_text(conn, args["key"], args["text"], args.get("ttl_seconds", 86400))
+            return create_text(conn, args["key"], args["text"], args.get("ttl_seconds", 86400), allow_read=allow_read)
         if name == "ping":
             if conn.ping() is not True:
                 raise InputError("Redis 未返回有效 PONG")
@@ -382,10 +400,16 @@ def _mongo_connection(values, timeout):
         kwargs.update(username=values["MONGO_USER"], password=values["MONGO_PASSWORD"], authSource=values["MONGO_AUTH_DB"])
     try:
         if tls and ca:
-            ssl.create_default_context(cadata=ca)
+            # PyMongo needs a file. Never copy unrelated text or key material
+            # from a pasted bundle to the temporary certificate file.
+            from cryptography import x509
+            from cryptography.hazmat.primitives.serialization import Encoding
+            certificates = x509.load_pem_x509_certificates(ca.encode("utf-8"))
+            public_ca = b"".join(cert.public_bytes(Encoding.PEM) for cert in certificates)
+            ssl.create_default_context(cadata=public_ca.decode("ascii"))
             fd, temporary = tempfile.mkstemp(prefix="soduwork-connector-ca-", suffix=".pem")
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                file.write(ca)
+            with os.fdopen(fd, "wb") as file:
+                file.write(public_ca)
             kwargs["tlsCAFile"] = temporary
         if values["MONGO_SRV"] == "true":
             client = pymongo.MongoClient("mongodb+srv://" + host, **kwargs)
@@ -403,7 +427,12 @@ def _mongo_connection(values, timeout):
                 Path(temporary).unlink(missing_ok=True)
 
 
-def _mongo(values, name, args, timeout):
+def mongo_id_options(key):
+    # A collection's default collation may equate distinct confirmed string IDs.
+    return {"collation": {"locale": "simple"}} if isinstance(key, str) else {}
+
+
+def _mongo(values, name, args, timeout, *, allow_read=False):
     from bson import ObjectId, json_util
     scope = _mongo_scope(values)
     if name == "insert_document" and "*" not in scope and args["collection"] not in scope:
@@ -412,7 +441,7 @@ def _mongo(values, name, args, timeout):
         db = client[values["MONGO_DATABASE"]]
         if name == "insert_document":
             from .connector_document_insert import insert_document
-            return insert_document(db, args["collection"], args["document"])
+            return insert_document(db, args["collection"], args["document"], allow_read=allow_read)
         if name == "ping":
             reply = db.command("ping")
             if type(reply.get("ok")) not in (int, float) or reply["ok"] != 1 or reply.get("errmsg"):

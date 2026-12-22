@@ -20,7 +20,7 @@ test('collaboration entries are ordered, unique and use the same page and window
     ['个人账户', ['account', 'usage']],
     ['AI 与执行', ['models', 'agents', 'cloud', 'codeacct']],
     ['记忆与数据', ['memory', 'archive']],
-    ['偏好设置', ['settings', 'skin', 'shortcuts']],
+    ['偏好设置', ['settings', 'skin', 'companions', 'shortcuts']],
   ]));
   const titles = { history: '需求池', aidesk: 'AI 团队', briefs: '简报' };
   const specs = require('../main/window-specs.js');

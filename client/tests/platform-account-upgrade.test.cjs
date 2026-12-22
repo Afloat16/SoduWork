@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const runtime = require('../main/platform-connections/runtime.cjs');
@@ -218,7 +219,7 @@ test('upgrading a Feishu grant rotates it once and preserves Hub tags and tool r
     const { items } = await service.list('feishu');
     assert.deepEqual(items.map(r => [r.connectionId, r.added, r.connected]), [
       ['default', false, false], [secondary, true, true],
-    ]);
+    ], `Feishu restore (${user}): ${items[1]?.state}, refreshes=${hub.refreshes}, probes=${hub.probes.length}, writes=${hub.writes.length}`);
     assert.deepEqual(items[1].tags, original.tags);
     assert.equal(items[1].registrationId, original.id);
     assert.doesNotMatch(JSON.stringify(items), /fixture-(secret|rotated|next|refresh|bearer)/);
@@ -244,6 +245,45 @@ test('upgrading a Feishu grant rotates it once and preserves Hub tags and tool r
   assert.equal(mismatch.authIssue, 'identity_mismatch');
   assert.deepEqual(fs.readFileSync(file), saved);
 });
+
+for (const denyFallback of [false, true]) {
+  test(`Feishu restore when a saved port is reserved and a new port is ${denyFallback ? 'denied' : 'available'}`, async t => {
+    const { app, state, start, row, hub } = feishuFixture(t);
+    const original = feishu.read(app, row.scope, safeStorage);
+    const createServer = http.createServer;
+    const attempts = [];
+    let proxy;
+    t.mock.method(http, 'createServer', (...args) => {
+      const server = createServer(...args);
+      // Leave the temporary server used to select the CLI port untouched.
+      if (!server.listenerCount('request')) return server;
+      proxy = server;
+      const listen = server.listen.bind(server);
+      t.mock.method(server, 'listen', (port, host) => {
+        attempts.push([port, host]);
+        if (port === original.port || denyFallback) {
+          process.nextTick(() => server.emit('error', Object.assign(Error('Reserved port'), { code: 'EACCES' })));
+          return server;
+        }
+        return listen(port, host);
+      });
+      return server;
+    });
+    const result = (await start().list('feishu')).items[1];
+    assert.deepEqual(attempts, [[original.port, '127.0.0.1'], [0, '127.0.0.1']]);
+    assert.equal(result.connected, !denyFallback);
+    assert.equal(hub.refreshes, 1);
+    assert.equal(hub.probes.length, denyFallback ? 0 : 1);
+    assert.equal(hub.writes.length, denyFallback ? 0 : 1);
+    assert.equal(await feishu.ownsActiveRegistration(state.user, hub.row), !denyFallback);
+    const expected = denyFallback ? original.registration : {
+      id: original.registration.id, url: 'http://127.0.0.1:' + proxy.address().port + '/mcp',
+    };
+    assert.equal(hub.row.approvedTarget, expected.url);
+    assert.deepEqual(feishu.read(app, row.scope, safeStorage).registration, expected);
+    assert.deepEqual(JSON.parse(fs.readFileSync(row.marker, 'utf8')).registration, expected);
+  });
+}
 
 test('a saved Feishu grant cannot reactivate a disabled, unapproved, replaced or removed Hub registration', async t => {
   const { start, hub, file } = feishuFixture(t);

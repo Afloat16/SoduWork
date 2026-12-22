@@ -51,6 +51,19 @@ function fixture(t, data = sample(), custom = {}) {
 
 const tableQuery = '查询mes_production_plan前10条数据';
 
+async function invokeConnector(grant, server, tool, input) {
+  const [local] = Object.values(leaseFiles.load(grant.guide.match(/--config "([^"]+)"/)[1]).servers);
+  const response = await fetch(local.url, { method: 'POST', headers: local.headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'plugin_mcp_call',
+      arguments: { server, tool, arguments: input } } }) });
+  return (await response.json()).result;
+}
+
+function hubResult(server, tool, result) {
+  return { ok: true, json: async () => ({ id: 7, jsonrpc: '2.0', result: { isError: false,
+    content: [{ type: 'text', text: JSON.stringify({ server, tool, result }) }] } }) };
+}
+
 function creator(f, overrides = {}) {
   const sender = { isDestroyed: () => false, mainFrame: {},
     getURL: () => require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href };
@@ -74,7 +87,9 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
   assert.match(fs.readFileSync(path.join(folder, file), 'utf8'), /^[0-9a-f]{64}$/);
   assert.equal(f.requests.length, 0);
   const files = new Set();
-  for (const text of [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表']) {
+  const requests = [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表',
+    '获取所有的表', '列出所有的表', '查询全部表', '帮我获取全部的表'];
+  for (const text of requests) {
     const grant = await f.start(text, { submissionId: 'turn-' + files.size });
     assert.deepEqual(grant.servers, ['PostgreSQL']);
     assert.doesNotMatch(grant.guide, /wecom|Other|secret-value|id-PostgreSQL/i);
@@ -85,9 +100,37 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
     grant.cleanup();
     assert.ok(!fs.existsSync(leaseFiles.location(file)));
   }
-  assert.equal(f.requests.length, 4);
-  assert.deepEqual(f.probes, Array(4).fill('PostgreSQL'));
+  assert.equal(f.requests.length, requests.length);
+  assert.deepEqual(f.probes, requests.map(() => 'PostgreSQL'));
   assert.deepEqual(f.questions, []);
+});
+
+test('a cold host restores only the connection hint and never an old positional target', async t => {
+  const f = fixture(t, catalog(entry('Warehouse', [], 'mysql')), {
+    fetchImpl: async () => hubResult('Warehouse', 'read_rows', {
+      columns: ['id'], primaryKey: ['id'], rows: [[508]], limit: 1, offset: 0,
+    }),
+  });
+  const grant = await f.start('使用 Warehouse 查询订单');
+  t.after(grant.cleanup);
+  await invokeConnector(grant, 'Warehouse', 'read_rows', { table: 'orders', limit: 1, order_by: 'id' });
+  grant.cleanup();
+  const child = require('node:child_process').spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const { selection } = require('../main/conversation/connector-selection.cjs');
+    const { identity } = require('./helpers/platform-session-fixture.cjs');
+    const app = { getPath: () => process.argv[1] };
+    const row = { name: 'Warehouse', id: 'id-Warehouse', templateKey: 'connector-mysql', readRevision: 'd'.repeat(64) };
+    const directory = { personal: [row], company: [], conversationReads: 1 };
+    const current = selection(app, identity('renewed'), 'conversation');
+    assert.equal(current.read(directory), row);
+    assert.equal(selection(app, identity('two'), 'conversation').read(directory), undefined);
+    const turn = current.results(directory, row, { provider: 'mysql' }, '修改第一条数据', true);
+    assert.equal(turn.matches('database_change', { operation: 'update', table: 'orders', where: { id: 508 } }, true), false);
+    row.readRevision = 'f'.repeat(64);
+    assert.equal(current.read(directory), undefined);
+  `, f.folder], { cwd: __dirname, timeout: 10000, encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
 });
 
 test('legacy sessions ask once and reopening the same session keeps the validated instance', async t => {
@@ -125,12 +168,34 @@ test('a database continuation cannot fall back to native accounts when selection
   }
 });
 
+test('a creator lookup finishing late cannot revoke a newer connector selection', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const f = fixture(t, catalog(entry('First', []), entry('Second', [])));
+  const save = creator(f, { catalog: async () => {
+    started.resolve();
+    await finish.promise;
+    return structuredClone(f.data);
+  } });
+  const pending = save('id-First');
+  await started.promise;
+  const grant = await f.start('使用 Second 查询订单表');
+  t.after(grant.cleanup);
+  finish.resolve();
+  assert.deepEqual(grant.servers, ['Second']);
+  assert.equal((await pending).ok, false);
+  const saved = require('../main/conversation/connector-selection.cjs').selection(f.app, identity(), f.handle.sessionId);
+  assert.equal(saved.read(f.data)?.name, 'Second');
+});
+
 test('a stale creator cannot pin a replacement window or a different signed-in user', async t => {
-  for (const reason of ['identity', 'window', 'creator', 'bound']) {
+  for (const reason of ['identity', 'window', 'creator', 'bound', 'session']) {
     const f = fixture(t, catalog(entry('warehouse', [])));
     let who = identity();
     const remember = creator(f, {
-      identityOf: async () => who,
+      identityOf: async () => {
+        if (reason === 'session') f.handle.sessionId = 'replacement';
+        return who;
+      },
       catalog: async () => {
         if (reason === 'identity') who = identity('two');
         if (reason === 'window') f.handle.attachedWindow = null;
@@ -141,6 +206,318 @@ test('a stale creator cannot pin a replacement window or a different signed-in u
     });
     assert.equal((await remember('id-warehouse')).ok, false, reason);
     assert.equal(fs.existsSync(path.join(f.folder, 'connector-selections')), false);
+  }
+});
+
+test('a row follow-up renews the queried MySQL connection and only previews an update for soft deletion', async t => {
+  const row = entry('Orders', [], 'mysql', { writeTool: 'database_change' });
+  const dispatched = [];
+  const f = fixture(t, catalog(row, entry('Other', [])), {
+    platformGuidance: async () => 'unrelated-wecom',
+    request: async (_, body) => {
+      const selection = { ...body.connectorSelection };
+      if (selection.mode === 'confirm') selection.writeTool = row.writeTool;
+      return { mcpGrant: { ticket: 'fixture', servers: body.personalMcpServers, writeConfirmation: 1,
+        connectorSelection: selection } };
+    },
+    fetchImpl: async (url, init) => {
+      const rpc = JSON.parse(init.body).params?.arguments;
+      if (rpc?.tool === 'read_rows') return hubResult('Orders', 'read_rows', {
+        columns: ['id', 'title'], primaryKey: ['id'], rows: [[42, 'first'], [1, 'second']],
+      });
+      dispatched.push(JSON.parse(init.body));
+      return { ok: true, json: async () => url.endsWith('/confirm-connector-write') ? { ticket: 'approved' } :
+        { jsonrpc: '2.0', id: 7, result: { isError: false, content: [{ type: 'text', text: 'updated' }] } } };
+    },
+  });
+  for (const text of ['使用mysql连接器获取所有表', '获取字典表所有数据', '获取sample_orders前10条数据']) {
+    const read = await f.start(text, { submissionId: text });
+    assert.deepEqual(read.servers, ['Orders']);
+    assert.doesNotMatch(read.guide, /database_change|wecom/);
+    if (text.includes('sample_orders'))
+      assert.equal((await invokeConnector(read, 'Orders', 'read_rows', { table: 'sample_orders' })).isError, false);
+    read.cleanup();
+  }
+  const grant = await f.start('将第一条数据逻辑删除');
+  t.after(grant.cleanup);
+  assert.deepEqual(grant.servers, ['Orders']);
+  assert.deepEqual(f.probes, Array(4).fill('Orders'));
+  assert.doesNotMatch(grant.guide, /wecom|secret-value/);
+  assert.match(grant.guide, /逻辑删除.*update/);
+  assert.match(grant.guide, /readback=verified.*不重复写入/);
+  const file = grant.guide.match(/--config "([^"]+)"/)[1];
+  const [server] = Object.values(leaseFiles.load(file).servers);
+  const change = { table: 'sample_orders', where: { id: 42 }, operation: 'update', values: { del_flag: 1 } };
+  async function send(input, target = server) {
+    const response = await fetch(target.url, { method: 'POST', headers: target.headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'plugin_mcp_call',
+        arguments: { server: 'Orders', tool: 'database_change', arguments: input } } }) });
+    return (await response.json()).result;
+  }
+  assert.equal((await send({ operation: 'delete', table: change.table, where: change.where })).isError, true);
+  for (const bad of [{ where: { id: 1 } }, { where: { id: '42' } }, { table: 'another' }, { where: { title: 'first' } }])
+    assert.equal((await send({ ...change, ...bad })).isError, true);
+  assert.deepEqual(f.questions, []);
+  const pending = send(change);
+  const question = await f.wait();
+  assert.equal(question.kind, 'confirm');
+  assert.match(question.title, /修改记录/);
+  assert.equal(question.previewFormat, 'sql');
+  assert.match(question.preview, /UPDATE `sample_orders`\nSET `del_flag` = 1\nWHERE `id` = 42;$/);
+  assert.doesNotMatch(question.preview, /"operation"/);
+  const folder = path.join(f.folder, 'connector-waits');
+  const [wait] = fs.readdirSync(folder);
+  assert.doesNotMatch(fs.readFileSync(path.join(folder, wait), 'utf8'), /sample_orders|UPDATE|del_flag/);
+  assert.deepEqual(dispatched, []);
+  f.answer(question, 'approve');
+  assert.equal((await pending).isError, false);
+  assert.deepEqual(dispatched[0].arguments, change);
+  assert.deepEqual(dispatched[1].params.arguments.arguments, change);
+  assert.equal((await send(change)).isError, true);
+  assert.equal(dispatched.length, 2);
+  grant.cleanup();
+  const reread = await f.start('重新获取第一条数据', { submissionId: 'reread' });
+  assert.deepEqual(reread.servers, ['Orders']);
+  assert.doesNotMatch(reread.guide, /database_change|wecom/);
+  assert.equal((await invokeConnector(reread, 'Orders', 'read_rows', { table: change.table, where: { id: 1 } })).isError, true);
+  reread.cleanup();
+  const restore = await f.start('将这条数据删除状态恢复', { submissionId: 'restore' });
+  t.after(restore.cleanup);
+  assert.deepEqual(restore.servers, ['Orders']);
+  assert.match(restore.guide, /恢复删除状态只允许 update/);
+  const [target] = Object.values(leaseFiles.load(restore.guide.match(/--config "([^"]+)"/)[1]).servers);
+  assert.equal((await send({ operation: 'delete', table: change.table, where: change.where }, target)).isError, true);
+  const revert = { ...change, values: { del_flag: 0 } };
+  const recovery = send(revert, target);
+  const confirm = await f.wait(2);
+  assert.match(confirm.preview, /SET `del_flag` = 0\nWHERE `id` = 42;/);
+  assert.equal(dispatched.length, 2);
+  f.answer(confirm, 'approve');
+  assert.equal((await recovery).isError, false);
+  assert.deepEqual(dispatched[2].arguments, revert);
+  assert.deepEqual(dispatched[3].params.arguments.arguments, revert);
+  restore.cleanup();
+  const check = await f.start('再查这条记录的删除状态', { submissionId: 'verify' });
+  assert.deepEqual(check.servers, ['Orders']);
+  assert.doesNotMatch(check.guide, /database_change|wecom/);
+  check.cleanup();
+  const reply = await f.start('1', { submissionId: 'follow-up' });
+  assert.deepEqual(reply.servers, []);
+  assert.deepEqual(f.probes, Array(7).fill('Orders'));
+  reply.cleanup();
+});
+
+function accountTurns(t, fetchImpl) {
+  const accounts = ['East', 'West'].map(name => entry(name, [], 'mysql', { writeTool: 'database_change' }));
+  const shown = [];
+  const f = fixture(t, catalog(...accounts), {
+    request: async (_, body) => {
+      const selection = { ...body.connectorSelection };
+      if (selection.mode === 'confirm') selection.writeTool = 'database_change';
+      return { mcpGrant: { ticket: 'initial', servers: body.personalMcpServers, writeConfirmation: 1,
+        connectorSelection: selection } };
+    },
+    interact: async question => { shown.push(question); return { action: 'approve' }; },
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/confirm-connector-write')) return { ok: true, json: async () => ({ ticket: 'approved' }) };
+      const { server, tool, arguments: input } = JSON.parse(init.body).params.arguments;
+      if (tool === 'read_rows') return hubResult(server, tool, { columns: ['id'], primaryKey: ['id'],
+        rows: [[42 + (input.offset || 0)]], limit: input.limit ?? 20, offset: input.offset ?? 0 });
+      return fetchImpl(server, tool);
+    },
+  });
+  const turn = async text => {
+    const grant = await f.start(text, { submissionId: text });
+    t.after(grant.cleanup);
+    return grant;
+  };
+  const write = (grant, id) => invokeConnector(grant, 'East', 'database_change',
+    { operation: 'update', table: 'orders', where: { id }, values: { total: 3 } });
+  return { turn, write, shown };
+}
+
+test('naming an account cannot remove the target check from a pronoun', async t => {
+  const { turn, write, shown } = accountTurns(t, () => { throw Error('unexpected write'); });
+  const list = await turn('使用 East 查询订单');
+  await invokeConnector(list, 'East', 'read_rows', { table: 'orders' });
+  const update = await turn('使用 East 将它改为已完成');
+  assert.equal((await write(update, 1)).isError, true);
+  assert.equal(shown.length, 0);
+});
+
+test('paging checks the requested page, query and original account before dispatch', async t => {
+  const { turn, write, shown } = accountTurns(t);
+  const list = await turn('使用 East 查询订单');
+  const query = { table: 'orders', order_by: 'id', limit: 1, where: { open: true } };
+  await invokeConnector(list, 'East', 'read_rows', query);
+  for (const [text, offset] of [['使用 East 查看下一页', 1], ['查看第三页', 2], ['查看上一页', 1]]) {
+    const page = await turn(text);
+    for (const wrong of [{ table: 'other' }, { limit: 3 }, { order_by: 'title' }, { where: {} }, { offset: offset + 1 }])
+      assert.equal((await invokeConnector(page, 'East', 'read_rows', { ...query, offset, ...wrong })).isError, true);
+    const result = await invokeConnector(page, 'East', 'read_rows', { ...query, offset });
+    assert.equal(result.isError, false, text);
+  }
+  const edit = await turn('修改第一条数据');
+  assert.equal((await write(edit, 42)).isError, true);
+  assert.equal(shown.length, 0);
+  const switchPage = await turn('使用 West 查看下一页');
+  assert.equal((await invokeConnector(switchPage, 'West', 'read_rows', { ...query, offset: 2 })).isError, true);
+});
+
+test('a late success cannot reselect a previous account or keep its lease usable', { timeout: 3000 }, async t => {
+  const sent = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { turn, write } = accountTurns(t, (server, tool) => {
+    sent.resolve();
+    return finish.promise.then(() => hubResult(server, tool, { completed: true }));
+  });
+  const old = await turn('使用 East 修改订单');
+  const pending = write(old, 42);
+  await sent.promise;
+  const current = await turn('使用 West 查询订单');
+  await invokeConnector(current, 'West', 'read_rows', { table: 'orders' });
+  finish.resolve();
+  assert.equal((await pending).isError, false);
+  assert.deepEqual((await turn('查看这条记录')).servers, ['West']);
+  assert.equal((await invokeConnector(old, 'East', 'read_rows', { table: 'orders' })).isError, true);
+});
+
+test('a delayed issue creation cannot reselect an account without a result adapter', { timeout: 5000 }, async t => {
+  const sent = Promise.withResolvers(), finish = Promise.withResolvers();
+  const rows = ['East', 'West'].map(name => entry(name, [], 'github', { writeTool: 'create_issue' }));
+  const f = fixture(t, catalog(...rows), {
+    request: async (_, body) => ({ mcpGrant: { ticket: 'issued', servers: body.personalMcpServers,
+      writeConfirmation: 1, connectorSelection: { ...body.connectorSelection, writeTool: 'create_issue' } } }),
+    interact: async () => ({ action: 'approve' }),
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/confirm-connector-write')) return { ok: true, json: async () => ({ ticket: 'approved' }) };
+      const { server, tool } = JSON.parse(init.body).params.arguments;
+      sent.resolve();
+      await finish.promise;
+      return hubResult(server, tool, { number: 23 });
+    },
+  });
+  const old = await f.start('使用 East 创建工单');
+  t.after(old.cleanup);
+  assert.deepEqual(old.servers, ['East']);
+  const pending = invokeConnector(old, 'East', 'create_issue', { owner: 'demo', repo: 'test', title: 'Fix' });
+  await sent.promise;
+  const next = await f.start('使用 West 查询工单', { submissionId: 'switch' });
+  t.after(next.cleanup);
+  finish.resolve();
+  assert.deepEqual(next.servers, ['West']);
+  assert.equal((await pending).isError, false);
+  const saved = require('../main/conversation/connector-selection.cjs').selection(f.app, identity(), f.handle.sessionId);
+  assert.equal(saved.read(f.data)?.name, 'West');
+  assert.equal((await invokeConnector(old, 'East', 'get_issue', {})).isError, true);
+});
+
+test('an opened Gmail item binds a reply to its original recipient, subject and thread across leases', async t => {
+  const row = entry('Inbox', ['office'], 'gmail', { writeTool: 'send_message' });
+  const ids = ['message-147', 'message-209'];
+  const reply = { threadId: 'thread-77777', messageId: ids[1], inReplyTo: '<msg2@example.test>',
+    references: '<msg1@example.test> <msg2@example.test>' };
+  const mail = { from: 'writer@example.test', to: 'recipient@example.test', subject: 'Report', body: 'Approved' };
+  const sent = [];
+  let serial = 0;
+  const f = fixture(t, catalog(row), {
+    request: async (_, body) => ({ mcpGrant: { ticket: 'current-' + ++serial,
+      servers: body.personalMcpServers, writeConfirmation: 1,
+      connectorSelection: { ...body.connectorSelection, writeTool: row.writeTool } } }),
+    fetchImpl: async (url, init) => {
+      const request = JSON.parse(init.body);
+      const rpc = request.params?.arguments;
+      if (rpc?.tool === 'list_messages') return hubResult(row.name, rpc.tool, { messages: ids.map(id => ({ id })) });
+      if (rpc?.tool === 'get_message') {
+        assert.equal(rpc.arguments.message_id, ids[1]);
+        return hubResult(row.name, rpc.tool, { id: ids[1], threadId: reply.threadId, payload: { headers: [
+          { name: 'Message-ID', value: reply.inReplyTo }, { name: 'From', value: 'sender@example.test' },
+          { name: 'Reply-To', value: 'Team <recipient@example.test>' },
+          { name: 'References', value: '<msg1@example.test>' }, { name: 'Subject', value: mail.subject },
+        ] } });
+      }
+      sent.push((rpc || request).arguments);
+      if (!rpc) return { ok: true, json: async () => ({ ticket: 'confirmed' }) };
+      return hubResult(row.name, rpc.tool, { id: 'new-message', threadId: reply.threadId });
+    },
+  });
+  const list = await f.start('查 Gmail #office 的邮件');
+  t.after(list.cleanup);
+  assert.equal((await invokeConnector(list, row.name, 'list_messages', {})).isError, false);
+  list.cleanup();
+  const open = await f.start('打开第二封邮件');
+  t.after(open.cleanup);
+  for (const id of ids) {
+    const result = await invokeConnector(open, row.name, 'get_message', { message_id: id });
+    assert.equal(result.isError, id !== ids[1]);
+  }
+  open.cleanup();
+  const send = await f.start('回复这封邮件');
+  t.after(send.cleanup);
+  assert.equal(serial, 3);
+  const invoke = data => invokeConnector(send, row.name, 'send_message', data);
+  for (const changes of [{ to: 'other@example.test' }, { subject: 'Different' }, { reply: { ...reply, threadId: 'other-thread' } }])
+    assert.equal((await invoke({ ...mail, ...changes })).isError, true);
+  assert.deepEqual(f.questions, []);
+  assert.deepEqual(sent, []);
+  const response = invoke(mail);
+  const question = await f.wait();
+  assert.match(question.title, /回复原邮件/);
+  assert.match(question.preview, /message-209.*\n会话.*thread-77777/);
+  assert.match(question.preview, /recipient@example.test/);
+  f.answer(question, 'approve');
+  assert.equal((await response).isError, false);
+  assert.deepEqual(sent, [{ ...mail, reply }, { ...mail, reply }]);
+  assert.equal((await invoke(mail)).isError, true);
+  for (const file of fs.readdirSync(path.join(f.folder, 'connector-selections')))
+    assert.match(fs.readFileSync(path.join(f.folder, 'connector-selections', file), 'utf8'), /^[0-9a-f]{64}$/);
+});
+
+test('a query about a previous change reopens the same database with a fresh read grant', async t => {
+  const db = entry('Orders', [], 'mysql', { writeTool: 'database_change' });
+  const f = fixture(t, catalog(db, entry('Archive', [], 'mysql')));
+  assert.equal((await creator(f)(db.id)).ok, true);
+  for (const text of ['查询订单表前十条数据', '重新查询刚才修改的记录', '查看上次更新的数据']) {
+    const grant = await f.start(text, { submissionId: text });
+    t.after(grant.cleanup);
+    assert.deepEqual(grant.servers, [db.name], text);
+    assert.equal(f.requests.at(-1).connectorSelection.mode, 'read');
+  }
+  assert.deepEqual(f.probes, Array(3).fill(db.name));
+  const intent = text => routing.intent(text, f.data, () => db);
+  assert.equal(intent('将第一条数据的状态修改为已完成').writing, true);
+  assert.equal(intent('将第一条数据标记为已完成').writing, true);
+  assert.equal(intent('删除刚才修改的记录').writing, true);
+  assert.equal(intent('查询刚才修改的记录并更新状态').writing, true);
+  assert.equal(intent('解释刚才修改的代码'), undefined);
+});
+
+test('ordinal mutations require a concrete row and do not turn a chat reply into approval', async t => {
+  const db = entry('Orders', [], 'mysql', { writeTool: 'database_change' });
+  const intent = text => routing.intent(text, catalog(db), () => db);
+  for (const text of ['请把第 2 条记录软删除', '逻辑删除第一条记录', '把第一条记录逻辑 删除',
+    '把刚才查到的第一条记录逻辑删除', '将第一条数据标记为已删除', '将这条数据标记为未删除',
+    '取消这条记录的删除', 'restore the first one']) {
+    assert.ok(intent(text)?.updateOnly, text);
+  }
+  assert.equal(intent('查询 MySQL 中已逻辑删除的记录').writing, false);
+  for (const text of ['查这条数据是否已经删除', '查下这条数据是否恢复', '查询这条数据的修改记录'])
+    assert.equal(intent(text)?.writing, false, text);
+  for (const text of ['查一下这个月的天气', '帮我查一下这个城市的旅游攻略', '解释一下“将这条数据删除状态恢复”'])
+    assert.equal(intent(text), undefined, text);
+  assert.equal(intent('将第三行数据的状态改为已完成').writing, true);
+  assert.equal(intent('删除第十条记录').updateOnly, false);
+  for (const text of ['1', '确认', '将第一条消息逻辑删除', '删除第一条聊天记录', '如何逻辑删除第一条数据',
+    '将第一条记录的修改历史发给我', '将第一条数据的删除时间显示出来',
+    '不要把第一条记录删除', '将第一条数据发送给同事', '把第一条记录导出', '将表格第一行数据删除']) {
+    assert.equal(routing.databaseRequest(text), false, text);
+  }
+  for (const writeTool of [undefined, 'insert_row']) {
+    const row = entry('Orders', [], 'mysql', { writeTool });
+    const f = fixture(t, catalog(row));
+    assert.ok((await creator(f)(row.id)).ok);
+    const result = await f.start('将第一条数据逻辑删除');
+    assert.match(result.guide, /修改记录/);
+    assert.deepEqual(f.requests, []);
   }
 });
 
@@ -171,7 +548,8 @@ test('an interactive setup receipt survives cleanup but never overrides explicit
   f.data.personal.push(entry('warehouse', []));
   f.answer(setup, 'connected', { id: 'id-warehouse' });
   assert.deepEqual((await pending).servers, []);
-  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
+  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '获取所有的表格', '列出全部的表单',
+    '查询全部报表', '查询所有图表', '获取所有的表情', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
     const grant = await f.start(text);
     assert.deepEqual(grant.servers, [], text);
     grant.cleanup();
@@ -303,6 +681,60 @@ test('a new Drive account continues the original read after verification and sco
   grant.cleanup();
 });
 
+test('desktop OAuth without a pinned identity checks the current grant before every read and never switches accounts', async () => {
+  for (const provider of ['api', 'managed:self-' + '1'.repeat(32)]) {
+    const row = entry('Catalog', ['资料'], 'custom', { storage: 'local', type: 'http', templateKey: '', command: '',
+      oauth: { provider, connectionId: 'opaque' } });
+    const data = catalog(row);
+    let status = 'needs_auth', probes = 0;
+    const resolve = text => routing.resolve({ text, catalog: data, permitted: source => source.personal,
+      refresh: async () => data, recall: () => row, verify: async () => { probes++; return status; },
+      ask: async question => {
+        assert.equal(question.kind, 'select');
+        return { action: 'select', key: '0' };
+      } });
+    assert.match((await resolve('查询 #资料 的列表')).stop, /重新授权/);
+    status = 'configured';
+    assert.equal((await resolve('查询 #资料 的列表')).id, row.id);
+    status = 'verified';
+    assert.equal((await resolve('打开第二条')).id, row.id);
+    assert.match((await resolve('请删除 #资料 的第一条')).stop, /读取/);
+    assert.equal(await resolve('谢谢你'), undefined);
+    assert.equal(probes, 3);
+  }
+});
+
+test('Gmail OAuth resumes only after a new grant on the same saved account passes a fresh probe', async t => {
+  for (const change of ['valid', 'old-grant', 'old-revision', 'manual', 'target', 'tags']) {
+    const row = entry('Inbox', [], 'gmail', { approvedTarget: 'approved', oauth: { provider: 'gmail', connectionId: 'old' } });
+    let calls = 0;
+    const f = fixture(t, catalog(row), { probe: async () => ++calls === 1 ? 'needs_auth' : 'verified' });
+    const pending = f.start('查询 Gmail 最近邮件');
+    const request = await f.wait();
+    assert.equal(request.reconnectId, row.id);
+    if (change !== 'old-grant') row.oauth.connectionId = 'new';
+    if (change !== 'old-revision') row.readRevision = 'e'.repeat(64);
+    if (change === 'manual') delete row.oauth;
+    if (change === 'target') row.approvedTarget = 'another';
+    if (change === 'tags') row.tags = ['different'];
+    f.answer(request, 'connected', { id: row.id });
+    const result = await pending;
+    assert.deepEqual(result.servers, change === 'valid' ? ['Inbox'] : [], change);
+    assert.equal(calls, change === 'valid' ? 2 : 1);
+    result.cleanup?.();
+  }
+});
+
+test('a Gmail read-only login does not issue a read lease for an explicit send or reply', async t => {
+  const row = entry('Inbox', [], 'gmail', { oauth: { provider: 'gmail', connectionId: 'saved' } });
+  const f = fixture(t, catalog(row));
+  for (const text of ['用 Gmail 发送一封邮件', '用 Gmail 回复这封邮件']) {
+    const result = await f.start(text);
+    assert.deepEqual(result.servers, []);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
 test('expired Drive must reconnect the same identity and cannot accept another connection', async t => {
   const drive = entry('drive', ['工作'], 'google-drive', { oauth: { provider: 'google-drive' } });
   const f = fixture(t, catalog(drive), { probe: async () => 'needs_auth' });
@@ -377,6 +809,29 @@ test('database record and schema requests select a single confirmed tool while r
       grant.cleanup();
     }
   }
+});
+
+test('a MongoDB result follow-up uses the current grant and preserves the document identity', async t => {
+  const row = entry('Reports', [], 'mongodb', { writeTool: 'database_change' });
+  const f = fixture(t, catalog(row, entry('Archive', [], 'mongodb')), {
+    request: async (_, body) => {
+      const selection = { ...body.connectorSelection };
+      if (selection.mode === 'confirm') selection.writeTool = row.writeTool;
+      return { mcpGrant: { ticket: 'fixture', servers: body.personalMcpServers, writeConfirmation: 1,
+        connectorSelection: selection } };
+    },
+  });
+  assert.equal((await creator(f)(row.id)).ok, true);
+  const read = await f.start('查询前十条数据');
+  assert.deepEqual(read.servers, [row.name]);
+  assert.doesNotMatch(read.guide, /database_change/);
+  read.cleanup();
+  const write = await f.start('将第一条数据月度值与累积值改为84.80', { submissionId: 'update' });
+  t.after(write.cleanup);
+  assert.deepEqual(write.servers, [row.name]);
+  assert.match(write.guide, /plugin_mcp_list.*database_change/);
+  assert.match(write.guide, /collection.*where.*values.*\$oid/);
+  assert.doesNotMatch(write.guide, /按表结构|secret-value/);
 });
 
 test('missing tags and disabled targets cannot trigger setup or route to another account', async t => {
@@ -635,6 +1090,11 @@ test('a local capability reveals only the exact proposed mail and consumes one e
   assert.deepEqual(JSON.parse(f.calls[0].init.body).params.arguments.arguments, mail);
   assert.equal(f.calls[0].init.headers.Authorization, 'Bearer host-only-capability');
   assert.equal(f.calls[0].init.redirect, 'error');
+  f.grant.cleanup();
+  const next = await f.start('打开这封邮件', { submissionId: 'check-sent' });
+  assert.deepEqual(next.servers, ['Sales']);
+  assert.match(next.guide, /仅授权读取/);
+  next.cleanup();
 });
 
 test('withdrawn authorization, cancelled previews and missing receipts never cause a replay', async t => {
@@ -659,6 +1119,7 @@ test('withdrawn authorization, cancelled previews and missing receipts never cau
     }
     assert.ok((await f.send()).isError);
     assert.equal(f.calls.length, mode === 'lost' ? 1 : 0, mode);
+    assert.equal(fs.existsSync(path.join(f.folder, 'connector-selections')), false, mode);
   }
 });
 
@@ -892,6 +1353,7 @@ async function renewalFixture(t, options = {}) {
       return { ok: true, json: async () => ({ jsonrpc: '2.0', id: body.id, result }) };
     },
     ...(options.probe && { probe: options.probe }),
+    ...(options.interact && { interact: options.interact }),
   });
   const grant = await f.start('查库存服务 #研发');
   t.after(grant.cleanup);
@@ -916,6 +1378,43 @@ async function renewalFixture(t, options = {}) {
   };
   return { ...f, row, grants, grant, calls, send, replace, secret, file };
 }
+
+test('switching accounts before a managed challenge returns suppresses the old login prompt', { timeout: 5000 }, async t => {
+  const sent = Promise.withResolvers(), finish = Promise.withResolvers();
+  const prompts = [];
+  const f = await renewalFixture(t, {
+    beforeReply() { sent.resolve(); return finish.promise; },
+    interact: async question => { prompts.push(question.kind); return { action: 'cancel' }; },
+  });
+  const pending = f.send();
+  await sent.promise;
+  f.data.personal.push(entry('Other', [], 'mysql'));
+  const next = await f.start('使用 Other 查询订单表', { submissionId: 'switch' });
+  t.after(next.cleanup);
+  finish.resolve();
+  assert.deepEqual(next.servers, ['Other']);
+  assert.equal((await pending).isError, true);
+  assert.deepEqual(prompts, []);
+  assert.equal((await f.send(2)).isError, true);
+  assert.equal(f.calls.length, 1);
+});
+
+test('changing the selected account dismisses an open renewal card without invalidating the new lease', async t => {
+  const f = await renewalFixture(t);
+  const pending = f.send();
+  const question = await f.wait();
+  f.data.personal.push(entry('Other', [], 'mysql'));
+  const next = await f.start('使用 Other 查询订单表', { submissionId: 'switch' });
+  t.after(next.cleanup);
+  assert.deepEqual(next.servers, ['Other']);
+  assert.equal(f.answer(question, 'connected', { id: f.row.id }), false);
+  assert.equal((await pending).isError, true);
+  assert.equal(f.calls.length, 1);
+  f.grant.cleanup();
+  const reply = await invokeConnector(next, 'Other', 'read_rows', { table: 'orders' });
+  assert.equal(reply.isError, false);
+  assert.equal(f.calls.length, 2);
+});
 
 test('the host renews the same managed read after a trusted challenge and replays only the original RPC', async t => {
   const f = await renewalFixture(t);
@@ -947,6 +1446,8 @@ test('the host renews the same managed read after a trusted challenge and replay
   assert.equal(f.calls[3].init.headers.Authorization, 'Bearer renewed-ticket');
   assert.equal(f.questions.length, 1);
   assert.equal(f.grants.length, 2);
+  const receipt = require('../main/conversation/connector-selection.cjs').selection(f.app, identity(), f.handle.sessionId);
+  assert.equal(receipt.read(f.data)?.readRevision, f.row.readRevision);
 });
 
 test('managed errors, untrusted text, missing proofs and listing cannot start a login or replay', async t => {

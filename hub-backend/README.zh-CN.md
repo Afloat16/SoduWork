@@ -235,7 +235,29 @@ Runner 确认停止后，同一轮的冲突快照可以补齐历史，执行状�
 
 `counts.review` 和 `summary.pendingReviewVersions` 统计待审核版本数。`summary.attentionItems` 是各类待办事项数之和。`pluginCounts` 按插件给出待审核版本数（`review`）和待办事项数（`attention`）。接口先统计，再为每类队列返回最多 30 条预览。每条审核待办保留独立的 `versionId`。评测事项的统计范围仍为最近 1,000 条评测，运行事项的统计范围仍为近 30 天内最近 500 次运行。
 
+## 会话写入声明
+
+经审阅的内置连接器可通过 `conversationWriteTool` 指定一个声明为 `readOnly: false` 的工具。桌面端支持 `create_issue`、`create_page`、邮件 `send_message` 和旧版 SQL `insert_row` 的确认预览。未声明时，普通会话无法使用这些写入动作。Hub 另行根据已启用的数据库权限范围决定是否提供 `database_change`。声明本身不授予写入权限，执行时仍须核对连接策略和当前工具权限，并由用户确认本次操作的完整参数。
+
+Gmail 的 `send_message` 仍要求填写 `from`、`to`、`subject` 和 `body`。回复原邮件时额外传入宿主核验过的 `reply` 对象，其中包括 `messageId`、`threadId`、`inReplyTo` 和 `references`。编码器接受带尖括号且采用点分原子格式的邮件标识，拒绝格式错误或重复的引用。它将原会话标识随编码后的邮件一起提交，并在 MIME 邮件中加入两项回复头。普通新邮件省略这些信息。
+
+内置连接器可声明 `conversationResult`。用 `list` 和 `get` 指向已审阅的只读列表与详情工具，用 `items`、`id` 和 `argument` 分别指定结果数组、元素标识和详情输入参数。可选的 `page` 对象通过 `argument` 和 `next` 指定列表工具的游标参数和响应中的下一页游标字段。`next` 可以是一个顶层字段名，也可以是由 2 至 4 个字段名组成的路径数组，如 HubSpot 联系人的 `["paging", "next", "after"]`。Hub 与桌面端都校验声明及对应的工具结构。该映射只用于核对已有结果，不会增加授权。
+
+## 独立 Runner 连接器验证
+
+在 Hub 测试环境中进入 `hub-backend`，运行 `python3 e2e_runner_connectors.py`。脚本创建仅监听本机的隔离 Hub、临时 Runner 身份和 SQLite 数据库，验证认证、读取范围、拒绝未确认写入以及正常退出。
+
+Windows 实机验收时，在 Windows 的隔离工作目录中使用 `requirements-runner-build.txt` 准备构建环境，通过 `build-runner.ps1` 生成可执行文件。再使用 Hub 测试环境运行 `python e2e_runner_connectors.py --require-windows --runner-exe ..\client\runner\soduwork-runner.exe`。脚本还会停止测试 Hub，通过独立程序的私有通道验证连接和读取。Windows 验收参数会拒绝其他平台和纯源码运行。
+
 ## Runner 数据库适配器
+
+MySQL 账号只需对完整主键拥有 `SELECT` 权限、对修改列拥有 `UPDATE` 权限，即可按主键修改一行。如果数据库拒绝回读修改列，已提交的更新会返回 `readback: unavailable`。新增记录无需全表读取权限。可选的测试表仍需具备读取权限。MySQL 拒绝默认的 `SELECT *` 时，Runner 只查询有读取权限且未标记为 `INVISIBLE` 的列，原筛选和排序保持不变。可读列超过 64 个时请明确指定查询列。Runner 使用行标识前会核对[主键索引](https://dev.mysql.com/doc/refman/8.4/en/show-index.html)和[列权限](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)，禁止只凭部分主键或普通唯一索引执行变更。
+
+按主键更新或删除时，MySQL、PostgreSQL 和 SQLite 保留原等值条件，并在同一条语句中对字符串参数追加精确比较。每个复合主键分量独立校验，授权回读沿用相同条件。MongoDB 按字符串 `_id` 更新、删除及核验时显式指定 `simple` 排序规则。兼容服务如果拒绝该选项，禁止改用默认排序规则重试。普通查询沿用数据库原有的比较语义。
+
+`database_change` 的 `completed` 表示操作已完成。MongoDB 更新分别返回匹配数 `matchedCount` 和实际修改数 `modifiedCount`。Elasticsearch 更新未改变内容时，`modifiedCount` 为零。ClickHouse 的预查与变更可能命中不同的行，更新和删除返回 `affectedRows: null`。
+
+收到更新或删除的成功回执后，MySQL、PostgreSQL、SQLite、MongoDB、Redis 和 Elasticsearch 可以核对原目标。Runner 要求本轮明确授权相应读取工具，并遵守表级读取限制。回读只返回 `readback` 状态。`verified` 表示回读时修改值一致或删除目标已不存在，`mismatch` 表示观察到不同状态，`unavailable` 表示无法核验，`not_authorized` 表示授权范围不允许回读。缺少状态时不能判定已核验。并发写入可能改变结果，禁止自动重放写操作。MongoDB 和 Redis 新增后若未收到确认，也必须具备读取权限才能查询原目标。
 
 将经过审阅的定义放在 `skills/mcp-tools/connectors/providers/` 下。文件名去掉扩展名后应与 `id` 和 `runtimeKind` 一致，分类为“数据库”，工具仅限只读。将 `setup.kind` 设为 `database` 并声明客户端使用的字段用途。每个执行工具的 Runner 进程都需由受信 Python 代码调用 `app.services.connector_database.register_driver(id, probe=probe, read=read, validate=validate, api_version=1)` 注册驱动。连接器 JSON 和对话输入无法加载代码。
 

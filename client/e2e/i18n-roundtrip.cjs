@@ -85,7 +85,7 @@ async function checkProfileLocales() {
 }
 async function checkPendingLocaleNotifications() {
   report.localeTransitions = [];
-  for (const [previous, selected, label] of [['en-US', 'zh-CN', '新对话'], ['zh-CN', 'en-US', 'New chat']]) {
+  for (const [previous, selected, label] of [['en-US', 'zh-CN', '新任务'], ['zh-CN', 'en-US', 'New task']]) {
     await locale(previous);
     // Replay queued native notifications after one user choice, observing every repaint.
     const transitions = await js(`(() => {
@@ -134,14 +134,15 @@ async function run() {
     WorkspaceShell.setTasks([{id:'task-zh',title:'删除',status:'todo'},{id:'task-en',title:'Settings',status:'done'}]);`);
   await tick();
   await checkHiddenTeamNavigation();
-  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), 'New chat');
+  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), 'New task');
+  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), 'New task');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), 'Issues');
   assert.equal(await js(`document.querySelector('#wsRecentToggle span').textContent`), 'Recent issues');
   await locale('zh-CN');
   await checkHiddenTeamNavigation();
   report.cases.push('AI team and the empty More menu stay hidden in both locales');
-  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新对话');
-  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), '新对话');
+  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新任务');
+  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), '新任务');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), '需求池');
   assert.equal(await js(`document.querySelector('#wsRecentToggle span').textContent`), '最近需求');
   assert.equal(await js(`document.querySelector('#wsHubState').hidden`), true);
@@ -180,7 +181,7 @@ async function run() {
     await locale('zh-CN');
     assert.equal(await js(`document.querySelector('#dynamicUi').title`), '复制页面地址');
     assert.equal(await js(`document.querySelector('#dynamicUi').textContent`), '复制');
-    assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新对话');
+    assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新任务');
   }
   assert.equal(await js(`document.querySelector('#draft').value`), '未发送 draft');
   assert.equal(await js(`document.querySelector('#fileName').textContent`), '保存.md');

@@ -6,7 +6,6 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from typing import NoReturn
-from weakref import WeakValueDictionary
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -15,10 +14,6 @@ from . import connector_oauth as oauth
 from . import managed_bindings as policies
 from . import managed_oauth as protocol
 from . import personal_oauth
-
-# PostgreSQL serializes workers with SELECT FOR UPDATE. SQLite needs a local
-# lock as well. Never cache grants or credentials outside a request.
-_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
 
 
 class ReauthorizationRequired(oauth.AuthorizationExpired):
@@ -121,6 +116,7 @@ async def start(session, client, provider, connector_id, spec):
         token = {"grantedScopes": [], "expiresAt": 0}
         if binding.flow == policies.SERVICE:
             token = await protocol.service_token(app)
+            token["grace"] = oauth.refresh_grace(token, 30)
         if binding.flow == "personalKey":
             if not isinstance(spec["key"], str) or not re.fullmatch(r"[!-~]{1,8192}", spec["key"]):
                 raise ValueError("个人密钥格式无效")
@@ -176,8 +172,7 @@ async def validate(session, client, item, lock=False):
 async def _locked(session, client, item, probe):
     policies.shape(item)
     sessions = async_sessionmaker(session.bind, expire_on_commit=False)
-    key = (asyncio.get_running_loop(), item["oauth"]["connectionId"])
-    async with _locks.setdefault(key, asyncio.Lock()), sessions() as tx:
+    async with oauth.grant_lock(item["oauth"]["connectionId"]), sessions() as tx:
         current = await oauth.active_owner(tx, oauth.owner(client))
         if not probe:
             _check_instance(current, item)
@@ -228,9 +223,7 @@ async def _renew(tx, row, record, binding, app, item):
         await _expire(tx, row, record, binding, item)
     if account != record["account"]:
         await _expire(tx, row, record, binding, item, changed=True)
-    # A short-lived token must not be renewed by every waiter in the grace window.
-    ttl = token["expiresAt"] - oauth.now()
-    record.update(token, generation=record.get("generation", 0) + 1, grace=min(30, max(0, ttl // 2)))
+    record.update(token, generation=record.get("generation", 0) + 1, grace=oauth.refresh_grace(token, 30))
     await oauth.replace(tx, row, record)
     await tx.commit()
 

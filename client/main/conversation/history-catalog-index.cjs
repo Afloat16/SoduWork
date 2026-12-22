@@ -18,6 +18,25 @@ function mergeCatalog(previous, changes) {
   return rows;
 }
 
+// Only authorized copies can inherit legacy sidebar placement. Native aliases
+// win, and a newer tombstone prevents an older copy from claiming the origin.
+function assignOrigins(items, origins) {
+  if (!origins.length) return;
+  const claimed = new Set();
+  for (const item of items) {
+    claimed.add(item.id);
+    for (const id of item.historyAliasIds) claimed.add(id);
+  }
+  origins.sort((left, right) => right.at - left.at || right.item.id.localeCompare(left.item.id));
+  for (const { item, source, sourceSessionId } of origins) {
+    for (const id of [source?.id, source?.conversationId, sourceSessionId]) {
+      if (typeof id !== 'string' || !id || id.length > 512 || /[\x00-\x1f]/.test(id) || claimed.has(id)) continue;
+      claimed.add(id);
+      item.originIds.push(id);
+    }
+  }
+}
+
 // A scope owns one index. The policy supplies visibility from a single
 // metadata snapshot, and guard fences results when the viewer changes.
 function create({ store, policy, guard, incremental = process.env.SODUWORK_DISABLE_HISTORY_CATALOG_INDEX !== '1' }) {
@@ -67,21 +86,14 @@ function create({ store, policy, guard, incremental = process.env.SODUWORK_DISAB
           items.push(publicItem); allowed.add(id);
           if (scope === 'device') {
             if (!item[verifiedDevice]) rows[index] = { id, historyAliasIds, archived, deleted, [verifiedDevice]: true };
-          } else if (ownership.source || ownership.sourceSessionId) origins.push({ item: publicItem, ownership });
+          } else if (ownership.source || ownership.sourceSessionId) {
+            const { source, sourceSessionId, at } = ownership;
+            origins.push({ item: publicItem, source, sourceSessionId, at });
+          }
         }
         if (index % 100 === 99) { await new Promise(resolve => setImmediate(resolve)); guard(captured); }
       }
-      // Even an unchanged copy may lose an origin to a newly claimed alias.
-      const claimed = new Set();
-      if (origins.length) for (const item of items) {
-        claimed.add(item.id);
-        for (const id of item.historyAliasIds) claimed.add(id);
-      }
-      origins.sort((left, right) => right.ownership.at - left.ownership.at || right.item.id.localeCompare(left.item.id));
-      for (const { item, ownership } of origins) for (const id of [ownership.source?.id, ownership.source?.conversationId, ownership.sourceSessionId]) {
-        if (typeof id !== 'string' || !id || id.length > 512 || /[\x00-\x1f]/.test(id) || claimed.has(id)) continue;
-        claimed.add(id); item.originIds.push(id);
-      }
+      assignOrigins(items, origins);
       guard(captured);
       const latest = await policy.snapshot({ stampOnly: true }); guard(captured);
       // A later request may already have published a different snapshot at
@@ -126,4 +138,4 @@ function create({ store, policy, guard, incremental = process.env.SODUWORK_DISAB
   return { invalidateViewer, catalog, confirmRead, get current() { return cached; } };
 }
 
-module.exports = { create };
+module.exports = { create, assignOrigins };

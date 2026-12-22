@@ -21,7 +21,14 @@ const card = (patch = {}) => ({ id: 'draft-1', actionId: 'work.requirement.creat
 
 async function fixture(t, options = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'soduwork-work-cards-'));
-  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const beforeCleanup = [];
+  t.after(async () => {
+    try {
+      for (const close of beforeCleanup.splice(0).reverse()) await close();
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
   const app = { getPath: () => root }, live = new Map();
   let current = identity(), imported = 0;
   const native = await import(pathToFileURL(path.resolve(__dirname, '../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js')).href);
@@ -32,8 +39,143 @@ async function fixture(t, options = {}) {
     loadStorageSdk: async () => { imported++; return native; }, ...options };
   const store = module.create(dependencies);
   return { root, app, store, module, dependencies, native, live, current: () => current,
+    beforeCleanup: close => beforeCleanup.push(close),
     changeIdentity: value => { current = value; }, imported: () => imported };
 }
+
+test('device work-card history is an inert display projection even with a submission, a legacy action and a damaged selection', async t => {
+  const f = await fixture(t);
+  const row = {id:'local-form', workOnly:true, localReplica:true, count:0};
+  const file = f.module.location(f.app, row.id);
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const raw = JSON.stringify({ version:1, sessionId:row.id, owner:'private-owner', draftSelection:{ token:'private-token' },
+    cards:[card({revision:2, seed:{bindingContext:{taskId:'private-task'}, transcriptAnchor:{after:0,messageKey:'private-key'}},
+      state:{phase:'submitting', ownerScope:'private-user', submission:{token:'private-submission'}, error:'失败 Bearer private-source',
+        draft:{title:'已保存标题', note:'原文', who:{name:'成员', id:'private-assignee'}, check:['检查项'], pluginInputs:{key:'private-key'}},
+        receipt:{id:'private-id', attachments:[{filename:'清单.pdf', url:'private-url'}]}}}),
+      card({id:'automation',actionId:'work.automation.create',state:{phase:'draft',proposal:{title:'提醒',every:'daily',atHour:0,runnerId:'private-runner'}}}),
+      card({id:'former',actionId:'work.agent.install',state:{phase:'submitted',token:'private-retired'}})] });
+  await fsp.writeFile(file, raw);
+  const before = (await fsp.stat(file)).mtimeMs;
+  t.mock.method(require('../main/conversation/history-access'), 'actor', () => assert.fail('must not authorize a read'));
+  t.mock.method(require('../main/device-auth'), 'profiles', () => assert.fail('must not select an identity'));
+  const history = await f.module.readLocalHistory(f.app, row);
+  assert.equal(history.workOnly, true);
+  assert.equal(history.cards.length, 3);
+  assert.deepEqual(history.cards[0].state.draft, {title:'已保存标题',note:'原文',who:'成员',check:['检查项']});
+  assert.deepEqual(history.cards[0].seed, {transcriptAnchor:{after:0}});
+  assert.equal(history.cards[0].state.phase, 'submitting');
+  assert.match(history.cards[0].state.error,/凭据已隐藏/);
+  assert.deepEqual(history.cards[0].files, [{name:'原材料.txt'},{name:'清单.pdf'}]);
+  assert.deepEqual(history.cards[1].state.proposal, {title:'提醒',every:'daily',atHour:0});
+  assert.doesNotMatch(JSON.stringify(history), /private-|ownerScope|submission|"data"|"token"|draftSelection/);
+  f.changeIdentity(null);
+  assert.deepEqual(await f.module.readLocalHistory(f.app, row), history);
+  for (const started of [{count:1}, {nativeSessionStarted:true}, {localHistoryMessageCount:1}])
+    assert.equal((await f.module.readLocalHistory(f.app, {...row, ...started})).workOnly, false);
+  for (const key of ['deleted','cached','remoteProjection','accountProjection','cloud','source','sourceClientId','deviceTransferId','importedHistory'])
+    assert.deepEqual((await f.module.readLocalHistory(f.app, {...row, [key]:true})).cards, []);
+  assert.equal((await fsp.stat(file)).mtimeMs, before);
+  assert.equal(await fsp.readFile(file,'utf8'), raw);
+  assert.equal(f.imported(), 0);
+});
+
+test('a work card opens from a bounded header, but editing checks the current account, canonical id and revision', async t => {
+  const f = await fixture(t);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app:f.app, session:f.dependencies.session, identityOf:f.current,
+  });
+  f.beforeCleanup(() => shared.close());
+  const api = f.module.create({...f.dependencies, sharedHistory:shared});
+  const {sessionId:id} = await api.reserve({title:'仅有表单'});
+  const saved = await api.save(id, card({files:[{...card().files[0],data:Buffer.alloc(300*1024).toString('base64')}]}));
+  assert.equal(saved.ok, true, saved.reason);
+  const row = await shared.store.get(id), file = f.module.location(f.app, id);
+  const before = await fsp.readFile(file, 'utf8');
+  assert.ok(JSON.parse(before).display);
+  assert.equal(f.module.protection(f.app, id).hasRequirement, true);
+  const reads = t.mock.method(require('../main/conversation/metadata-snapshot.cjs'), 'readAsync');
+  f.changeIdentity(identity('account-b'));
+  const history = await f.module.readLocalHistory(f.app, row);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal((await reads.mock.calls[0].result).bytes.length, 256 * 1024);
+  assert.deepEqual(history.cards, [saved.display]);
+  assert.ok(JSON.stringify(history).length < 2048);
+  const open = () => api.edit(id, saved.card.id, saved.card.revision);
+  for (const current of [identity('account-b'), identity('account-a','device-a','https://another.invalid'), null]) {
+    f.changeIdentity(current);
+    const denied = await open();
+    assert.equal(denied.code, 'WORK_CARD_FORBIDDEN', denied.reason);
+    assert.match(denied.reason, /无权操作/);
+    assert.equal(denied.card, undefined);
+    assert.equal((await api.save(id, card())).code, 'WORK_CARD_FORBIDDEN');
+    assert.equal((await api.saveDraftSelection(id,{selection:{},revision:0})).code, 'WORK_CARD_FORBIDDEN');
+  }
+  assert.equal(await fsp.readFile(file, 'utf8'), before);
+  f.changeIdentity(identity());
+  assert.equal((await api.edit(id, saved.card.id, 0)).ok, false);
+  assert.equal((await api.edit(id + '-unknown', saved.card.id, saved.card.revision)).ok, false);
+  const allowed = await open();
+  assert.equal(allowed.ok, true, allowed.reason);
+  assert.deepEqual(allowed.card, saved.card);
+  const offline = f.module.create({...f.dependencies, sharedHistory:shared, identityOf:async () => { throw Error('网络不可用'); }});
+  assert.deepEqual(await offline.edit(id, saved.card.id, saved.card.revision), {ok:false, reason:'网络不可用'});
+  const switchOnRead = f.module.create({...f.dependencies, sharedHistory:{store:{get:async () => {
+    f.changeIdentity(identity('account-b')); return row;
+  }}}});
+  const stale = await switchOnRead.edit(id, saved.card.id, saved.card.revision);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.card, undefined);
+  f.changeIdentity(identity());
+  let readsOfRow = 0;
+  const removed = f.module.create({...f.dependencies,sharedHistory:{store:{get:async()=>++readsOfRow===1 ? row : {...row,deleted:true}}}});
+  assert.equal((await removed.edit(id,saved.card.id,saved.card.revision)).ok,false);
+});
+
+test('unreadable work cards do not disclose paths or turn missing ordinary history into an error', async t => {
+  const f = await fixture(t);
+  const row = {id:'local-form',workOnly:true,localReplica:true}, file = f.module.location(f.app, row.id);
+  assert.equal((await f.module.readLocalHistory(f.app,{...row,workOnly:false})).warning, undefined);
+  await fsp.mkdir(path.dirname(file), {recursive:true});
+  const data = id => JSON.stringify({version:1,sessionId:id,cards:[card()]});
+  for (const text of ['{broken',data('another-id')]) {
+    await fsp.writeFile(file, text);
+    const result = await f.module.readLocalHistory(f.app, row);
+    assert.deepEqual(result.cards, []);
+    assert.match(result.warning, /无法读取/);
+    assert.equal(result.warning.includes(f.root), false);
+  }
+  await fsp.writeFile(file, data(row.id));
+  await fsp.link(file, file + '.link');
+  assert.deepEqual((await f.module.readLocalHistory(f.app, row)).cards, []);
+});
+
+test('the desktop reader reopens a real, saved automation form after logout without a native runtime or profile lookup', async t => {
+  const f=await fixture(t);
+  const shared=require('../main/conversation/shared-history.cjs').create({
+    app:f.app, session:f.dependencies.session, identityOf:f.current,
+  });
+  f.beforeCleanup(() => shared.close());
+  const api=f.module.create({...f.dependencies,sharedHistory:shared});
+  const {sessionId:id}=await api.reserve({title:'提醒',draftSelection:{adapterId:'pi',modelName:'private-model'}});
+  const saved=await api.save(id,card({actionId:'work.automation.create',
+    seed:{source:'web-app',runnerId:'private-runner'},state:{phase:'succeeded',createdId:'private-id',
+      proposal:{every:'daily',atHour:9},receipt:{title:'提醒',enabled:true,id:'private-id'}}}));
+  assert.equal(saved.ok,true,saved.reason);
+  f.changeIdentity(null);
+  const unexpected=t.mock.fn(()=>{throw Error('unexpected auth or native lookup');});
+  t.mock.method(require('../main/conversation/history-access'),'actor',unexpected);
+  const reader=require('../main/conversation/desktop-history-reader.cjs').create({
+    app:f.app,session:{},store:shared.store,trusted:()=>true,native:{read:unexpected},
+  });
+  const opened=await reader.request({sender:{}},id);
+  assert.equal(opened.ok,true,opened.reason);
+  assert.equal(opened.ref,'');
+  assert.equal(opened.snapshot.workOnly,true);
+  assert.deepEqual(opened.workCards.cards,[saved.display]);
+  assert.doesNotMatch(JSON.stringify(opened),/private-|draftSelection|ownerScope/);
+  assert.equal(unexpected.mock.callCount(),0);
+});
 
 test('a conversation reopens without replaying retired cards and preserves their archive when other cards change', async t => {
   const f = await fixture(t);
@@ -1175,6 +1317,9 @@ test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', 
   assert.equal(sent[0][1].presence.id, made.sessionId);
   assert.equal(sent[0][1].kind, 'work-conversation-created');
   assert.equal((await routes.get('pi-session-save-work-card')(event, made.sessionId, card())).ok, true);
+  const untrusted = await routes.get('pi-session-edit-work-card')({ sender, senderFrame: {} }, made.sessionId, 'draft-1', 1);
+  assert.equal(untrusted.ok, false);
+  assert.equal(untrusted.card, undefined);
   const read = await routes.get('pi-session-work-cards')(event, made.sessionId);
   assert.equal(read.ok, true, read.reason);
   assert.equal(read.cards.length, 1);
@@ -1185,7 +1330,7 @@ test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', 
   assert.deepEqual((await routes.get('pi-session-work-cards')(event, made.sessionId)).draftSelection, draftSelection());
 });
 
-test('真实 preload 只转发草稿选择到专用受信任 IPC', async () => {
+test('真实 preload 分别转发草稿选择与显式编辑到专用受信任 IPC', async () => {
   const exposed = {}, calls = [];
   require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../preload.js'), 'utf8'), {
     require(name) {
@@ -1198,7 +1343,9 @@ test('真实 preload 只转发草稿选择到专用受信任 IPC', async () => {
   });
   const request = { selection: draftSelection(), revision: 2 };
   await exposed.soduWorkAPI.conversationSession.saveWorkDraftSelection('session-a', request);
-  assert.deepEqual(calls, [['pi-session-save-work-draft-selection', 'session-a', request]]);
+  await exposed.soduWorkAPI.conversationSession.editWorkCard('session-a', 'form', 2);
+  assert.deepEqual(calls, [['pi-session-save-work-draft-selection', 'session-a', request],
+    ['pi-session-edit-work-card', 'session-a', 'form', 2]]);
 });
 
 async function workerStorageFixture(t, hooks = {}) {

@@ -274,97 +274,54 @@
 #skinBody .skin-count:lang(zh)::after{content:" 款"}
 
 /* theme-allow: SoduWork illustration swatches */
-.skin-hero,.skin-choice{--a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b}
+.skin-hero,.skin-choice{
+  --a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b;
+  --scene-bg:#edf4ff;
+  --scene-fill:
+    radial-gradient(ellipse at 12% 76%,color-mix(in srgb,var(--a) 14%,transparent),transparent 64%),
+    linear-gradient(145deg,color-mix(in srgb,var(--scene-bg) 74%,var(--a) 26%),var(--scene-bg));
+}
 /* theme-allow: Glass illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff}
+:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff;--scene-bg:#eaf6ff}
 /* theme-allow: Multicolor illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6}
+:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6;--scene-bg:#fff3e6}
 /* theme-allow: Ice illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff}
+:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff;--scene-bg:#f1ecff}
 /* theme-allow: Cinnabar illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9}
+:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9;--scene-bg:#fff0eb}
 /* theme-allow: Jade illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce}
+:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce;--scene-bg:#eef2ed}
 /* theme-allow: Companion illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9}
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9;--scene-bg:#eaf5ff}
 
 .skin-hero{
   position:relative;display:flex;align-items:center;box-sizing:border-box;
-  min-height:max(142px,23.48cqi);padding:14px 4.8%;
-  overflow:hidden;background:var(--accent-soft);border-radius:18px;
+  aspect-ratio:1303 / 306;min-height:0;padding:14px 4.8%;
+  overflow:hidden;background:linear-gradient(90deg,var(--accent-soft),var(--scene-bg));border-radius:clamp(16px,2.3cqi,36px);
+  margin-bottom:clamp(14px,1.4cqi,24px);
 }
-.skin-scene{display:block;width:100%;object-fit:cover;pointer-events:none}
-.skin-hero-art{position:absolute;inset:0;container-type:size;pointer-events:none}
-/* Scale down only when the banner cannot accommodate the full-size pet. */
-.skin-hero-art > *{
-  --pet-size:min(180px,36cqw,82cqh);
-  --pet-right:min(40px,8cqw);
+.skin-scene{display:block;width:100%;height:100%;object-fit:contain;object-position:center;pointer-events:none;position:relative;z-index:0}
+/* Featured PNGs share one illustration canvas. Keep the source aspect ratio so
+   spheres, cubes and boxes stay physically proportioned at every window size. */
+.skin-hero .skin-scene{
+  position:absolute;inset:0;object-fit:cover;object-position:right center;
 }
-.skin-hero-pet{
-  position:absolute;right:var(--pet-right);bottom:min(24px,11cqh);
-  width:var(--pet-size);aspect-ratio:1;
+/* The glass sphere has a lighter focal point in the source artwork. Give the
+   image a little breathing room while keeping the surrounding artwork filled. */
+.skin-hero[data-id="bear-vivid"] .skin-scene{
+  inset-block:6%;height:88%;object-fit:cover;object-position:right center;
 }
-.skin-hero-pet svg{position:relative;display:block;width:100%;height:100%}
-.skin-hero-pet::before{
-  content:"";position:absolute;inset:87% -18% -11%;
-  --shade:color-mix(in srgb,var(--a) 50%,var(--ink));
-  background:radial-gradient(ellipse 34% 28% at 50% 55%,var(--shade),transparent 72%),
-    radial-gradient(ellipse,color-mix(in srgb,var(--shade) 70%,transparent),transparent 68%);
+/* Keep the remaining material focal points slightly farther to the right in
+   the split layout. The branded companion artwork keeps its original framing. */
+.skin-hero:not([data-id="bear-vivid"]):not([data-id="soduwork-signature"]) .skin-scene{
+  object-position:80% center;
 }
-.skin-hero:is([data-id="bear-vivid"],[data-id="diamond-ice"]) .skin-hero-pet::before{opacity:.4}
-/* Measure the logo box without shrinking it to fit the sparkle beside it. */
-.skin-hero[data-id="soduwork-logo"] .skin-hero-pet svg{overflow:visible}
-.skin-hero[data-id="soduwork-signature"] .skin-hero-pet{
-  --pet-right:clamp(12px,3.2cqw,22px);
-}
-/* Back the sprite's transparent muzzle and chest so the illustration cannot
-   show through them. Face the companion toward the title as in the banner. */
-.skin-hero[data-id="soduwork-signature"] .skin-hero-pet svg{
-  transform:scaleX(-1);
-  background:radial-gradient(ellipse 26% 11% at 61% 31%,var(--bg-0) 97%,transparent),
-    radial-gradient(ellipse 12% 17% at 60% 60%,var(--bg-0) 97%,transparent);
+.skin-hero::after,.skin-choice::before{
+  display:none;
 }
 
-/* The banners are flattened. Keep the original crop up to the pet, then
-   blend into the clean right edge of the same illustration behind the cutout. */
-.skin-backdrop{
-  position:absolute;inset:0;
-  --unit:max(calc(100cqw / 1303),calc(100cqh / 306));
-  --anchor:.78;
-  --split:calc(100cqw * var(--anchor) + (var(--start) - 1303 * var(--anchor)) * var(--unit));
-  --blend:calc(56 * var(--unit));
-  --stretch:calc((100cqw - var(--split) + var(--blend)) * 1303 / (1303 - var(--end)));
-  background-position:right center;background-size:var(--stretch) 100%;background-repeat:no-repeat;
-}
-.skin-backdrop .skin-scene{
-  position:relative;height:100%;object-position:calc(100% * var(--anchor)) center;
-  mask-image:linear-gradient(to right,currentColor calc(var(--split) - var(--blend)),transparent var(--split));
-}
-/* Finish the translucent preview window where it ran underneath the old pet. */
-.skin-backdrop::before{
-  content:"";position:absolute;left:calc(var(--split) - var(--blend) * 1.5);right:22%;top:13%;bottom:14%;
-  background:linear-gradient(to bottom,transparent 14%,color-mix(in srgb,var(--bg-0) 40%,transparent) 15%,transparent 17%),
-    color-mix(in srgb,var(--bg-0) 40%,transparent);
-  border:1px solid color-mix(in srgb,var(--bg-0) 60%,transparent);
-  border-radius:0 7cqh 7cqh 0;box-shadow:0 1cqh 5cqh color-mix(in srgb,var(--ink) 12%,transparent);
-}
-.skin-hero:is([data-id="soduwork-logo"],[data-id="box-biz"],[data-id="jade-orb"]) .skin-backdrop::before{
-  top:10%;bottom:25%;right:27%;
-}
-.skin-hero[data-id="soduwork-signature"] .skin-backdrop::before{bottom:10%;right:18%}
-/* The jade shadow runs to the edge, so use the empty floor on the left. */
-.skin-hero[data-id="jade-orb"] .skin-backdrop{background-position:left center;background-size:210% 100%}
-/* The glass pet rests on the ripples at the bottom of its illustration. */
-.skin-hero[data-id="bear-vivid"] .skin-backdrop::after{
-  content:"";position:absolute;inset:0;
-  background:inherit;background-size:calc(var(--pet-size) * 5) 100%;
-  background-position:right calc(var(--pet-right) - var(--pet-size) * .42) bottom;
-  mask-image:linear-gradient(to top,currentColor 6%,transparent 10%),
-    linear-gradient(to left,currentColor 25%,transparent 50%);
-  mask-composite:intersect;
-}
 .skin-legacy{position:absolute;right:5%;width:40%;height:76%;border-radius:12px;object-fit:cover;object-position:center top}
-.skin-copy{position:relative;max-width:43%;display:grid;justify-items:start;gap:clamp(9px,1.6cqi,16px);color:var(--ink)}
+.skin-copy{position:relative;z-index:2;max-width:49%;display:grid;justify-items:start;gap:clamp(9px,1.35cqi,22px);color:var(--ink)}
 .skin-in-use{
   display:flex;align-items:center;white-space:nowrap;gap:.8em;padding:.42em 1em;border-radius:999px;
   background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
@@ -373,9 +330,10 @@
 }
 .skin-in-use::before{content:"";flex:none;width:.82em;height:.45em;border:solid currentColor;border-width:0 0 .16em .16em;transform:translateY(-14%) rotate(-45deg)}
 .skin-copy strong{
-  font:750 max(18px,min(54px,calc(5cqi * var(--font-scale,1))))/1.17 var(--font-ui);
+  font:750 max(17px,calc(clamp(21px,3.95cqi,64px) * var(--font-scale,1)))/1.17 var(--font-ui);
   letter-spacing:0;overflow-wrap:anywhere;
 }
+.skin-hero[data-id="soduwork-logo"] strong{font-size:max(18px,calc(clamp(21px,4.25cqi,68px) * var(--font-scale,1)))}
 .skin-colors{display:flex;gap:clamp(4px,.45cqi,7px);flex:none}
 .skin-colors i{width:clamp(8px,1.05cqi,15px);aspect-ratio:1;border-radius:50%;background:var(--a)}
 .skin-colors i:nth-child(2){background:var(--b)}
@@ -390,9 +348,12 @@
 
 .skin-choice{
   display:flex;flex-direction:column;text-align:left;padding:0;color:var(--ink);
-  cursor:pointer;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+  cursor:pointer;overflow:hidden;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+  background:var(--scene-bg);
 }
-.skin-choice .skin-scene{aspect-ratio:1.94;object-position:center bottom}
+.skin-choice .skin-scene{
+    height:auto;aspect-ratio:1.94;object-fit:cover;object-position:center bottom;
+}
 .skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
 .skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
@@ -408,6 +369,7 @@
 }
 .skin-caption{
   display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;
+  position:relative;z-index:2;background:color-mix(in srgb,var(--bg-0) 92%,transparent);
   padding:6px clamp(10px,1.65cqi,24px);gap:6px;font:650 max(12px,calc(clamp(14px,1.45cqi,19px) * var(--font-scale,1)))/1.28 var(--font-ui);
 }
 .skin-label{overflow-wrap:anywhere}
@@ -419,7 +381,9 @@
   .skin-caption .skin-colors,.skin-brand{display:none}
   .skin-in-use{padding:5px 10px;gap:6px}
   .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
-  .skin-backdrop{mask-image:linear-gradient(to right,transparent 38%,currentColor 55%)}
+  .skin-hero .skin-scene{
+    left:0;width:100%;object-position:right center;mask-image:none;
+  }
 }
 @container skin-picker (max-width:415px){
   .skin-hero{min-height:116px;padding:12px 4%}
@@ -473,10 +437,6 @@
 #skinBody .display-style .seg { grid-row:1 }
 #skinBody .display-style .seg button { min-width:52px }
 #skinBody .pref-switch:has(:disabled) { opacity:.55; cursor:default }
-/* Keep the illustrated window clear of the name when the preview gets taller. */
-@container skin-preview (max-width:760px) {
-  .skin-backdrop { --anchor:.60 }
-}
 #skinBody .seg:lang(en) button { flex:1 0 auto }
 @container skin-picker (920px < width <= 1200px) {
   .appearance-top { gap:16px }

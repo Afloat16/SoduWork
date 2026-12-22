@@ -28,6 +28,7 @@ function fixture() {
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels', name), 'utf8'), sandbox);
   const api = {
     taskStorageKey: () => state.owner,
+    hubBase: () => 'https://hub.example.com',
     capabilityCatalog: async () => ({ mcpTemplates: catalog }),
     myMcpServers: async () => connections,
     preflightMyMcpServer: async spec => {
@@ -49,7 +50,7 @@ function fixture() {
     ] }),
     startConnectorOAuth: async (provider, id, spec) => {
       calls.push(['start', provider, id, spec]);
-      return { attemptId: 'attempt', authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=fixture&scope=https://www.googleapis.com/auth/drive.readonly' };
+      return { attemptId: 'attempt', authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=https://hub.example.com/api/v1/mcp-servers/oauth/callback&response_type=code&state=attempt.nonce&code_challenge=ccccccccccccccccccccccccccccccccccccccccccc&code_challenge_method=S256&scope=https://www.googleapis.com/auth/drive.readonly' };
     },
     connectorOAuthStatus: async () => ({ state: 'connected', oauth: { provider: 'google-drive', connectionId: 'binding' } }),
     cancelConnectorOAuth: async id => { calls.push(['cancel', id]); },
@@ -116,7 +117,7 @@ function guideFixture() {
       choices = actions;
       reply = undefined;
       submit = data => {
-        const values = Object.fromEntries(card.fields.map(field => [field.key, data[field.key] || field.default || '']));
+        const values = Object.fromEntries(card.fields.map(field => [field.key, data[field.key] || card.prefill?.(field.key) || field.default || '']));
         const problem = card.check(values);
         if (problem) throw Error(problem.message);
         return card.submit(values);
@@ -137,7 +138,8 @@ function guideFixture() {
   };
   const chat = f.window.SoduWorkConnectorChat;
   const start = (text, state) => chat.start(flow, chat.request(text, state));
-  return { ...f, views, start, custom: () => chat.start(flow, { custom: true }), submit: values => submit(values), get prompt() { return prompt; },
+  const startPaste = text => chat.start(flow, { input: f.window.SoduWorkDatabaseInput.privatePaste(text) });
+  return { ...f, views, start, startPaste, custom: () => chat.start(flow, { custom: true }), submit: values => submit(values), get prompt() { return prompt; },
     choose: id => choices.find(choice => choice.id === id).run(), reply: value => reply(value) };
 }
 
@@ -230,6 +232,94 @@ test('new native accounts and edits in chat select only the returned account ID 
   }
 });
 
+function gmailLogin() {
+  const f = fixture();
+  const profile = f.window.SoduWorkConnectorConfig.accountLogin('gmail');
+  const meta = { id: 'gmail', label: 'Gmail', available: true, readOnly: true,
+    redirectUri: 'https://hub.example.com/api/v1/mcp-servers/oauth/callback', ...profile };
+  const providers = [meta];
+  f.api.connectorOAuthProviders = async () => ({ providers });
+  const start = f.api.startConnectorOAuth;
+  f.api.startConnectorOAuth = async (...args) => {
+    const result = await start(...args);
+    const url = new URL(result.authorizationUrl);
+    url.searchParams.set('scope', profile.scopes.join(' '));
+    return { ...result, authorizationUrl: url.href };
+  };
+  f.api.connectorOAuthStatus = async () => ({ state: 'connected', oauth: { provider: 'gmail', connectionId: 'fixture-grant' } });
+  f.api.saveMyMcpServer = async spec => ({ ok: true, personal: [spec] });
+  return { ...f, providers, meta };
+}
+
+test('Gmail uses the bundled read-only account profile and keeps manual write setup separate', async () => {
+  const f = gmailLogin();
+  const plan = await f.prepare('connector-gmail');
+  assert.equal(plan.oauth.pinned, true);
+  assert.deepEqual(Array.from(plan.oauth.scopes), ['openid', 'https://www.googleapis.com/auth/gmail.readonly']);
+  await plan.authorize();
+  await plan.probe();
+  const spec = f.calls.at(-1)[1];
+  assert.equal(spec.env.GOOGLE_ACCESS_TOKEN, '');
+  assert.equal(spec.env.ALLOW_WRITES, 'false');
+  assert.equal(spec.enabledTools.includes('send_message'), false);
+  assert.equal((await plan.save()).id, spec.id);
+  const writable = await f.prepare('connector-gmail', { allowWrites: true });
+  assert.equal(writable.oauth, null);
+  assert.equal(writable.allowWrites, true);
+  const unverified = await f.prepare('connector-gmail');
+  await unverified.authorize();
+  f.api.probeMyMcpServer = async () => ({ ok: true, connectionState: 'configured', authenticationTested: false });
+  await assert.rejects(unverified.probe(), { code: 'probe' });
+  await unverified.cancel();
+});
+
+test('desktop OAuth already opened in the main process requires a local reference without a browser URL', async () => {
+  const f = gmailLogin();
+  delete f.meta.redirectUri;
+  f.meta.source = 'local';
+  const start = { source: 'local', openedExternally: true, attemptId: 'local-test' };
+  f.api.startConnectorOAuth = async () => start;
+  f.api.connectorOAuthStatus = async () => ({ state: 'connected', oauth: { provider: 'gmail', connectionId: 'local-grant' } });
+  const plan = await f.prepare('connector-gmail');
+  await plan.authorize();
+  await plan.probe();
+  const spec = f.calls.at(-1)[1];
+  assert.equal(spec.oauth.connectionId, 'local-grant');
+  assert.equal(spec.env.GOOGLE_ACCESS_TOKEN, '');
+  assert.equal((await plan.save()).id, spec.id);
+  for (const change of [{ source: 'remote' }, { attemptId: 'remote' }, { authorizationUrl: 'https://example.invalid' }]) {
+    f.api.startConnectorOAuth = async () => ({ ...start, ...change });
+    await assert.rejects((await f.prepare('connector-gmail')).authorize(), { code: 'oauth' });
+  }
+  assert.equal(f.calls.some(([op]) => op === 'open'), false);
+});
+
+test('an unreviewed account profile or altered authorization request never opens a browser', async () => {
+  for (const edit of [meta => { meta.scopes = [...meta.scopes, 'https://www.googleapis.com/auth/gmail.send']; },
+    meta => { meta.tokenField = 'OTHER'; }, meta => { meta.readOnly = false; }, (meta, rows) => rows.push(meta)]) {
+    const f = gmailLogin();
+    edit(f.meta, f.providers);
+    assert.equal((await f.prepare('connector-gmail')).oauth, null);
+  }
+  const older = gmailLogin();
+  delete older.meta.redirectUri;
+  assert.equal((await older.prepare('connector-gmail')).oauth.redirectUri, 'https://hub.example.com/api/v1/mcp-servers/oauth/callback');
+  delete older.api.hubBase;
+  assert.equal((await older.prepare('connector-gmail')).oauth, null);
+  for (const [key, value] of [['redirect_uri', 'https://other.example/api/v1/mcp-servers/oauth/callback'],
+    ['state', 'wrong.nonce'], ['code_challenge_method', 'plain'], ['scope', 'openid'],
+    ['include_granted_scopes', 'true'], ['client_secret', 'unexpected']]) {
+    const f = gmailLogin(), start = f.api.startConnectorOAuth;
+    f.api.startConnectorOAuth = async (...args) => {
+      const result = await start(...args), url = new URL(result.authorizationUrl);
+      url.searchParams.set(key, value);
+      return { ...result, authorizationUrl: url.href };
+    };
+    await assert.rejects((await f.prepare('connector-gmail')).authorize(), { code: 'oauth' });
+    assert.deepEqual(f.calls.map(call => call[0]), ['start', 'cancel']);
+  }
+});
+
 test('Gmail asks for a secure token, validates read scope and requires a separate confirmed save of the same values', async () => {
   const f = fixture(), session = await f.prepare('connector-gmail');
   assert.equal(session.oauth, null);
@@ -308,6 +398,23 @@ test('database write setup hides resource lists and offers an explicit all-resou
   assert.equal(saved.env.SCHEMA_WRITE_SCOPE, '*');
   assert.ok(saved.enabledTools.includes('database_change'));
   assert.ok(saved.enabledTools.includes('insert_row'));
+});
+
+test('complete database input skips the empty form and still requires an explicit write scope', async () => {
+  const f = databaseGuide();
+  await f.start('连接 PostgreSQL postgres://reader@db.invalid:5432/orders');
+  await f.choose('write');
+  assert.deepEqual([...f.prompt.ids], ['all-resources', 'limited-resources']);
+  await f.choose('limited-resources');
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key),
+    ['PG_INSERT_TABLES', 'DATA_WRITE_SCOPE', 'SCHEMA_WRITE_SCOPE']);
+  assert.throws(() => f.submit({}), /至少一个授权范围/);
+  await f.submit({ DATA_WRITE_SCOPE: 'orders' });
+  await f.choose('tls-off');
+  const saved = await f.save();
+  assert.equal(saved.env.DATA_WRITE_SCOPE, 'orders');
+  assert.ok(!saved.env.SCHEMA_WRITE_SCOPE);
+  assert.ok(!saved.env.PG_INSERT_TABLES);
 });
 
 test('existing connections are selected by target and scope, never overwritten or silently enabled', async () => {
@@ -1061,6 +1168,96 @@ test('TLS is a per-connection decision even for complete URIs and local database
   }
 });
 
+test('a private database correction keeps unedited fields and permissions and requires a fresh probe', async () => {
+  const f = guideFixture(), attempts = [];
+  f.api.probeMyMcpServer = async spec => {
+    attempts.push(spec);
+    return attempts.length === 1 ? { ok: false, connectionState: 'error' } :
+      { ok: true, connectionState: 'verified', authenticationTested: true };
+  };
+  await f.startPaste('连接「PostgreSQL」\npostgresql://reader:fixture-pass@192.0.2.17:5433/store');
+  for (const id of ['write', 'limited-resources']) await f.choose(id);
+  await f.submit({ DATA_WRITE_SCOPE: 'orders' });
+  await f.choose('tls-on');
+  await f.submit({ TLS_CA_PEM: 'fixture-ca' });
+  await f.choose('probe');
+  assert.ok(f.prompt.ids.includes('change-details'));
+  await f.choose('change-details');
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key), ['PG_HOST', 'PG_PORT', 'PG_DATABASE', 'PG_USER']);
+  assert.throws(() => f.submit({ PG_PORT: '65536' }), /端口/);
+  assert.throws(() => f.submit({ PG_HOST: 'postgres://other:pw@somewhere.invalid' }));
+  await f.submit({ PG_DATABASE: 'otherdb', ALLOW_WRITES: 'false', DATA_WRITE_SCOPE: '*' });
+  assert.equal(attempts.length, 1);
+  assert.ok(!f.prompt.ids.includes('save'));
+  for (const id of ['probe', 'save']) await f.choose(id);
+  assert.equal(attempts[0].env.PG_PASSWORD, 'fixture-pass');
+  assert.equal(attempts[0].env.DATA_WRITE_SCOPE, 'orders');
+  assert.deepEqual({ ...attempts[1].env }, { ...attempts[0].env, PG_DATABASE: 'otherdb' });
+  assert.deepEqual(f.calls.at(-1)[1].env, attempts[1].env);
+  assert.doesNotMatch(f.views.join(' '), /192\.0\.2\.17|fixture-pass|fixture-ca|reader|otherdb/);
+});
+
+test('a new host, port or user cannot inherit credentials from a failed private connection', async () => {
+  for (const change of [{ PG_HOST: 'localhost' }, { PG_PORT: '5544' }, { PG_USER: 'other' }]) {
+    const f = guideFixture(), probe = f.api.probeMyMcpServer;
+    f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'needs_auth' });
+    await f.startPaste('连接「PostgreSQL」\npostgresql://reader:fixture-pass@192.0.2.17:5433/store');
+    for (const id of ['read', 'tls-on']) await f.choose(id);
+    await f.submit({ TLS_CA_PEM: 'fixture-ca' });
+    for (const id of ['probe', 'change-details']) await f.choose(id);
+    await f.submit(change);
+    assert.equal(f.prompt.field, 'PG_PASSWORD');
+    assert.throws(() => f.submit({}), /请先填写/);
+    assert.deepEqual(f.calls.map(([op]) => op), ['preflight']);
+    await f.submit({ PG_PASSWORD: 'replacement' });
+    f.api.probeMyMcpServer = probe;
+    for (const id of ['probe', 'save']) await f.choose(id);
+    const { env } = f.calls.at(-1)[1];
+    assert.equal(env.PG_PASSWORD, 'replacement');
+    assert.equal(env.TLS_CA_PEM, '');
+    assert.equal(env.LOCAL_TLS, change.PG_HOST ? 'true' : undefined);
+    assert.equal(env.DISABLE_TLS, 'false');
+    assert.equal(env[Object.keys(change)[0]], Object.values(change)[0]);
+    assert.doesNotMatch(f.views.join(' '), /192\.0\.2\.17|fixture-pass|fixture-ca|reader|5544|replacement/);
+  }
+});
+
+test('an HTTP database correction cannot change TLS or reuse a key at a different endpoint', async () => {
+  const f = guideFixture(), probe = f.api.probeMyMcpServer;
+  f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'error' });
+  await f.start('连接 Elasticsearch');
+  await f.choose('read');
+  await f.submit({ ES_URL: 'https://search.invalid:9200' });
+  await f.choose('tls-on');
+  await f.submit({ ES_API_KEY: 'fixture-key' });
+  for (const id of ['probe', 'change-details']) await f.choose(id);
+  assert.throws(() => f.submit({ ES_URL: 'http://search.invalid:9200' }), /TLS/);
+  await f.submit({ ES_URL: 'https://search2.invalid:9200' });
+  assert.equal(f.prompt.field, 'ES_API_KEY');
+  await f.submit({});
+  f.api.probeMyMcpServer = probe;
+  await f.choose('probe');
+  assert.equal(f.calls.at(-1)[1].env.ES_API_KEY, '');
+  assert.doesNotMatch(f.views.join(' '), /search2?\.invalid|fixture-key/);
+});
+
+test('static MCP credential retries preserve the other header and keep both values out of prompts', async () => {
+  const f = guideFixture(), probe = f.api.probeMyMcpServer;
+  f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'needs_auth' });
+  await f.custom();
+  await f.submit({ endpoint: 'https://custom.invalid/mcp', headers: 'X-API-Key, X-MCP-Key' });
+  await f.choose('read');
+  await f.submit({ 'X-API-Key': 'fixture-one', 'X-MCP-Key': 'fixture-two' });
+  await f.choose('probe');
+  assert.ok(!f.prompt.ids.includes('change-details'));
+  await f.choose('credentials');
+  await f.submit({ 'X-API-Key': 'fixture-new' });
+  f.api.probeMyMcpServer = probe;
+  await f.choose('probe');
+  assert.deepEqual({ ...f.calls.at(-1)[1].headers }, { 'X-API-Key': 'fixture-new', 'X-MCP-Key': 'fixture-two' });
+  assert.doesNotMatch(f.views.join(' '), /fixture-one|fixture-two|fixture-new/);
+});
+
 test('a failed TLS probe can change transport without re-reading secrets or sending a CA in plaintext mode', async () => {
   const f = databaseGuide();
   const probe = f.api.probeMyMcpServer;
@@ -1127,6 +1324,58 @@ test('a database template still verifies its artifact before using public user f
   assert.equal(f.calls.length, 0);
 });
 
+test('MongoDB retries a private paste with only the reviewed authentication database changed', async () => {
+  const f = guideFixture();
+  const attempts = [];
+  f.api.probeMyMcpServer = async spec => {
+    attempts.push({ ...spec.env });
+    return attempts.length === 1 ? { ok: false, connectionState: 'needs_auth' } :
+      { ok: true, connectionState: 'verified', authenticationTested: true, connectivityTested: true };
+  };
+  await f.startPaste('连接「MongoDB」\nmongodb://reader:fixture-pass@192.0.2.17:27017/store');
+  await f.choose('read');
+  await f.choose('tls-off');
+  await f.submit({});
+  await f.choose('probe');
+  assert.equal(attempts[0].MONGO_DATABASE, 'store');
+  assert.equal(attempts[0].MONGO_AUTH_DB, 'store');
+  assert.equal(attempts[0].MONGO_PASSWORD, 'fixture-pass');
+  assert.equal(attempts[0].DISABLE_TLS, 'true');
+  await f.choose('change-auth-db');
+  await f.submit({ MONGO_AUTH_DB: 'admin' });
+  assert.equal(attempts.length, 1);
+  await f.choose('probe');
+  assert.deepEqual(attempts[1], { ...attempts[0], MONGO_AUTH_DB: 'admin' });
+  assert.ok(f.prompt.ids.includes('save'));
+  assert.doesNotMatch(f.views.join(' '), /fixture-pass/);
+});
+
+test('MongoDB direct settings skip the authentication database and keep the chosen write scope', async () => {
+  for (const text of ['reader:fixture-pass@192.0.2.17:27017/store',
+    '库名：store，密码：fixture-pass，IP：192.0.2.17，用户：reader，端口：27017']) {
+    const f = guideFixture();
+    f.api.probeMyMcpServer = async spec => ({ ok: true, connectionState: 'verified', authenticationTested: true,
+      connectivityTested: true, target: spec.approvedTarget });
+    await f.startPaste('连接「MongoDB」\n' + text);
+    await f.choose('write');
+    await f.choose('all-resources');
+    await f.choose('tls-off');
+    await f.submit({});
+    assert.ok(!f.prompt.ids.includes('change-auth-db'));
+    await f.choose('probe');
+    await f.choose('save');
+    const [op, { env, enabledTools }] = f.calls.at(-1);
+    assert.equal(op, 'save');
+    assert.equal(env.MONGO_DATABASE, 'store');
+    assert.equal(env.MONGO_AUTH_DB, 'admin');
+    assert.equal(env.MONGO_PASSWORD, 'fixture-pass');
+    assert.equal(env.ALLOW_WRITES, 'true');
+    assert.equal(env.DATA_WRITE_SCOPE, '*');
+    assert.ok(enabledTools.includes('database_change'));
+    assert.doesNotMatch(f.views.join(' '), /fixture-pass|MONGO_AUTH_DB/);
+  }
+});
+
 test('MongoDB validates public inputs before advancing and skips irrelevant anonymous steps', async () => {
   const f = guideFixture();
   const plan = await f.prepare('connector-mongodb');
@@ -1139,6 +1388,7 @@ test('MongoDB validates public inputs before advancing and skips irrelevant anon
   f.api.probeMyMcpServer = async () => ({ ok: true, connectionState: 'configured', connectivityTested: true });
   await f.start('连接 MongoDB');
   await f.choose('read');
+  assert.ok(!f.prompt.fields.some(field => field.key === 'MONGO_AUTH_DB'));
   await f.submit({ MONGO_HOST: 'localhost', MONGO_DATABASE: 'orders' });
   await f.choose('tls-off');
   await f.choose('probe');
@@ -1672,7 +1922,7 @@ test('a password retry keeps connection metadata, preserves spaces and requires 
   await f.choose('read');
   await f.submit({ PG_HOST: 'db.invalid', PG_DATABASE: 'orders', PG_USER: 'reader' });
   await f.choose('tls-on');
-  await f.submit({ PG_PASSWORD: 'first' });
+  await f.submit({ PG_PASSWORD: 'first', TLS_CA_PEM: 'retained-ca' });
   await f.choose('probe');
   await f.choose('credentials');
   assert.equal(f.prompt.field, 'PG_PASSWORD');
@@ -1684,6 +1934,7 @@ test('a password retry keeps connection metadata, preserves spaces and requires 
   await f.choose('probe');
   await f.choose('save');
   assert.equal(f.calls.at(-1)[1].env.PG_PASSWORD, ' second ');
+  assert.equal(f.calls.at(-1)[1].env.TLS_CA_PEM, 'retained-ca');
   assert.equal(f.calls.at(-1)[1].env.PG_HOST, 'db.invalid');
 });
 
@@ -1721,6 +1972,113 @@ function personalLoginFixture(mode = 'metadata') {
   };
   return { ...f, get prompt() { return f.prompt; }, preview };
 }
+
+test('choosing a service scope never silently selects the rest or authorizes the browser', async () => {
+  const f = personalLoginFixture('registered');
+  f.api.discoverConnectorOAuth = async input => {
+    f.calls.push(['discover', Array.from(input.scopes)]);
+    return input.scopes.length ? f.preview : { mode: 'scope', issuer: f.preview.issuer,
+      scopeOptions: ['inventory.read', 'inventory.write', 'admin'] };
+  };
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  assert.ok(f.prompt.ids.includes('scope-0') && f.prompt.ids.includes('settings'));
+  assert.ok(!f.prompt.ids.includes('oauth'));
+  await f.choose('scope-0');
+  assert.deepEqual(f.calls, [['discover', []], ['discover', ['inventory.read']]]);
+  assert.ok(f.prompt.ids.includes('oauth'));
+  assert.doesNotMatch(f.prompt.detail, /inventory.write|admin/);
+});
+
+test('a custom scope selection carries only the explicit set into the second discovery', async () => {
+  const f = personalLoginFixture('registered');
+  f.api.discoverConnectorOAuth = async input => {
+    f.calls.push(Array.from(input.scopes));
+    return input.scopes.length ? { ...f.preview, scopes: input.scopes } : {
+      mode: 'scope', issuer: f.preview.issuer, scopeOptions: ['openid', 'inventory.read', 'admin'],
+    };
+  };
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  await f.choose('settings');
+  assert.equal(f.prompt.fields.find(field => field.key === 'scopes').default, '');
+  assert.throws(() => f.submit({ scopes: '' }));
+  await f.submit({ scopes: 'openid inventory.read' });
+  assert.deepEqual(f.calls, [[], ['openid', 'inventory.read']]);
+  assert.ok(f.prompt.ids.includes('oauth'));
+  assert.doesNotMatch(f.prompt.detail, /admin/);
+});
+
+test('a saved issuer is a choice and still requires fresh discovery and consent', async () => {
+  const f = personalLoginFixture('registered');
+  f.api.discoverConnectorOAuth = async input => {
+    f.calls.push(['discover', input.issuer]);
+    return input.issuer ? f.preview : { mode: 'issuer', issuerSource: 'saved', issuers: [f.preview.issuer] };
+  };
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  assert.ok(f.prompt.ids.includes('website') && f.prompt.ids.includes('settings'));
+  assert.deepEqual(f.calls.map(row => row[1]), ['']);
+  await f.choose('issuer-0');
+  assert.deepEqual(f.calls.map(row => row[1]), ['', f.preview.issuer]);
+  assert.ok(f.prompt.ids.includes('oauth'));
+  assert.doesNotMatch(f.prompt.detail, /my-client/);
+  await f.choose('oauth');
+  assert.deepEqual(f.calls.slice(0, 4).map(row => row[0]), ['discover', 'discover', 'start', 'open']);
+  assert.equal(f.calls[2][3].register, false);
+  assert.equal(f.calls[2][3].personal.clientId, '');
+});
+
+test('saved issuer suggestions cannot display credential-bearing URLs or start login', async () => {
+  const f = personalLoginFixture();
+  f.api.discoverConnectorOAuth = async () => ({ mode: 'issuer', issuerSource: 'saved',
+    issuers: ['https://login.example.invalid/?code=private-fixture'] });
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  assert.ok(f.prompt.ids.includes('retry'));
+  assert.ok(!f.prompt.ids.includes('issuer-0'));
+  assert.doesNotMatch(JSON.stringify(f.prompt), /private-fixture/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('new accounts rediscover the public application without copying the first account grant', async () => {
+  const f = personalLoginFixture();
+  const info = { ...f.provider, personal: true, id: 'managed:self-' + 'a'.repeat(32),
+    credentialHeaders: ['Authorization', 'X-Gateway'], issuer: f.preview.issuer, registeredClient: 'original-app' };
+  f.api.connectorOAuthProviders = async () => ({ providers: [info], selfService: true });
+  const { question } = await f.prepare(info.id);
+  assert.equal(question.kind, 'discover');
+  assert.equal(question.request.clientId, '');
+  assert.equal(question.request.issuer, info.issuer);
+  assert.equal(question.request.header, 'X-Gateway');
+  assert.deepEqual(Array.from(question.request.enabledTools), info.tools);
+  assert.deepEqual(f.calls, []);
+});
+
+test('personal discovery uses the main process browser and keeps the local binding through save', async () => {
+  const f = personalLoginFixture('registered');
+  Object.assign(f.preview, { source: 'local', redirectUri: 'http://127.0.0.1:43731/' });
+  f.api.startConnectorOAuth = async (provider, id, spec) => {
+    assert.equal(provider, 'managed:self-' + id.replaceAll('-', ''));
+    f.provider.id = provider;
+    f.calls.push(['start', provider, id, spec]);
+    return { attemptId: 'local-attempt', source: 'local', openedExternally: true };
+  };
+  f.api.connectorOAuthStatus = async () => ({ state: 'connected',
+    oauth: { provider: f.provider.id, connectionId: 'local-grant' } });
+  f.api.reviewConnectorOAuth = async ref => {
+    assert.equal(ref, 'local-grant');
+    return { provider: f.provider.id, tools: ['list_items'] };
+  };
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  await f.choose('oauth');
+  assert.match(f.prompt.detail, /list_items/);
+  await f.choose('probe');
+  await f.choose('save');
+  assert.deepEqual(f.calls.map(row => row[0]), ['discover', 'start', 'preflight', 'probe', 'save']);
+  assert.equal(f.calls.at(-1)[1].oauth.connectionId, 'local-grant');
+});
 
 test('registration requires separate consent and secret input stays out of discovery, probe and save', async () => {
   const f = personalLoginFixture('register');

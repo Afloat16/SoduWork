@@ -13,14 +13,13 @@
     const {api,h,errorText,openModal,mcp} = ctx;
     const bar = document.createElement('div');
     bar.className = 'cap-mcp-manage-bar';
-    bar.innerHTML = (ctx.compactConnections ? '<details class="connector-toolbar-menu"><summary aria-label="连接管理选项">更多</summary><div class="connector-menu-body">' : '<div><span>管理连接配置、检查状态或共享给团队</span></div>') +
+    bar.innerHTML = (ctx.compactConnections ? '<details class="connector-toolbar-menu"><summary aria-label="连接管理选项">更多</summary><div class="connector-menu-body">' : '<div><span>管理连接配置并检查状态</span></div>') +
       '<button class="btn-mini" data-mcp-import>' + icon + '导入配置</button>' +
       '<button class="btn-mini" data-mcp-export>导出配置</button>' +
-      '<button class="btn-mini" data-mcp-submissions>共享记录</button>' + (ctx.compactConnections ? '</div></details>' : '');
+      (ctx.compactConnections ? '</div></details>' : '');
     if(ctx.compactConnections){bar.querySelector('summary').append(moreIcon());bar.classList.add('connector-compact-tools');bar.addEventListener('click',event=>{if(event.target.closest('button'))bar.querySelector('details').open=false;});bar.addEventListener('keydown',event=>{if(event.key==='Escape'&&bar.querySelector('details').open){event.stopPropagation();bar.querySelector('details').open=false;bar.querySelector('summary').focus();}});}
     content.prepend(bar);
     bar.querySelector('[data-mcp-import]').onclick = () => openImport(ctx);
-    bar.querySelector('[data-mcp-submissions]').onclick = history;
     const exportButton=bar.querySelector('[data-mcp-export]');
     exportButton.disabled=!(mcp.personal||[]).some(item=>!global.SoduWorkConnectorTags?.isManaged?.(item.templateKey));
     exportButton.onclick=()=>global.SoduWorkConnectorExport.open(ctx);
@@ -28,14 +27,6 @@
       const row=(mcp.personal||[]).find(x=>x.id===button.dataset.toggleMcp);if(!row)return;
       const action=document.createElement('button');action.className='btn-mini';action.dataset.mcpExport=row.id;action.textContent='导出';
       action.onclick=()=>global.SoduWorkConnectorExport.open(ctx,{ids:[row.id]});button.parentElement.append(action);
-    });
-    if(!ctx.compactConnections) content.querySelectorAll('[data-edit-mcp]').forEach(button => {
-      const share = document.createElement('button');
-      share.className = 'btn-mini';
-      share.dataset.mcpShare = button.dataset.editMcp;
-      share.textContent = '共享到公司';
-      share.onclick = () => shareDialog((mcp.personal || []).find(r => r.id === share.dataset.mcpShare));
-      button.parentElement.insertBefore(share, button);
     });
     if(!ctx.compactConnections) content.querySelectorAll('[data-company-mcp]').forEach(button => {
       const item = (mcp.company || []).find(r => r.name === button.dataset.companyMcp);
@@ -49,7 +40,7 @@
       wrapper.append(inspect);
     });
 
-    return {company:companyDialog,share:shareDialog,history};
+    return {company:companyDialog};
 
     function currentModal(layer, selector) {
       const owner = api.taskStorageKey?.('ops'), revision = ctx.viewRevision?.(), element = layer.querySelector(selector);
@@ -65,45 +56,6 @@
         '<p class="cap-mcp-feedback" data-mcp-feedback role="status" hidden></p></div>', foot);
       layer.querySelector('.cap-modal').classList.add('cap-mcp-modal');
       return layer;
-    }
-    function shareDialog(item) {
-      if (!item) return;
-      const required = [...Object.keys(item.headers || {}), ...Object.keys(item.env || {})];
-      const layer = modal('共享到公司', '先提交配置，经管理员实测开放后，其他客户端才能选择使用。',
-        '<label class="cap-field"><span>公司连接名称</span><input class="cap-input" data-mcp-share-name maxlength="60" value="' +
-        h((item.name.slice(0,52) + '-company')) + '"></label>' +
-        '<div class="cap-mcp-route"><span>我的连接</span><i>→</i><span>管理员检查</span><i>→</i><span>公司客户端</span></div>' +
-        '<p>共享连接方式、目标和工具范围；不会提交个人密钥，不会改变当前连接。</p>' +
-        (required.length ? '<p>管理员需补充公司凭据：<b>' + required.map(h).join('、') + '</b></p>' : '') +
-        '<label class="cap-confirm"><input data-mcp-share-consent type="checkbox"><span>确认提交配置，允许管理员检查并向公司开放。</span></label>',
-        '<button class="btn-mini primary" data-mcp-share-do disabled>提交共享</button>');
-      const button = layer.querySelector('[data-mcp-share-do]');
-      const active = currentModal(layer, '[data-mcp-share-do]');
-      let saving = false;
-      layer.querySelector('[data-mcp-share-consent]').onchange = e => { button.disabled = saving || !e.target.checked; };
-      button.onclick = async () => {
-        if (button.disabled || saving || !active()) return;
-        saving = true; button.disabled = true;
-        try {
-          const r = await api.shareMyMcp(item.id, layer.querySelector('[data-mcp-share-name]').value.trim());
-          if (!active()) return;
-          notice(layer, r.item.status === 'approved' ? '已开放，其他客户端可以选择使用' : r.item.status === 'rejected' ? '申请已退回：' + r.item.note : '已提交，等待管理员检查；个人连接不受影响');
-          button.textContent = '查看共享记录'; button.disabled = false; button.onclick = history;
-        } catch (e) { if (active()) { notice(layer, errorText(e, '提交失败'), true); button.disabled = false; } }
-        finally { saving = false; }
-      };
-    }
-    async function history() {
-      const layer = modal('共享记录', '仅显示当前设备提交的连接。', '<div data-mcp-history>正在读取…</div>', '');
-      const active = currentModal(layer, '[data-mcp-history]');
-      try {
-        const r = await api.myMcpSubmissions();
-        if (!active()) return;
-        layer.querySelector('[data-mcp-history]').innerHTML = r.items.length ? r.items.map(item =>
-          "<article class=\"cap-mcp-import-row\"><header><b data-user-content>" + h(item.name) + '</b><em>' +
-          h({pending:'等待检查',approved:'已开放',rejected:'已退回'}[item.status] || item.status) +
-          "</em></header><p" + (item.note ? ' data-user-content' : '') + '>' + h(item.note || '管理员处理后，将在公司连接中提供') + '</p></article>').join('') : '<p>还没有共享记录。从个人连接旁点击“共享到公司”开始。</p>';
-      } catch (e) { if (active()) notice(layer, errorText(e, '读取失败'), true); }
     }
     function companyDialog(item) {
       const layer = modal(item.name, '公司连接 · 凭据由管理员维护',
@@ -203,10 +155,10 @@
           }
           return global.SoduWorkConnectorEditor.open(editor, row, template || null, {
             isCurrent: current, draft: { name, ...spec },
-            onSaved: (_result, status, enabled) => {
+            onSaved: (_result, status, available) => {
               if (!current()) return;
               notice(status, false);
-              if (enabled) completed?.();
+              if (available) completed?.();
             },
           });
         },
@@ -269,7 +221,7 @@
         '<div data-mcp-preview></div>' +
         '<label class="cap-confirm"><input data-mcp-import-consent type="checkbox"><span>已核对连接目标和权限，导入后保持停用。</span></label>' +
         '<p class="cap-mcp-feedback" data-mcp-feedback role="status" hidden></p></div>',
-        '<span class="cap-mcp-footnote">密钥归当前设备使用，不随共享提交</span>' +
+        '<span class="cap-mcp-footnote">密钥仅供当前设备使用，不会显示给模型</span>' +
         '<button class="btn-mini primary" data-mcp-import-do disabled>导入个人连接</button>');
       layer.querySelector('.cap-modal').classList.add('cap-mcp-modal');
       let revision = ctx.viewRevision?.();
@@ -318,7 +270,7 @@
             // command, args and policies are carried into the editor while
             // secret values remain write-only on the server.
             openMcpEditor(importedRows[0], null, {
-              onSaved: options.onSaved || function () { say('连接器配置已保存，可在任务中启用'); },
+              onSaved: options.onSaved,
             });
             say(importedRows.length === 1
               ? '已导入连接，配置已带入编辑页'

@@ -159,6 +159,52 @@ test('pure requirements never create empty sidebar conversations and old empty s
     .some(row => row.id === f.row.id && row.taskId === 'requirement'));
 });
 
+test('desktop history fills pages past retired requirement branches and exposes only independent branches', async t => {
+  const f = fixture(t), { app, store } = f;
+  const partitions = require('../main/conversation/requirement-partitions.cjs');
+  await partitions.ensure({ app, identity: f.identity(), handle: { sessionId: f.row.id, historyRow: () => f.row }, assertCurrent() {} });
+  const part = partitions.read(app, f.row.id), branch = part.ordinaryId;
+  const retired = 'rq-view-' + 'a'.repeat(64);
+  const [seed] = store.register([
+    { id: branch, historyAliasIds: ['branch-alias'], title: 'Chat branch', at: 50 },
+    { id: retired, title: 'Chat projection', at: 40 },
+    { id: f.row.id, taskId: 'requirement', title: 'Chat requirement', at: 30 },
+    { id: 'next', title: 'Chat next', at: 20 },
+    { id: 'last', title: 'Chat last', at: 10 },
+  ]);
+  assert.ok(store.saveConversationTranscript(branch, [{ role: 'user', text: 'Earlier message' }], {
+    expectedRevision: seed.replicaRevision, expectedCatalogRevision: seed.revision, expectedTransferId: '',
+  }).ok);
+  const reader = require('../main/conversation/desktop-history-reader.cjs').create({ app, store, session: {}, trusted: () => true });
+  const handlers = {}, event = { sender: { id: 312, once() {} } };
+  t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
+  t.mock.method(require('../main/agent-runtime/pi-session-bridge'), 'desktopHistoryStore', () => store);
+  t.mock.method(require('../main/conversation/history-access'), 'actor', () => ({ readScope: '' }));
+  require('../main/conversation/search.cjs').install({ app, ipcMain: { handle(name, fn) { handlers[name] = fn; }, on() {} } });
+  const ids = rows => rows.map(row => row.id);
+  const list = options => reader.list(event, { viewer: { user: '' }, limit: 2, ...options });
+  const results = async () => ids((await handlers['conversation-search'](event, 'Chat')).chats);
+  const first = await list();
+  assert.deepEqual(ids(first.chats), [f.row.id, 'next']);
+  assert.deepEqual(ids(first.localCatalog.items).sort(), ['last', 'next', f.row.id]);
+  const second = await list({ after: first.next, catalogRevision: first.localCatalog.revision, workspace: first.localCatalog.workspace });
+  assert.deepEqual(ids(second.chats), ['last']);
+  assert.equal(second.next, null);
+  assert.deepEqual(await results(), [f.row.id, 'next', 'last']);
+  assert.deepEqual(ids((await handlers['conversation-search-history'](event)).items), [f.row.id, 'next', 'last']);
+  for (const id of [branch, 'branch-alias', retired]) assert.equal((await reader.request(event, id)).notFound, true);
+  // Legacy clients set this flag after a separate first turn without changing the SQLite catalog.
+  const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
+  fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive: true }));
+  const fresh = await list({ refresh: true, catalogRevision: first.localCatalog.revision });
+  assert.deepEqual(ids(fresh.chats), [branch, f.row.id]);
+  assert.ok(ids(fresh.localCatalog.items).includes(branch));
+  assert.deepEqual(await results(), [branch, f.row.id, 'next', 'last']);
+  const opened = await reader.request(event, 'branch-alias');
+  assert.equal(opened.snapshot.messages[0].text, 'Earlier message');
+  await reader.request(event, opened.ref, { release: true });
+});
+
 test('native backfill retains the full transcript and tools independently of native archives', async t => {
   const f = fixture(t); f.write(); await f.history.projectRows([f.row]);
   await f.history.backfill('one');

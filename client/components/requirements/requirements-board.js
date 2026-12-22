@@ -2,6 +2,7 @@
 (function (global) {
   'use strict';
   const R = global.Requirements, V = global.RequirementsView;
+  const REQUIREMENTS_EMPTY_ICON = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="8" y="5" width="24" height="29" rx="5"/><path d="M14 13h12M14 19h9M14 25h6M11 13h.01M11 19h.01M11 25h.01"/></svg>';
   const state = { ...R.defaults, limits: {}, drag: '', movingId: '', pending: false, busy: false, signature: '', year: null, month: null, onlyOverdue: false };
   let identity = '', epoch = 0, projects = new Map(), projectRequest = 0, menuAnchor = null;
   let createMenuDismiss = null, claiming = false;
@@ -137,12 +138,13 @@
   }
   function emptyHtml() {
     const filtered = state.q || Object.keys(V.labels).some(key => state[key]), hasRows = rows().length > 0, archived = state.archive === 'archived';
-    return '<section class="rq-empty"><span class="rq-empty-icon">' + V.icon('board') + '</span><h2>' +
+    const action = filtered ? '<button type="button" class="sw-empty-state-action" data-rq-clear>清除筛选</button>' :
+      archived ? '<button type="button" class="sw-empty-state-action" data-rq-archive="active">返回当前需求</button>' : '';
+    return '<section class="rq-empty sw-empty-state"><span class="rq-empty-icon sw-empty-state-icon">' + REQUIREMENTS_EMPTY_ICON + '</span><h2 class="sw-empty-state-title">' +
       (filtered ? '没有匹配的需求' : archived ? '暂无已归档需求' : state.scope === 'actionable' ? '暂时没有需要你处理的需求' :
-       state.scope === 'created' ? '你还没有提出需求' : hasRows ? '暂时没有与你相关的需求' : '从一件想完成的事开始') + '</h2><p>' +
+       state.scope === 'created' ? '你还没有提出需求' : hasRows ? '暂时没有与你相关的需求' : '从一件想完成的事开始') + '</h2><p class="sw-empty-state-description">' +
       (filtered ? '调整筛选条件，或清除筛选查看此视图的全部需求。' : archived ? '归档后的需求会保留在这里，随时可以查阅和恢复。' :
-       hasRows ? '可以切换筛选查看其他需求，或提出一件新的工作。' : '先记录想法，准备好后再安排自己、同事或 AI 执行。') + '</p><button type="button" ' +
-      (filtered ? 'data-rq-clear>清除筛选' : archived ? 'data-rq-archive="active">返回当前需求' : hasRows ? 'data-rq-scope="all">查看全部需求' : 'data-rq-create>新建需求') + '</button></section>';
+       hasRows ? '可以切换筛选查看其他需求，或提出一件新的工作。' : '先记录想法，准备好后再安排自己、同事或 AI 执行。') + '</p>' + action + '</section>';
   }
   function render(force) {
     const root = panel(); if (!root?.classList.contains('show')) return;
@@ -230,12 +232,11 @@
     const table = body.querySelector('.rq-table-wrap'); if (table) table.scrollLeft = tableLeft;
     const gantt = body.querySelector('.gv-body'); if (gantt) { gantt.scrollLeft = ganttPosition.left; gantt.scrollTop = ganttPosition.top; }
     scrolls.forEach(([id,position]) => { const lane = document.getElementById(id); if (lane) lane.scrollTop = position; });
-    // Only views without stage headers need a toolbar shortcut.
+    // Keep the same trigger across board refreshes and view changes.
     const shortcuts = root.querySelector('.rq-bot-shortcuts');
-    const showShortcuts = state.archive !== 'archived' && !body.querySelector('.rq-lane-head [data-rq-bot]');
-    if (showShortcuts !== !!shortcuts.childElementCount) {
-      shortcuts.innerHTML = showShortcuts && global.RequirementBotPanel
-        ? ['execute', 'review'].map(global.RequirementBotPanel.button).join('') : '';
+    const showBot = state.archive !== 'archived' && !!global.RequirementBotPanel;
+    if (showBot !== Boolean(shortcuts.childElementCount)) {
+      shortcuts.innerHTML = showBot ? global.RequirementBotPanel.button() : '';
     }
     if (focusAttribute) [...body.querySelectorAll('[' + focusAttribute + ']')].find(node => node.getAttribute(focusAttribute) === focusId)?.focus({preventScroll:true});
     global.RequirementBotPanel?.sync();

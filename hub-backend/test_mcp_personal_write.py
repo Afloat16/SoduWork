@@ -19,6 +19,19 @@ def row(id_="one", **patch):
 
 
 class ConnectorReferenceTests(unittest.TestCase):
+    def test_reply_receipt_must_confirm_the_original_gmail_thread(self):
+        from app.services import connector_broker
+        from app.services.plugin_mcp_gateway import _confirmed_result
+        args = {"reply": {"threadId": "original-thread"}}
+        spec = {"command": "soduwork-connector", "args": ["gmail"]}
+        for task in (False, True):
+            with self.assertRaisesRegex(ValueError, "交互确认"):
+                connector_broker.invoke("Work", {**spec, "_threadApproved": task}, "send_message", args, 2, task=task)
+        for thread in [None, "another-thread", "original-thread"]:
+            self.assertEqual(_confirmed_result("gmail", args, {"id": "new-message", "threadId": thread}),
+                             thread == "original-thread")
+        self.assertTrue(_confirmed_result("gmail", {}, {"id": "new-message"}))
+
     def test_conversation_writes_intersect_reviewed_operations_and_enabled_policy(self):
         from app.services import conversation_reads as policy
         expected = {"gmail": "send_message", "postgres": "insert_row", "mysql": "insert_row",
@@ -199,17 +212,17 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.req("PATCH", "/mcp-servers/company/tags", json={"tags": ["personal"]})
         self.assertEqual(denied.status_code, 404)
 
-    async def test_tags_are_normalized_on_creation_and_never_exported_or_shared(self):
+    async def test_tags_are_normalized_on_creation_and_never_exported(self):
         value = "𐐀" * 24
         created = await self.save(row("third", tags=["个人标记", value, "Ａ", "a"]))
         self.assertEqual(created.status_code, 200, created.text)
         self.assertEqual(created.json()["personal"][-1]["tags"], ["个人标记", value, "A"])
-        for method, path, payload in (("POST", "/mcp-servers/export", {"ids": ["third"]}),
-                                      ("POST", "/mcp-servers/third/share", {"confirmed": True})):
-            result = await self.req(method, path, json=payload)
-            self.assertEqual(result.status_code, 200, result.text)
-            self.assertNotIn("个人标记", result.text)
-            self.assertNotIn("tags", result.text)
+        result = await self.req("POST", "/mcp-servers/export", json={"ids": ["third"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn("个人标记", result.text)
+        self.assertNotIn("tags", result.text)
+        removed = await self.req("POST", "/mcp-servers/third/share", json={"confirmed": True})
+        self.assertEqual(removed.status_code, 404, removed.text)
         for tags in (None, {}, "one", [""], [1], ["-start"], ["end."], ["a\nb"], ["a#b"], ["a\u200bb"],
                      ["password"], ["密钥"], ["sk-test"], [value + "a"], list("abcdefghijk")):
             with self.subTest(tags=tags):
@@ -810,7 +823,136 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
             await self.seed([{**item, "disabledTools": ["send_message"]}])
             self.assertEqual((await self.req("POST", path, json=body)).status_code, 409)
 
+    async def test_confirmed_write_once_across_device_runner_restart(self):
+        import asyncio
+        import json
+        import secrets
+        import socket
+        import sqlite3
+        import sys
+        from contextlib import asynccontextmanager, closing
+        from pathlib import Path
+
+        import uvicorn
+        from fastapi import FastAPI
+        from app import db
+        from app.api import plugin_client_catalog, runner_ws, task_mcp
+        from app.services import device_auth, runner_hub, skills
+        from app.services.runner_lifecycle import CONFIG_PREFIX
+
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        root = Path(self.temp.name)
+        backend = Path(__file__).resolve().parent
+        self.enterContext(patch.object(skills, "bundled_root", return_value=str(backend.parent / "skills")))
+        # The WebSocket handshake opens its own sessions outside FastAPI's request dependencies.
+        self.enterContext(patch.object(runner_ws, "SessionLocal", self.sessions))
+        self.enterContext(patch.object(db, "SessionLocal", self.sessions))
+        self.enterContext(patch.object(runner_hub, "_LOOP", None))
+        self.enterContext(patch.object(runner_hub, "_RUNNERS", {}))
+        device, secret = "device-alice", secrets.token_hex(32)
+        async with self.sessions() as session:
+            client = await session.get(models.Client, device)
+            client.secret_hash = device_auth.hash_secret(secret)
+            await session.commit()
+
+        file = root / "orders.sqlite"
+        with closing(sqlite3.connect(file)) as conn:
+            conn.execute("CREATE TABLE orders(id INTEGER PRIMARY KEY, stock INTEGER)")
+        item = {"id": "database", "name": "Work", "templateKey": "connector-sqlite",
+                "approvedTarget": "connector-sqlite", "approved": True, "enabled": True,
+                "enabledTools": ["database_change", "read_rows", "describe_table"],
+                "env": {"ALLOW_WRITES": "true", "DATA_WRITE_SCOPE": "orders", "SQLITE_PATH": str(file)}}
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        ws_app = FastAPI()
+        ws_app.add_api_websocket_route("/api/v1/runner", runner_ws.runner_ws)
+        server = uvicorn.Server(uvicorn.Config(ws_app, lifespan="off", log_config=None, access_log=False))
+        config = {"hub": f"http://127.0.0.1:{sock.getsockname()[1]}", "clientId": device, "secret": secret,
+                  "runnerId": secrets.token_hex(12), "tags": [runner_hub.CLIENT_TAG],
+                  "workRoot": str(root / "work"), "dataRoot": str(root / "runner")}
+        # Use the desktop pipe, an isolated home and a minimal environment even on Windows.
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATHEXT") if key in os.environ}
+        env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"), str(root)))
+        env.update(PATH=os.defpath, DATABASE_URL="sqlite+aiosqlite:///:memory:", AUTH_SECRET=secrets.token_hex(32),
+                   SODUWORK_DATA_ROOT=config["dataRoot"], PYTHONDONTWRITEBYTECODE="1")
+        executable = sys.executable
+        if os.name == "nt" and sys.prefix != sys.base_prefix:
+            # Own the worker process directly instead of killing only the Windows venv launcher.
+            executable = getattr(sys, "_base_executable", sys.executable)
+            env["PYTHONPATH"] = str(Path(sys.prefix) / "Lib" / "site-packages")
+
+        @asynccontextmanager
+        async def connected():
+            proc = await asyncio.create_subprocess_exec(
+                executable, str(backend / "runner_main.py"), "--config-stdin", cwd=root, env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                proc.stdin.write((CONFIG_PREFIX + json.dumps(config) + "\n").encode())
+                await proc.stdin.drain()
+                async with asyncio.timeout(20):
+                    while not (runner := runner_hub.for_client(device)):
+                        self.assertIsNone(proc.returncode, "Runner exited before the handshake")
+                        await asyncio.sleep(.03)
+                self.assertEqual(runner.id, config["runnerId"])
+                yield runner
+            finally:
+                proc.stdin.close()
+                try:
+                    await asyncio.wait_for(proc.wait(), 10)
+                except TimeoutError:
+                    proc.kill()
+                    await asyncio.wait_for(proc.wait(), 5)
+                    self.fail("Runner did not stop after its parent pipe closed")
+                self.assertEqual(proc.returncode, 0)
+                async with asyncio.timeout(5):
+                    while runner_hub.for_client(device):
+                        await asyncio.sleep(.03)
+
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        self.fail("WebSocket server stopped before startup")
+                    await asyncio.sleep(.02)
+            tool = "database_change"
+            args = {"table": "orders", "operation": "insert", "values": {"stock": 17}}
+            operation = secrets.token_hex(32)
+            async with connected() as runner:
+                first, body = await self.confirm_grant(item, operation)
+                second, _ = await self.confirm_grant(item, operation)
+                with patch.object(runner, "call", wraps=runner.call) as rpc:
+                    self.assertTrue((await self.invoke_write(first, tool, args))["isError"])
+                    rpc.assert_not_awaited()
+                    tickets = [await self.approve(ticket, tool, args) for ticket in (first, second)]
+                    results = await asyncio.gather(*(self.invoke_write(t, tool, args) for t in tickets))
+                    self.assertCountEqual([r["isError"] for r in results], [True, False])
+                    self.assertEqual(rpc.await_count, 1)
+            async with connected():
+                self.assertTrue((await self.invoke_write(tickets[0], tool, args))["isError"])
+                pending, _ = await self.confirm_grant(item, secrets.token_hex(32))
+                approved = await self.approve(pending, tool, args)
+                selection = body["connectorSelection"]
+                selection.pop("operationId")
+                selection["mode"] = "read"
+                fresh = await self.req("POST", "/plugins/conversation-grant", json=body)
+                self.assertEqual(fresh.status_code, 200)
+                read = fresh.json()["mcpGrant"]["ticket"]
+                page = await self.invoke_write(read, "read_rows", {"table": "orders"})
+                self.assertEqual(json.loads(page["content"][0]["text"])["result"]["rows"], [[1, 17]])
+                self.assertEqual((await self.req("DELETE", "/mcp-servers/database")).status_code, 200)
+                self.assertTrue((await self.invoke_write(read, "read_rows", {"table": "orders"}))["isError"])
+                self.assertTrue((await self.invoke_write(approved, tool, args))["isError"])
+                with closing(sqlite3.connect(file)) as conn:
+                    self.assertEqual(conn.execute("SELECT stock FROM orders").fetchall(), [(17,)])
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
     async def test_confirmed_database_lifecycle_through_hub_and_runner(self):
+        import json
         import sqlite3
         from contextlib import closing
         from pathlib import Path
@@ -861,6 +1003,17 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((await self.invoke_write(approved, tool, tampered))["isError"])
                 reply = await self.invoke_write(approved, tool, args)
                 self.assertFalse(reply["isError"], (number, reply))
+                receipt = json.loads(reply["content"][0]["text"])["result"]
+                if step["operation"] in ("update", "delete"):
+                    self.assertEqual(receipt["readback"], "verified")
+                    self.assertNotIn("rows", receipt)
+                else:
+                    self.assertNotIn("readback", receipt)
+                if step["operation"] == "insert":
+                    page = await self.invoke_write(ticket, "read_rows", {"table": "orders"})
+                    envelope = json.loads(page["content"][0]["text"])
+                    self.assertEqual(envelope["result"]["primaryKey"], ["id"])
+                    self.assertEqual(envelope["result"]["rows"][0][0], 1)
                 if step["operation"] == "update":
                     with closing(sqlite3.connect(file)) as conn:
                         self.assertEqual(conn.execute("SELECT stock FROM orders").fetchall(), [(8,)])
@@ -904,6 +1057,16 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         args = {"table": "orders", "values": {"title": "private-business-data"}}
         with patch.object(skills, "bundled_root", return_value=str(Path(__file__).resolve().parents[1] / "skills")), \
                 patch.object(runner_hub, "for_client", return_value=LocalRunner()):
+            # A pre-selection client and a name-only grant must both remain read-only.
+            for selection in ({}, {"connectorSelection": {"id": item["id"], "name": item["name"]}}):
+                legacy = await self.req("POST", "/plugins/conversation-grant",
+                                        json={"personalMcpServers": ["Work"], **selection})
+                token = legacy.json()["mcpGrant"]["ticket"]
+                self.assertFalse((await self.invoke_write(token, "list_tables", {}))["isError"])
+                denied = await self.invoke_write(token, "insert_row", args)
+                with closing(sqlite3.connect(file)) as conn:
+                    count = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+                self.assertEqual((denied["isError"], count), (True, 0))
             read = await self.invoke_write(ticket, "list_tables", {})
             self.assertFalse(read["isError"], read)
             disallowed = await self.invoke_write(ticket, "insert_row", {**args, "table": "unapproved"})

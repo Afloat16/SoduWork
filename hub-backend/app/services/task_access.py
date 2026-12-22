@@ -169,7 +169,7 @@ async def publish_owner(session: AsyncSession, task: models.Task, event: dict) -
     return True
 
 
-async def reserve_task_write(session: AsyncSession, tid: str, owner_id: str) -> None:
+async def reserve_task_write(session: AsyncSession, tid: str, owner_id: str | None) -> None:
     """Match row-lock serialization on SQLite before authorizing a task write."""
     if session.get_bind().dialect.name != "sqlite":
         return

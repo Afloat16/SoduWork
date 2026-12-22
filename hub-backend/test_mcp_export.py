@@ -105,8 +105,6 @@ class ExportServiceTests(unittest.TestCase):
             row = http_row(**metadata)
             with self.subTest(metadata=metadata), self.assertRaisesRegex(mcp_export.ExportError, "受管连接"):
                 self.export(row)
-            with self.assertRaisesRegex(ValueError, "受管连接"):
-                mcp_export.shared_spec(row, "company")
 
     def test_database_template_retains_only_reviewed_read_scope(self):
         template = capability_catalog.mcp_template("connector-postgres")
@@ -117,14 +115,12 @@ class ExportServiceTests(unittest.TestCase):
         exported, _ = self.export(row)
         parsed = mcp_management.personal_candidates(mcp_import.parse(exported["content"].encode(), "scope.json"))
         self.assertTrue(parsed["items"][0]["valid"])
-        for spec in (parsed["items"][0]["row"], mcp_export.shared_spec(row, "reporting")):
-            self.assertFalse(spec["enabled"])
-            self.assertEqual({k: v for k, v in spec["env"].items() if v}, {"READ_TABLES": "items, reporting.summary"})
+        spec = parsed["items"][0]["row"]
+        self.assertFalse(spec["enabled"])
+        self.assertEqual({k: v for k, v in spec["env"].items() if v}, {"READ_TABLES": "items, reporting.summary"})
         row["env"]["READ_TABLES"] = "items, fixtureSecret"
         with self.assertRaises(mcp_export.ExportError):
             self.export(row)
-        with self.assertRaises(ValueError):
-            mcp_export.shared_spec(row, "company")
 
     def test_dynamic_auth_is_not_silently_downgraded_to_static_headers(self):
         for field in ("keycloak", "oauth", "headersHelper"):
@@ -160,39 +156,6 @@ class ExportServiceTests(unittest.TestCase):
 
 
 
-    def test_share_rejects_opaque_url_credentials_and_scrubs_secret_descriptions(self):
-        for target in ("https://mcp.example.test/mcp?auth=opaque-private",
-                       "https://mcp.example.test/fixture-secret", "https://mcp.example.test/%66ixture-secret"):
-            with self.subTest(target=target), self.assertRaises(ValueError) as error:
-                mcp_export.shared_spec(http_row(url=target, approvedTarget=target), "company-business")
-            self.assertNotIn("opaque-private", str(error.exception))
-            self.assertNotIn("fixture-secret", str(error.exception))
-        original = http_row(description="Use the header value fixture-secret")
-        before = copy.deepcopy(original)
-        result = mcp_export.shared_spec(original, "company-business")
-        self.assertEqual(result["description"], "")
-        self.assertFalse(result["enabled"])
-        self.assertFalse(result["approved"])
-        self.assertEqual(result["headers"], {"Authorization": "", "X-Tenant": ""})
-        self.assertEqual(original, before)
-        self.assertNotIn("fixture-secret", json.dumps(result))
-
-    def test_share_rejects_secret_names_tool_names_and_credential_field_names(self):
-        for patch, name in (({}, "fixture-secret"), ({"enabledTools": ["fixture-secret"]}, "company"),
-                            ({"headers": {"Authorization": "Bearer fixture-secret", "fixture-secret": "value"}}, "company")):
-            with self.subTest(patch=patch, name=name), self.assertRaises(ValueError):
-                mcp_export.shared_spec(http_row(**patch), name)
-
-    def test_non_secret_template_fields_do_not_trigger_false_secret_match(self):
-        template = capability_catalog.mcp_template("connector-tencent-meeting")
-        spec = {**template["template"], "id": "meeting", "templateKey": template["key"],
-                "approved": True, "approvedTarget": template["key"],
-                "env": {"TENCENT_APP_ID": "123456", "TENCENT_SECRET_ID": "private-id-123", "TENCENT_SECRET_KEY": "private-key", "ALLOW_WRITES": "false"}}
-        result = mcp_export.shared_spec(spec, "123456-company")
-        self.assertEqual(result["name"], "123456-company")
-        self.assertTrue(all(value == "" for value in result["env"].values()))
-        document = mcp_export.personal([spec], {"ids": ["meeting"]})
-        self.assertEqual(document["exported"], [spec["name"]])
 
 class ExportApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -237,24 +200,6 @@ class ExportApiTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             alice = await session.get(models.Client, "device-alice")
             self.assertEqual(alice.mcp_servers, [http_row()])
-
-    async def test_sharing_reviewed_template_requires_only_required_fields(self):
-        template = capability_catalog.mcp_template("connector-tencent-meeting")
-        spec = {**template["template"], "id": "meeting", "templateKey": template["key"],
-                "approved": True, "approvedTarget": template["key"],
-                "env": {"TENCENT_APP_ID": "123456", "TENCENT_SDK_ID": "", "TENCENT_SECRET_ID": "private-id-123", "TENCENT_SECRET_KEY": "private-key"}}
-        async with self.sessions() as session:
-            client = await session.get(models.Client, "device-alice")
-            client.mcp_servers = [spec]
-            await session.commit()
-        response = await self.req("POST", "/mcp-servers/meeting/share", json={"confirmed": True})
-        self.assertEqual(response.status_code, 200, response.text)
-        item = response.json()["item"]
-        self.assertNotIn("env.TENCENT_SDK_ID", item["requiredCredentials"])
-        self.assertNotIn("env.ALLOW_WRITES", item["requiredCredentials"])
-        self.assertIn("env.TENCENT_SECRET_KEY", item["requiredCredentials"])
-        self.assertNotIn("private-key", response.text)
-        self.assertTrue(all(value == "" for value in item["spec"]["env"].values()))
 
     async def test_authentication_and_foreign_id_cannot_be_bypassed_by_export(self):
         noauth = await self.http.post("/api/v1/mcp-servers/export", json={"ids": ["one"]})

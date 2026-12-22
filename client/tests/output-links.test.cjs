@@ -272,6 +272,47 @@ test('tool-written files stay work evidence: no primary promotion, build/telemet
   assert.equal(again[0].changedInTurn,true);
 });
 
+test('later changes find files added earlier in the batch without touching foreign or archived rows', () => {
+  const relative = 'docs/Report.md';
+  const rows = [
+    { artifactId: 'outside', relative, path: 'C:/work-other/' + relative },
+    { artifactId: 'old', relative, versionId: 'v1', turnId: 'previous' },
+  ];
+  const changes = [
+    { path: relative, action: 'created' },
+    { path: 'C:/work/other.md', action: 'created' },
+    { path: '.\\docs\\REPORT.md', action: 'modified' },
+    { path: 'other.md', action: 'deleted' },
+  ];
+  const merged = links.mergeFileChanges(rows, { cwd: 'C:/work', turnId: 'current', files: changes });
+  assert.deepEqual(merged.slice(0, 2), rows);
+  assert.deepEqual(merged.slice(2).map(file => file.change), changes.slice(2));
+  assert.equal(merged[3].deleted, true);
+});
+
+test('a case collision stays ambiguous throughout a Windows journal but remains distinct on POSIX', () => {
+  const rows = [{ relative: 'guide.md', artifactId: 'one' }, { relative: 'GUIDE.md', artifactId: 'two' }];
+  const changes = rows.map(row => ({ path: row.relative, action: 'modified' }));
+  const windows = links.mergeFileChanges(rows, { cwd: 'C:/work', files: changes });
+  assert.deepEqual(windows.slice(0, 2), rows);
+  assert.deepEqual(windows.slice(2).map(file => file.change), changes);
+  const posix = links.mergeFileChanges(rows, { cwd: '/work', files: changes });
+  assert.deepEqual(posix.map(file => file.change), changes);
+});
+
+test('batched draft changes require a live receipt even when a workspace path matches exactly', () => {
+  const path = '.soduwork-drafts/20a6cb86-e678-4633-8a27-916226538839/report.md';
+  const receipt = { artifactId: 'published', relative: 'report.md', deliveryRelativePath: path };
+  const other = { artifactId: 'unrelated', relative: path };
+  const deleted = { path, action: 'deleted' }, recreated = { path, action: 'created' };
+  const merged = links.mergeFileChanges([receipt, other], {
+    cwd: '/work', files: [{ path: 'report.md', action: 'modified' }, deleted, recreated],
+  });
+  assert.equal(merged[0].change, deleted);
+  assert.deepEqual(merged[1], other);
+  assert.equal(merged[2].change, recreated);
+});
+
 test('merging a live journal preserves the versions of a reused filename in each turn', () => {
   const live = { name: '成品.png', relative: 'outputs/成品.png', artifactId: 'workspace-art', kind: 'image' };
   const archived = turnId => ({ ...live, turnId, versionId: turnId, artifactId: 'version:' + turnId,
@@ -352,7 +393,7 @@ test('ordinary history previews read only visible cards and discard obsolete rea
     disconnect() { this.observed.clear(); }
     show(nodes, isIntersecting = true) { this.notify(nodes.map(target => ({target, isIntersecting})), this); }
   };
-  global.ChatMedia = { load(node, source) {
+  global.ChatMedia = { createImageQueue: require('../components/panels/chat-media.js').createImageQueue, load(node, source) {
     if (!node.preview) node.preview = Promise.resolve().then(source);
   } };
   const files = Array.from({ length: 20 }, (_, i) => ({ artifactId: 'p' + i, name: i + '.png' }));

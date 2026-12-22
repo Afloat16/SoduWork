@@ -114,6 +114,26 @@ test('an owner preview shows the saved permission and changes it through the aut
   assert.equal(f.ctx._snap.accessPolicy.revision, 8);
   assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
 });
+test('opening Pi history reads its resident permissions without probing unrelated Runners until the picker opens', async () => {
+  const f = fixture(), requests = [];
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true } };
+  const pi = { id: 'pi', accessControl: f.support };
+  f.api.runtimes = async options => {
+    requests.push(options?.catalogOnly === true ? 'catalog' : 'discovery');
+    return options?.catalogOnly ? { ok: true, runtimes: [pi, { id: 'qwen' }] }
+      : { ok: true, availableRuntimes: [pi, { id: 'qwen' }] };
+  };
+  f.controls.state();
+  await tick();
+  assert.deepEqual(requests, ['catalog']);
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  assert.equal(f.controls.state().accessControl.modes.includes('full'), false);
+  assert.equal((await f.controls.selectRuntime('qwen')).ok, false);
+  assert.equal((await f.controls.runtimes()).availableRuntimes.length, 2);
+  assert.deepEqual(requests, ['catalog', 'discovery']);
+  f.controls.destroy();
+});
 test('a Pi history continuation respects the current permission while unrelated Runner discovery is pending', async () => {
   const f = fixture();
   f.ctx._ref = 'preview';
@@ -232,4 +252,24 @@ test('迟到偏好读取不能覆盖更新，显式权限始终优先', async()=
   assert.equal(f.controls.state().accessPolicy.mode,'full');
   await f.controls.chooseAccess('standard','pi',{});f.change({mode:'readonly'});
   assert.equal(f.controls.state().accessPolicy.mode,'standard');
+});
+
+test('a passive device page displays its badge without fetching or granting saved access', async () => {
+  const f = fixture(), calls = [];
+  const runtimes = f.api.runtimes;
+  f.api.runtimes = async query => { calls.push(query); return runtimes(); };
+  f.ctx._ref = 'device-page-example';
+  f.ctx._snap = { adapterId: 'pi', devicePage: true, previewAccessMode: 'full', execution: { canContinueOnDevice: true } };
+  const state = f.controls.state();
+  assert.equal(state.previewAccessMode, 'full');
+  assert.equal(state.accessPolicy, null);
+  assert.equal(calls.length, 0);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].catalogOnly, true);
+  assert.ok(!f.controls.state().accessControl.modes.includes('full'));
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.destroy();
 });

@@ -28,10 +28,11 @@ function fixture(t, extra = {}) {
     files: () => fs.existsSync(grants._grantRoot(app)) ? fs.readdirSync(grants._grantRoot(app)) : [],
     get policies() { return policies; } };
 }
-test('ordinary turns grant only enabled approved names and never expose secrets or full tool schemas', async t => {
+const chosen = { text: '使用 personal' };
+test('only an explicitly selected server receives a lease without exposing secrets or full tool schemas', async t => {
   const f = fixture(t);
-  const a = await f.resolve();
-  assert.deepEqual(a.servers, ['company', 'personal']);
+  const a = await f.resolve(chosen);
+  assert.deepEqual(a.servers, ['personal']);
   assert.deepEqual(f.requests[0].pluginIds, []);
   assert.equal(f.requests[0].conversationId, 'ordinary-conversation');
   assert.equal(f.files().length, 1);
@@ -47,7 +48,7 @@ test('ordinary turns grant only enabled approved names and never expose secrets 
   assert.match(a.guide, /plugin_mcp_list/);
   assert.equal(a.redact('fixture-private-ticket-1'), '[hidden]');
   a.cleanup(); a.cleanup(); assert.deepEqual(f.files(), []);
-  const b = await f.resolve(); assert.equal(f.policies, 2); assert.equal(f.requests.length, 2);
+  const b = await f.resolve(chosen); assert.equal(f.policies, 2); assert.equal(f.requests.length, 2);
   b.cleanup();
 });
 test('only the active account can use a local lease and the Hub alone receives its ticket', async t => {
@@ -91,7 +92,7 @@ const database = (name, tags, extra = {}) => ({
   name, templateKey: 'connector-mysql', tags, enabled: true, approved: true,
   env: { MYSQL_PASSWORD: 'private-fixture-value' }, ...extra,
 });
-test('the resolver selects one matching instance before the grant limit and never publishes the full catalog', async t => {
+test('the resolver selects one matching instance without publishing the full catalog', async t => {
   const rows = Array.from({ length: 22 }, (_, i) => database('db-' + i, ['测试']));
   rows.push(database('db-orders', ['生产', '订单']), database('db-users', ['生产', '用户']));
   const f = fixture(t, { catalog: () => ({ ...catalog(), personal: rows }),
@@ -304,23 +305,23 @@ test('session selection, readonly and current policy revoke optional access with
   for (const extra of [{ allowed: false }, { fetchPolicy: async () => ({ ...policy(), revoked: ['mcp-tools'] }) },
     { fetchPolicy: async () => ({ ...policy(), enabled: [] }) },
     { fetchPolicy: async () => ({ ok: false }) }]) {
-    const f = fixture(t, extra), prepared = await f.resolve();
+    const f = fixture(t, extra), prepared = await f.resolve(chosen);
     assert.deepEqual(prepared.servers, []); assert.equal(f.requests.length, 0); assert.deepEqual(f.files(), []);
     assert.match(prepared.guide, /本轮/);
   }
   const f = fixture(t);
-  assert.deepEqual((await f.resolve({ readOnly: true })).servers, []);
+  assert.deepEqual((await f.resolve({ ...chosen, readOnly: true })).servers, []);
   assert.equal(f.policies, 0);
   const explicit = fixture(t, { explicitlySelected: true, fetchPolicy: async () => ({ ...policy(), enabled: [] }) });
-  const prepared = await explicit.resolve(); assert.equal(prepared.servers.length, 2); prepared.cleanup();
+  const prepared = await explicit.resolve(chosen); assert.deepEqual(prepared.servers, ['personal']); prepared.cleanup();
 });
 test('scope change during grant preparation cannot write a ticket for another account', async t => {
   let release;
   const f = fixture(t, { request: () => new Promise(resolve => { release = resolve; }) });
-  const pending = f.resolve();
+  const pending = f.resolve(chosen);
   while (!release) await pause(1);
   f.changeIdentity(identity('two'));
-  release({ mcpGrant: { ticket: 'must-not-write', servers: ['company', 'personal'] } });
+  release({ mcpGrant: { ticket: 'must-not-write', servers: ['personal'] } });
   const prepared = await pending;
   assert.deepEqual(prepared.servers, []); assert.deepEqual(f.files(), []);
 });
@@ -329,40 +330,119 @@ test('directory/policy requests run concurrently under one timeout and cancellat
   const f = fixture(t, { timeoutMs: 80,
     catalog: async () => { catalogStarted = true; return new Promise(() => {}); },
     fetchPolicy: async () => { policyStarted = true; return new Promise(() => {}); } });
-  const start = Date.now(), prepared = await f.resolve();
+  const start = Date.now(), prepared = await f.resolve(chosen);
   assert.equal(catalogStarted && policyStarted, true); assert.ok(Date.now() - start < 600);
   assert.deepEqual(prepared.servers, []); assert.equal(f.requests.length, 0);
   let cancelled = false;
   const g = fixture(t, { timeoutMs: 3000, catalog: () => new Promise(() => {}) });
-  const pending = g.resolve({ cancelled: () => cancelled }); await pause(10);
+  const pending = g.resolve({ ...chosen, cancelled: () => cancelled }); await pause(10);
   cancelled = true; const stoppedAt = Date.now(); await pending;
   assert.ok(Date.now() - stoppedAt < 300); assert.deepEqual(g.files(), []);
 });
 test('cancelled or late grant response never writes a temporary file', async t => {
   let release, cancelled = false;
   const f = fixture(t, { request: () => new Promise(resolve => { release = resolve; }) });
-  const pending = f.resolve({ cancelled: () => cancelled });
+  const pending = f.resolve({ ...chosen, cancelled: () => cancelled });
   while (!release) await pause(1);
   cancelled = true; await pending;
-  release({ mcpGrant: { ticket: 'late-private-ticket', servers: ['company', 'personal'] } });
+  release({ mcpGrant: { ticket: 'late-private-ticket', servers: ['personal'] } });
   await pause(20); assert.deepEqual(f.files(), []);
 });
-test('failing optional MCP does not hide independently connected native platform guidance', async t => {
+test('unrelated turns never grant enabled servers or expose default native CLIs', async t => {
+  for (const conversationReads of [undefined, 1]) {
+    const nativeCalls = [];
+    const f = fixture(t, {
+      explicitlySelected: true,
+      interact: () => assert.fail('ordinary chat cannot prompt for accounts'),
+      catalog: async () => ({ ...catalog(), conversationReads,
+        personal: [{ id: 'test', name: 'custom-api', type: 'http', readRevision: 'd'.repeat(64),
+          tags: ['工作'], enabled: true, approved: true }] }),
+      platformList: async key => ({ ok: true, items: [
+        { added: true, connected: true, connectionId: 'default', name: key, tags: ['群组'] },
+      ] }),
+      platformGuidance: async (_, account) => { nativeCalls.push(account); return 'UNRELATED-CLI'; },
+    });
+    for (const text of ['', '写一首关于春天的诗', '帮我写工作总结', '想一个群组名称', '用户需要写一份工作总结',
+      '用春天写一首工作主题的诗', '如何使用钉钉', '介绍企业微信', '解释 #工作 这个标签', '请润色下面文字\n#工作 项目']) {
+      const grant = await f.resolve({ text, submissionId: 'no-target' });
+      try {
+        assert.deepEqual(grant.servers, [], text);
+        assert.equal(grant.guide, '', text);
+      } finally { grant.cleanup(); }
+    }
+    const prepared = await pluginTurn.prepare({ resolveConnectors: f.resolve }, {}, () => false, {}, '你好');
+    assert.equal(prepared.augment('你好'), '你好');
+    prepared.cleanup();
+    assert.deepEqual(f.requests, []);
+    const explicit = await f.resolve({ text: '使用 custom-api 查询', submissionId: 'chosen' });
+    assert.deepEqual(explicit.servers, ['custom-api']);
+    explicit.cleanup();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(nativeCalls, []);
+    assert.deepEqual(f.files(), []);
+  }
+});
+test('a named system tool works without an implicit all-server grant', async t => {
+  const clock = { id: 'clock', name: 'Local clock', type: 'stdio', templateKey: 'mcp-time',
+    enabled: true, approved: true, readRevision: 'd'.repeat(64) };
+  const f = fixture(t, {
+    catalog: async () => ({ ...catalog(), conversationReads: 1, personal: [clock] }),
+    interact: () => assert.fail('the explicitly named system tool is unique'),
+  });
+  const value = await f.resolve({ text: '使用 mcp-time 查询时间', submissionId: 'clock' });
+  try {
+    assert.deepEqual(value.servers, ['Local clock']);
+    assert.deepEqual(f.requests[0].personalMcpServers, ['Local clock']);
+  } finally { value.cleanup(); }
+});
+
+test('an interactive choice between custom MCP accounts grants only the picked revision', async t => {
+  for (const scenario of ['ok', 'stale', 'cancel']) {
+    const personal = ['east', 'west'].map(name => ({ name: 'orders-' + name, id: name, type: 'http',
+      approved: true, enabled: true, tags: ['订单'], readRevision: 'd'.repeat(64) }));
+    let prompts = 0;
+    const f = fixture(t, {
+      catalog: () => ({ conversationReads: 1, company: [], personal: structuredClone(personal) }),
+      interact: async ({ kind, options }) => {
+        prompts++;
+        assert.equal(kind, 'select');
+        assert.deepEqual(options.map(row => row.name), ['orders-east', 'orders-west']);
+        if (scenario === 'cancel') return;
+        if (scenario === 'stale') personal[1].readRevision = 'e'.repeat(64);
+        return { action: 'select', key: '1' };
+      },
+    });
+    const value = await f.resolve({ text: '查询 #订单 的最近交易', submissionId: 'sample' });
+    try {
+      assert.equal(prompts, 1);
+      assert.deepEqual(value.servers || [], scenario === 'ok' ? ['orders-west'] : []);
+      assert.equal(f.requests.length, scenario === 'ok' ? 1 : 0);
+      if (scenario === 'ok') assert.deepEqual(f.requests[0].connectorSelection,
+        { id: 'west', name: 'orders-west', kind: 'personal' });
+    } finally { value.cleanup(); }
+  }
+});
+test('a failed selected grant does not fall back to a native account', async t => {
+  let nativeCalls = 0;
   const f = fixture(t, { request: async () => { throw Error('private diagnostic'); },
-    platformGuidance: async () => 'TRUSTED-NATIVE-GUIDANCE' });
-  const value = await f.resolve();
-  assert.match(value.guide, /TRUSTED-NATIVE-GUIDANCE/); assert.doesNotMatch(value.guide, /private diagnostic/);
+    platformGuidance: async () => { nativeCalls++; return 'UNRELATED-CLI'; } });
+  const value = await f.resolve(chosen);
+  assert.match(value.guide, /未能确认/);
+  assert.doesNotMatch(value.guide, /UNRELATED-CLI|private diagnostic/);
+  assert.equal(nativeCalls, 0);
   assert.deepEqual(f.files(), []);
 });
-test('native platform guidance errors do not disable ordinary MCPs', async t => {
-  const f = fixture(t, { platformGuidance: async () => { throw Error('broken native installation'); } });
-  const value = await f.resolve(); assert.equal(value.servers.length, 2); value.cleanup();
-});
-test('more than twenty enabled names bounds the grant and explains the actual scope', async t => {
+test('large directories only grant the selected connection and never batch the first twenty', async t => {
   const f = fixture(t, { catalog: async () => ({ company: [], enabledCompany: [],
     personal: Array.from({ length: 50 }, (_, i) => ({ name: 'connector-' + i, enabled: true, approved: true })) }) });
-  const value = await f.resolve(); assert.equal(value.servers.length, 20);
-  assert.equal(f.requests[0].personalMcpServers.length, 20); assert.match(value.guide, /20/); value.cleanup();
+  const none = await f.resolve({ text: '查询天气' });
+  assert.deepEqual(none.servers, []);
+  assert.deepEqual(f.requests, []);
+  const value = await f.resolve({ text: '使用 connector-49 检索' });
+  assert.deepEqual(value.servers, ['connector-49']);
+  assert.deepEqual(f.requests[0].personalMcpServers, ['connector-49']);
+  assert.doesNotMatch(value.guide, /connector-20|20 个连接器/);
+  value.cleanup();
 });
 test('connector context is invisible in history and works without inventing a plugin badge', async () => {
   const options = { resolveConnectors: async () => ({ guide: 'INTERNAL-CONNECTOR-GUIDE', cleanup() {} }) };
@@ -422,11 +502,11 @@ test('production request path reads only metadata and obtains one device-scoped 
       calls.push({ url, init });
       assert.equal(init.redirect, 'error');
       const body = url.endsWith('/skills') ? policy() : url.endsWith('/mcp-servers?conversation=true') ? catalog()
-        : { ok: true, mcpGrant: { ticket: 'http-fixture-ticket', servers: ['company', 'personal'] } };
+        : { ok: true, mcpGrant: { ticket: 'http-fixture-ticket', servers: ['personal'] } };
       return { ok: true, status: 200, json: async () => body };
     } });
-  const result = await f.resolve();
-  assert.equal(result.servers.length, 2); assert.equal(calls.length, 3);
+  const result = await f.resolve(chosen);
+  assert.deepEqual(result.servers, ['personal']); assert.equal(calls.length, 4);
   assert.ok(calls.every(call => !call.url.endsWith('/mcp')));
   assert.ok(calls.every(call => call.init.headers.Authorization.startsWith('Device ')));
   result.cleanup();
@@ -442,7 +522,7 @@ test('guidance examples roundtrip JSON through the actual guarded Bash without i
   const guard = require('../main/pi-session/tool-guard').createGuardedBash(sdk, root, {});
   // Use the same fixed safe example for POSIX and Windows Git Bash without reading credential files.
   for (const platform of ['win32', 'linux']) {
-    const guide = connectors.guidance(config, bridge, [maliciousName], false, platform);
+    const guide = connectors.guidance(config, bridge, [maliciousName], platform);
     assert.match(guide, /JSON 是工具名后面的最后一个位置参数/);
     assert.match(guide, /不支持 --json 或 --args/);
     const commands = guide.split('\n').filter(line => line.startsWith('node ') && line.includes(' call '));

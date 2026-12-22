@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "postgres",
+  "conversationWriteTool": "insert_row",
   "name": "PostgreSQL",
   "category": "数据库",
   "description": "PostgreSQL · 查询表和记录，按授权增删改记录、建表、增删列和删表。",

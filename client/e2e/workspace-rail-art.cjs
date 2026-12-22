@@ -114,7 +114,8 @@ app.whenReady().then(async () => {
         paint.fill.includes('#' + face.id) && paint.stroke.includes('#' + rim.id) && icon.getBBox().width > 0,
       aligned: Math.abs(r.top + r.height / 2 - b.top - b.height / 2) < 1 && r.right < button.querySelector('span').getBoundingClientRect().left };
   }));
-  assert.equal(settings.length, 11);
+  assert.equal(settings.length, 12);
+  assert.deepEqual(settings.slice(-4).map(item => item.key), ['settings', 'skin', 'companions', 'shortcuts']);
   for (const icon of settings) {
     assert.equal(icon.width, 18, icon.key);
     assert.equal(icon.height, 18, icon.key);
@@ -127,7 +128,7 @@ app.whenReady().then(async () => {
     }, icon.key);
     assert.deepEqual(selected, [[icon.key, true, 'page']]);
   }
-  report.cases.push('Settings: all 11 icons align at 18px and expose the selected page');
+  report.cases.push('Settings: all 12 icons align at 18px and expose the selected page');
   for (const [selector, expected] of [
     ['.ws-rail-settings', 'settings'], ['#wsRailMine', 'account'],
     ['#wsNav [data-view="models"]', 'settings'], ['#wsNav [data-view="account"]', 'account'],

@@ -87,7 +87,7 @@
     const option = (id, label, action, primary = false, extra) =>
       ({ id, label, primary, run: () => flow.answer(action, extra) });
     if (request.paused) return flow.ask(request.title, '', [option('resume', '继续', 'resume', true)]);
-    if (request.kind === 'confirm') return flow.ask(request.title, request.label + '\n' + request.preview,
+    if (request.kind === 'confirm') return flow.ask(request.title, request.preview,
       [option('approve', '确认执行', 'approve', true)]);
     if (request.kind === 'select') return flow.ask(request.title, '', request.options.map((item, index) => {
       const label = [t(item.source === 'service' ? '团队账号' : item.source === 'company' ? '团队' : '个人'), item.name,

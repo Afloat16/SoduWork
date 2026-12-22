@@ -42,7 +42,7 @@
 .nchat-head{height:54px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:18px;
   padding:0 14px 0 18px;border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent);background:var(--bg-0);flex:none}
 .nchat-head-title{position:relative;min-width:0;display:flex;align-items:center;gap:10px}.nchat-head-title>svg{width:18px;height:18px;flex:none;
-  fill:none;stroke:var(--ink-3);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}.nchat-head-title>span{min-width:0;
+  fill:none;stroke:var(--ink-3);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.nchat-head-title>span{min-width:0;
   display:flex;flex-direction:column;gap:1px}.nchat-head-title b{max-width:min(42vw,540px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));line-height:1.25;font-weight:560}.nchat-head-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 10.5px);line-height:1.25;font-weight:400}.nchat-head-actions{position:relative;display:flex;align-items:center;gap:4px;flex:none}
@@ -51,7 +51,7 @@
 .nchat-head-icon:hover:not(:disabled),.nchat-head-icon.active{background:var(--bg-2);color:var(--ink-2)}
 .nchat-head-icon svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .nchat-head-actions>.nchat-head-icon:not(:hover,.active){color:var(--ink-3)}
-.nchat-head-actions>.nchat-head-icon>svg{width:20px;height:20px}
+.nchat-head-actions>:is([data-chat-open-location],[data-chat-summary])>svg{width:16px;height:16px}
 /* The compact chat bar has only 40px of height, so keep its counter inline. */
 html[data-desk-panel="chatbar"] [data-chat-summary]{width:auto;min-width:32px;gap:4px;padding:0 6px}
 html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transform:none}
@@ -92,16 +92,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
   .nchat.ncw-open .nchat-summary{right:calc(100% - max(320px,var(--nchat-w)) + 8px);max-width:calc(max(320px,var(--nchat-w)) - 16px)}
 }
 
-.nchat-title-tools{display:flex;align-items:center;flex:none}
-.nchat-title-tools>.nchat-head-icon{width:28px;height:28px;border-radius:7px}
-.nchat-title-tools>.nchat-head-icon[aria-expanded="true"]{background:var(--bg-2);color:var(--ink)}
-.nchat-title-menu{position:absolute;z-index:45;top:calc(100% + 12px);left:0;width:240px;max-width:calc(100vw - 40px);box-sizing:border-box;padding:5px;border:1px solid var(--line);border-radius:12px;background:var(--bg-0);box-shadow:var(--shadow-lg)}
-.nchat-title-menu[hidden]{display:none}
-.nchat-title-menu>button{display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font:inherit;font-size:max(var(--font-min-readable, 14.5px), max(12px,calc(13px * var(--font-scale,1))));text-align:left;cursor:pointer}
-.nchat-title-menu>button:is(:hover,:focus-visible){background:var(--bg-2);color:var(--ink)}
-.nchat-title-menu svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.nchat-title-menu kbd{margin-left:auto;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4);white-space:nowrap}
-.nchat-title-tools button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .nchat-rename-dialog{box-sizing:border-box;width:420px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);margin:auto;padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--bg-0);color:var(--ink);box-shadow:var(--shadow-xl);font:400 max(14.5px,calc(13px * var(--font-scale,1)))/1.5 var(--font-ui,system-ui)}
 .nchat-rename-dialog::backdrop{background:color-mix(in srgb,var(--ink) 22%,transparent)}
 .nchat-rename-form>header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
@@ -128,6 +118,8 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 /* Archived user messages have a block parent, so align them with an auto margin. */
 .nchat-history-page>[data-history-index]>.nmsg.user{margin-inline-start:auto}
 .nchat-history-gap{display:block;width:fit-content;max-width:100%;margin:8px auto;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;cursor:pointer}
+.nchat-device-text{max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+.soduwork-auth-pending [data-device-details]{display:none}
 .nchat-history-gap:hover{background:var(--bg-2)}
 .nchat-history-gap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nchat-archive small,.nchat-archive details{display:block;color:var(--ink-3)}
@@ -408,6 +400,11 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .connector-login-actions{display:flex;flex-wrap:wrap;gap:8px}
 .connector-login-preview button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nask-ui .connector-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;color:var(--ink)}
+.connector-sql .connector-target{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+.connector-sql .connector-warning{color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.connector-sql pre{margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);
+  font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:max(var(--font-min-readable,14.5px),var(--ui-font-13,13px));line-height:1.6}
+.connector-sql pre:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .nask-ui .nask-btns{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
 .nask-ui .creation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px 14px;margin-top:10px}
 .nask-ui .creation-fields label{display:grid;align-content:end;gap:4px;min-width:0;color:var(--ink-2);overflow-wrap:anywhere;
@@ -441,6 +438,8 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nqueue-curve-edge{fill:none;stroke:color-mix(in srgb,var(--line) 90%,transparent);stroke-width:1;vector-effect:non-scaling-stroke}
 .nqueue-toolbar button,.nqueue-paused button,.nqueue-editor button{font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer;padding:5px 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-3)}
 .nqueue-toolbar button[data-queue-action="add"]{appearance:none;position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;min-height:28px;box-sizing:border-box;padding:0;border:0;border-radius:999px;background:var(--bg-2);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line);pointer-events:auto;transition:background .16s ease,color .16s ease}
+html[data-flow-visible] .nqueue-curve-edge{stroke:color-mix(in srgb,var(--accent) 24%,var(--line))}
+html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 20%,var(--line))}
 .nqueue-add-icon{display:grid;place-items:center;width:20px;height:20px;pointer-events:none}
 .nqueue-add-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .nqueue-toolbar button:hover,.nqueue-editor button:hover{background:var(--bg-2);color:var(--accent)}

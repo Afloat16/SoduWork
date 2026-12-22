@@ -235,13 +235,15 @@ class DatabaseProtocolTests(unittest.TestCase):
     def test_mongo_tls_ca_is_real_file_and_always_removed(self):
         import pymongo
         with certificate() as (pem, _):
-            _, values = db.config(spec("mongodb", MONGO_HOST="mongo.example.com", MONGO_DATABASE="fixture", TLS_CA_PEM=pem.replace("\n", "\\n")))
+            bundle = pem + "# unrelated fixture metadata\n"
+            _, values = db.config(spec("mongodb", MONGO_HOST="mongo.example.com", MONGO_DATABASE="fixture",
+                                       TLS_CA_PEM=bundle.replace("\n", "\\n")))
             created = []
             def client(**kwargs):
                 self.assertTrue(kwargs["tls"])
                 path = Path(kwargs["tlsCAFile"])
                 self.assertTrue(path.is_file())
-                self.assertEqual(path.read_text(encoding="utf-8"), pem)
+                self.assertTrue(path.read_text(encoding="utf-8") == pem, "Only public certificates belong on disk")
                 self.assertEqual(kwargs["socketTimeoutMS"], 3000)
                 self.assertEqual(kwargs["timeoutMS"], 3000)
                 created.append(path)

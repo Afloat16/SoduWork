@@ -867,3 +867,34 @@ test('an open Codex chat admits an empty selection only with current account def
   assert.equal(f.state.selection.name, 'denied');
   f.controls.destroy();
 });
+
+test('a device text page waits for explicit interaction before loading model choices', async () => {
+  const f = fixture();
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true, model: null });
+  f.controls.render();
+  f.changed();
+  await tick();
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
+  const opened = f.open();
+  await tick();
+  assert.equal(f.requests.length, 1);
+  f.requests[0].resolve(catalog);
+  await opened;
+  f.controls.destroy();
+});
+
+test('settling a device picker before activation waits for the click without an extra catalog read', async () => {
+  const choice = deferred(), f = fixture({ runtimeWait: () => choice.promise });
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true });
+  f.controls.render();
+  let settled = false;
+  const waiting = f.controls.waitForSelection().then(ok => { settled = true; return ok; });
+  await tick();
+  assert.equal(settled, false);
+  choice.resolve(true);
+  assert.equal(await waiting, true);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
+  f.controls.destroy();
+});

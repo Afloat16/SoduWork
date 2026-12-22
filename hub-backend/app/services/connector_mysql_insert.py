@@ -29,6 +29,7 @@ def insert_parameters(columns, values):
 
 def insert_row(config, args, timeout):
     from .connector_database import connect
+    from .connector_database_change import mysql_write_transaction
 
     table, values = args["table"], args["values"]
     connection = None
@@ -36,16 +37,7 @@ def insert_row(config, args, timeout):
     try:
         connection = connect("mysql", config, timeout)
         with connection.cursor() as cursor:
-            cursor.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
-            cursor.execute("SET SESSION innodb_lock_wait_timeout = %s", (timeout,))
-            cursor.execute("START TRANSACTION READ WRITE")
-            # Hold the table's metadata lock until commit so concurrent DDL cannot
-            # replace the definition between validation and insertion.
-            cursor.execute(f"SELECT * FROM `{table}` LIMIT 0")
-            cursor.execute("SELECT engine FROM information_schema.tables WHERE table_schema=CAST(DATABASE() AS BINARY) "
-                           "AND table_name=CAST(%s AS BINARY) AND table_type='BASE TABLE'", (table,))
-            if cursor.fetchone() != ("InnoDB",):
-                raise InputError("只能向当前库中已授权的 InnoDB 基础表新增数据")
+            mysql_write_transaction(cursor, table, timeout)
             cursor.execute("SELECT " + COLUMN_FIELDS + " FROM information_schema.columns "
                            "WHERE table_schema=CAST(DATABASE() AS BINARY) AND table_name=CAST(%s AS BINARY) "
                            "ORDER BY ordinal_position", (table,))
@@ -69,7 +61,7 @@ def insert_row(config, args, timeout):
         code = exc.args[0] if exc.args else None
         if code in (1062, 1452, 3819):
             raise InputError("新增失败：记录不符合唯一键、外键或 CHECK 约束") from None
-        raise InputError("新增失败，请检查目标表、数据库连接及账号的 SELECT 和 INSERT 权限") from None
+        raise InputError("新增失败，请检查目标表、数据库连接及账号的 INSERT 权限") from None
     finally:
         if connection is not None:
             with suppress(Exception):

@@ -367,6 +367,11 @@ async def probe_my_mcp_server(body: dict = Body(default_factory=dict),
         if managed_bindings.handles(item):
             return await managed_execution.probe(session, client, item)
         item = await oauth.resolve(session, client, item)
+    except oauth.AuthorizationExpired:
+        # Conversation probes carry only a revision-bound reference. The
+        # trusted resolver, not the presence of a client OAuth field, knows
+        # whether a provider has rejected a saved grant.
+        return connector_health.result("needs_auth")
     except oauth.AuthorizationUnavailable:
         return connector_health.result("error")
     except ValueError as exc:

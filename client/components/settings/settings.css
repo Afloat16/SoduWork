@@ -297,8 +297,8 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-group {
 }
 #settingsPanel .set-access-options button.active { border-color: var(--settings-accent); background: color-mix(in srgb, var(--settings-accent) 5%, var(--settings-paper)); }
 #settingsPanel .set-access-options button.active b { color: var(--settings-accent); }
-#settingsPanel .set-access-options [data-default-access="full"].active { border-color: var(--s-urgent, #be2943); background: color-mix(in srgb, var(--s-urgent, #be2943) 5%, var(--settings-paper)); }
-#settingsPanel .set-access-options [data-default-access="full"].active b, #settingsPanel .set-note.is-full { color: var(--s-urgent, #be2943); }
+#settingsPanel .set-access-options [data-default-access="full"].active { border-color: var(--access-risk, #be2943); background: color-mix(in srgb, var(--access-risk, #be2943) 5%, var(--settings-paper)); }
+#settingsPanel .set-access-options [data-default-access="full"].active b, #settingsPanel .set-note.is-full { color: var(--access-risk, #be2943); }
 @media (max-width: 680px) { #settingsPanel .set-access-options { grid-template-columns: minmax(0, 1fr); } }
 
 /* Use the available content width, including in the separate preferences window. */
@@ -330,17 +330,17 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-group {
 #settingsPanel #workRootOpen svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
 #settingsPanel #workRootNote:empty { display: none; }
 #settingsPanel .set-language .settings-select-wrap { width: 132px; max-width: 100%; }
-:is(#settingsPanel,#skinBody) .pref-switch { cursor: pointer; }
-:is(#settingsPanel,#skinBody) .pref-switch input {
+:is(#settingsPanel,#skinBody,#companionsPanel) .pref-switch { cursor: pointer; }
+:is(#settingsPanel,#skinBody,#companionsPanel) .pref-switch input {
   order: 1; appearance: none; flex: none; width: 38px; height: 22px; padding: 3px;
   border: 0; box-sizing: border-box; border-radius: 20px; margin: 0 0 0 auto;
   background: color-mix(in srgb,var(--ink-3) 48%,var(--bg-1)); cursor: inherit;
 }
-:is(#settingsPanel,#skinBody) .pref-switch input::before {
+:is(#settingsPanel,#skinBody,#companionsPanel) .pref-switch input::before {
   display: block; content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--bg-0);
 }
-:is(#settingsPanel,#skinBody) .pref-switch input:checked { background: var(--control-track,var(--accent)); }
-:is(#settingsPanel,#skinBody) .pref-switch input:checked::before { transform: translateX(16px); }
+:is(#settingsPanel,#skinBody,#companionsPanel) .pref-switch input:checked { background: var(--control-track,var(--accent)); }
+:is(#settingsPanel,#skinBody,#companionsPanel) .pref-switch input:checked::before { transform: translateX(16px); }
 #settingsPanel .set-access-options { margin-top: 14px; }
 #settingsPanel .set-access-options button[aria-checked=true] b::after { content: "✓"; margin-inline-start: auto; }
 :is(#wsSettingsContent,#settingsPanel) :is(input,button,select,textarea,[tabindex]):focus-visible {

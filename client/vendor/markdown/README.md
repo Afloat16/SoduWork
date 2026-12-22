@@ -1,8 +1,8 @@
 # Vendored Markdown rendering resources
 
 The renderer loads these resources directly without a bundling step. Original
-copyright and license notices remain alongside the files. The project MIT license
-does not replace their upstream licenses.
+copyright and license notices remain alongside the files. Each library retains
+its upstream license.
 
 | 文件 | 来源 | 许可 |
 |---|---|---|

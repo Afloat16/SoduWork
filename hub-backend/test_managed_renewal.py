@@ -163,6 +163,15 @@ class ManagedRenewal(ResourceFixture):
         self.exchange.assert_awaited_once()
         self.assertCountEqual([c["page"] for c in calls], [1, 2, 1, 2])
 
+    async def test_short_lived_login_does_not_immediately_consume_refresh_token(self):
+        self.use_api()
+        self.exchange.return_value.update(expires_in=15)
+        with patch.object(oauth, "now", return_value=oauth.now()):
+            claims = await self.connect()
+            await self.call(claims)
+        self.exchange.assert_awaited_once()
+        self.assertEqual(self.exchange.await_args.args[2]["grant_type"], "authorization_code")
+
     async def test_concurrent_expiry_renews_once_for_short_lived_token(self):
         claims = await self.connect_mcp()
         self.exchange.return_value.update(expires_in=15)

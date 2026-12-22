@@ -488,8 +488,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
   function artifactGuards(row, content, captured, current, replyOnly = false) {
     if (!row || row.deleted || row.cached || !content || !replyOnly && !content.localArtifactHistory || content.historyProtection) return null;
     const received = require('./device-history.cjs').locallyReceivedArtifacts(row, content);
-    const { imported } = content;
-    let verified = { digest: content.digest, localArtifactHistory: content.localArtifactHistory };
+    const { imported, digest, localArtifactHistory } = content;
+    let verified = { digest, localArtifactHistory };
     const sameReceipts = (previous = [], latest = [], name, allowPromotion = false) => {
       const byName = new Map(latest.map(item => [name(item), item]));
       const { isDeepStrictEqual } = require('node:util');
@@ -503,7 +503,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       });
     };
     const retainsArtifacts = latest => {
-      const old = content.localArtifactHistory, next = latest?.localArtifactHistory;
+      const old = localArtifactHistory, next = latest?.localArtifactHistory;
       return next && !latest.historyProtection && latest.imported?.transferId === imported?.transferId &&
         old.root === next.root && old.archive?.generation === next.archive?.generation &&
         sameReceipts(old.items, next.items, item => item.metadata.relative, true) &&
@@ -547,7 +547,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         const saved = await store.deviceHistory(row.id);
         if (!saved?.digest || saved.digest !== version || saved.historyProtection || !saved.localArtifactHistory ||
             saved.imported?.transferId !== imported?.transferId ||
-            saved.localArtifactHistory.root !== content.localArtifactHistory.root)
+            saved.localArtifactHistory.root !== localArtifactHistory.root)
           throw Error('会话归属或成果版本已变化，请重新打开成果');
         verified = { digest: version, localArtifactHistory: saved.localArtifactHistory, imported: saved.imported };
       }
@@ -560,20 +560,38 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       checkAccess(evidence);
       return verified;
     };
-    const authorize = async () => {
+    async function verifyAccess() {
       const latest = await currentArtifacts();
-      if (latest.digest !== content.digest && !retainsArtifacts(latest))
+      if (latest.digest !== digest && !retainsArtifacts(latest))
         throw Object.assign(Error('成果版本已变化，请重新打开成果'), { code: 'ARTIFACT_VERSION_CHANGED' });
-    };
-    return { guard, authorize, currentArtifacts, deliveryLink: !replyOnly && require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
+    }
+    // Group requests from the same gallery frame *before* sampling ownership.
+    // Once sampling starts, even a concurrent request needs a fresh check.
+    let queued;
+    function authorize() {
+      if (received || imported || replyOnly || row.adapterId !== 'pi') return verifyAccess();
+      return queued ||= new Promise(resolve => setImmediate(() => {
+        queued = null;
+        resolve(verifyAccess());
+      }));
+    }
+    return { guard, authorize, currentArtifacts, deliveryLink: !replyOnly && require('./delivery-workspace.cjs').historyLinks(row, localArtifactHistory) };
   }
-  function bindTurnArtifacts(handle, getId, captured, current, { replyOnly = false, previewRevision, disposed } = {}) {
+  function bindTurnArtifacts(handle, getId, captured, current, { replyOnly = false, previewRevision, disposed, initial } = {}) {
     const runtime = require('./artifact-runtime');
     let generation;
     async function load(id, version) {
-      const row = await resolve(id, captured), content = await store.deviceHistory(id);
+      const row = await resolve(id, captured);
+      // select() has just checked the stored generation. Reuse the indexed
+      // preview while it is alive; don't pin a second copy of a long dialogue.
+      const opened = initial?.body.deref();
+      const content = opened?.digest === version && deviceHistory.indexVersion(opened.snapshot?.messages) === version
+        ? opened : await store.deviceHistory(id);
       if (content?.digest !== version || !row) return null;
-      const provider = !replyOnly && await archiveProvider(row, content, id, version);
+      // A reader for this exact preview already checks its account, row and
+      // archive. Wrapping that guard again scans every manifest twice per file.
+      const existing = initial?.version === version && isDeepStrictEqual(initial.row, row) ? initial.guards : null;
+      const provider = !replyOnly && await archiveProvider(row, content, id, version, existing);
       if (row.id !== id || content.imported || content.historyProtection || !ordinaryDeviceChat(row) ||
           previewRevision !== undefined && messageDigest(content.snapshot?.messages) !== previewRevision)
         return { provider };
@@ -588,8 +606,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       }
       return { provider, row, receipts, older };
     }
-    async function archiveProvider(row, content, id, version) {
-      let guards = artifactGuards(row, content, captured, current);
+    async function archiveProvider(row, content, id, version, existing) {
+      let guards = existing || artifactGuards(row, content, captured, current);
       if (!guards && content.historyProtection && !content.imported && content.localArtifactHistory &&
           require('./requirement-history-preview.cjs').eligible(row)) {
         const guard = () => { current(); currentActor(captured); };
@@ -755,7 +773,11 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const cached = previewCache.get(key, scope, JSON.stringify(version));
     const native = require('./device-history-native.cjs');
     const currentStamp = cached && await native.currentPreviewSource(app, row, cached.body.coverage.sources[0], cached.sourceStamp);
-    if (currentStamp) {
+    const history = cached?.body.localArtifactHistory;
+    // On an unchanged archive rebind returns the original receipts. A moved,
+    // edited or missing file must go through the regular recovery path.
+    if (currentStamp && (!history?.archive ||
+        await artifactArchive.rebind(app.getPath('userData'), row.id, history, () => currentActor(captured)) === history)) {
       const latest = await resolve(row.id, captured);
       if (latest && !latest.deleted && ordinaryDeviceChat(latest) &&
           !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice &&
@@ -768,12 +790,14 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (cached) previewCache.discard(key, cached);
     const body = await normal();
     const source = body?.coverage?.sources?.[0], artifacts = body?.localArtifactHistory;
-    // Preserve the normal upgrade/recovery flows, including filesystem-backed
-    // artifact availability and archives whose native source is unavailable.
+    // Never skip a pending backup, native evidence upgrade or incomplete turn.
+    const completeArchive = artifacts?.archive?.version === 1 && artifacts.archive.files?.length &&
+      !artifacts.archive.omitted && !artifacts.archive.pendingFiles?.length && source?.artifactEvidenceVersion >= 3 &&
+      !artifacts.items?.some(item => item.source?.pendingTurn) && !artifacts.resources?.some(item => item.source?.pendingTurn);
     if (version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
         !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported &&
         !body.pendingUserTail && !body.unconfirmedUserTail && !body.requirementOrdinarySeed &&
-        !artifacts?.archive && !artifacts?.archivePending && !artifacts?.items?.length && !artifacts?.resources?.length &&
+        !artifacts?.archivePending && (completeArchive || !artifacts?.archive && !artifacts?.items?.length && !artifacts?.resources?.length) &&
         !require('./tool-terminal-receipts.cjs').hasUnresolvedTools(body) &&
         source?.id === row.id && source.adapterId === 'pi' && body.coverage.sources.length === 1 &&
         deviceHistory.indexVersion(body.snapshot?.messages) === body.digest) {
@@ -1166,7 +1190,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       function bindArtifacts(nextRow, nextContent) {
         const guards = artifactGuards(nextRow, nextContent, captured, current);
         if (!guards) return false;
-        bindTurnArtifacts(view, () => row.id, captured, guards.guard, { previewRevision: messageRevision, disposed: () => disposed });
+        bindTurnArtifacts(view, () => row.id, captured, guards.guard, {
+          previewRevision: messageRevision, disposed: () => disposed,
+          initial: { body: new WeakRef(nextContent), row: nextRow, version: nextContent.digest, guards } });
         view.historyArtifacts = require('./device-history-artifacts.cjs').archivedView(
           app.getPath('userData'), row.id, nextRow.cwd, nextContent.localArtifactHistory, guards.guard, guards.authorize);
         const history = view.historyArtifacts;
@@ -1201,7 +1227,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       // A source-only preview must not acquire the ordinary output provider:
       // later native turns may have different transcript positions.
       if (!view.historyArtifacts && !shared && content?.digest && !content.imported && !content.historyProtection) {
-        bindTurnArtifacts(view, () => row.id, captured, current, { replyOnly: true, previewRevision: messageRevision });
+        bindTurnArtifacts(view, () => row.id, captured, current, {
+          replyOnly: true, previewRevision: messageRevision, initial: { body: new WeakRef(content) } });
       }
       const close = view.close;
       let stop = () => {};
@@ -1701,4 +1728,4 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
 function isLocalIdentity(row, id) {
   return !!row && (row.id === id || Array.isArray(row.historyAliasIds) && row.historyAliasIds.includes(id));
 }
-module.exports = { create, isLocalIdentity, canFollowSavedExecution };
+module.exports = { create, isLocalIdentity, canFollowSavedExecution, cloudCacheSourceId };

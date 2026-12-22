@@ -63,7 +63,8 @@ function readSnapshot(app, file, metadataOnly) {
       throw Error('Invalid runtime manifest path');
     // Prefix history can be large. A warm authority check hashes it in bounded
     // chunks and reuses the parsed manifest only when its bytes still match.
-    const { revision, byteLength } = metadataSnapshot.digest(root(app), file);
+    const verified = metadataSnapshot.digest(root(app), file, Infinity, { keepSmall: true });
+    const { revision, byteLength } = verified;
     exists = true;
     const cached = cache.get(file);
     const full = cached?.reference?.deref();
@@ -75,7 +76,9 @@ function readSnapshot(app, file, metadataOnly) {
       return { revision, record };
     }
     if (!Number.isSafeInteger(byteLength)) throw Error('Invalid runtime manifest size');
-    const value = metadataSnapshot.read(root(app), file,
+    // Small manifests fit in the digest buffer. Parse those exact verified
+    // bytes on a miss without reopening the same file during an alias scan.
+    const value = verified.bytes ? verified : metadataSnapshot.read(root(app), file,
       { maxBytes: byteLength, maxFileBytes: byteLength });
     if (value.revision !== revision)
       throw Object.assign(Error('Runtime manifest changed'), { code: 'CONVERSATION_METADATA_CHANGED' });

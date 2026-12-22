@@ -44,7 +44,7 @@ catalog.mcpTemplates=[{key:'connector-figma',name:'Figma',configurable:true,desc
 Object.assign(SoduWorkAPI,{
  taskStorageKey:()=> 'fixture-owner',
  preflightMyMcpServer:async spec=>{requests.push({action:'preflight',spec});return{ok:true}},
- probeMyMcpServer:async spec=>{requests.push({action:'probe',spec});if(window.holdProbe)await new Promise(resolve=>window.finishProbe=resolve);return failProbe?{ok:false,error:'授权已失效'}:{ok:true,authenticationTested:true,tools:['read']}},
+ probeMyMcpServer:async spec=>{requests.push({action:'probe',spec});if(window.holdProbe)await new Promise(resolve=>window.finishProbe=resolve);return failProbe?{ok:false,error:'授权已失效'}:{ok:true,authenticationTested:true,connectionState:'verified',tools:['read']}},
  saveMyMcpServer:async spec=>{requests.push({action:'save',spec});saved.push(spec);return{personal:saved}},
  capabilityCatalog:async()=>structuredClone(catalog)
 });
@@ -52,8 +52,8 @@ catalog.mcpTemplates.push({key:'connector-google-drive',name:'Google Drive',conf
 window.oauthState='connected';window.oauthCancelled=0;window.oauthAvailable=true;
 window.soduWorkAPI={openExternal:async()=>{}};
 Object.assign(SoduWorkAPI,{
- connectorOAuthProviders:async()=>({providers:[{id:'api',available:true,redirectUri:'https://hub.example.com/api/v1/mcp-servers/oauth/callback'},{id:'google-drive',label:'Google Drive',available:oauthAvailable,tokenField:'GOOGLE_ACCESS_TOKEN'}]}),
- startConnectorOAuth:async()=>({attemptId:'fixture-attempt',authorizationUrl:'https://accounts.google.com/o/oauth2/v2/auth'}),
+ connectorOAuthProviders:async()=>({providers:[{id:'api',available:true,redirectUri:'https://hub.example.com/api/v1/mcp-servers/oauth/callback'},{id:'google-drive',label:'Google Drive',available:oauthAvailable,tokenField:'GOOGLE_ACCESS_TOKEN',redirectUri:'https://hub.example.com/api/v1/mcp-servers/oauth/callback',scopes:['https://www.googleapis.com/auth/drive.readonly']}]}),
+ startConnectorOAuth:async()=>({attemptId:'fixture-attempt',authorizationUrl:'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=https://hub.example.com/api/v1/mcp-servers/oauth/callback&response_type=code&state=fixture-attempt.nonce&code_challenge=ccccccccccccccccccccccccccccccccccccccccccc&code_challenge_method=S256&scope=https://www.googleapis.com/auth/drive.readonly'}),
  connectorOAuthStatus:async()=>({state:oauthState,oauth:{provider:'google-drive',connectionId:'fixture-binding'}}),
  cancelConnectorOAuth:async()=>{oauthCancelled++}
 });

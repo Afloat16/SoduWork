@@ -39,6 +39,8 @@
   --s-doing:#f5a524; --s-doing-2:#fbc056;
   --s-done:#22c197;  --s-done-2:#54d6b3;
   --s-cancel:#a2abbb; --s-cancel-2:#c4cbd6;
+  /* Explicit permission escalation uses one semantic risk color everywhere. */
+  --access-risk:#be2943;
   --liq-todo:rgba(91,141,239,.12);  --liq-doing:rgba(245,158,11,.12);
   --liq-done:rgba(16,185,129,.12);  --liq-cancel:rgba(156,163,175,.10);
   --liq-todo-2:rgba(91,141,239,.06); --liq-doing-2:rgba(245,158,11,.06);

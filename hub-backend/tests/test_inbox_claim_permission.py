@@ -1,19 +1,26 @@
 """Real HTTP/SQLite checks for the inbox claim permission boundary (Refs #931)."""
+import asyncio
 import os
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("AUTH_SECRET", "isolated-inbox-claim-permission-test-key")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from fastapi import Request
 from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import admin, clients
 from app.automation_models import ScmRepository, WorkflowRun
 from app.deps import current_user
 from app.models import Client, Task, TaskEvent, User
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueMember, RepositoryIssueSync
+from app.services import inbox
 import test_unified_requirements as fixtures
 
 
@@ -70,6 +77,57 @@ class InboxClaimPermissionTests(unittest.IsolatedAsyncioTestCase):
             session.add(self.clients["another"])
         await self.assert_claim("pool-task", "peer", True)
         await self.assert_claim("pool-task", "another", False)
+
+    async def test_competing_claims_and_assignments_have_only_one_winner(self):
+        # File SQLite gives concurrent HTTP requests independent transactions
+        # with the same write-lock behavior as a locally hosted Hub.
+        database = Path(self.temp.name) / "claims.db"
+        with closing(sqlite3.connect(database)) as target:
+            self._schema_anchor.backup(target)
+        await self.engine.dispose()
+        self.engine = create_async_engine("sqlite+aiosqlite:///" + database.as_posix())
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with self.sessions.begin() as session:
+            (await session.get(User, "owner")).is_super = True
+
+        take = inbox._take
+        for first, second in (("claim", "claim"), ("claim", "assign"), ("assign", "claim"), ("assign", "assign")):
+            tid = f"{first}-{second}"
+            async with self.sessions.begin() as session:
+                session.add(Task(id=tid, title="Team work", status="todo", pool_org_id="company"))
+            reached, competing_write = asyncio.Event(), asyncio.Event()
+
+            async def pause_first(*args, **kwargs):
+                if not reached.is_set():
+                    reached.set()
+                    await asyncio.wait_for(competing_write.wait(), 5)
+                return await take(*args, **kwargs)
+
+            def writing(conn, cursor, statement, parameters, context, executemany):
+                if reached.is_set() and context.isupdate:
+                    competing_write.set()
+
+            async def submit(action, target):
+                return await self.call("POST", f"team/inbox/{tid}/{action}",
+                                       "owner" if action == "assign" else target,
+                                       json={"userId": target} if action == "assign" else {})
+
+            event.listen(self.engine.sync_engine, "before_cursor_execute", writing)
+            try:
+                with patch.object(inbox, "_take", pause_first):
+                    winner = asyncio.create_task(submit(first, "owner"))
+                    await asyncio.wait_for(reached.wait(), 5)
+                    a, b = await asyncio.gather(winner, submit(second, "peer"))
+            finally:
+                event.remove(self.engine.sync_engine, "before_cursor_execute", writing)
+            self.assertEqual((a.status_code, b.status_code), (200, 409), (a.text, b.text))
+            async with self.sessions() as session:
+                task = await session.get(Task, tid)
+                self.assertEqual((task.owner_user_id, task.owner_client_id, task.assignee_user_id),
+                                 ("owner", "owner", "owner"))
+                events = await session.scalars(select(TaskEvent.kind).where(
+                    TaskEvent.task_id == tid, TaskEvent.kind.in_(("claim", "assign"))))
+                self.assertEqual(list(events), [first])
 
     async def assert_claim(self, tid, who, expected):
         listing = await self.call("GET", "tasks", who)

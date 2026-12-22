@@ -94,7 +94,7 @@
   }
 
   /* Open pages that do not depend on the task table immediately. Settings use configuration, skins use the registry, notices use local storage, and team views fetch their own data. The history board waits for tasks; requirement creation and AI desks render first and refresh data after boot. */
-  const EARLY = { memory: 1, account: 1, settings: 1, shortcuts: 1, skin: 1, notices: 1, team: 1, inbox: 1, daily: 1, briefs: 1, workitems: 1,
+  const EARLY = { memory: 1, account: 1, settings: 1, shortcuts: 1, skin: 1, companions: 1, notices: 1, team: 1, inbox: 1, daily: 1, briefs: 1, workitems: 1,
                   schedules: 1, skills: 1, library: 1, models: 1, 'model-editor': 1, agents: 1, cloud: 1, codeacct: 1, usage: 1, archive: 1, approvals: 1, apps: 1,
 
 
@@ -170,6 +170,7 @@
     },
     account: (p) => window.AccountCenter?.openInPanel(p?.tab || 'security'),
     settings: () => { if (typeof openSettings === 'function') openSettings(); },
+    companions: () => window.openCompanionSettings(),
     shortcuts: () => { if (typeof openShortcutSettings === 'function') openShortcutSettings(); },
     archive: () => { if (typeof openArchiveHistory === 'function') openArchiveHistory(); },
     skin:     () => { if (typeof openSkinManager === 'function') openSkinManager(); },
@@ -245,7 +246,7 @@
   const WORKSPACE_TARGET = {
     aidesk: 'aiDeskPanel', history: 'historyBoard', workitems: 'historyBoard', add: 'addMask',
     create: 'composePanel', briefs: 'briefPanel', memory: 'sessionMemoryPanel',
-    account: 'personalAccountPanel', settings: 'settingsPanel', shortcuts: 'shortcutsPanel', archive: 'archivePanel', skin: 'skinManager', notices: 'noticePanel',
+    account: 'personalAccountPanel', settings: 'settingsPanel', shortcuts: 'shortcutsPanel', archive: 'archivePanel', skin: 'skinManager', companions: 'companionsPanel', notices: 'noticePanel',
     team: 'teamPanel', inbox: 'teamPanel', daily: 'briefPanel', schedules: 'schPanel',
     skills: 'capPanel', library: 'libraryPanel', models: 'mdPanel', agents: 'agPanel', cloud: 'cloudEnvironmentPanel', codeacct: 'caPanel', usage: 'usagePanel',
     apps: 'appsPanel', sidebarapp: 'workspaceAppPanel',
@@ -342,7 +343,7 @@
    * dismissed.
    */
   const CLOSERS = {
-    aidesk: 'closeAIDesk', settings: 'closeSettings', shortcuts: 'closeShortcutSettings', archive: 'closeArchiveHistory', skin: 'closeSkinManager',
+    aidesk: 'closeAIDesk', settings: 'closeSettings', shortcuts: 'closeShortcutSettings', archive: 'closeArchiveHistory', skin: 'closeSkinManager', companions: 'closeCompanionSettings',
     notices: 'closeNoticePanel', history: 'closeHistoryBoard', workitems: 'closeHistoryBoard', add: 'closeAdd',
     schedules: 'closeSchedulePanel', skills: 'closeSkillPanel', library: 'closeLibraryPanel', models: 'closeModelsPanel',
     apps: 'closeAppsPanel',
@@ -488,6 +489,9 @@
     if (PANEL === 'workspace' && window.WorkspaceShell) {
       WorkspaceShell.mount();
       wireWorkspaceAutoReturn();
+      // The sidebar is interactive now. A slow or superseded restore must
+      // neither hold back the native window nor disable page recovery.
+      contentReady();
     }
     applyLook();                                   /* Apply the saved theme synchronously before backend loading. */
     /*
@@ -499,7 +503,7 @@
      * Read initial arguments from the URL because desk-open IPC can arrive before its listener
      * is registered.
      */
-    const args = window.__deskArgs || {};
+    const args = PANEL === 'workspace' && window.WorkspaceNavigation?.reloadDestination?.() || window.__deskArgs || {};
     const earlyWorkspace = PANEL === 'workspace' && EARLY[String(args.view || '')];
     if (EARLY[PANEL] || earlyWorkspace) openPage(args); /* Open configuration pages without waiting for task data. */
     boot().catch((e) => console.error('[desk] 引导失败', e)).then(() => {

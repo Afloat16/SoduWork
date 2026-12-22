@@ -93,6 +93,33 @@ test('config writes send edited public fields and the revision seen by this edit
   assert.equal(f.values.get(taskKey), JSON.stringify([{id: 'saved-task'}]));
 });
 
+test('independent companions sync only when advertised, with and without a config baseline', async () => {
+  for (const preload of [false, true]) {
+    for (const keys of [undefined, ['theme'], ['theme', 'petStyleId'], ['theme', 'petStyleId', 'petBehavior'],
+      ['theme', 'petStyleId', 'petBehavior', 'petAboveFullscreen']]) {
+      const base = {theme: 'jade', _configRevision: 'old', _configKeys: keys};
+      const f = await fixture({clientDomainRead: async () => ({ok: true, value: base})});
+      if (preload) await f.api.getConfig();
+      const writes = [];
+      f.context.fetch = async (_url, opts) => {
+        if (opts.method === 'PUT') writes.push(JSON.parse(opts.body));
+        return {ok: true, status: 200, text: async () => JSON.stringify(base)};
+      };
+      const cfg = {theme: 'ruby', petStyleId: 'red-panda', petAboveFullscreen: false,
+        petBehavior: {enabled: true, click: false, idle: true, idleMinutes: 5, follow: 'fixed'}};
+      assert.equal(await f.api.syncConfig(cfg), true);
+      const expected = {theme: 'ruby'};
+      if (keys?.includes('petStyleId')) expected.petStyleId = 'red-panda';
+      if (keys?.includes('petBehavior')) expected.petBehavior = cfg.petBehavior;
+      assert.equal('petAboveFullscreen' in writes[0], false, 'never send the retired fullscreen opt-out');
+      if (preload) expected._configRevision = 'old';
+      assert.deepEqual(writes, [expected]);
+      assert.equal(cfg.petStyleId, 'red-panda');
+      assert.equal(cfg.petAboveFullscreen, false);
+    }
+  }
+});
+
 test('a stale editor preserves independent edits and exposes the conflicting Hub preference', async () => {
   const f = await fixture({clientDomainRead: async () => ({ok: true, value: {
     theme: 'dark', locale: 'en-US', _configRevision: 'old', _configKeys: ['theme', 'locale']
@@ -281,6 +308,41 @@ test('model selection can use an independently verified Hub catalog when local m
     assert.deepEqual(Array.from(result.usable, row => row.name), ['company-model']);
     assert.equal(hubReads, 1);
   }
+});
+
+test('a signed-in model picker overlaps the two local reads before contacting the Hub', async () => {
+  const catalog = Promise.withResolvers(), defaults = Promise.withResolvers(), calls = [];
+  const f = await fixture({
+    localModels: { get: () => { calls.push('local'); return catalog.promise; } },
+    localAgentModels: { get: () => { calls.push('defaults'); return defaults.promise; } },
+    clientDomainRead: async () => { calls.push('hub'); return { ok: true, value: { providers: [], usable: [] } }; },
+  });
+  const pending = f.api.myModels({ forSelection: true });
+  assert.deepEqual(calls, ['local', 'defaults']);
+  defaults.resolve({ ok: true, scopeKey: 'owner', selections: { pi: { modelName: 'local:example' } } });
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  catalog.resolve({ providers: [], usable: [{ name: 'local:example' }] });
+  assert.equal((await pending).defaultModels.pi, 'local:example');
+  assert.deepEqual(calls, ['local', 'defaults', 'hub']);
+  calls.length = 0;
+  await f.api.myModels({ forSelection: true, localDefaults: false });
+  assert.deepEqual(calls, ['local', 'hub']);
+});
+
+test('a failed device catalog cannot admit a local default or mask a concurrent identity failure', async () => {
+  const f = await fixture({
+    localModels: { get: async () => ({ ok: false }) },
+    localAgentModels: { get: async () => ({ ok: false, code: 'CLIENT_AUTH_REQUIRED' }) },
+  });
+  await assert.rejects(f.api.myModels({ forSelection: true }), { code: 'CLIENT_AUTH_REQUIRED' });
+  assert.equal(f.requests.length, 0);
+  f.context.soduWorkAPI.localAgentModels.get = async () => ({
+    ok: true, scopeKey: 'owner', selections: { pi: { modelName: 'local:example' } },
+  });
+  const result = await f.api.myModels({ forSelection: true });
+  assert.equal(result.localCatalogUnavailable, true);
+  assert.equal(result.defaultModels.pi, undefined);
 });
 
 test('model selection keeps usable local and Hub choices when only local Agent defaults fail', async () => {

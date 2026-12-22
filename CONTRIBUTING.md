@@ -51,4 +51,6 @@ The contribution policy may change; any change applies only to contributions mad
 
 ## License
 
-MDiRi project source uses the [MIT License](LICENSE), and your contributions are released under the same license. Retained third-party code, dependencies and assets keep their own licenses and original notices; see [third-party notices](NOTICE.md). Verify provenance and distribution rights before adding a skill, model, document, or asset; the project license does not override third-party terms.
+New contributions to the project are submitted under [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE). Read the exclusions and redistribution requirements in Section 2 before signing off. Earlier contributions retain the terms under which they were submitted.
+
+Verify the origin and distribution rights of any third-party code, dependency, skill, model, document or asset you add. Preserve its license and copyright notices as described in [NOTICE.md](NOTICE.md).

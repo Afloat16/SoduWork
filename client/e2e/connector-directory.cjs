@@ -120,6 +120,8 @@ async function checkConnectionTags() {
  await click('[data-name-save]');
  await wait('document.querySelector("#capModalLayer").hidden');
  assert.equal(await js('connectionData.personal.find(row=>row.id==="figma-1").name'),'Figma 设计账号');
+ assert.ok(await page(() => document.querySelector('[data-connection-key="personal:figma-1"] summary')
+   .getAttribute('aria-label').includes('Figma 设计账号')));
  report.checks.push('Personal connector names can be edited after connection');
  // A successful tag PATCH already includes the saved values. A failed re-read must not undo it.
  await page(()=>{

@@ -3,7 +3,6 @@ import React, { useState, useEffect, useRef } from 'react'
 import { api } from '../api.js'
 import { ErrorState, Loading, Icon, Modal, Confirm, toast } from '../ui.jsx'
 import { FilterInput } from '../FilterControls.jsx'
-import McpSharing from './McpSharing.jsx'
 import ConnectorIcon from '../components/ConnectorIcon.jsx'
 import { McpForm } from './McpConnectionForm.jsx'
 
@@ -105,7 +104,6 @@ export default function McpServers({ templates = [] }) {
 
   return (
     <div className="card mcp-card">
-      <McpSharing onPublished={load} />
       <div className="mcp-toolbar">
         <span className="mcp-toolbar-copy">
           <b>{tx("连接器")}</b>

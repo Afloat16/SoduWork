@@ -80,7 +80,7 @@ test('vision sends more than four images in bounded batches and preserves every 
   assert.deepEqual(result.observation.batches.map((item) => item.imageRange), [[1, 4], [5, 8], [9, 9]]);
 });
 
-test('native session preserves images; new images require vision while text follow-ups disclose omitted history', () => {
+test('native session preserves images; new images require vision while text follow-ups disclose omitted history', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../main/pi-session/session.js'), 'utf8');
   assert.match(source, /vision\.analyze\(ctx\.identity, observationInputs, promptText\)/);
   assert.match(source, /visionContract\.augment\(modelPrompt, observed\)/);
@@ -89,7 +89,10 @@ test('native session preserves images; new images require vision while text foll
   assert.match(source, /prep\.model\?\.input\?\.includes\('image'\)/);
   assert.match(source, /imageRouting\.observationInputs\(ctx\.prep\.model, visualInputs, ctx\.piSession\.messages,\s*\{ allowHistoryOmission: true \}\)/);
   assert.match(source, /imageRouting\.historyNotice\(ctx\.prep\.model, visualInputs, ctx\.piSession\.messages\)/);
-  assert.match(source, /modelPrompt = connectors\.augment\(modelPrompt, historyNotice\)/);
+  assert.match(source, /modelPrompt = prepared\.augment\(attachmentContract\.augment\(promptText, files\), historyNotice\)/);
+  const turn = await require('../main/pi-session/plugin-turn').prepare({}, {});
+  assert.match(turn.augment('Follow up', 'Omitted image history'), /Omitted image history/);
+  turn.cleanup();
   assert.match(source, /_promptComplete\(modelPrompt, \{ images: nativeImages \? visualInputs : \[\](?=\s*[,}])/);
   const continuation = fs.readFileSync(path.join(__dirname, '../main/pi-session/output-continuation.js'), 'utf8');
   assert.match(continuation, /return \(prompt, options\) => complete\(session, accumulator, prompt, options/);

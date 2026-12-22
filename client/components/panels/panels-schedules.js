@@ -336,14 +336,12 @@ function _renderSchPanel() {
     return;
   }
   if (!rows.length) {
-    /* Empty state includes an explanation, next action, and usable examples. */
+    /* The create menu in the page header is the single entry point for a new schedule. */
     body.innerHTML =
-      '<div class="sk-empty"><span class="sk-empty-ico">' +
+      '<div class="sk-empty sw-empty-state"><span class="sk-empty-ico sw-empty-state-icon">' +
       '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg></span>' +
-      '<b>还没有定时任务</b>' +
-      '<span>按设定时间创建普通会话，发送提示词并在对话中查看过程与结果。<br>点击右上角「创建」，选择对话创建或手动配置。</span>' +
-      '<span class="sk-empty-eg">常见的两种：<em>每天 18:00 · 汇总今天干了什么</em>' +
-      '<em>每周一 09:00 · 把上周的 bug 归归类</em></span></div>';
+      '<b class="sw-empty-state-title">还没有定时任务</b>' +
+      '<span class="sw-empty-state-description">按设定时间创建会话，发送提示词并在对话中查看结果。</span></div>';
     const recipesHtml = _schRecipeHtml(false);
     if (recipesHtml) body.insertAdjacentHTML('beforeend', recipesHtml);
     if (recipesHtml) _schBindRecipes(body);

@@ -371,7 +371,7 @@
         }
         if (options.runtime) {
           if (!plan.tools.length) return flow.finish('此连接没有可用的只读操作', '', false);
-          if (['google-drive', 'linear'].includes(plan.oauth?.provider)) {
+          if (plan.oauth?.pinned) {
             return flow.ask(options.title, join(plan.name, display(tags),
               t('仅限读取。登录后将在当前 Hub 和执行机验证，保存并继续。')), [
               action('oauth', '登录并继续', () => credentials(true), ['登录'], true),
@@ -461,6 +461,68 @@
     function changeTls(done = confirmTest) {
       return setTls ? [action('change-tls', '修改 TLS', () => chooseTls(done))] : [];
     }
+    function acceptsSrv(host, port, portField) {
+      return port === portField?.default && !/^(?:localhost|[0-9.]+|::1)$/i.test(host);
+    }
+    function changeDetails() {
+      if (!plan.database || oauth || plan.managed) return [];
+      const { host, port, database, user, srv, tls, authDb } = plan.setup;
+      const endpoint = tls?.mode === 'scheme' ? tls.key : undefined;
+      // Only reviewed address and account roles can be corrected here. Keep
+      // scopes, transport policy and authorization on their own cards.
+      const fields = plan.fields.filter(field => !field.secret && [host, port, database, user, endpoint].includes(field.key));
+      if (!fields.length) return [];
+      return [action('change-details', '修改连接信息', () => flow.form(plan.name,
+        join(t('填写内容不会进入对话。'), credentialFields().length && t('更改地址、端口或账号后，需要重新填写凭据。')), {
+          fields,
+          prefill: key => values[key],
+          check(data) {
+            for (const field of fields) {
+              const { key } = field;
+              if (!plan.accepts(field, data[key])) return { key, message: key === port ?
+                '端口应为 1 到 65535 之间的整数。' : '输入无效，请按要求重新填写。' };
+            }
+            if (endpoint && global.SoduWorkConnectorConfig.tlsEnabled(plan.setup, data) !==
+                global.SoduWorkConnectorConfig.tlsEnabled(plan.setup, values))
+              return { key: endpoint, message: '请保持原协议，使用「修改 TLS」切换加密方式。' };
+            if (srv && values[srv] === 'true' && !acceptsSrv(data[host], data[port], fields.find(field => field.key === port)))
+              return { key: host, message: '输入无效，请按要求重新填写。' };
+          },
+          submit(data) {
+            let changedTarget = false;
+            for (const { key, default: fallback } of fields) {
+              const value = data[key] || fallback;
+              if (key !== database && value !== (values[key] || fallback)) changedTarget = true;
+              values[key] = value;
+            }
+            if (!changedTarget) return confirmTest();
+            input = undefined;
+            for (const field of plan.fields) if (field.secret) delete values[field.key];
+            if (authDb && !values[user]) delete values[authDb];
+            // Recompute local TLS flags if the new address crosses the loopback boundary.
+            setTls?.(tlsEnabled);
+            return authentication();
+          },
+        }))];
+    }
+    function changeAuthDb() {
+      if (plan.database !== 'mongodb' || !values[plan.setup.user]) return [];
+      const key = plan.setup.authDb;
+      const field = plan.fields.find(item => item.key === key && !item.secret);
+      if (!field) return [];
+      return [action('change-auth-db', '修改鉴权数据库', () => {
+        flow.form(plan.name, t('请填写创建该账号时使用的数据库名，例如 admin。业务库和其他连接设置保持不变。'), {
+          fields: [{ ...field, required: true }],
+          prefill: () => values[key],
+          check: data => data[key] && plan.accepts(field, data[key]) ? null :
+            { key, message: '输入无效，请按要求重新填写。' },
+          submit(data) {
+            values[key] = data[key];
+            return confirmTest();
+          },
+        });
+      })];
+    }
     function collect(showScopes = false) {
       const { setup } = plan;
       const { tls, host, port, user, authDb, srv } = setup;
@@ -475,20 +537,20 @@
           values[key] = item.default;
           return false;
         }
-        if (key === authDb && supplied && input.uri && !values[user]) return false;
-        if (key === srv && (values[port] && values[port] !== portField?.default ||
-            /^(?:localhost|[0-9.]+|::1)$/i.test(values[host]))) return false;
+        if (key === authDb && plan.database === 'mongodb' && !item.required) return false;
+        if (key === srv && !acceptsSrv(values[host], values[port] || portField?.default, portField)) return false;
         return true;
       });
-      const scopedField = field => /(?:_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$)/.test(field.key);
+      const scopedField = field => plan.database && plan.allowWrites &&
+        /^(?:DATA|SCHEMA)_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/.test(field.key);
       const scopedFields = fields.filter(scopedField);
-      const visibleFields = showScopes ? fields : fields.filter(field => !scopedField(field));
+      const visibleFields = showScopes ? scopedFields : fields.filter(field => !scopedField(field));
       function proceed() {
         setTls = transport(plan, values);
         return setTls ? chooseTls(authentication) : authentication();
       }
-      if (!fields.length) return proceed();
-      const canPaste = !options.runtime && !options.dependency && fields.some(item => item.key === host);
+      if (!visibleFields.length) return chooseWriteScope();
+      const canPaste = !options.runtime && !options.dependency && visibleFields.some(item => item.key === host);
       const portError = '端口应为 1 到 65535 之间的整数。';
       const invalid = '输入无效，请按要求重新填写。';
       // Resolve a pasted address before checking missing fields. Only declared
@@ -530,8 +592,7 @@
             !scopedFields.some(field => filled[field.key] || values[field.key]))
           return { problem: { key: scopedFields[0].key, message: '请填写至少一个授权范围，或返回选择全部资源。' } };
         if (authDb && !(filled[user] || values[user])) delete filled[authDb];
-        if (srv && filled[srv] === 'true' && ((filled[port] || values[port]) !== portField?.default ||
-            /^(?:localhost|[0-9.]+|::1)$/i.test(filled[host] || values[host])))
+        if (srv && filled[srv] === 'true' && !acceptsSrv(filled[host] || values[host], filled[port] || values[port], portField))
           return { problem: { key: srv, message: invalid } };
         return { filled, source };
       }
@@ -541,7 +602,7 @@
       } : field);
       function chooseWriteScope() {
         if (!scopedFields.length) return proceed();
-        flow.ask(join(plan.name, '写入范围'), '默认允许当前数据库中的全部资源。需要收窄权限时再按名称填写。', [
+        flow.ask(join(plan.name, t('写入范围')), t('授权范围适用于当前数据库。每次变更仍需确认。'), [
           action('all-resources', '全部资源', () => {
             for (const field of scopedFields) values[field.key] = '*';
             return proceed();
@@ -559,7 +620,7 @@
           if (source) input = source;
           if (mismatch) return selectDatabase(plan.database);
           Object.assign(values, filled);
-          return plan.database && plan.allowWrites && !showScopes ? chooseWriteScope() : proceed();
+          return showScopes ? proceed() : chooseWriteScope();
         },
       });
     }
@@ -602,13 +663,13 @@
       buttons.push(edit);
       const gmail = templateKey === 'connector-gmail' && !plan.oauth;
       flow.form(join(plan.name, t('填写凭据')), join(t('填写内容不会进入对话。'),
-        plan.managed && t('下一步将提交至当前 Hub 授权。'),
+        plan.managed && plan.oauth?.source !== 'local' && t('下一步将提交至当前 Hub 授权。'),
         input?.ignored && t('未应用额外的连接串参数，请核对后继续。'),
         needsLocalCa() && t('当前 Hub 的本机 TLS 连接需要 CA 证书。'),
         gmail && (plan.allowWrites ? t('请准备具有 Gmail 读取和发送权限的 Google 访问令牌。') :
           t('请准备具有 gmail.readonly 权限的 Google 访问令牌。'))), {
         fields: secrets.map(field => ({ ...field, paste: text => global.SoduWorkConnectorConfig.credentialPaste(field.key, text) })),
-        prefill: key => input?.takePassword?.(plan, values, key),
+        prefill: key => values[key] ?? input?.takePassword?.(plan, values, key),
         check(data) {
           for (const field of secrets) {
             if (field.required && !data[field.key]) return { key: field.key, message: '请先填写这一项。' };
@@ -631,7 +692,7 @@
         const result = await plan.authorize(values);
         if (!flow.current()) return;
         if (resumeRead) return test();
-        if (options.runtime && ['google-drive', 'linear'].includes(plan.oauth?.provider)) {
+        if (options.runtime && plan.oauth?.pinned) {
           const matches = plan.existing.filter(item => !item.company && result.matchingConnectorIds?.includes(item.id));
           if (matches.length && !options.reconnectId) return flow.ask('要复用已有连接，还是新增一个？', result.accountHint,
             [...matches.map(reuseAction), action('new', '新增连接', test)]);
@@ -703,7 +764,7 @@
           if (result.authenticationTested !== true) return flow.finish('账号或权限验证未通过', '', false);
           return save();
         }
-        if (options.runtime && oauth && ['google-drive', 'linear'].includes(plan.oauth?.provider) && result.authenticationTested)
+        if (options.runtime && oauth && plan.oauth?.pinned && result.authenticationTested)
           return save();
         const confirm = () => flow.ask(join(plan.name, testLabel(result)),
           join(tlsStatus(), scope(), plan.database && values.READ_TABLES && join(t('限制读取范围'), values.READ_TABLES),
@@ -715,13 +776,14 @@
       } catch (error) {
         if (!flow.current()) return;
         const table = error?.code === 'dbTable' && values.VERIFY_TABLE;
-        const reenter = !oauth && credentialFields().length && ['dbAuth', 'needs_auth', 'probe'].includes(error?.code);
-        if (setTls || table || reenter) return flow.ask(service.errorMessage(error) || '测试未通过，请检查连接信息。',
-          tlsStatus(), [retry(test), ...changeTls(), ...(table ? [action('table', '指定测试表', chooseTable)] : []),
-            ...(reenter ? [action('credentials', '填写凭据', () => {
-              for (const field of credentialFields()) delete values[field.key];
-              return credentials(false);
-            })] : []), edit]);
+        const correctable = ['dbAuth', 'dbProbe', 'dbTable', 'sqlite', 'needs_auth', 'probe', 'preflight', 'fields', 'credentials'].includes(error?.code);
+        const details = correctable ? changeDetails() : [];
+        const reenter = correctable && !oauth && credentialFields().length;
+        if (setTls || table || reenter || details.length) return flow.ask(service.errorMessage(error) || '测试未通过，请检查连接信息。',
+          tlsStatus(), [retry(test), ...details, ...changeTls(),
+            ...(['dbAuth', 'needs_auth'].includes(error?.code) ? changeAuthDb() : []),
+            ...(table ? [action('table', '指定测试表', chooseTable)] : []),
+            ...(reenter ? [action('credentials', '填写凭据', () => credentials(false))] : []), edit]);
         failed(error, '测试未通过，请检查连接信息。', test);
       }
     }

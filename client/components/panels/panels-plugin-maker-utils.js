@@ -107,14 +107,35 @@
     input.click();
   }
   const repairs = new Set();
+  function confirmSkillPreflight(name, ctx) {
+    const layer = ctx.openModal('将完整技能包提交到当前 Hub 预检？', '包含全部文件和脚本。预检不会安装、运行或共享技能。',
+      '<div class="cap-import-card"><b data-user-content>' + html(name) + '</b></div>',
+      '<button class="btn-mini" id="capModalCancel">取消</button><span class="push"></span>' +
+      '<button class="btn-mini primary" id="capSkillPreflight">提交 Hub 预检</button>');
+    return new Promise(resolve => {
+      const marker = { cancel: () => resolve(false) };
+      layer._skillView = marker;
+      layer.querySelector('#capModalCancel').onclick = ctx.closeModal;
+      layer.querySelector('#capSkillPreflight').onclick = () => {
+        if (layer.hidden || layer._skillView !== marker) return;
+        layer._skillView = null;
+        ctx.closeModal();
+        resolve(true);
+      };
+    });
+  }
   async function openSkillPackage(result, ctx, isCurrent = () => true, receipt) {
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const packet = result.skillPackage;
     if (!packet?.base64 || !packet.name || typeof ctx.openSkillImport !== 'function') throw Error('技能安装入口不可用，请更新并重启 SoduWork');
+    const current = () => isCurrent() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    if (!await confirmSkillPreflight(packet.name, ctx) || !current()) return false;
+    await receipt?.verify();
+    if (!current()) return false;
     const bytes = Uint8Array.from(atob(packet.base64), char => char.charCodeAt(0));
     const file = new File([bytes], packet.name, { type: 'application/zip' });
     const preview = await global.SoduWorkAPI.preflightMySkill(file);
-    if (!isCurrent() || scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return false;
+    if (!current()) return false;
     if (preview?.ok !== true) throw Error('技能包预检没有通过');
     ctx.openSkillImport(file, preview, receipt);
     return true;
@@ -157,8 +178,11 @@
       const receipt = {
         installed: global.NativeChat?.creationReceipt?.(ref, result.kind === 'skill' ? 'skill' : 'plugin'),
         async verify() {
-          const current = isCurrent() && (!revision || await api.pluginDraft(ref, target, revision));
-          if (!isCurrent() || !current || revision && !current.ok) {
+          if (!isCurrent()) throw Error('成果已变化，请重新打开最新草稿');
+          if (!revision && result.kind !== 'skill') return;
+          const current = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
+          if (!isCurrent() || !current?.ok || result.kind === 'skill' && (current.kind !== 'skill' ||
+              current.skillPackage?.name !== result.skillPackage.name || current.skillPackage?.base64 !== result.skillPackage.base64)) {
             throw Error('成果已变化，请重新打开最新草稿');
           }
         },

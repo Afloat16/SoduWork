@@ -84,9 +84,11 @@ function applyPetVisible() {
   if (!p) return;                       /* Workspace windows have no desktop pet. */
   /* Visibility follows the persisted preference; no temporary override is applied. */
   const on = cfg.petVisible === true;
+  globalThis.syncCompanionLayer?.();
   p.style.display = on ? '' : 'none';
   if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
+  globalThis.CompanionHost?.sync?.();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }
 /* Refresh dock visibility through _syncSidebar, the shared visibility decision point. */
@@ -296,7 +298,8 @@ function _bindSettingsEvents() {
   if (pv) {
     pv.checked = cfg.petVisible === true;
     pv.addEventListener('change', () => {
-      cfg.petVisible = pv.checked; saveCfg('petVisible');
+      cfg.petVisible = pv.checked;
+      saveCfg('petVisible');
       applyPetVisible();
     });
   }

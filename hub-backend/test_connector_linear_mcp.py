@@ -257,6 +257,9 @@ class LinearPilot(unittest.IsolatedAsyncioTestCase):
         self.refresh = "synthetic-rotated-refresh"
         with self.assertRaises(oauth.AuthorizationUnavailable):
             await self.runtime()
+        self.status = 403
+        with self.assertRaises(oauth.AuthorizationUnavailable):
+            await self.runtime()
         async with self.sessions() as session:
             grant = oauth.unpack(await oauth.row_for(session, "token", row["oauth"]["connectionId"]))
             self.assertEqual(grant["refreshToken"], self.refresh)

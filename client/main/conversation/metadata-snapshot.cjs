@@ -37,9 +37,19 @@ function finish(before, after, opened, closed, byteLength) {
   // separately so callers can bound or parse the bytes they actually read.
   return { stat: after, byteLength };
 }
+function checkedStat(root, file, direct) {
+  // For a direct child the pathname stat already inspects the final link.
+  // Keep the parent check on both sides of every read, including cache hits.
+  if (direct) {
+    if (fs.lstatSync(root).isSymbolicLink()) throw Error('会话元数据目录不能是链接');
+  } else assertNoLinks(root, file);
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (stat.isSymbolicLink()) throw Error('会话元数据不能是链接');
+  return stat;
+}
 function readHandle(root, file, maxBytes, consume) {
-  assertNoLinks(root, file);
-  const before = fs.lstatSync(file, { bigint: true });
+  const direct = root !== file && path.dirname(file) === root && path.resolve(file) === file;
+  const before = checkedStat(root, file, direct);
   if (!before.isFile()) throw Error('Invalid conversation metadata');
   let fd;
   try {
@@ -47,8 +57,7 @@ function readHandle(root, file, maxBytes, consume) {
     const opened = fs.fstatSync(fd, { bigint: true });
     const byteLength = openedLength(before, opened, maxBytes);
     const result = consume(fd, byteLength);
-    assertNoLinks(root, file);
-    const after = fs.lstatSync(file, { bigint: true }), closed = fs.fstatSync(fd, { bigint: true });
+    const after = checkedStat(root, file, direct), closed = fs.fstatSync(fd, { bigint: true });
     return { ...result, ...finish(before, after, opened, closed, byteLength) };
   } catch (error) { throw afterObservation(error); }
   finally { if (fd !== undefined) fs.closeSync(fd); }
@@ -83,17 +92,19 @@ function readRecorded(root, relative, expected, maxBytes) {
   }
 }
 
-function digest(root, file, maxBytes = Infinity) {
+function digest(root, file, maxBytes = Infinity, { keepSmall = false } = {}) {
   return readHandle(root, file, maxBytes, (fd, byteLength) => {
-    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(Math.min(64 * 1024, byteLength + 1));
+    const retain = keepSmall && byteLength < buffer.length;
     const limit = byteLength + 1; let size = 0;
     while (size < limit) {
-      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, limit - size), size);
+      const offset = retain ? size : 0;
+      const count = fs.readSync(fd, buffer, offset, Math.min(buffer.length, limit - size), size);
       if (!count) break;
-      hash.update(buffer.subarray(0, count)); size += count;
+      hash.update(buffer.subarray(offset, offset + count)); size += count;
     }
     if (size !== byteLength) throw changed();
-    return { revision: hash.digest('hex') };
+    return { revision: hash.digest('hex'), ...(retain ? { bytes: buffer.subarray(0, size) } : {}) };
   });
 }
 

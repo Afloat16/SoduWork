@@ -1,5 +1,7 @@
 # Third-party notices
 
+The desktop installer includes the MITNC-1.0 project license in `resources/LICENSE.txt`. For material previously released under MIT, see `resources/third-party/licenses/soduwork-legacy-MIT.txt`.
+
 The sections below list third-party components bundled in the desktop installers and their licenses. Components used only by source builds are recorded in `third-party/manifest.json`.
 
 ## 7-Zip (Windows installer)
@@ -71,7 +73,7 @@ and run-time hooks taken from the PyInstaller wheel.
 
 The Bootloader Exception permits the bootloader to be combined with and distributed
 as part of an executable without placing the combined program under the GPL. The
-Runner's own code remains under the SoduWork MIT license, and its Python
+Runner's project-owned code uses MITNC-1.0 (MIT + NO CLAUDE), and its Python
 dependencies keep their own licenses. The complete PyInstaller license, including
 the exception, is included as `COPYING.txt` in the Runner's `third-party/python/pyinstaller-<version>`
 directory.

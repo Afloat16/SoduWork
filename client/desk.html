@@ -12,7 +12,7 @@
 (function(){
   var q=new URLSearchParams(location.search);
   var p=q.get('panel')||'workspace';
-  var T={workspace:'工作区',preferences:'设置',aidesk:'AI 团队',account:'个人信息',settings:'设置',shortcuts:'快捷键',skin:'外观',notices:'通知',
+  var T={workspace:'工作区',preferences:'设置',aidesk:'AI 团队',account:'个人信息',settings:'设置',shortcuts:'快捷键',skin:'外观',companions:'桌面伙伴',notices:'通知',
          history:'需求池',team:'团队',inbox:'收件箱',daily:'简报',add:'添加需求',
          detail:'需求详情',multi:'多路控制台',console:'控制台',schedules:'自动化',
          skills:'插件',apps:'应用',chatbar:'对话',library:'资料库',models:'我的模型','model-editor':'模型配置',agents:'Agent 管理',cloud:'云端环境',codeacct:'代码账号',usage:'我的用量',archive:'归档会话',approvals:'待我确认',briefs:'简报',create:'新建'};
@@ -104,6 +104,7 @@
 <link rel="stylesheet" href="components/panels/panels-aidesk-office.css">
 <link rel="stylesheet" href="components/panels/panel-forms.css">
 <link rel="stylesheet" href="components/panels/panels.css">
+<link rel="stylesheet" href="components/panels/empty-state.css">
 <link rel="stylesheet" href="components/panels/panels-forward-plugin.css">
 <!-- Native chat connects directly to local Pi, replacing the former embedded pi-web-ui iframe. -->
 <link rel="stylesheet" href="components/panels/panels-chat.css">
@@ -120,6 +121,7 @@
 <link rel="stylesheet" href="components/workspace/workspace-sidebar-projects.css">
 <link rel="stylesheet" href="components/workspace/workspace-page-layout.css">
 <link rel="stylesheet" href="components/skin-manager/skin-manager.css">
+<link rel="stylesheet" href="components/pet/companion.css">
 <link rel="stylesheet" href="components/team/team.css">
 <link rel="stylesheet" href="components/reports/work-briefs.css">
 <link rel="stylesheet" href="components/gantt/gantt.css">
@@ -137,6 +139,7 @@
 <link rel='stylesheet' href='components/panels/panels-compose-skills.css'>
 <link rel='stylesheet' href='components/panels/work-intent.css'>
 <link rel="stylesheet" href="components/settings/settings.css">
+<link rel="stylesheet" href="components/settings/companions.css">
 <link rel="stylesheet" href="components/settings/shortcut-settings.css">
 <link rel="stylesheet" href="components/settings/client-update-view.css">
 <link rel="stylesheet" href="components/archive/archive-history-panel.css">
@@ -296,15 +299,15 @@
   <section class="set-group desktop-entries">
     <h2 class="k">桌面入口</h2>
     <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="dockVisibleChk">屏幕右侧快捷栏</label>
-    <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="petVisibleChk">SoduWork 悬浮球</label>
+    <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="petVisibleChk">桌面伙伴</label>
     <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="trayVisibleChk" checked><span id="trayLabel">系统托盘图标</span></label>
   </section>
   <div class="set-group set-access-default"><div class="k">默认授权模式</div>
     <div class="set-note">仅保存在此设备，用于支持统一授权的新建对话；已有会话、需求和自动化保持原有权限。</div>
     <div id="defaultAccessModes" class="set-access-options" role="radiogroup" aria-label="默认授权模式" aria-busy="true">
-      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6z M8 12l3 3 5-6"/></svg>默认权限</b><small>工作区内处理文件，其他操作按需确认</small></button>
-      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>只读</b><small>查看与分析，不修改文件或运行命令</small></button>
-      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>减少确认，允许操作工作区外的资源</small></button>
+      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6z M8 12l3 3 5-6"/></svg>默认权限</b><small>工作区内处理文件，其他操作先询问</small></button>
+      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>只读</b><small>仅查看和分析，不修改文件</small></button>
+      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>可读写文件、运行命令、访问网络</small></button>
     </div>
     <div id="defaultAccessStatus" class="set-note" role="status">正在读取默认授权模式…</div>
   </div>
@@ -322,6 +325,90 @@
     <div class="client-update-blockers" id="clientUpdateBlockers" hidden></div>
   </div>
 </div>
+
+<section id="companionsPanel" hidden aria-labelledby="companionsTitle" aria-describedby="companionsHint">
+  <header class="ws-page-head">
+    <div class="set-page-title"><h1 class="set-page-main-title" id="companionsTitle" data-i18n="nav.companions">桌面伙伴</h1><p class="set-page-sub" id="companionsHint">选择悬浮球或动态助手</p></div>
+    <div class="companion-tabs" role="tablist" aria-labelledby="companionsTitle">
+      <button type="button" role="tab" id="companionAppearanceTab" data-companion-tab="appearance" aria-selected="true" aria-controls="companionAppearance">伙伴形象</button>
+      <button type="button" role="tab" id="companionBehaviorTab" data-companion-tab="behavior" aria-selected="false" aria-controls="companionBehavior" tabindex="-1">互动行为</button>
+    </div>
+  </header>
+  <div class="companions-body">
+    <div class="companions-catalog" role="tabpanel" id="companionAppearance" aria-labelledby="companionAppearanceTab"></div>
+    <div class="companion-behavior" role="tabpanel" id="companionBehavior" aria-labelledby="companionBehaviorTab" hidden>
+      <label class="pref-switch companion-master">
+        <span><strong>开启互动</strong><small>互动设置适用于动态萌宠和悬浮助手。</small></span>
+        <input type="checkbox" role="switch" id="companionEnabled">
+      </label>
+      <div class="companion-options">
+        <div class="companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span><strong id="companionFollowLabel">伙伴朝向</strong><small>鼠标靠近时，伙伴会看向它，移远后视线回正。</small></span>
+          <div class="companion-follow" role="group" aria-labelledby="companionFollowLabel">
+            <button type="button" data-companion-follow="gaze">跟随鼠标</button>
+            <button type="button" data-companion-follow="fixed">固定朝向</button>
+          </div>
+        </div>
+        <label class="pref-switch companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 9 12 4.5-5 2.5-2.5 5Z M9 2v3 M2 9h3 M4 4l2 2 M14 4l-2 2 M4 14l2-2"/></svg>
+          <span><strong>点击回应</strong><small>点一下，伙伴会打招呼。连点两下，它会更开心。</small></span>
+          <input type="checkbox" role="switch" id="companionClick">
+        </label>
+      </div>
+      <div class="companion-options companion-idle">
+        <label class="pref-switch companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span><strong>空闲打盹</strong><small id="companionIdleHint">没有工作或待办时，电脑持续空闲才会开始休息。</small></span>
+          <input type="checkbox" role="switch" id="companionIdle" aria-controls="companionIdleDetails">
+        </label>
+        <div id="companionIdleDetails">
+          <div class="companion-delay">
+            <label for="companionIdleMinutes">等待时长</label>
+            <select id="companionIdleMinutes" aria-describedby="companionIdleHint">
+              <option value="1">1 分钟</option><option value="5">5 分钟</option>
+              <option value="10">10 分钟</option><option value="30">30 分钟</option>
+            </select>
+          </div>
+          <div class="companion-sequence" id="companionIdleFlow">
+            <span class="companion-phase" data-phase="ready"><span class="companion-pose"><img alt="" draggable="false"></span>待命</span>
+            <span class="companion-interval" id="companionUntilRest"></span>
+            <span class="companion-phase" data-phase="resting"><span class="companion-pose"><img alt="" draggable="false"></span>坐下休息</span>
+            <span class="companion-interval" id="companionUntilSleep"></span>
+            <span class="companion-phase" data-phase="sleep"><span class="companion-pose"><img alt="" draggable="false"></span>打盹</span>
+          </div>
+          <small>移动鼠标、按键或开始工作即可唤醒，之后重新计时。</small>
+        </div>
+      </div>
+      <dl class="companion-shortcuts">
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0"/></svg>查看通知</dt>
+          <dd>右键点击桌面伙伴，或点击未读角标。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M12 3v18M6 9l-3 3 3 3M18 9l3 3-3 3M9 6l3-3 3 3M9 18l3 3 3-3"/></svg>移动伙伴</dt>
+          <dd>按住伙伴拖动，松开后保存位置。</dd>
+        </div>
+      </dl>
+    </div>
+    <aside class="companion-preview" aria-labelledby="companionName">
+      <div class="companion-stage">
+        <span class="companion-selected" id="companionPreviewStatus" aria-live="polite">正在使用</span>
+        <button type="button" class="companion-model" aria-labelledby="companionName" aria-describedby="companionTryHint"></button>
+      </div>
+      <div class="companion-info">
+        <h2 id="companionName" aria-live="polite"></h2>
+        <div class="companion-size"></div>
+        <p id="companionTryHint" hidden></p>
+        <button type="button" class="sw-btn sw-btn-subtle" id="companionTrySleep" hidden>试试打盹</button>
+        <div class="companion-actions" role="group" aria-labelledby="companionActionsLabel" hidden>
+          <div id="companionActionsLabel">动作预览</div>
+          <div class="companion-states"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
 
 <!-- Shortcuts use the workspace shell with categories inside the scrollable shortcut list. -->
 <section class="shortcuts-page" id="shortcutsPanel" hidden aria-labelledby="shortcutsPageTitle" aria-describedby="shortcutsPageHint">
@@ -573,6 +660,11 @@
 <script src="core/localized-text.js"></script>
 <script src="core/user.js"></script>
 <script src="core/skin-registry.js"></script>
+<script src="components/pet/companion-registry.js"></script>
+<script src="components/companion-3d/adapter.js"></script>
+<script src="components/pet/companion-renderer.js"></script>
+<script src="components/pet/companion-behavior.js"></script>
+<script src="components/pet/soduwork-pet-skin.js"></script>
 <script src="core/drag.js"></script>
 <!-- Cross-window bridge: Entry routes open locally here; settings, skins, notices and requirements remain synchronized. -->
 <script src="core/win-bridge.js"></script>
@@ -837,6 +929,7 @@
 <script src="components/skin-manager/skin-manager.js"></script>
 <script src="components/settings/client-update-view.js"></script>
 <script src="components/settings/settings.js"></script>
+<script src="components/settings/companions.js"></script>
 <script src="core/shortcut-bindings.js"></script>
 <script src="components/settings/shortcut-settings.js"></script>
 <script src="components/team/team-overview.js"></script>

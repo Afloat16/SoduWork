@@ -8,13 +8,19 @@
   const SUPPORTED_LOCALES = new Set(['zh-CN', 'en-US', 'ja-JP', 'ko-KR']);
   const CFG_SERVER_OWNED = ['modelProviders'];
   const stripServerOwned = value => {
-    if (value && typeof value === 'object') CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+    if (value && typeof value === 'object') {
+      CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+      // Old profiles and Hubs can still contain the retired fullscreen opt-out.
+      delete value.petAboveFullscreen;
+    }
     return value;
   };
   function safeParseCfg(raw) {
     try { const value = JSON.parse(raw || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
     catch (_) { return {}; }
   }
+  const hasSkinChoice = config => 'theme' in config || 'character' in config || '_lastSkinId' in config;
+  const appearanceFields = ['theme', 'character', 'tube', '_lastSkinId', '_defaultLogoVersion', 'petVisible'];
   // Older settings identified the skin only by character and palette. Do not
   // let the current window's ID override that choice when merging a snapshot.
   function mergeCfg(target, incoming) {
@@ -64,7 +70,7 @@
     try {
       const raw = key && global.localStorage.getItem(LS_CFG_PENDING + '@' + key);
       // Compare drafts and live settings with the same device preference.
-      if (raw) return preserveExplicitLocale(JSON.parse(raw));
+      if (raw) return preserveExplicitLocale(stripServerOwned(JSON.parse(raw)));
     } catch (_) {}
     return null;
   }
@@ -109,6 +115,7 @@
     const localEdits = new Map();
     let editScope = '';
     const clone = value => JSON.parse(JSON.stringify(value));
+    let configWrite = null;
     Object.defineProperties(store, {
       tasks: { get() { return this._tasks; } }, cfg: { get() { return this._cfg; } },
       taskState: { get() { return this._taskState; } }, taskError: { get() { return this._taskError; } },
@@ -179,9 +186,24 @@
         this._snapshotEvents?.push({ type: 'task.deleted', id });
         delete this._shadow[id]; this._writeShadow();
       },
+      latestPetBehavior() {
+        return safeParseCfg(global.localStorage.getItem(LS_CFG)).petBehavior ?? this._cfg.petBehavior;
+      },
       saveCfg(...editedFields) {
         if (this._initializing) return;
+        const petStyleChanged = editedFields.includes('petStyleId');
+        const petBehaviorChanged = editedFields.includes('petBehavior');
         const key = scope(), epoch = this._taskEpoch;
+        // Theme and companion edits can race WinSync. Preserve the most
+        // recent choice on the other surface when saving this snapshot.
+        const stored = safeParseCfg(global.localStorage.getItem(LS_CFG));
+        if (petStyleChanged || petBehaviorChanged) {
+          for (const field of appearanceFields) {
+            if (field in stored && !editedFields.includes(field)) this._cfg[field] = stored[field];
+          }
+        }
+        if (!petStyleChanged && stored.petStyleId) this._cfg.petStyleId = stored.petStyleId;
+        if (!petBehaviorChanged && stored.petBehavior) this._cfg.petBehavior = stored.petBehavior;
         preserveExplicitLocale(this._cfg);
         if (editScope !== key) localEdits.clear();
         editScope = key;
@@ -196,6 +218,21 @@
         const epoch = this._taskEpoch, revision = this._cfgRevision, key = scope();
         const pending = pendingConfig(key);
         if (pending && JSON.stringify(pending) !== JSON.stringify(this._cfg)) return;
+        // PUT advances the Hub revision. If a second picker edit outlasts
+        // the debounce, send only the latest draft after the first response.
+        if (configWrite && current(configWrite.epoch, configWrite.key)) {
+          if (configWrite.revision !== revision) configWrite.next = { notifyFailure };
+          return;
+        }
+        const request = { epoch, key, revision };
+        configWrite = request;
+        const finish = () => {
+          if (configWrite !== request) return;
+          configWrite = null;
+          if (request.next && current(epoch, key) && hasPendingConfig(key) && !this._syncC) {
+            this._syncCfgToHub(request.next);
+          }
+        };
         const draftAtStart = JSON.stringify(pending);
         const sameDraft = () => JSON.stringify(pendingConfig(key)) === draftAtStart;
         const done = ok => {
@@ -225,10 +262,10 @@
             if (replaced.length) {
               global.petSay?.('设置已在其他窗口更新，请核对后重新保存。');
             }
-            this._syncCfgToHub();
-          }, () => done(false));
+            request.next = { notifyFailure };
+          }, () => done(false)).finally(finish);
         }
-        catch (_) { done(false); }
+        catch (_) { done(false); finish(); }
       },
       _applyConfigPatch(patch) {
         if (!patch || typeof patch !== 'object') return;
@@ -245,13 +282,26 @@
         this._localLocaleIntent = localLocaleIntent();
         if (incoming.locale && this._localLocaleIntent &&
             normalizeLocale(incoming.locale) !== this._localLocaleIntent) delete incoming.locale;
+        // WinSync may be queued behind this patch. Merge local appearance
+        // edits first so only fields explicitly sent by the Hub override them.
+        const latest = safeParseCfg(global.localStorage.getItem(LS_CFG));
+        const effects = { ...incoming };
+        for (const field of [...appearanceFields, 'petStyleId', 'petBehavior']) {
+          if (!(field in latest) || JSON.stringify(latest[field]) === JSON.stringify(previous[field])) continue;
+          this._cfg[field] = latest[field];
+          if (!(field in incoming)) effects[field] = latest[field];
+        }
+        // A live theme patch is a change, not an initial settings restore.
+        if (!incoming.petStyleId && hasSkinChoice(incoming)) {
+          global.rememberPetStyle?.(this._cfg);
+        }
         mergeCfg(this._cfg, incoming);
         if (incoming.locale && !this._localLocaleIntent) {
           try { global.localStorage.setItem(LS_CFG_LOCALE_SOURCE, 'hub'); } catch (_) {}
         }
         if (incoming.locale) global.SoduWorkI18n?.setLocale(incoming.locale, { persist: false });
         global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); global.WinSync?.pushCfg();
-        hooks.configEffects(incoming, previous);
+        hooks.configEffects(effects, previous);
       },
       initLocal() {
         if (!this._localReady) {
@@ -290,6 +340,8 @@
           this._syncCfgToHub({ notifyFailure: global.__deskPanel !== 'preferences' });
           return;
         }
+        const startingPet = this._cfg.petStyleId;
+        const startingBehavior = JSON.stringify(this._cfg.petBehavior);
         const job = Promise.resolve().then(() => api().getConfig(
           () => current(epoch, key) && this._cfgRevision === revision && !hasPendingConfig(key))).then(apiCfg => {
           if (!current(epoch, key)) return;
@@ -299,12 +351,20 @@
           else if (this._cfgRevision === revision && apiCfg && Object.keys(apiCfg).length) {
             const previous = JSON.stringify(this._cfg);
             const incoming = stripServerOwned({ ...apiCfg });
+            // A different window may have completed its edit while this GET
+            // was in flight. Still restore unrelated settings from the Hub.
+            const latest = safeParseCfg(global.localStorage.getItem(LS_CFG));
+            if (latest.petStyleId && latest.petStyleId !== startingPet) incoming.petStyleId = latest.petStyleId;
+            if (latest.petBehavior && JSON.stringify(latest.petBehavior) !== startingBehavior) {
+              incoming.petBehavior = latest.petBehavior;
+            }
             // A locale selected on this device is a local preference. Hub may
             // still expose an older per-device default, so keep the local value
             // while accepting unrelated remote configuration fields.
             if (this._localLocaleIntent && incoming.locale &&
               normalizeLocale(incoming.locale) !== this._localLocaleIntent) delete incoming.locale;
             mergeCfg(this._cfg, incoming);
+            if (hasSkinChoice(incoming)) global.rememberPetStyle?.(this._cfg);
             if (incoming.locale && !this._localLocaleIntent) {
               try { global.localStorage.setItem(LS_CFG_LOCALE_SOURCE, 'hub'); } catch (_) {}
             }

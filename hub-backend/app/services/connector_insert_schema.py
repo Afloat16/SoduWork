@@ -19,10 +19,19 @@ def insert_tables(kind, config):
     return names
 
 
+def check_postgres_scope(target, allowed):
+    # Catalog objects may be shared across databases. Require an exact grant.
+    schema = target.split(".", 1)[0]
+    if "*" in allowed and target not in allowed and (schema.startswith("pg_") or schema == "information_schema"):
+        raise InputError("通配授权不包含 PostgreSQL 系统表")
+
+
 def authorize(kind, config, args):
     table = args["table"]
     target = args.get("schema", "public") + "." + table if kind == "postgres" else table
     allowed = insert_tables(kind, config)
+    if kind == "postgres":
+        check_postgres_scope(target, allowed)
     if "*" not in allowed and target not in allowed:
         raise InputError("此连接未授权向该表新增数据")
     if not 1 <= len(args["values"]) <= 100:

@@ -44,6 +44,25 @@
     item.append(node('div', role === 'user' ? 'nbubble' : 'ntext', label));
     return item;
   }
+  function confirmation(request, detail) {
+    // Keep the local preview out of automatic translation and missing-phrase reports.
+    if (request.previewFormat !== 'sql') {
+      const text = node('i', 'connector-preview', request.label + '\n' + detail);
+      text.dataset.userContent = '';
+      return text;
+    }
+    const block = node('div', 'connector-sql');
+    block.dataset.userContent = '';
+    block.append(node('i', 'connector-target', request.label));
+    // The host separates optional warnings from the statement with one blank line.
+    const separator = detail.indexOf('\n\n');
+    if (separator >= 0) block.append(node('i', 'connector-warning', detail.slice(0, separator)));
+    const statement = node('pre', 'connector-preview', separator < 0 ? detail : detail.slice(separator + 2));
+    statement.tabIndex = 0;
+    statement.setAttribute('aria-label', 'SQL');
+    block.append(statement);
+    return block;
+  }
   function pendingKey(ctx) {
     const request = ctx._snap?.pendingUi;
     if (ctx._ref && registry.handles(request?.method) && request.requestId)
@@ -264,7 +283,8 @@
         }
         input.autocomplete = field.secret ? 'new-password' : 'off';
         input.required = field.required;
-        input.value = field.secret ? prefill?.(field.key) || '' : field.default || '';
+        // Keep local corrections out of field metadata, placeholders and DOM attributes.
+        input.value = prefill?.(field.key) ?? (field.secret ? '' : field.default || '');
         input.dataset.creationField = field.key;
         input.addEventListener('keydown', event => {
           if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || !active()) return;
@@ -291,8 +311,7 @@
       const item = node('div', 'nask-ui show');
       question = options.length || onText ? t(title) : '';
       item.append(node('b', '', t(title)));
-      if (detail) item.append(request?.kind === 'confirm'
-        ? node('i', 'connector-preview', detail) : node('i', '', t(detail)));
+      if (detail) item.append(request?.kind === 'confirm' ? confirmation(request, detail) : node('i', '', t(detail)));
       choices = [...options];
       textHandler = onText;
       fieldInput = validate = null;
@@ -551,7 +570,7 @@
       notify(unavailable);
       return;
     }
-    if (entry.artifact && (!plan || plan.preferArtifact)) {
+    if (entry.artifact && !entry.artifact.manualOnly && (!plan || plan.preferArtifact)) {
       const selector = '.nmsg.ai[data-delivery-current="true"][data-delivery-final="true"] ' + entry.artifact.selector;
       const actions = list.querySelectorAll(selector);
       if (actions.length === 1) return open(ctx, actions[0], false, entry);

@@ -73,14 +73,14 @@ async def artifacts_zip(
     session: AsyncSession = Depends(get_session),
 ):
     """Behavior and constraints for this operation."""
-    import io
     import hashlib
+    import io
 
     from fastapi.responses import StreamingResponse
     from sqlalchemy import select as _sel
 
     from ..models import Attachment
-    from ..services import delivery_bundle, delivery_manifest, delivery_truth
+    from ..services import delivery_bundle, delivery_manifest, task_requirements
     t, artifact = await _artifact_download_scope(
         session, client, tid, str(artifact_version_id or ""))
     rows = (await session.execute(
@@ -124,11 +124,12 @@ async def artifacts_zip(
                             detail="当前固定版本的成果读取失败，拒绝返回不完整压缩包") from exc
     buf = io.BytesIO(payload["bytes"])
     used = {item["path"] for item in payload["files"]}
+    title = t.title if await task_access.can_view(session, client, t) else task_requirements.public_content(t)["title"]
     from urllib.parse import quote
     return StreamingResponse(
         buf, media_type="application/zip",
         headers={"Content-Disposition":
-                 f"attachment; filename*=UTF-8''{quote(delivery_bundle.archive_filename(t.title))}",
+                 f"attachment; filename*=UTF-8''{quote(delivery_bundle.archive_filename(title))}",
                  "X-Artifact-Count": str(len(used)),
                  "X-Artifact-SHA256": hashlib.sha256(payload["bytes"]).hexdigest(),
                  "X-Artifact-Version": str(artifact.id if artifact else "")})

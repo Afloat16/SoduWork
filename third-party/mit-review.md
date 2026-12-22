@@ -1,26 +1,26 @@
-# MIT 开源准备与审查边界
+# 源码许可与审查边界
 
 **简体中文** · [English](mit-review.en.md) · [第三方材料](README.zh-CN.md)
 
-根目录 MIT 许可证及 MDiRi 署名适用于项目有权授权的自有内容。本文件记录审查边界，不构成零风险或法律放行证明。
+根目录的 [MITNC-1.0 许可证](../LICENSE) 沿用[上游模板](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)，版权人署名为 MDiRi。它只适用于 MDiRi 有权按该协议发布的内容。既有 MIT 授权及例外情况见 [NOTICE.zh-CN.md](../NOTICE.zh-CN.md)。本审查不构成法律放行证明。
 
 ## 自有内容与第三方内容
 
-- 原始第三方版权和许可证必须保留，不能统一改为 MDiRi 或 MIT。
+- 保留原始第三方版权和许可声明，包括随附素材的单独授权条款。
 - 已随源码保留的 MIT、BSD-3-Clause、Apache-2.0 及 CC0 材料分别遵守原始条件。DOMPurify 保留双许可说明及 Apache-2.0 原文，本清单采用其 Apache-2.0 选项记录。
 - 图标集合的版权许可不代表第三方商标授权。接口兼容名称、模型名称或服务名称也不表示官方合作或背书。
 - 当前随附 skill 范围见 `skills/THIRD-PARTY.md`。不复制本机安装的商业技能、账号配置或模型权重。
 
 ## 可复核的检查
 
-`source-files.json` 记录 95 个现有第三方源码、图标、来源说明和许可证文件。核验覆盖原始声明、精确文件摘要、受保护目录新增文件和符号链接；仅 CRLF/LF 变化不影响文本摘要。
+`source-files.json` 记录第三方源码、图标、来源说明和许可证文件。核验覆盖原始声明、精确文件摘要、受保护目录新增文件和符号链接。仅 CRLF/LF 变化不影响文本摘要。
 
 ```sh
 node tools/check-third-party.cjs
 node --test tools/check-source-provenance.test.cjs client/tests/third-party-notices.test.cjs
 ```
 
-更新文件摘要前必须核对来源、原始许可、修改内容及适用义务。摘要匹配只能证明与记录一致，不能证明权属、取得未提供的授权，或将来源不明内容变成 MIT 内容。包管理器依赖、项目自有图片和最终安装包另行审查；这不是完整 SBOM。
+更新文件摘要前必须核对来源、原始许可、修改内容及适用义务。摘要匹配只能证明与记录一致，不能证明权属或赋予变更许可的权利。包管理器依赖、项目自有图片和最终安装包需另行审查，本清单不构成完整 SBOM。
 
 两个 npm 锁定文件仅保留官方 `registry.npmjs.org` 的 HTTPS 下载地址和完整性摘要，并记录解析后的确切版本。私有源、带账号或查询凭据的地址、本地链接及缺失完整性摘要会被拒绝。依赖声明中的许可证标识不能替代原始许可。
 

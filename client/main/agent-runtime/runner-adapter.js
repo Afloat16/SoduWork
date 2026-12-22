@@ -673,6 +673,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       ...(absentAccountModel ? { reason: '当前 Codex 账号目录中没有所选模型，请选择其他可用模型' } : {}) }
     : await models.fetchModel(identity, modelName, undefined, undefined, false, adapterId,
       { app, allowLocal: true, allowHistorical: allowHistoricalModel,
+        ...(opts.botModelPreflight ? { botModelPreflight: true } : {}),
         providerId: selectionProviderId });
   const historicalVendor = modelChoice.parseVendorModelRef(modelName);
   if (!prepared?.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {

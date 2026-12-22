@@ -153,7 +153,7 @@ def tool_risk(name: str, description: str = "") -> str:
 
 
 def _allowed(spec: dict, tool: str) -> bool:
-    return connector_model_policy.allowed(spec, tool)
+    return connector_broker.allowed(spec, tool)
 
 
 def _tools(value, spec: dict | None = None) -> list[dict]:
@@ -532,29 +532,7 @@ async def _claim_write(session, client, claims, selection, arguments):
 
 
 def _confirmed_result(provider, arguments, result):
-    if (not isinstance(result, dict) or result.get("error") or result.get("isError")
-            or result.get("errors") or result.get("ok") is False):
-        return False
-    from .connector_database_change import TARGET
-    if provider in TARGET and "operation" in arguments and not (
-            provider in {"postgres", "mysql", "sqlite"} and arguments["operation"] == "insert"):
-        key = TARGET[provider]
-        return (result.get("operation") == arguments["operation"] and result.get("completed") is True
-                and result.get(key) == arguments[key])
-    if provider in {"postgres", "mysql", "sqlite"}:
-        return (type(result.get("inserted")) is int and result["inserted"] == 1
-                and result.get("table") == arguments.get("table") and bool(arguments.get("table")))
-    if provider == "linear":
-        data = result.get("data")
-        created = data.get("issueCreate") if isinstance(data, dict) else None
-        if not isinstance(created, dict) or created.get("success") is not True:
-            return False
-        issue = created.get("issue")
-        identifier = issue.get("id") if isinstance(issue, dict) else None
-    else:
-        identifier = result.get("id")
-    return ((isinstance(identifier, str) and bool(identifier.strip()))
-            or (type(identifier) is int and identifier > 0))
+    return connector_broker.confirmed_result(provider, arguments, result)
 
 
 async def _confirmed_call(session, client, claims, name, spec, tool, arguments):
@@ -576,8 +554,10 @@ async def _confirmed_call(session, client, claims, name, spec, tool, arguments):
         timeout = min(lease.policy["timeoutSeconds"], int(spec.get("toolTimeoutSeconds") or 60))
         actor, operation, detail = await _claim_write(session, client, claims, claims["connectorSelection"], arguments)
         try:
-            if tool == "database_change":
+            if spec.get("_databasePreview") is True:
                 spec = {**spec, "_databaseApproved": True}
+            if provider == "gmail" and tool == "send_message" and "reply" in arguments:
+                spec = {**spec, "_threadApproved": True}
             result = await _connector_call(name, spec, tool, arguments, timeout, client, session, claims)
             if not _confirmed_result(provider, arguments, result):
                 raise ValueError(_UNKNOWN)

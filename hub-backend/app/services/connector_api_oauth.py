@@ -2,15 +2,18 @@
 storage, and revocation.
 """
 from __future__ import annotations
+
 import asyncio
 import base64
 import ipaddress
-import json
 import re
 import socket
-from urllib.parse import urlsplit, quote_plus
+from urllib.parse import quote_plus, urlsplit
+
 import httpx
-from . import connector_api, connector_oauth_registry as registry
+
+from . import connector_api
+from . import connector_oauth_registry as registry
 
 
 def application(spec, approved=True):
@@ -81,7 +84,12 @@ async def addresses(url):
 
 
 async def exchange(app, grant):
-    from .connector_oauth import AuthorizationExpired, AuthorizationUnavailable
+    from .connector_oauth import (
+        AuthorizationExpired,
+        AuthorizationUnavailable,
+        provider_json,
+    )
+
     # Reuse IP-pinned transport while validating TLS against the original hostname; do not resolve DNS again.
     from .video_generation import _PinnedHTTPTransport
     data = dict(grant)
@@ -99,28 +107,19 @@ async def exchange(app, grant):
             async with httpx.AsyncClient(transport=_PinnedHTTPTransport(ips), trust_env=False,
                     follow_redirects=False, timeout=15) as client:
                 async with client.stream("POST", app["tokenUrl"], headers=headers, data=data) as response:
-                    chunks, total = [], 0
-                    async for chunk in response.aiter_bytes():
-                        total += len(chunk)
-                        if total > 65536:
-                            raise ValueError()
-                        chunks.append(chunk)
-                    try:
-                        value = json.loads(b"".join(chunks))
-                    except ValueError:
-                        value = {}
-                    if not isinstance(value, dict):
-                        raise ValueError()
-                    if response.status_code in {400, 401, 403} and (response.status_code != 400 or
-                            value.get("error") in {"invalid_grant", "invalid_client", "unauthorized_client", "access_denied", "invalid_scope"}):
-                        raise AuthorizationExpired("平台授权已失效或应用配置不正确，请重新连接")
-                    if response.status_code not in range(200, 300) or not isinstance(value, dict) or value.get("error"):
-                        raise ValueError()
-                    return value
-    except AuthorizationExpired:
+                    return await provider_json(response, token_endpoint=True)
+    except (AuthorizationExpired, AuthorizationUnavailable):
         raise
     except Exception:
         raise AuthorizationUnavailable("平台授权暂时无法验证，请检查网络后重试") from None
+
+
+def _check_scopes(granted, requested):
+    from .connector_oauth import AuthorizationExpired
+
+    if (not isinstance(granted, list) or not all(isinstance(s, str) for s in granted)
+            or set(granted) != set(requested)):
+        raise AuthorizationExpired("平台授权范围与申请不一致，请重新授权")
 
 
 def tokens(value, app, previous=None):
@@ -138,11 +137,13 @@ def tokens(value, app, previous=None):
         seconds = 0
     if isinstance(value.get("expires_in"), bool) or not 1 <= seconds <= 2678400:
         raise ValueError("平台未返回有效的令牌有效期")
-    granted = str(value.get("scope") or "").split()
-    if granted and not set(app["scopes"]) <= set(granted):
-        raise ValueError("平台授权范围不足，请重新授权")
+    # An omitted scope retains the requested grant. An explicit response must match it.
+    granted = app["scopes"]
+    if "scope" in value:
+        granted = value["scope"].split() if isinstance(value["scope"], str) else None
+        _check_scopes(granted, app["scopes"])
     return {"accessToken": access, "refreshToken": refresh, "expiresAt": now() + seconds,
-        "grantedScopes": granted or app["scopes"]}
+        "grantedScopes": granted}
 
 
 def validate(record, spec):
@@ -154,4 +155,8 @@ def validate(record, spec):
         raise ValueError("接口定义或平台应用已变化，请重新连接")
     if not set(app["scopes"]) <= set(old.get("scopes", [])):
         raise ValueError("接口权限范围已扩大，请重新连接")
+    # Earlier versions accepted additional scopes. Compare with the original grant,
+    # since local tool permissions may have been narrowed since consent.
+    if "grantedScopes" in record:
+        _check_scopes(record["grantedScopes"], old.get("scopes", []))
     return app

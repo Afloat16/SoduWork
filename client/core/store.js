@@ -698,7 +698,11 @@ SoduWorkStoreLifecycle.install(Store,{
     if(typeof applyRemind==='function')applyRemind();
     if(patch.uiScale&&typeof applyScale==='function')applyScale(patch.uiScale);
     if(patch.ganttDensity) window.RequirementsBoard?.syncGanttDensity();
-    if(!skinChanged){if(typeof render==='function')render();if(typeof updatePet==='function')updatePet();}
+    if(!skinChanged&&typeof render==='function')render();
+    if (('petStyleId' in patch || 'petVisible' in patch || 'petBehavior' in patch) && typeof refreshPetAppearance === 'function') {
+      refreshPetAppearance();
+      if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
+    } else if(!skinChanged&&typeof updatePet==='function')updatePet();
   },
   syncBindings:()=>{tasks=Store.tasks;cfg=Store.cfg;},
   scopeChanged:()=>{

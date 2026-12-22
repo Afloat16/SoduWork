@@ -33,7 +33,7 @@ app.whenReady().then(async () => {
   timeout = setTimeout(() => finish(Error('drag probe timeout')), 24000);
   const asset = relative => pathToFileURL(path.resolve(__dirname, '..', relative)).href;
   const source = fs.readFileSync(path.resolve(__dirname, '../components/pet/pet-ui.js'), 'utf8');
-  const drag = source.slice(source.indexOf('/* Dragging. */'), source.indexOf('/* Double-click opens notifications;'));
+  const drag = source.slice(source.indexOf('/* Dragging. */'), source.indexOf('/* Update pet state. */'));
   fs.writeFileSync(path.join(root, 'preload.js'), fs.readFileSync(path.resolve(__dirname, '../preload.js'), 'utf8'));
   fs.writeFileSync(path.join(root, 'index.html'), `<!doctype html><meta charset="utf-8"><style>
     html,body{margin:0;background:transparent;overflow:hidden}#pet{position:absolute;left:200px;top:200px;width:80px;height:80px;background:#367bb8;touch-action:none;user-select:none}

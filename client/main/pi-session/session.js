@@ -179,6 +179,19 @@ async function prewarm(app, identity, modelName = '', providerId = '') {
     loadSdk(app),
     modelConfig.prepare(app, identity, modelName, {providerId}),
   ]);
+  if (sdk.ok && model.ok && identity && require('../agent-runtime/process-context').current()) {
+    // The shell probe is keyed by the prepared model environment. Open still
+    // checks that environment and the executable before reusing the result.
+    const shell = require('./shell-runtime').resolveAsync({ bundledOnly: true }).catch(() => {});
+    // Prime the worker's own first-turn modules without creating a session,
+    // running tools, or loading extensions from the user's workspace.
+    require('./session-send');
+    require('./plugin-generation-gate.cjs');
+    require('./outputs');
+    require('./agent-setup-tool.cjs');
+    require('./tool-lifecycle');
+    await shell;
+  }
   return { ok: !!(sdk.ok && model.ok), sdk, model };
 }
 
@@ -470,7 +483,6 @@ const openContext = {
   get nativeLocale() { return nativeLocale; },
   get outputContinuation() { return outputContinuation; },
   get PLUGIN_SELECTION_ENTRY_TYPE() { return PLUGIN_SELECTION_ENTRY_TYPE; },
-  get pluginContext() { return pluginContext; },
   get protocolGuard() { return protocolGuard; },
   get runControl() { return runControl; },
   get SCOPE_ENTRY_TYPE() { return SCOPE_ENTRY_TYPE; },

@@ -351,6 +351,71 @@ test('closed pet ring cannot intercept the chat editor beneath its invisible but
   assert.equal(sandbox.isPointInteractive(615, 615), false);
 });
 
+test('a transparent companion keeps the ring bridge only while open and the silhouette keeps priority', () => {
+  const { sandbox, frame, pet, shapeCalls, visualCalls, priorityCalls } = boot();
+  let hovered = false, enabled = false;
+  const lookup = sandbox.document.getElementById;
+  sandbox.document.getElementById = id => id === 'petRing'
+    ? { getClientRects: () => enabled ? [{}] : [] } : lookup(id);
+  pet.classList.contains = name => name === 'ring-open' && hovered;
+  const center = { x: pet._x + 21, y: pet._y + 18, width: 30, height: 36 };
+  sandbox.CompanionHost = { hitRects: () => [center] };
+  for ([hovered, enabled] of [[false, false], [true, false], [true, true], [false, true]]) {
+    const opened = hovered && enabled;
+    sandbox.requestOverlayShapeSync(0, true);
+    frame();
+    assert.equal(sandbox.isPointInteractive(pet._x + 2, pet._y + 3), opened);
+    assert.equal(sandbox.isPointInteractive(pet._x - 22, pet._y + 36), opened);
+    assert.equal(sandbox.isPointInteractive(pet._x + 36, pet._y + 36), true);
+    assert.equal(contains(shapeCalls.at(-1), pet), opened);
+    assert.equal(contains(visualCalls.at(-1), pet), true);
+    assert.deepEqual(priorityCalls.at(-1), [center]);
+  }
+});
+
+function addUnreadBadge({ sandbox, pet, observer }) {
+  const badge = makeEl('petUnreadBadge', pet._x + pet._w - 18.5, pet._y - 4.5, 22.5, 22.5);
+  badge.parentElement = pet;
+  const lookup = sandbox.document.getElementById, query = sandbox.document.querySelectorAll;
+  sandbox.document.getElementById = id => id === badge.id ? badge : lookup(id);
+  sandbox.document.querySelectorAll = selector => selector === '#petUnreadBadge' ? [badge] : query(selector);
+  observer.callback([{ type: 'childList', target: sandbox.document.body }]);
+  return badge;
+}
+
+test('the unread button has independent exact input and overlap priority outside the silhouette', () => {
+  const h = boot();
+  const { sandbox, frame, pet, observer, shapeCalls, visualCalls, priorityCalls } = h;
+  const badge = addUnreadBadge(h);
+  const body = { x: pet._x + 24, y: pet._y + 18, width: 20, height: 34 };
+  sandbox.CompanionHost = { hitRects: () => [body] };
+  const show = visible => {
+    badge.hidden = !visible;
+    observer.callback([{ type: 'attributes', target: badge, attributeName: 'hidden' }]);
+    frame();
+  };
+  assert.ok(observer.targets.get(badge).attributeFilter.includes('hidden'));
+  show(false);
+  assert.deepEqual(priorityCalls.at(-1), [body]);
+  assert.equal(visualCalls.at(-1).length, 2, 'no separate painting region while the count is hidden');
+  assert.equal(sandbox.isPointInteractive(badge._x + 10, badge._y + 10), false);
+  show(true);
+  const exact = { x: badge._x, y: badge._y, width: badge._w, height: badge._h };
+  assert.equal(visualCalls.at(-1).length, 3);
+  assert.ok(contains(visualCalls.at(-1), badge));
+  assert.deepEqual(shapeCalls.at(-1).find(r => r.x === exact.x), exact);
+  assert.deepEqual(priorityCalls.at(-1), [exact, body]);
+  assert.equal(sandbox.isPointInteractive(badge._x + 10, badge._y + 10), true);
+  assert.equal(sandbox.isPointInteractive(badge._x - 1, badge._y + 10), false, 'the margin passes clicks through');
+  badge._x -= 12; badge._w += 12;
+  sandbox.requestOverlayShapeSync(0); frame();
+  assert.ok(contains(priorityCalls.at(-1), badge), 'a wider count remains fully clickable');
+  show(false);
+  assert.deepEqual(priorityCalls.at(-1), [body]);
+  assert.equal(contains(shapeCalls.at(-1), badge), false);
+  assert.equal(sandbox.isPointInteractive(badge._x + 10, badge._y + 10), false);
+});
+
 test('overlap priority uses exact targets rather than padded ring, native envelope or whole dock bounds', () => {
   const { sandbox, frame, pet, dock, shapeCalls, priorityCalls } = boot();
   pet.classList.contains = name => name === 'ring-open';
@@ -506,7 +571,7 @@ function capturedGesture(owner) {
   let start;
   if (owner === 'pet') {
     const code = fs.readFileSync(path.join(__dirname, '../components/pet/pet-ui.js'), 'utf8');
-    vm.runInContext(code.slice(code.indexOf('/* Dragging. */'), code.indexOf('/* Double-click opens notifications;')), sandbox);
+    vm.runInContext(code.slice(code.indexOf('/* Dragging. */'), code.indexOf('/* Update pet state. */')), sandbox);
     start = event => sandbox._onPetPointerDown(event);
   } else {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/pet/pet-dock.js'), 'utf8'), sandbox);
@@ -516,6 +581,103 @@ function capturedGesture(owner) {
     clientX: target._x + dx, clientY: target._y + dy, preventDefault() {} });
   return { ...h, consumers, flags, releases, captures, targetHandlers, documentHandlers, windowHandlers, target, event, start };
 }
+
+test('captured portrait movement only sends changed tiles and restores the silhouette before releasing input', () => {
+  const h = capturedGesture('pet');
+  const { pet, sandbox, frame, shapeCalls, priorityCalls, visualCalls } = h;
+  pet._x = 1100; pet._y = 300; pet._w = 96; pet._h = 152;
+  const bands = () => [
+    { x: pet._x + 22, y: pet._y, width: 52, height: 80 },
+    { x: pet._x + 30, y: pet._y + 80, width: 36, height: 72 }
+  ];
+  let samples = 0, selectorScans = 0;
+  const query = sandbox.document.querySelector;
+  sandbox.document.querySelector = name => {
+    if (name === '.edge-dock.show') selectorScans++;
+    return query(name);
+  };
+  sandbox.CompanionHost = { cancelClick() {}, drag() {}, hitRects() { samples++; return bands(); } };
+  frame();
+  h.start(h.event(1, 1));
+  h.documentHandlers.get('pointermove')(h.event(-9, 1)); frame();
+  assert.equal(h.flags.at(-1), true);
+  const before = shapeCalls.length, reads = samples, scans = selectorScans;
+  const move = h.documentHandlers.get('pointermove'), startX = pet._x;
+  for (let i = 0; i < 75; i++) {
+    move(h.event(-7, 3));
+    h.observer.callback([{ type: 'attributes', attributeName: 'style', target: pet }]);
+    frame();
+    assert.ok(contains(visualCalls.at(-1), pet), 'the drawing tile must cover the full portrait');
+  }
+  assert.equal(startX - pet._x, 600);
+  const reports = shapeCalls.length - before;
+  assert.ok(reports >= 1 && reports <= 6, '600px of movement should cross only a few tiles: ' + reports);
+  assert.equal(samples - reads, reports, 'unchanged tiles skip projecting the silhouette');
+  assert.equal(selectorScans, scans, 'position changes retain the interactive element list');
+  const beforeForce = shapeCalls.length;
+  sandbox.requestOverlayShapeSync(0, true); frame();
+  assert.equal(shapeCalls.length, beforeForce + 1);
+  assert.deepEqual(priorityCalls.at(-1), bands());
+  const bubble = makeEl('petBubble', 250, 200, 140, 64);
+  sandbox.document.querySelector = key => key === '.pet-bubble.show.undoable' ? bubble : query(key);
+  h.observer.callback([{ type: 'attributes', attributeName: 'class', target: bubble }]); frame();
+  assert.ok(contains(shapeCalls.at(-1), bubble), 'a newly visible control still changes the tiles');
+  move(h.event(-19, 1)); frame();
+  move(h.event(-4, 1)); // Release before the next animation frame.
+  const releases = [];
+  sandbox.soduWorkAPI.setOverlayDragging = flag => {
+    if (!flag) releases.push({ priorities: priorityCalls.at(-1), input: shapeCalls.at(-1) });
+  };
+  const finalBands = bands();
+  h.documentHandlers.get('pointerup')(h.event(0, 0));
+  assert.equal(releases.length, 1);
+  assert.deepEqual(releases[0].priorities, finalBands, 'native hit testing resumes at the displayed position');
+  assert.deepEqual(Array.from(releases[0].input.slice(0, 2)), finalBands);
+  frame();
+  assert.equal(startX - pet._x, 625);
+  assert.deepEqual(priorityCalls.at(-1), bands(), 'the final committed position is rechecked');
+});
+
+test('a visible unread button reuses the captured drag tile and returns to its final position on release', () => {
+  const h = capturedGesture('pet');
+  const badge = addUnreadBadge(h);
+  const { pet, sandbox, frame, shapeCalls, priorityCalls, visualCalls } = h;
+  sandbox.CompanionHost = { cancelClick() {}, drag() {}, hitRects: () => [
+    { x: pet._x + 20, y: pet._y + 20, width: 30, height: 32 }
+  ] };
+  frame();
+  h.start(h.event(30, 30));
+  const move = h.documentHandlers.get('pointermove');
+  const before = shapeCalls.length;
+  for (let i = 0; i < 75; i++) {
+    move(h.event(22, 30));
+    badge._x -= 8;
+    h.observer.callback([{ type: 'attributes', attributeName: 'style', target: pet }]);
+    frame();
+    assert.ok(contains(visualCalls.at(-1), badge), 'the moving badge stays painted');
+  }
+  assert.ok(shapeCalls.length - before <= 7, 'badge motion must not cause a per-frame geometry report');
+  h.documentHandlers.get('pointerup')(h.event(30, 30));
+  frame();
+  assert.ok(contains(priorityCalls.at(-1), badge));
+  assert.ok(contains(shapeCalls.at(-1), badge));
+  assert.equal(sandbox.isPointInteractive(badge._x + 10, badge._y + 10), true);
+});
+
+test('uncaptured moves and a captured press below threshold retain exact priority updates', () => {
+  for (const captured of [false, true]) {
+    const h = capturedGesture('pet');
+    h.frame();
+    if (captured) h.start(h.event(1, 1));
+    else h.sandbox.beginOverlayDrag();
+    h.frame();
+    const before = h.shapeCalls.length;
+    h.pet._x += 1;
+    h.sandbox.requestOverlayShapeSync(0); h.frame();
+    assert.equal(h.shapeCalls.length, before + 1);
+    assert.equal(h.priorityCalls.at(-1)[0].x, h.pet._x);
+  }
+});
 
 for (const owner of ['pet', 'dock']) {
   test('native geometry blur cancels a captured ' + owner + ' gesture before later shape consumers without a window blur', () => {

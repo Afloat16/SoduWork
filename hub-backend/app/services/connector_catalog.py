@@ -41,9 +41,84 @@ def connection_fields(provider: dict) -> list[dict]:
     return fields
 
 
+def _valid_result(rule: dict, tools: list[dict]) -> bool:
+    """Match the desktop's reviewed list, item and optional cursor bindings."""
+    def field(value):
+        return (isinstance(value, str) and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,79}", value)
+                and value not in {"__proto__", "constructor", "prototype"})
+
+    keys = {"list", "items", "id", "get", "argument"}
+    if not isinstance(rule, dict) or not all(field(rule.get(k)) for k in keys) or rule["list"] == rule["get"]:
+        return False
+    by_name = {tool["name"]: tool for tool in tools}
+    listing, detail = by_name.get(rule["list"]), by_name.get(rule["get"])
+    if listing is None or detail is None:
+        return False
+    for tool in (listing, detail):
+        schema = tool.get("inputSchema")
+        if (not isinstance(schema, dict) or schema.get("type") != "object" or not isinstance(schema.get("properties"), dict)
+                or not isinstance(schema.get("required"), list) or not tool["readOnly"] or tool.get("method", "") not in ("GET", "POST")):
+            return False
+    arg = rule["argument"]
+    prop = detail["inputSchema"]["properties"].get(arg)
+    if (not isinstance(prop, dict) or prop.get("type") not in ("string", "integer")
+            or detail["inputSchema"]["required"] != [arg] or not isinstance(detail.get("path"), str)
+            or "{" + arg + "}" not in detail["path"]):
+        return False
+    if "page" not in rule:
+        return set(rule) == keys
+    page = rule["page"]
+    if (set(rule) != keys | {"page"} or not isinstance(page, dict) or set(page) != {"argument", "next"}
+            or not field(page["argument"])):
+        return False
+    path = page["next"]
+    if isinstance(path, list):
+        if not 2 <= len(path) <= 4:
+            return False
+    else:
+        path = [path]
+    if not all(field(part) for part in path) or path[0] == rule["items"]:
+        return False
+    cursor = page["argument"]
+    prop = listing["inputSchema"]["properties"].get(cursor)
+    return (isinstance(prop, dict) and prop.get("type") == "string" and cursor not in listing["inputSchema"]["required"]
+            and (isinstance(listing.get("query"), dict) and cursor in listing["query"].values()
+                 or isinstance(listing.get("body"), dict) and "$" + cursor in listing["body"].values()))
+
+
+def _check_mail_preview(provider: str, tool: dict) -> None:
+    """Only Gmail can add a typed thread binding to the four previewed fields."""
+    def required_fields(schema, expected):
+        names = schema.get("required")
+        return isinstance(names, list) and len(names) == len(expected) and all(k in names for k in expected)
+
+    schema = tool.get("inputSchema")
+    fields = schema.get("properties") if isinstance(schema, dict) else None
+    required = {"to", "from", "subject", "body"}
+    if (not isinstance(fields, dict) or set(fields) - {"reply"} != required
+            or any(not isinstance(fields[k], dict) or fields[k].get("type") != "string" for k in required)
+            or tool.get("body") != {name: "$" + name for name in fields}
+            or not required_fields(schema, required)):
+        raise ValueError("连接器邮件确认字段无效")
+    if "reply" not in fields:
+        return
+    reply = fields["reply"]
+    keys = {"messageId", "threadId", "inReplyTo", "references"}
+    if (provider != "gmail" or tool.get("bodyEncoding") != "gmail"
+            or not isinstance(reply, dict) or reply.get("type") != "object"
+            or reply.get("additionalProperties") is not False
+            or not required_fields(reply, keys)
+            or not isinstance(reply.get("properties"), dict) or set(reply["properties"]) != keys
+            or any(not isinstance(item, dict) or item.get("type") != "string"
+                   for item in reply["properties"].values())):
+        raise ValueError("连接器邮件回复声明无效")
+
+
 def load_provider(path: Path) -> dict:
     """Validate one bundled definition at both the catalog and Runner boundaries."""
     try:
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            raise ValueError()
         provider = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         raise ValueError("内置连接器定义不可用") from None
@@ -86,6 +161,31 @@ def load_provider(path: Path) -> dict:
                     or any(not isinstance(rule, dict) or rule.get("type") not in (
                         "boolean", "integer", "string", "object", "array") for rule in schema["properties"].values())):
                 raise ValueError("数据库连接器工具参数定义无效")
+    if "accountLogin" in provider:
+        login = provider["accountLogin"]
+        auth = provider.get("auth")
+        if (not isinstance(login, dict) or set(login) != {"family", "scopes", "pinned"}
+                or login["family"] not in ("google", "microsoft", "linear") or type(login["pinned"]) is not bool
+                or not isinstance(login["scopes"], list) or not login["scopes"]
+                or any(not isinstance(s, str) or not re.fullmatch(r"[!-~]{1,256}", s) for s in login["scopes"])
+                or len(set(login["scopes"])) != len(login["scopes"])
+                or not isinstance(auth, dict) or not any(f["key"] == auth.get("tokenKey") and f.get("secret") is True
+                                                        for f in provider["fields"])):
+            raise ValueError("连接器账号登录声明无效")
+    if "conversationResult" in provider and not _valid_result(provider["conversationResult"], provider["tools"]):
+        raise ValueError("连接器会话结果声明无效")
+    if "conversationWriteTool" in provider:
+        # Match a supported confirmation format. Scope-bound database_change
+        # is resolved by the driver policy and cannot be declared here.
+        name = provider["conversationWriteTool"]
+        supported = ("insert_row",) if provider.get("category") == "数据库" else (
+            "send_message", "create_issue", "create_page")
+        tool = next((t for t in provider["tools"] if t["name"] == name), None)
+        if name not in supported or not tool or tool["readOnly"] is not False:
+            raise ValueError("连接器会话写入工具无效")
+        # A chat provider may use the same verb with a different preview.
+        if name == "send_message":
+            _check_mail_preview(provider["id"], tool)
     return provider
 
 
@@ -116,7 +216,11 @@ def templates() -> tuple[dict, ...]:
             "officialDocs": docs,
             "limitations": value.get("limitations", []),
             "connectionFields": fields,
+            **({"accountLogin": {**value["accountLogin"], "tokenField": value["auth"]["tokenKey"]}}
+               if "accountLogin" in value else {}),
             **({"setup": setup} if setup else {}),
+            **({"conversationResult": value["conversationResult"]} if "conversationResult" in value else {}),
+            **({"conversationWriteTool": value["conversationWriteTool"]} if "conversationWriteTool" in value else {}),
             "tools": [{k: t[k] for k in ("name", "description", "readOnly")} for t in tools],
             "template": {"name": value["name"], "type": "stdio", "command": COMMAND,
                          "args": [key], "env": {f["key"]: "" for f in fields},

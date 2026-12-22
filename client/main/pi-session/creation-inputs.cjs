@@ -22,8 +22,9 @@ function inspect(name, bytes, connector, nested = false) {
   const bom = bytes.length >= 2 && [0xfffe, 0xfeff].includes(bytes.readUInt16LE(0));
   if (!bom && bytes.subarray(0, 4096).includes(0)) return;
   const text = decodePrefix(bytes);
-  const contains = connector && /\.html?$/i.test(name) ? credentials.containsHtml : credentials.contains;
-  if (contains(text) || connector && credentials.privateDocument(text)) throw Error(secretWarning);
+  const html = connector && /\.html?$/i.test(name);
+  const contains = html ? credentials.containsHtml : credentials.contains;
+  if (contains(text) || connector && credentials.privateDocument(text, html)) throw Error(secretWarning);
 }
 
 // Stage only the exact bytes inspected here. Reopening a user-selected path

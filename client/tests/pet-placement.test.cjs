@@ -23,12 +23,15 @@ function fixture(config = {}, initialDisplays) {
   }
   const pet = node('pet'), bubble = node('bubble');
   const hidden = () => pet.style.display === 'none';
-  Object.defineProperties(pet, { offsetWidth: { get: () => hidden() ? 0 : 72 }, offsetHeight: { get: () => hidden() ? 0 : 72 },
+  Object.defineProperties(pet, {
+    offsetWidth: { get: () => hidden() ? 0 : parseFloat(pet.style.width) || 72 },
+    offsetHeight: { get: () => hidden() ? 0 : parseFloat(pet.style.height) || 72 },
     offsetLeft: { get: () => parseFloat(pet.style.left) || 0 }, offsetTop: { get: () => parseFloat(pet.style.top) || 0 } });
   pet.getBoundingClientRect = () => {
     if (hidden()) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-    const width = 72 * state.scale, height = width;
-    const left = pet.offsetLeft + (72 - width) / 2, top = pet.offsetTop + (72 - height) / 2;
+    const width = pet.offsetWidth * state.scale, height = pet.offsetHeight * state.scale;
+    const [dx = 0, dy = 0] = pet.style.translate ? pet.style.translate.split(' ').map(parseFloat) : [];
+    const left = pet.offsetLeft + dx + (pet.offsetWidth - width) / 2, top = pet.offsetTop + dy + (pet.offsetHeight - height) / 2;
     return { left, top, right: left + width, bottom: top + height, width, height };
   };
   const bubbleWidth = () => Math.min(220, parseFloat(bubble.style.maxWidth) || Infinity,
@@ -70,7 +73,7 @@ function fixture(config = {}, initialDisplays) {
   vm.runInContext(read('components/pet/pet-ui.js'), context);
   const displays = values => context.rememberOverlayDisplays({ displays: values });
   if (initialDisplays) displays(initialDisplays);
-  return { context, pet, bubble, state, timers, frames, events, config: context.cfg, saves: () => saves, displays,
+  return { context, pet, bubble, state, timers, frames, events, documentEvents, config: context.cfg, saves: () => saves, displays,
     flushFrames() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); },
     restore: () => context.restorePetPos(), move: (x, y) => context.setPetPos(x, y),
     show: text => context.showPetNotice(text, 5000), rect: () => pet.getBoundingClientRect(), bubbleRect: () => bubble.getBoundingClientRect() };
@@ -428,4 +431,110 @@ test('an actual user move retains the real Store save and protects its coordinat
   assert.equal(f.config.theme, 'local-user-theme');
   assert.equal(f.syncs.length, 1);
   assert.equal(f.syncs[0].hubX, 250); assert.equal(f.syncs[0].hubY, 230);
+});
+
+test('portrait drag paints without layout reads or Store writes until one final release', async () => {
+  const f = lifecycleFixture({ hubX: 200, hubY: 200 }), key = 'soduwork_work_cfg_v5';
+  f.pet.dataset.companionId = 'tianqing';
+  Object.assign(f.pet.style, { width: '96px', height: '152px' });
+  f.state.scale = 1.25;
+  f.displays([primary(), secondary()]);
+  const pointer = (x, y) => ({ button: 0, buttons: 1, pointerId: 5, pointerType: 'mouse',
+    clientX: x, clientY: y, target: f.pet, preventDefault() {} });
+  const before = JSON.stringify(f.config);
+  let reads = 0, writes = 0;
+  const getStyle = f.context.getComputedStyle, store = f.context.localStorage.setItem;
+  f.context.getComputedStyle = el => { reads++; return getStyle(el); };
+  f.context.localStorage.setItem = (k, value) => { writes++; store(k, value); };
+  f.context._onPetPointerDown(pointer(220, 220));
+  const baseline = reads;
+  for (let i = 1; i <= 60; i++) {
+    f.context._onPetPointerMove(pointer(220 + i * 3, 220 + i));
+    f.flushFrames();
+    inside(f.rect(), primary().workArea);
+  }
+  assert.equal(reads, baseline, 'steady drag frames reuse measured dimensions');
+  assert.equal(f.pet.style.left, '188px');
+  assert.equal(f.pet.style.top, '110px');
+  assert.equal(f.pet.style.translate, '180px 60px');
+  assert.equal(f.rect().left, 356);
+  assert.equal(f.rect().top, 151);
+  assert.equal(JSON.stringify(f.config), before);
+  assert.equal(writes, 0);
+  assert.equal(f.store._cfgRevision, 0);
+  assert.equal(f.broadcasts(), 0);
+  assert.equal(f.syncs.length, 0);
+  f.context._onPetPointerMove(pointer(620, 410));
+  f.context._onPetPointerUp(pointer(620, 410));
+  f.context._onPetPointerBlur();
+  f.flushFrames();
+  assert.equal(f.pet.style.translate, '');
+  assert.equal(f.pet.style.left, '588px');
+  assert.equal(f.pet.style.top, '300px');
+  assert.equal(f.store._cfgRevision, 1);
+  assert.equal(f.broadcasts(), 1);
+  assert.equal(f.config.hubX, 600);
+  assert.equal(f.config.hubY, 390);
+  assert.equal(f.config.petAnchor.displayId, 1);
+  assert.equal(JSON.parse(f.values.get(key)).petAnchor.savedX, 600);
+  const pending = [...f.timers.values()].filter(timer => timer.duration === 400);
+  assert.equal(pending.length, 1);
+  pending[0].callback();
+  await Promise.resolve();
+  assert.equal(f.syncs.length, 1);
+  assert.equal(f.syncs[0].hubY, 390);
+});
+
+test('a display or scale change during drag keeps the live point and re-clamps without a local repair', () => {
+  const f = fixture({ hubX: 200, hubY: 200 }, [primary()]);
+  f.pet.dataset.companionId = 'soduwork-logo';
+  const pointer = x => ({ pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: 225, preventDefault() {} });
+  const before = JSON.stringify(f.config);
+  let writes = 0;
+  f.context.localStorage = { getItem: () => null, setItem: () => writes++ };
+  f.context._onPetPointerDown(pointer(225));
+  f.context._onPetPointerMove(pointer(725));
+  f.flushFrames();
+  f.restore();
+  assert.equal(f.rect().left, 700);
+  assert.equal(f.pet.style.left, '200px');
+  const screen = primary({ workArea: { x: 0, y: 20, width: 600, height: 450 } });
+  f.state.scale = 1.25;
+  f.displays([screen]);
+  inside(f.rect(), screen.workArea);
+  assert.equal(f.rect().right, 600);
+  assert.equal(JSON.stringify(f.config), before);
+  assert.equal(writes, 0);
+  f.documentEvents.get('dragend')[0]();
+  f.context._onPetPointerBlur();
+  assert.equal(f.saves(), 1);
+  assert.equal(f.config.hubX, 519);
+  assert.equal(f.config.petAnchor.savedX, 519);
+  assert.equal(f.config.petAnchor.displayId, 1);
+});
+
+test('an open notice measures once per frame while the pet tracks every move and release', () => {
+  const f = fixture({ hubX: 200, hubY: 200 }, [primary()]);
+  const pointer = (x, y, type) => ({ pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: y, type, preventDefault() {} });
+  f.pet.dataset.companionId = 'soduwork-logo';
+  f.show('Ready to review');
+  const before = f.bubbleRect();
+  f.context._onPetPointerDown(pointer(225, 225));
+  for (const x of [240, 270, 300]) {
+    f.context._onPetPointerMove(pointer(x, 225));
+    assert.equal(f.rect().left, x - 25);
+    assert.equal(f.frames.size, 1);
+    assert.deepEqual(f.bubbleRect(), before);
+  }
+  f.flushFrames();
+  assert.equal(f.bubbleRect().left, before.left + 75);
+  f.context._onPetPointerMove(pointer(380, 225));
+  assert.equal(f.frames.size, 1);
+  f.context._onPetPointerUp(pointer(410, 225, 'pointerup'));
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.pet.style.translate, '');
+  assert.equal(f.rect().left, 385);
+  assert.equal(f.bubbleRect().left, before.left + 185);
+  assert.equal(f.config.hubX, 385);
+  assert.equal(f.saves(), 1);
 });

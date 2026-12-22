@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "sqlite",
+  "conversationWriteTool": "insert_row",
   "name": "SQLite",
   "category": "数据库",
   "description": "SQLite · 查询表和记录，按授权增删改记录、建表、增删列和删表。",

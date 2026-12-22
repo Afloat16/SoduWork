@@ -312,3 +312,116 @@ test('utility openers without a return value still restore their page', async ()
   await navigation.open('schedules', saved, view => { shell.active = view; destinations.push(view); });
   assert.deepEqual(destinations, ['schedules']);
 });
+
+test('a device route selects synchronously and skips application, account and workspace readiness checks', async () => {
+  const { global, shell, navigation, state, events, switchOwner } = setup();
+  let applicationChecks = 0, contextReads = 0, opens = 0;
+  global.soduWorkAPI.conversationSession = {
+    readLocalHistory() {}, openApplication() { applicationChecks++; throw Error('unexpected application route'); },
+  };
+  global.soduWorkAPI.workspaceContext = () => { contextReads++; return new Promise(() => {}); };
+  global.NativeChat.sessionInfo = () => ({ sessionId: shell.activeChatId, ref: 'account-handle' });
+  shell.isDeviceHistory = id => id === 'device';
+  shell.setActiveChat = id => { shell.activeChatId = id; };
+  const opener = (view, payload) => {
+    opens++;
+    assert.equal(shell.activeChatId, 'device');
+    assert.equal(payload.applicationRoute.deviceHistory, true);
+    assert.equal(navigation.consumeApplicationRoute(payload.applicationRoute, 'device'), true);
+    assert.equal(navigation.consumeApplicationRoute(payload.applicationRoute, 'device'), false);
+    assert.equal(payload.restoreRef, undefined);
+    return true;
+  };
+  const open = navigation.open('create', { chatId: 'device', taskSession: true }, opener);
+  assert.equal(opens, 1);
+  assert.equal(await open, true);
+  switchOwner('');
+  events.get('soduwork-data-scope-changed')();
+  const saved = state.resolve({ panel: 'workspace' });
+  assert.equal(saved.chatId, 'device');
+  assert.equal(saved.restoreRef, undefined);
+  assert.equal(saved.deviceHistory, true);
+  shell.isDeviceHistory = () => false; // The re-opened window's catalog is still loading.
+  switchOwner('another');
+  const restore = navigation.open('create', saved, opener);
+  assert.equal(opens, 2);
+  assert.equal(await restore, true);
+  assert.equal(contextReads, 0);
+  assert.equal(applicationChecks, 0);
+});
+
+test('a device restore survives account binding but cannot override the next click, prefetch or reveal a stale page', async () => {
+  const { global, state, navigation, shell, switchOwner, events } = setup();
+  const opened = [], prefetched = [];
+  global.soduWorkAPI.conversationSession = { readLocalHistory() {} };
+  shell.isDeviceHistory = () => true;
+  shell.setActiveChat = id => { shell.activeChatId = id; };
+  shell.prefetchLocalHistory = id => prefetched.push(id);
+  await navigation.record('create');
+  const saved = state.resolve({ panel: 'workspace' });
+  let finish;
+  const initial = navigation.open('create', saved, (_view, payload) => {
+    opened.push(payload.chatId);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const generation = navigation.generation;
+  switchOwner('B'); events.get('soduwork-data-scope-changed')();
+  assert.equal(navigation.generation, generation);
+  await navigation.open('create', { chatId: 'next' }, (_view, payload) => { opened.push(payload.chatId); return true; });
+  finish(false); await initial;
+  assert.deepEqual(opened, ['chat-one', 'next']);
+  assert.deepEqual(prefetched, ['next']);
+  assert.equal(state.resolve().chatId, 'next');
+  global.history = { replaceState(value) { this.state = value; } };
+  global.performance = { getEntriesByType: () => [{ type: 'reload' }] };
+  events.get('beforeunload')();
+  assert.equal(navigation.reloadDestination().chatId, 'next');
+  global.performance = { getEntriesByType: () => [{ type: 'navigate' }] };
+  assert.equal(navigation.reloadDestination(), null);
+});
+
+test('login blocks navigation to local and remote sessions until sign-in completes', async () => {
+  const { global, navigation } = setup();
+  let pending = true;
+  global.document.documentElement = { classList: { contains: name => pending && name === 'soduwork-auth-pending' } };
+  global.soduWorkAPI.conversationSession = { readLocalHistory() {}, openApplication: () => assert.fail('remote routing') };
+  const denied = () => assert.fail('unexpected navigation under login overlay');
+  assert.equal(navigation.open('create', { chatId: 'cloud' }, denied), false);
+  assert.equal(navigation.open('create', { chatId: 'older', deviceHistory: true, taskId: 'task' }, denied), false);
+  assert.equal(navigation.open('settings', {}, denied), false);
+  assert.equal(navigation.open('create', { chatId: 'older', deviceHistory: true }, denied), false);
+  pending = false;
+  assert.equal(navigation.open('create', { chatId: 'older', deviceHistory: true }, (_, input) => {
+    assert.equal(input.applicationRoute.deviceHistory, true);
+    return true;
+  }), true);
+});
+
+test('a login reload keeps the device bookmark during a pending or failed seek until the user scrolls', async () => {
+  const { global, navigation, shell, state, scroll, events } = setup();
+  global.soduWorkAPI.conversationSession = { readLocalHistory() {} };
+  global.history = { replaceState(value) { this.state = value; } };
+  global.performance = { getEntriesByType: () => [{ type: 'reload' }] };
+  shell.isDeviceHistory = id => id === 'chat-one';
+  await navigation.record('create');
+  const saved = state.resolve();
+  let finish;
+  global.NativeChat.restoreReadingPosition = () => new Promise(resolve => { finish = resolve; });
+  scroll.scrollTop = 80;
+  const restoring = navigation.open('create', saved, () => true);
+  await new Promise(setImmediate);
+  const reloadTop = () => {
+    events.get('beforeunload')();
+    return navigation.reloadDestination().workspaceRestore.reading.top;
+  };
+  assert.equal(reloadTop(), 330);
+  finish(false);
+  await restoring;
+  assert.equal(reloadTop(), 330);
+  scroll.scrollTop = 100;
+  Object.assign(scroll.__soduworkScrollFollow, { interaction: 1, intentUntil: Date.now() + 600 });
+  assert.equal(reloadTop(), 100);
+  await navigation.open('settings', {}, () => true);
+  events.get('beforeunload')();
+  assert.equal(navigation.reloadDestination(), null);
+});

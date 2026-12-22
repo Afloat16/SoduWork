@@ -2,11 +2,11 @@
 
 [简体中文](README.zh-CN.md) · **English** · [Notices](../NOTICE.md)
 
-See [MIT review boundaries](mit-review.en.md) for file-level provenance checks,
+See [license review boundaries](mit-review.en.md) for file-level provenance checks,
 license scope and local validation builds. Original third-party copyrights and
 licenses remain unchanged.
 
-This directory retains verified license texts and source evidence. Project MIT terms do not override third-party terms. Hashes in `manifest.json` use UTF-8/LF. Review the owner, terms, exact version, and actual artifact when updating evidence; changing a hash alone is insufficient.
+This directory retains verified license texts and source evidence. The project's [MITNC-1.0 license](../LICENSE) leaves third-party terms intact. Hashes in `manifest.json` use UTF-8/LF. Review the owner, terms, exact version and actual artifact before updating a hash.
 
 ## Build integration
 

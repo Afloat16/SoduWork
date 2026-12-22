@@ -1616,3 +1616,116 @@ test('a device dialogue continues from its composer without inheriting the old r
   assert.equal(submitted.length, 1);
   assert.equal(f.input.value, 'New draft');
 });
+
+for (const outcome of ['ready', 'account changed', 'denied', 'edited']) {
+  test('a local text page has no send authority before explicit activation: ' + outcome, async () => {
+    const f = fixture({ files: [] }), activations = [];
+    f.input.value = 'Send this once';
+    f.ctx._snap = { ...f.ctx._snap, devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+    f.ctx._ref = 'device-page-one';
+    f.ctx._ensure = async (id, ref) => {
+      activations.push([id, ref]);
+      if (ref === 'device-page-one') {
+        if (outcome === 'denied') return false;
+        if (outcome === 'account changed') f.ctx._draftScopeEpoch++;
+        if (outcome === 'edited') f.input.value = 'Changed after clicking send';
+        f.ctx._snap = { ...f.ctx._snap, devicePage: false };
+        f.ctx._ref = 'account-preview';
+      } else {
+        f.ctx._ref = 'writable';
+        f.ctx._snap = { status: 'idle', messages: [] };
+      }
+      return true;
+    };
+    assert.equal(await f.ctx._sendCore(), outcome === 'ready');
+    assert.deepEqual(activations[0], ['archive-a', 'device-page-one']);
+    if (outcome === 'ready') {
+      assert.deepEqual(activations[1], ['archive-a', 'account-preview']);
+      assert.equal(f.requests.length, 1);
+      assert.deepEqual(f.requests[0].slice(0, 2), ['writable', 'Send this once']);
+    } else {
+      assert.equal(activations.length, 1);
+      assert.equal(f.requests.length, 0);
+    }
+  });
+}
+
+for (const change of ['file', 'plugin', 'unchanged']) test('device activation checks the original composer selection: ' + change, async () => {
+  const files = [{ name: 'attached.txt' }], plugins = [], actions = [], f = fixture({ files });
+  f.input.value = 'Send the original selection';
+  f.ctx._pluginMention.selected = () => plugins;
+  f.ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._composerControls = {
+    async waitForSelection() { actions.push('picker'); return true; },
+    async waitForAccess() { actions.push('access-' + f.ctx._ref); return true; },
+  };
+  f.ctx._ensure = async (id, ref) => {
+    actions.push(ref);
+    if (ref === 'device-page-one') {
+      if (change === 'file') files[0] = { name: 'replacement.txt' };
+      if (change === 'plugin') plugins.push({ pluginId: 'later' });
+      f.ctx._snap = { ...f.ctx._snap, devicePage: false };
+      f.ctx._ref = 'account-preview';
+    } else {
+      f.ctx._ref = 'writable';
+      f.ctx._snap = { status: 'idle', messages: [] };
+    }
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), change === 'unchanged');
+  assert.deepEqual(actions, ['picker', 'device-page-one', ...(change === 'unchanged' ? ['access-account-preview', 'account-preview'] : [])]);
+  assert.equal(f.requests.length, change === 'unchanged' ? 1 : 0);
+  if (change !== 'unchanged') assert.equal(f.input.value, 'Send the original selection');
+});
+
+test('empty Enter on a device page cannot activate a task or send its saved brief', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = '   ';
+  f.ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  let opens = 0;
+  f.ctx._ensure = async () => { opens++; return false; };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(opens, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test('device activation rejects a live handle whose permission is broader than selected', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = 'Keep this draft';
+  f.ctx._snap = { devicePage: true, localReplica: true, adapterId: 'pi',
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'standard' };
+  f.ctx._composerControls = { waitForSelection: async () => true, waitForAccess: async () => true };
+  f.ctx._ensure = async () => {
+    f.ctx._ref = 'live';
+    f.ctx._snap = { status: 'idle', messages: [], adapterId: 'pi', accessPolicy: { mode: 'full' } };
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Keep this draft');
+});
+
+test('device activation rejects the same model name from a different provider', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = 'Keep the selected provider';
+  f.ctx._snap = { devicePage: true, localReplica: true, adapterId: 'pi',
+    modelSelection: { name: 'same-name', providerId: 'provider-a' },
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._sessionOptions = { adapterId: 'pi', modelName: 'same-name', modelProviderId: 'provider-a',
+    deviceModelSelected: true };
+  f.ctx._composerControls = { waitForSelection: async () => true, waitForAccess: async () => true };
+  f.ctx._ensure = async () => {
+    f.ctx._ref = 'live';
+    f.ctx._snap = { status: 'idle', messages: [], adapterId: 'pi',
+      modelSelection: { name: 'same-name', providerId: 'provider-b' } };
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Keep the selected provider');
+});

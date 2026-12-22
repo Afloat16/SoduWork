@@ -2,7 +2,14 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
@@ -24,9 +31,28 @@ _coordinate = TypeAdapter(Annotated[int, Field(strict=True, ge=-2**31, le=2**31-
 _version = TypeAdapter(Annotated[int, Field(strict=True, ge=0, le=1)])
 _bindings = TypeAdapter(Annotated[dict[Annotated[str, Field(max_length=80)],
                                       Annotated[str, Field(max_length=120)]], Field(max_length=128)])
+
+
+class _PetBehavior(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    follow: Literal["gaze", "fixed"]
+    click: bool
+    idle: bool
+    idleMinutes: int
+
+    @field_validator("idleMinutes")
+    @classmethod
+    def supported_duration(cls, minutes):
+        if minutes not in (1, 5, 10, 30):
+            raise ValueError("Unsupported idle duration")
+        return minutes
+
+
 _fields = {
+    "petBehavior": TypeAdapter(_PetBehavior),
     **dict.fromkeys(("theme", "shape", "mode", "gender", "character", "_lastSkinId", "tube",
-                     "deskView"), _label),
+                     "deskView", "petStyleId"), _label),
     "locale": TypeAdapter(Literal["zh-CN", "en-US", "ja-JP", "ko-KR"]),
     "remind": TypeAdapter(Literal["off", "light", "strong"]),
     **dict.fromkeys(("uiScale", "fontScale", "ganttDensity"), TypeAdapter(Literal["small", "medium", "large"])),

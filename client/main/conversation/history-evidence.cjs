@@ -41,4 +41,4 @@ function mergeNativeEvidence(indexedRow, nativeRow) {
   if (ids.size || indexed.historyAliasIds) merged.historyAliasIds = [...ids];
   return merged;
 }
-module.exports = { mergeNativeEvidence };
+module.exports = { mergeNativeEvidence, protectedEvidence };

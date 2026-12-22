@@ -53,6 +53,27 @@ test('device lifecycle survives account changes, stale snapshots and restart', t
     assert.equal(JSON.stringify(store.changes()).includes('must-not-persist'), false);
   } finally { store.close(); }
 });
+test('replaying a projected history row preserves its catalog revision until metadata changes', t => {
+  const store = create(fixture(t));
+  try {
+    const [row] = store.register([{ id: 'local', title: 'First', historyAliasIds: ['native'], at: 1 }]);
+    store.saveDeviceHistory(row.id, { snapshot: { messages: [], tools: [] } }, { expectedRevision: row.replicaRevision });
+    const generation = store.previewGeneration(row.id);
+    const replay = current => store.register([current], { expectedRevision: current.revision })[0];
+    assert.deepEqual(replay(replay(row)), row);
+    assert.deepEqual(store.previewGeneration(row.id), generation);
+    assert.deepEqual(store.changes(row.revision), []);
+
+    const changed = replay({ ...row, title: 'Second' });
+    assert.ok(changed.revision > row.revision);
+    assert.equal(store.get('native').title, 'Second');
+    assert.equal(store.previewGeneration(row.id).catalog, changed.revision);
+    assert.deepEqual(replay(changed), changed);
+    assert.deepEqual(replay(row), changed, 'a stale replay cannot overwrite the newer title');
+    assert.equal(store.changes(row.revision).length, 1);
+  } finally { store.close(); }
+});
+
 test('keyset pages retain equal timestamps without duplicates and ignore another replica lifecycle', t => {
   const store = create(fixture(t));
   try {
@@ -169,6 +190,41 @@ test('worker commits cache and lifecycle in order and closes cleanly', async t =
     assert.equal((await late).stale, true);
     assert.equal((await store.list()).items.length, 0);
   } finally { await store.close(); }
+});
+
+test('history version lookups upgrade an existing body and follow external writes', t => {
+  const file = fixture(t);
+  const { DatabaseSync } = require('node:sqlite');
+  const id = 'large-chat', alias = 'native-chat';
+  const body = { snapshot: { messages: [{ role: 'user', text: '文'.repeat(65536) }], tools: [] } };
+  const seed = create(file);
+  let digest;
+  try {
+    seed.register([{ id, historyAliasIds: [alias] }]);
+    ({ digest } = seed.saveDeviceHistory(id, body, { expectedRevision: 0 }));
+  } finally { seed.close(); }
+  const db = new DatabaseSync(file);
+  try {
+    // Simulate a pre-index database that already contains an overflow payload.
+    db.exec('DROP INDEX IF EXISTS device_history_version');
+    const store = create(file);
+    try {
+      const version = store.previewGeneration(id);
+      assert.equal(version.digest, digest);
+      assert.equal(version.bytes, Buffer.byteLength(JSON.stringify(body)));
+      assert.equal(store.deviceHistoryVersion(alias), digest);
+      const next = JSON.stringify({ snapshot: { messages: [], tools: [] } });
+      const updated = require('node:crypto').createHash('sha256').update(next).digest('hex');
+      db.prepare('UPDATE device_history SET data=?, digest=? WHERE replica=?').run(next, updated, id);
+      const after = store.previewGeneration(id);
+      assert.notEqual(after.external, version.external);
+      assert.equal(after.digest, updated);
+      assert.equal(after.bytes, Buffer.byteLength(next));
+      assert.equal(store.deviceHistoryVersion(alias), updated);
+      assert.equal(store.saveDeviceHistory(id, body, { expectedRevision: 0, expectedHistoryDigest: digest }).stale, true);
+      assert.equal(store.deviceHistory(id).digest, updated);
+    } finally { store.close(); }
+  } finally { db.close(); }
 });
 
 test('a copied replica database rechecks old reviews in bounded catalog pages', t => {

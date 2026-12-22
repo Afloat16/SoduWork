@@ -29,7 +29,22 @@ const block = /^  const legacySetups = \{\r?\n(?:    .*\r?\n)*  \};$/m;
 if (!block.test(source)) throw Error('Missing generated connector setup block');
 const newline = source.includes('\r\n') ? '\r\n' : '\n';
 const fallback = ['  const legacySetups = {', legacyRows.join(',' + newline), '  };'].join(newline);
-const client = source.replace(block, () => fallback);
+// Only local, reviewed manifests may opt into an existing login adapter.
+const logins = [];
+for (const {id, accountLogin: login, fields, auth} of providers) {
+  if (login === undefined) continue;
+  if (!login || Object.keys(login).sort().join() !== 'family,pinned,scopes' ||
+      !['google', 'microsoft', 'linear'].includes(login.family) || typeof login.pinned !== 'boolean' ||
+      !Array.isArray(login.scopes) || !login.scopes.length || new Set(login.scopes).size !== login.scopes.length ||
+      login.scopes.some(s => typeof s !== 'string' || !/^[!-~]{1,256}$/.test(s)) ||
+      !fields.some(field => field.key === auth?.tokenKey && field.secret === true))
+    throw Error('Invalid connector account login: ' + id);
+  logins.push('    ' + JSON.stringify(id) + ': ' + JSON.stringify({...login, tokenField: auth.tokenKey}));
+}
+const profiles = /^  const loginProfiles = \{\r?\n(?:    .*\r?\n)*  \};$/m;
+if (!profiles.test(source)) throw Error('Missing generated login profiles');
+const client = source.replace(block, () => fallback).replace(profiles,
+  () => ['  const loginProfiles = {', logins.join(',' + newline), '  };'].join(newline));
 if (process.argv.includes('--check')) {
   if (fs.readFileSync(destination,'utf8') !== output || source !== client)
     throw Error('Connector catalog is stale. Run node tools/build-connector-catalog.cjs');

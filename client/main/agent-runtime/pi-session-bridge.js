@@ -1135,9 +1135,10 @@ function createPiSessionBridge(options) {
       }));
       const value = { ok: true, runtimes: catalogRows, availableRuntimes: ready, missing,
         checkedAt: Date.now() };
-      // A warmup may reach the Runner before its process is ready. Retry on the
-      // next user read instead of caching 30 seconds of false unavailability.
-      if (queued.length && queued.every(([index]) => results[index].health.state === 'error')) {
+      // Unsupported adapters (e.g. FreeHand on Windows) never contacted the
+      // Runner. They cannot prove it was ready during a startup probe.
+      const contacted = queued.filter(([index]) => results[index].health.state !== 'unsupported');
+      if (contacted.length && contacted.every(([index]) => results[index].health.state === 'error')) {
         availabilityCache.value = null;
         return { ...value, retryable: true };
       }
@@ -1224,6 +1225,7 @@ function createPiSessionBridge(options) {
     deviceTransfer() { return deviceTransfer; },
     setDeviceTransfer(controller) { deviceTransfer = controller; },
     setReplicaHistory(source) { replicaHistory = source; },
+    desktopHistoryStore: () => replicaHistory?.store,
     indexedHistoryRow(id) { return replicaHistory?.indexedRow(id) || null; },
     readIndexedHistory(id, options) { return replicaHistory?.read(id, options) || null; },
     setExternalHistory(source) { externalHistory = source; },
@@ -1285,7 +1287,7 @@ function createPiSessionBridge(options) {
     availableRuntimes,
     invalidateRuntimes,
     addRuntime,
-    history,
+    history, refreshLocalHistory,
     archivedHistory,
     archiveHistory,
     restoreHistory,

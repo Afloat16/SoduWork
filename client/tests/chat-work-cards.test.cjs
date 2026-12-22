@@ -50,6 +50,221 @@ function boot(shared = new Map(), schedule = setTimeout) {
 }
 const command = {id: 'work.requirement.create', text: '写一篇400字作文'};
 
+function localCardPage({phase='draft', nested=false, extra=false} = {}) {
+  const h = boot();
+  h.g.document.createElement = element;
+  const draft = element('aside'), slot = element('div'), slot2 = element('div'), list = element('section');
+  slot.dataset.workCardSlot='form';
+  slot2.dataset.workCardSlot='other';
+  if (!nested) list.append(slot, ...(extra ? [slot2] : []));
+  h.ctx._mount=()=>({querySelector:selector=>selector==='.nchat-draft' ? draft : selector==='#nchatList' ? list : null});
+  h.ctx._sessionId='local';
+  h.ctx._snap={localReplica:true,devicePage:true,workOnly:true,execution:{readOnly:true},messages:[]};
+  const card={id:'form',actionId:command.id,prompt:'原文',revision:2,seed:{},
+    state:{phase,draft:{title:'保存的标题',note:'<script>文本</script>',check:['检查项']}},
+    files:[{name:'附件.txt'}]};
+  const savedCards=extra ? [card,{...card,id:'other',prompt:'另一个表单'}] : [card];
+  const makeHistory=()=>h.cards.showLocalHistory({sessionId:'local',workOnly:true,cards:savedCards});
+  const makePage=()=>h.cards.paintPage({querySelectorAll:()=>extra ? [slot,slot2] : [slot]});
+  const get=tag=>slot.children[0]?.children.find(node=>node.tag===tag);
+  const ok=(id='form')=>({ok:true,sessionId:'local',card:{...card,id,files:[],state:{...card.state,ownerScope:'alice'}}});
+  return {...h,slot,slot2,get,ok,makeHistory,makePage};
+}
+
+test('a saved form-only conversation paints and expands without authorization, editor activation, draft persistence or submission', async () => {
+  const h=localCardPage({phase:'submitting'});
+  let lookups=0;
+  h.g.SoduWorkAPI.taskStorageKey=()=>{lookups++; return 'alice';};
+  h.api.workCards=h.api.editWorkCard=h.g.SoduWorkAPI.getTask=async()=>assert.fail('unexpected operation');
+  assert.equal(h.makeHistory(),true);
+  assert.equal(h.cards.timeline([])[0].id,'form');
+  h.cards.paint();
+  await h.cards.restoreActive();
+  await h.cards.restoreRequirements();
+  assert.equal(lookups,0);
+  const details=h.get('details');
+  assert.equal(details.open,true);
+  details.open=false;
+  h.cards.paint();
+  assert.equal(h.get('details').open,false);
+  const saved=details.children[1].children.map(node=>node.textContent);
+  assert.ok(saved.includes('<script>文本</script>'));
+  assert.ok(saved.includes('附件.txt'));
+  assert.ok(saved.includes('检查项'));
+  assert.equal(h.get('span').textContent,'上次提交尚未确认');
+  await h.cards.flush();
+  h.cards.detach();
+  assert.deepEqual(h.calls,{reserve:0,opened:[],saved:[],errors:[],selections:[]});
+});
+
+test('manual edit distinguishes forbidden and offline errors without changing the historical card', async () => {
+  const h=localCardPage();
+  h.makeHistory(); h.cards.paint();
+  const button=h.get('button'), details=h.get('details');
+  let edits=0;
+  h.api.editWorkCard=async(...args)=>{
+    assert.deepEqual(args,['local','form',2]);
+    return ++edits===1 ? {ok:false,code:'WORK_CARD_FORBIDDEN'} : {ok:false,reason:'当前离线'};
+  };
+  const status=()=>h.slot.children[0].children.find(node=>node.role==='status').textContent;
+  await button.onclick();
+  assert.equal(status(),'无权操作');
+  await button.onclick();
+  assert.equal(status(),'当前离线');
+  assert.equal(h.get('details'),details);
+  assert.equal(h.calls.opened.length,0);
+  assert.equal(h.calls.saved.length,0);
+});
+
+test('switching accounts invalidates an edit in flight and keeps the saved, paged form usable', async () => {
+  const h=localCardPage({nested:true});
+  h.makeHistory(); h.makePage();
+  let release;
+  h.api.editWorkCard=()=>new Promise(resolve=>{release=resolve;});
+  const oldButton=h.get('button'), pending=oldButton.onclick();
+  h.account('bob'); h.cards.clearScope();
+  release(h.ok()); await pending;
+  assert.equal(h.calls.opened.length,0);
+  assert.notEqual(h.get('button'),oldButton);
+  h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
+  await h.get('button').onclick();
+  assert.equal(h.slot.children[0].children.find(node=>node.role==='status').textContent,'无权操作');
+  assert.equal(h.calls.saved.length,0);
+});
+
+test('only an authorized edit mounts the original form and user changes are saved with its revision', async () => {
+  const h=localCardPage();
+  h.makeHistory(); h.cards.paint();
+  let seed;
+  h.ctx._openWorkAction=async(command,options)=>!!(seed=await h.cards.prepare(command,options));
+  h.api.editWorkCard=async()=>h.ok();
+  await h.get('button').onclick();
+  assert.equal(seed.cardState.draft.title,'保存的标题');
+  assert.equal(seed.cardState.ownerScope,'alice');
+  assert.equal(h.calls.saved.length,0);
+  seed.onCardState({phase:'draft',draft:{title:'新内容'}});
+  await h.cards.flush();
+  assert.equal(h.calls.saved.length,1);
+  assert.equal(h.calls.saved[0].revision,3);
+  h.account('bob'); h.cards.clearScope();
+  seed.onCardState({phase:'draft',draft:{title:'旧账号写入'}});
+  await h.cards.flush();
+  assert.equal(h.calls.saved.length,1);
+  assert.equal(h.get('button').textContent,'继续编辑');
+  assert.equal(h.calls.selections.length,0);
+});
+
+test('newly created work cards join the current local transcript without reviving existing editors', async () => {
+  const h=localCardPage();
+  h.makeHistory(); h.cards.paint();
+  const seed=await h.cards.prepare(command);
+  assert.deepEqual([...h.cards.timeline([])].map(item=>item.id),['form',seed.cardId]);
+  await h.cards.flush();
+  assert.equal(h.calls.saved.length,1);
+  assert.equal(h.calls.saved[0].id,seed.cardId);
+  assert.equal(h.calls.selections.length,0);
+});
+
+test('a closed editor reverts to saved text and requires fresh authorization after revocation', async () => {
+  const h=localCardPage();
+  h.makeHistory(); h.cards.paint();
+  let seed;
+  h.ctx._openWorkAction=async(command,options)=>!!(seed=await h.cards.prepare(command,options));
+  h.api.editWorkCard=async()=>h.ok();
+  const save=h.api.saveWorkCard;
+  h.api.saveWorkCard=async(...args)=>{
+    const result=await save(...args);
+    return {...result,display:{...h.ok().card,revision:3,state:{phase:'draft',draft:{title:'已保存改动'}}}};
+  };
+  await h.get('button').onclick();
+  seed.onCardState({phase:'draft',draft:{title:'已保存改动'}});
+  seed.onCardClose();
+  await h.cards.flush();
+  assert.equal(h.get('strong').textContent,'已保存改动');
+  h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
+  await h.get('button').onclick();
+  assert.equal(h.slot.children[0].children.find(node=>node.role==='status').textContent,'无权操作');
+  assert.equal(h.calls.saved.length,1);
+});
+
+test('a saved receipt cannot open a live task until an explicit, authorized click', async () => {
+  const h=localCardPage({phase:'succeeded'});
+  const opened=[];
+  h.g.RequirementsDetail={open:id=>opened.push(id)};
+  h.makeHistory(); h.cards.paint();
+  assert.equal(h.get('button').textContent,'查看需求');
+  assert.deepEqual(opened,[]);
+  h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
+  await h.get('button').onclick();
+  assert.deepEqual(opened,[]);
+  h.api.editWorkCard=async()=>{
+    const granted=h.ok();
+    granted.card.state.receipt={id:'authorized-task'};
+    return granted;
+  };
+  await h.get('button').onclick();
+  assert.deepEqual(opened,['authorized-task']);
+  assert.equal(h.calls.saved.length,0);
+});
+
+test('a failed close write keeps the historical card passive until the write is retried', async () => {
+  const h=localCardPage(); h.makeHistory(); h.cards.paint();
+  let seed, opened=0;
+  h.ctx._openWorkAction=async(command,options)=>{
+    opened++;
+    seed=await h.cards.prepare(command,options);
+    return true;
+  };
+  h.api.editWorkCard=async()=>h.ok();
+  h.api.saveWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN',reason:'无权操作'});
+  await h.get('button').onclick();
+  seed.onCardState({phase:'draft',draft:{title:'已修改'}});
+  seed.onCardClose(); await h.cards.flush();
+  assert.equal(h.get('button').textContent,'重试保存');
+  await h.get('button').onclick();
+  assert.equal(opened,1,'a failed write must not reopen the stale editor');
+});
+
+test('silently switching to another saved card closes and persists the previous editor', async () => {
+  const h=localCardPage({extra:true}); h.makeHistory(); h.cards.paint();
+  let opened=0;
+  h.ctx._openWorkAction=async(command,options)=>{ opened++; await h.cards.prepare(command,options); return true; };
+  h.api.editWorkCard=async(_id,cardId)=>h.ok(cardId);
+  h.api.saveWorkCard=async(_id,value)=>({ok:true,card:{...value,revision:value.revision+1},display:{...value,revision:value.revision+1}});
+  await h.get('button').onclick();
+  const otherButton=h.slot2.children[0].children.find(node=>node.tag==='button');
+  await otherButton.onclick(); await h.cards.flush();
+  assert.equal(opened,2);
+  assert.equal(h.slot.children[0].children.find(node=>node.tag==='button').textContent,'继续编辑');
+});
+
+test('reopening the same requirement rebinds ComposeDraftSubmit to the current card callback', async () => {
+  const h=localCardPage();
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/panels-compose-submit.js'),'utf8'), h.g);
+  h.makeHistory(); h.cards.paint();
+  let seed, uiCard, disk={...h.ok().card};
+  h.ctx._openWorkAction=async(command,options)=>{
+    seed=await h.cards.prepare(command,options);
+    uiCard=h.g.ComposeDraftSubmit.card(seed,seed.cardState);
+    return true;
+  };
+  h.api.editWorkCard=async()=>({ok:true,sessionId:'local',card:structuredClone(disk)});
+  h.api.saveWorkCard=async(_id,value)=>{
+    if(value.revision!==disk.revision)return {ok:false,reason:'旧版本'};
+    disk={...structuredClone(value),revision:disk.revision+1};
+    return {ok:true,card:disk,display:{...disk}};
+  };
+  await h.get('button').onclick();
+  h.g.ComposeDraftSubmit.publish(uiCard,{phase:'draft',draft:{title:'第一次修改'}});
+  seed.onCardClose(); await h.cards.flush();
+  await h.get('button').onclick();
+  const second=uiCard; h.g.ComposeDraftSubmit.publish(second,{phase:'draft',draft:{title:'第二次修改'}});
+  seed.onCardClose(); await h.cards.flush();
+  assert.equal(disk.revision,4);
+  assert.equal(disk.state.draft.title,'第二次修改');
+  assert.equal(h.calls.errors.length,0);
+});
+
 test('conversation automation stays in the transcript after closing and restoring its edited draft', async () => {
   const h = boot();
   const seed = await h.cards.prepare({id:'work.automation.create', text:'9点提醒我一次'});
@@ -195,13 +410,19 @@ test('多张需求卡使用原生消息索引，历史分页加载后回到各�
     [{id:first.cardId,index:2},{id:second.cardId,index:3},{id:third.cardId,index:3}]);
 });
 
-function element() {
+function element(tag) {
   return {
-    isConnected:true, dataset:{}, children:[],
+    isConnected:true, tag, dataset:{}, children:[],
+    get childElementCount() { return this.children.length; },
+    prepend(node) { this.children.unshift(node); },
     append(...nodes) { this.children.push(...nodes); },
     appendChild(node) { this.append(node); },
     replaceChildren() { this.children.length = 0; },
-    querySelector(selector) { return this.children.find(node => selector === '.nchat-work-record' && node.className.includes('nchat-work-record')); },
+    setAttribute(key,value) { this[key]=value; },
+    querySelector(selector) {
+      if (selector==='[data-work-card-history]') return this.children.find(node => node.dataset.workCardHistory==='');
+      return this.children.find(node => selector === '.nchat-work-record' && node.className?.includes('nchat-work-record'));
+    },
   };
 }
 

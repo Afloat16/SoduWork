@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { create } = require('../main/pi-session/session-send');
-const pluginContext = require('../main/pi-session/plugin-context');
 const processContext = require('../main/agent-runtime/process-context');
 
 function fixture(t, { active = [], ticket = { ok: true }, resolve } = {}) {
@@ -21,7 +20,7 @@ function fixture(t, { active = [], ticket = { ok: true }, resolve } = {}) {
     modelSelection: { capture: () => 'fixture-model', needsApply: () => false }, refreshModelTicketIfNeeded: async () => ticket,
     piSession: { thinkingLevel: 'off' }, thinkingChoice: { level: 'off' },
     resourceActivation: { required: () => false }, sdk: {},
-    shared: { pluginContext, _pluginIds: rows => [...new Set(rows.filter(Boolean))],
+    shared: { _pluginIds: rows => [...new Set(rows.filter(Boolean))],
       skillTurn: { prepare: async () => ({ ok: true, items: [] }) } },
   };
   t.mock.method(processContext, 'current', () => ({ synchronize: async () => {
@@ -81,6 +80,61 @@ test('closing a session during grant resolution cannot persist its pending selec
   assert.equal(f.starts(), 0);
   assert.equal(cleanup, 1);
   assert.equal(f.ctx.run.pluginGenerationTurn,logicalOwner);
+});
+
+test('Pi rejects a mismatched plugin identity before preparing connectors or saving the selection', async t => {
+  let cleaned = 0, calls = 0;
+  const f = fixture(t, { resolve: async () => ({
+    items: [{ pluginId: 'replacement', context: 'Different method' }],
+    grant: { cleanup() { cleaned++; } },
+  }) });
+  f.ctx.opts.resolveConnectors = async () => { calls++; };
+  const result = await f.send('Read the order', [], { pluginIds: ['selected'] });
+  assert.equal(result.ok, false);
+  assert.equal(result.failureKind, 'plugin-grant');
+  assert.deepEqual(f.commits, []);
+  assert.equal(f.starts(), 0);
+  assert.equal(calls, 0);
+  assert.equal(cleaned, 1);
+});
+
+for (const stage of ['pending', 'resolved']) test(`a ${stage} connector grant cannot reactivate a released plugin selection`, async () => {
+  const calls = [];
+  let release;
+  const selection = await require('../main/pi-session/plugin-turn').authorize({
+    resolvePlugins: async () => ({
+      items: [{ pluginId: 'selected', context: 'Method' }],
+      grant: { cleanup() { calls.push('plugin'); } },
+    }),
+    resolveConnectors: () => new Promise(resolve => { release = resolve; }),
+  }, {}, ['selected']);
+  const pending = selection.activate(() => false, 'Read the order');
+  if (stage === 'pending') selection.cleanup();
+  release({ guide: 'Unusable guidance', cleanup() { calls.push('connector'); } });
+  if (stage === 'resolved') queueMicrotask(selection.cleanup);
+  const result = await pending;
+  assert.equal(result.cancelled, true);
+  assert.equal(result.augment, undefined);
+  await assert.rejects(selection.activate());
+  selection.cleanup();
+  assert.deepEqual(calls, ['plugin', 'connector']);
+});
+
+for (const stage of ['synchronization', 'access']) test(`a failed Pi ${stage} step releases the plugin grant before connector activation`, async t => {
+  let cleaned = 0, calls = 0;
+  const f = fixture(t, { resolve: async () => ({
+    items: [{ pluginId: 'selected', context: 'Method' }],
+    grant: { cleanup() { cleaned++; } },
+  }) });
+  f.ctx.opts.resolveConnectors = async () => { calls++; };
+  if (stage === 'access') {
+    processContext.current.mock.mockImplementation(() => null);
+    f.ctx.access = { broker: { beginTurn() { throw Error('Access unavailable'); } } };
+  }
+  await assert.rejects(f.send('Read the order', [], { pluginIds: ['selected'] }),
+    stage === 'access' ? /Access unavailable/ : /Reached execution after preflight/);
+  assert.equal(calls, 0);
+  assert.equal(cleaned, 1);
 });
 
 test('an ordinary Pi message after a settled preflight failure can send without clicking resume', async () => {

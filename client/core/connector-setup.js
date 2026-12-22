@@ -12,6 +12,23 @@
     "s3": {"kind":"service","tls":{"mode":"scheme","key":"S3_ENDPOINT","localOnly":true}},
     "sqlite": {"kind":"database","database":"SQLITE_PATH","auth":{"mode":"file"},"writeHint":"默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。"}
   };
+  // Generated from bundled providers by tools/build-connector-catalog.cjs.
+  const loginProfiles = {
+    "gmail": {"family":"google","scopes":["openid","https://www.googleapis.com/auth/gmail.readonly"],"pinned":true,"tokenField":"GOOGLE_ACCESS_TOKEN"},
+    "google-drive": {"family":"google","scopes":["https://www.googleapis.com/auth/drive.readonly"],"pinned":true,"tokenField":"GOOGLE_ACCESS_TOKEN"},
+    "linear": {"family":"linear","scopes":["read"],"pinned":true,"tokenField":"LINEAR_API_KEY"},
+    "microsoft-teams": {"family":"microsoft","scopes":["User.Read","Team.ReadBasic.All","Channel.ReadBasic.All","ChannelMessage.Read.All"],"pinned":false,"tokenField":"MSFT_ACCESS_TOKEN"},
+    "onedrive": {"family":"microsoft","scopes":["User.Read","Files.Read.All"],"pinned":false,"tokenField":"MSFT_ACCESS_TOKEN"},
+    "outlook": {"family":"microsoft","scopes":["User.Read","Mail.Read"],"pinned":false,"tokenField":"MSFT_ACCESS_TOKEN"},
+    "sharepoint": {"family":"microsoft","scopes":["User.Read","Sites.Read.All"],"pinned":false,"tokenField":"MSFT_ACCESS_TOKEN"}
+  };
+  function accountLogin(id) {
+    return typeof id === 'string' && Object.hasOwn(loginProfiles, id) ? loginProfiles[id] : null;
+  }
+  for (const profile of Object.values(loginProfiles)) {
+    Object.freeze(profile.scopes);
+    Object.freeze(profile);
+  }
   const databaseProviders = Object.freeze(Object.keys(legacySetups).filter(key => legacySetups[key].parser));
 
   const roles = ['host','port','database','user','authDb','srv'];
@@ -163,7 +180,7 @@
     }
     return {env:withTls(plan,raw,enabled), enabled};
   }
-  const api = Object.freeze({ setup, databaseProviders, endpointAllowed, canChangeTls, tlsEnabled, withTls, formTls });
+  const api = Object.freeze({ setup, accountLogin, databaseProviders, endpointAllowed, canChangeTls, tlsEnabled, withTls, formTls });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.SoduWorkConnectorSetup = api;
 })(typeof window === 'undefined' ? globalThis : window);

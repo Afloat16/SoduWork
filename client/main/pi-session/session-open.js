@@ -176,6 +176,7 @@ async function open(opts) {
   const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
   const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
   let prep = await modelConfig.prepare(app, identity, modelName, {
+    ...(opts.botModelPreflight ? { botModelPreflight: true } : {}),
     allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
   });
   _openTiming('model-prepared', openStarted);

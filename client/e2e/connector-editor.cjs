@@ -25,6 +25,18 @@ app.whenReady().then(async()=>{try{
  await click('#capMcpSave');await wait('saved.length===2');assert.equal(await js('saved[1].oauth.connectionId'),'fixture-binding');assert.equal(await js('saved[1].env.GOOGLE_ACCESS_TOKEN'),'');assert.equal(await js('saved[1].env.ALLOW_WRITES'),'false');results.push('OAuth binding auto-connect without renderer token');await sleep(1100);assert.equal(await js('oauthCancelled'),1);
  await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("#capMcpSave").textContent==="登录并连接"');await js('oauthState="pending"');await click('#capMcpSave');await sleep(50);await click('#capModalCancel');await sleep(1700);assert.equal(await js('saved.length'),2);assert.equal(await js('oauthCancelled'),2);results.push('closing OAuth cancels pending flow');
  await js('oauthState="connected";failProbe=true');await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("#capMcpSave").textContent==="登录并连接"');await click('#capMcpSave');await wait('document.querySelector("#capMcpProbe").textContent.includes("授权已失效")');await click('#capModalCancel');await sleep(1100);assert.equal(await js('oauthCancelled'),3);assert.equal(await js('saved.length'),2);results.push('unsaved successful OAuth is cleaned after failed check');
+ await click('[data-template="connector-google-drive"]');
+ await wait('!!document.querySelector("[data-reauthorize]")');
+ await js('oauthState="account_changed"');
+ await click('[data-reauthorize]');
+ await click('#capMcpSave');
+ await wait('document.querySelector("#capMcpProbe").textContent.includes("连接未完成")');
+ await click('#capModalBody details summary');
+ await click('#capMcpDraft');
+ await sleep(100);
+ assert.equal(await js('saved.length'),2);
+ results.push('a declined account change cannot remove the saved grant through a disabled draft');
+ await click('#capModalCancel');
  await js('oauthAvailable=false');await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("[data-connector-oauth]").textContent.includes("管理员")');assert.equal(await js('document.querySelector("[data-connector-field=GOOGLE_ACCESS_TOKEN]").closest("label").hidden'),false);results.push('unconfigured login reports setup and preserves token path');await click('#capModalCancel');await open();
 
  await click('#capModalCancel');
@@ -88,6 +100,21 @@ app.whenReady().then(async()=>{try{
  await click('#capModalCancel');
  win.webContents.debugger.detach();
  results.push('endpoint TLS honors keyboard focus and theme changes and preserves the selected port');
+ const mysql = require('../../skills/mcp-tools/connectors/providers/mysql.json');
+ const template = { key:'connector-mysql',name:'MySQL',configurable:true,setup:mysql.setup,connectionFields:mysql.fields,
+   template:{command:'soduwork-connector',args:['mysql']} };
+ const existing = { ...template.template,id:'db',name:'Sample',type:'stdio',templateKey:template.key,storage:'local',
+   env:{MYSQL_HOST:'db.invalid',MYSQL_PORT:'3306',MYSQL_USER:'example',MYSQL_PASSWORD:'••••',MYSQL_DATABASE:'sample'} };
+ await js('originalEditorOpen(apiEditorContext,'+JSON.stringify(existing)+','+JSON.stringify(template)+')');
+ await click('#capModalBody details summary');
+ await fill('#capMcpName','Renamed');
+ await click('#capMcpCheck');
+ await wait('requests.at(-1).action==="probe" && requests.at(-1).spec.name==="Renamed"');
+ assert.equal(await js('requests.at(-1).spec.command'),existing.command);
+ assert.deepEqual(await js('requests.at(-1).spec.args'),existing.args);
+ assert.equal(await js('requests.at(-1).spec.env.MYSQL_PASSWORD'),'••••');
+ await click('#capModalCancel');
+ results.push('editing an existing MySQL target preserves the masked credential and trusted command');
  for(const name of ['platform-plugin-connect.js','platform-connection-directory.js']){
   await js(fs.readFileSync(path.join(__dirname,'../components/panels',name),'utf8'));
  }

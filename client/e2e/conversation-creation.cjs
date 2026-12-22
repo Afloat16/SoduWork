@@ -118,6 +118,10 @@ if (typeof electron === 'string') {
         if (request.url !== 'https://catalog.invalid/mcp' || JSON.stringify(request).includes(credential)) throw Error();
         if (!request.website) return { mode: 'issuer', redirectUri: projectLogin.redirectUri };
         if (request.website !== 'https://catalog.invalid/login') throw Error();
+        if (request.clientId && !request.scopes.length) return {
+          mode: 'scope', issuer: 'https://login.invalid', scopeOptions: ['projects.read', 'projects.write'],
+        };
+        if (request.clientId && request.scopes.join(' ') !== 'projects.read') throw Error();
         return { ...projectLogin, mode: request.clientId ? 'registered' : 'client',
           issuer: 'https://login.invalid', resource: request.url };
       },
@@ -203,8 +207,9 @@ if (typeof electron === 'string') {
           return { ok: true, connectionState: 'verified', authenticationTested: true, target: spec.approvedTarget };
         if (spec.templateKey === 'connector-mongodb') {
           const env = spec.env;
+          if (env.MONGO_AUTH_DB === 'admin') return { ok: false, connectionState: 'needs_auth' };
           if (env.MONGO_HOST !== 'mongo.example.invalid' || env.MONGO_PORT !== '27018' || env.MONGO_DATABASE !== 'mydb' ||
-              env.MONGO_USER !== 'reader' || env.MONGO_PASSWORD !== credential || env.MONGO_AUTH_DB !== 'admin' ||
+              env.MONGO_USER !== 'reader' || env.MONGO_PASSWORD !== credential || env.MONGO_AUTH_DB !== 'mydb' ||
               env.MONGO_SRV !== 'false' || env.DISABLE_TLS !== 'false' || env.ALLOW_WRITES !== 'false' ||
               spec.enabledTools.includes('insert_document')) throw Error('Wrong MongoDB request');
           return { ok: true, connectionState: 'verified', connectivityTested: true, authenticationTested: true,
@@ -221,6 +226,8 @@ if (typeof electron === 'string') {
             databaseAttempts++;
             if (databaseAttempts === 1) return { ok: true, connectionState: 'configured', authenticationTested: false };
             if (databaseAttempts === 2) return { ok: false, connectionState: 'needs_auth', error: credential };
+            if (databaseAttempts === 3 && (spec.env.PG_DATABASE !== 'sample_corrected' ||
+                spec.env.PG_HOST !== 'db.example.invalid' || spec.env.PG_USER !== 'reader')) throw Error('Wrong corrected fields');
           }
           return { ok: true, connectionState: 'verified', connectivityTested: true, authenticationTested: true,
             target: spec.approvedTarget };
@@ -304,23 +311,31 @@ if (typeof electron === 'string') {
           return { ok: true };
         };
       },
-      drive() {
+      google() {
         this.listen();
         const { probeMyMcpServer, saveMyMcpServer } = window.SoduWorkAPI;
         this.restoreDatabase = () => Object.assign(window.SoduWorkAPI, { probeMyMcpServer, saveMyMcpServer });
-        const scope = 'https://www.googleapis.com/auth/drive.readonly';
+        const profiles = { 'google-drive': ['https://www.googleapis.com/auth/drive.readonly'],
+          gmail: ['openid', 'https://www.googleapis.com/auth/gmail.readonly'] };
+        let provider;
         window.soduWorkAPI.openExternal = async url => new URL(url).hostname === 'accounts.google.com';
         Object.assign(window.SoduWorkAPI, {
-          connectorOAuthProviders: async () => ({ providers: [
-            { id: 'google-drive', tokenField: 'GOOGLE_ACCESS_TOKEN', available: true, label: 'Google Drive', scopes: [scope] },
-          ] }),
-          startConnectorOAuth: async () => ({ attemptId: 'attempt', authorizationUrl:
-            'https://accounts.google.com/o/oauth2/v2/auth?state=fixture&scope=' + scope }),
-          connectorOAuthStatus: async () => ({ state: 'connected', oauth: { provider: 'google-drive', connectionId: 'binding' } }),
+          connectorOAuthProviders: async () => ({ providers: Object.entries(profiles).map(([id, scopes]) => ({
+            id, tokenField: 'GOOGLE_ACCESS_TOKEN', available: true, label: id, scopes, readOnly: true,
+            redirectUri: 'https://hub.example.com/api/v1/mcp-servers/oauth/callback' })) }),
+          startConnectorOAuth: async id => {
+            provider = id;
+            const params = new URLSearchParams({ client_id: 'fixture', response_type: 'code', state: 'attempt.nonce',
+              redirect_uri: 'https://hub.example.com/api/v1/mcp-servers/oauth/callback',
+              code_challenge: 'c'.repeat(43), code_challenge_method: 'S256', scope: profiles[id].join(' ') });
+            return { attemptId: 'attempt', authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?' + params };
+          },
+          connectorOAuthStatus: async () => ({ state: 'connected', oauth: { provider, connectionId: 'binding' } }),
           probeMyMcpServer: async spec => ({ ok: spec.oauth?.connectionId === 'binding', authenticationTested: true,
             connectionState: 'verified', target: spec.approvedTarget }),
           saveMyMcpServer: async spec => {
-            if (!spec.oauth || spec.enabledTools.includes('upload_file')) throw Error('invalid read grant');
+            if (spec.oauth?.provider !== provider || spec.env.ALLOW_WRITES !== 'false' || spec.env.GOOGLE_ACCESS_TOKEN ||
+                spec.enabledTools.some(tool => ['upload_file', 'send_message'].includes(tool))) throw Error('invalid read grant');
             const { id, name, templateKey, tags, enabled, oauth } = spec;
             account.personal.push({ id, name, templateKey, tags, enabled, oauth });
             return { ok: true, ...account };
@@ -681,6 +696,12 @@ if (typeof electron === 'string') {
     await until('document.querySelector("' + card + '")');
     assert.deepEqual(await calls(), []);
     await publish(true);
+    const review = card + ' [data-install-plugin-draft]';
+    await until('document.querySelector("' + review + '")?.checkVisibility() && !document.querySelector("' + review + '").disabled');
+    assert.equal(await js('document.querySelector("' + review + '").textContent.trim()'), '检查并安装');
+    assert.deepEqual(await calls(), [], 'a ready package does not start a review until clicked');
+    await capture(kind + '-ready');
+    await click(review);
     if (skill) {
       await until(dialog + '?.innerText.includes("完整技能包")');
       assert.deepEqual(await calls(), ['skill-read'], 'upload needs consent');
@@ -769,7 +790,19 @@ if (typeof electron === 'string') {
     await click(choice('retry'));
     await until(guide + '?.innerText.includes("数据库认证失败")');
     assert.equal(await js('mailTest.leaked() || mailTest.calls.some(row => row.op === "save")'), false);
-    await click(choice('retry'));
+    await click(choice('change-details'));
+    await until('document.activeElement?.dataset.creationField === "PG_HOST"');
+    const database = '[data-creation-field=PG_DATABASE]';
+    await js('mailTest.correction = document.querySelector(' + JSON.stringify(database) + ')');
+    assert.equal(await js('mailTest.correction.value === "sample_orders" && !mailTest.correction.hasAttribute("value")'), true);
+    assert.equal(await js(guide + '.querySelector("input[type=password]")'), null);
+    await js('mailTest.correction.select()');
+    await type(database, 'sample_corrected');
+    await click(choice('next'));
+    assert.equal(await js('mailTest.correction.value'), '');
+    assert.equal(await js('mailTest.calls.filter(row => row.op === "probe").length'), 2);
+    assert.equal(await js(guide + '.querySelector("[data-creation-choice=save]")'), null);
+    await click(choice('probe'));
     await until(guide + '?.innerText.includes("数据库连接和账号验证通过")');
     await until(guide + '?.innerText.includes("#华东 #生产 #订单")');
     await click(choice('tags'));
@@ -784,7 +817,8 @@ if (typeof electron === 'string') {
     assert.equal(await js('mailTest.calls.filter(row => row.op === "save").length'), 1);
     assert.equal(await js('submitted.length'), 11);
     assert.equal(await js('mailTest.leaked()'), false);
-    assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /sample_orders|db\.example\.invalid/);
+    assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage,document.body.innerText])'),
+      /sample_orders|sample_corrected|db\.example\.invalid/);
   }
   async function databaseFollowUp(id) {
     // The instance selection belongs to the host, never to the model prompt.
@@ -871,7 +905,8 @@ if (typeof electron === 'string') {
   }
   async function mongoFlow() {
     const count = await js('submitted.length');
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
+    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
+    const choose = id => click(choice(id));
     const field = key => '[data-creation-dialogue="connector"] [data-creation-field="' + key + '"]';
     const host = 'document.querySelector(' + JSON.stringify(field('MONGO_HOST')) + ')';
     await js('mailTest.calls.length = 0');
@@ -882,6 +917,8 @@ if (typeof electron === 'string') {
     await choose('read');
     await until(host + '?.checkVisibility() && document.activeElement === ' + host);
     assert.match(await js(host + '.placeholder'), /:27017/);
+    const authDb = 'document.querySelector(' + JSON.stringify(field('MONGO_AUTH_DB')) + ')';
+    assert.equal(await js(authDb + ' === null'), true);
     // Exercise the real focus style even though the test window stays hidden.
     win.webContents.debugger.attach();
     try {
@@ -957,6 +994,20 @@ if (typeof electron === 'string') {
     await choose('next');
     await choose('tls-on');
     await fillCredential('MONGO_PASSWORD');
+    async function replaceAuthDb(value) {
+      await js(authDb + '.select()');
+      await type(field('MONGO_AUTH_DB'), value);
+      await choose('next');
+    }
+    assert.equal(await js('document.querySelector(' + JSON.stringify(choice('change-auth-db')) + ') === null'), true);
+    await choose('probe');
+    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("数据库认证失败")');
+    await choose('change-auth-db');
+    await until(authDb + '?.value === "admin"');
+    await replaceAuthDb('invalid/name');
+    assert.equal(await js(authDb + '.value'), 'invalid/name');
+    await replaceAuthDb('mydb');
+    assert.equal(await js('mailTest.calls.some(row => row.op === "save")'), false);
     for (const id of ['probe', 'save']) await choose(id);
     await until('fixtureData.myMcpServers.personal.at(-1).templateKey === "connector-mongodb"');
     assert.equal(await js('mailTest.calls.at(-1).disableTls'), 'false');
@@ -999,8 +1050,9 @@ if (typeof electron === 'string') {
     await click('#nchatSend');
     const select = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
     await select('write');
+    await select('limited-resources');
     await select('next');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("至少填写一项授权范围")');
+    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("请填写至少一个授权范围")');
     await type('[data-creation-field=DATA_WRITE_SCOPE]', 'private_orders');
     await type('[data-creation-field=SCHEMA_WRITE_SCOPE]', 'private_drafts');
     await select('next');
@@ -1212,7 +1264,11 @@ if (typeof electron === 'string') {
     await type('[data-creation-field=clientId]', 'project-reader');
     await type('[data-creation-field=header]', 'X-MCP-Key');
     await choose('next');
+    await until('document.querySelector("[data-creation-choice=scope-0]")?.textContent.includes("projects.read")');
+    assert.equal(await js('document.querySelector(".connector-login-preview")'), null);
+    await choose('scope-0');
     await until('document.querySelector(".connector-login-preview")?.textContent.includes("catalog.invalid")');
+    assert.doesNotMatch(await js('document.querySelector(".connector-login-preview").textContent'), /projects\.write/);
     const action = '.connector-login-actions .sw-btn-primary';
     assert.equal(await js('document.querySelector("' + action + '").textContent'), '登录并继续');
     assert.doesNotMatch(await js('document.querySelector(".connector-login-preview").textContent'), /预览原网站/);
@@ -1231,10 +1287,10 @@ if (typeof electron === 'string') {
     await choose('save');
     await until('fixtureData.myMcpServers.personal.at(-1).oauth?.connectionId === "personal-grant"');
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'),
-      ['discover', 'discover', 'discover', 'discover', 'discover', 'authorize', 'browser', 'review', 'preflight', 'probe', 'save']);
+      ['discover', 'discover', 'discover', 'discover', 'discover', 'discover', 'authorize', 'browser', 'review', 'preflight', 'probe', 'save']);
     assert.equal(await js('mailTest.leaked() || !!document.querySelector(".connector-login-preview")'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'),
-      /catalog\.invalid|self-attempt|personal-grant|project-reader/);
+      /catalog\.invalid|self-attempt|personal-grant|project-reader|projects\.write/);
     assert.equal(await js('submitted.length'), before + 1);
     await js('mailTest.personal = false');
   }
@@ -1279,7 +1335,7 @@ if (typeof electron === 'string') {
   async function ordinaryReadFlow() {
     const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
     const before = await js('submitted.length');
-    await js('connectorWait.drive()');
+    await js('connectorWait.google()');
     const fire = request => js('connectorWait.fire(' + JSON.stringify({ method: 'connector',
       expiresAt: Date.now() + 150000, ...request }) + ')');
     const select = { kind: 'select', title: '这次使用哪个连接？', options: [
@@ -1317,14 +1373,60 @@ if (typeof electron === 'string') {
     await capture('connector-confirm');
     await click(choice('approve'));
     await until('connectorWait.answers[5]?.action === "approve"');
+    const { sqlPreview } = require('../main/conversation/connector-sql-preview.cjs');
+    const update = values => sqlPreview('mysql', 'database_change', {
+      operation: 'update', table: 'orders', where: { id: 42 }, values,
+    });
+    const sql = update({ del_flag: 0 });
+    assert.equal(sql, "UPDATE `orders`\nSET `del_flag` = 0\nWHERE `id` = 42;");
+    const change = { kind: 'confirm', title: '确认修改记录？', label: 'MySQL · 测试', previewFormat: 'sql' };
+    const warning = '请核对目标，注意触发器和外键级联。';
+    await fire({ ...change, requestId: 'g', preview: warning + '\n\n' + sql });
+    const statement = 'document.querySelector(".connector-sql pre.connector-preview")';
+    await until(statement + '?.checkVisibility()');
+    assert.equal(await js('document.querySelector(".connector-target").textContent'), change.label);
+    assert.equal(await js('document.querySelector(".connector-warning").textContent'), warning);
+    assert.equal(await js(statement + '.textContent'), sql);
+    assert.equal(await js(statement + '.childElementCount'), 0);
+    assert.match(await js('getComputedStyle(' + statement + ').fontFamily'), /monospace/);
+    assert.equal(await js('getComputedStyle(' + statement + ').whiteSpace'), 'pre-wrap');
+    await capture('connector-sql');
+    await click(choice('approve'));
+    await until('connectorWait.answers[6]?.action === "approve"');
+    const long = update({ note: '<em>待核对</em>' + 'x'.repeat(4800) });
+    await fire({ ...change, requestId: 'h', preview: long });
+    await until(statement + '?.scrollHeight > ' + statement + '?.clientHeight');
+    assert.equal(await js(statement + '.textContent'), long);
+    assert.equal(await js(statement + '.childElementCount'), 0);
+    win.webContents.debugger.attach();
+    try {
+      await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+      const skins = await js('SkinRegistry.getSelectableSkins().map(item => item.id)');
+      for (const id of [...skins, 'soduwork-logo']) {
+        await js('applySkin(' + JSON.stringify(id) + ');void 0');
+        assert.ok(await js(`(el => {
+          el.focus({ focusVisible: true });
+          const style = getComputedStyle(el);
+          return document.activeElement === el && style.outlineStyle !== 'none' &&
+            style.color !== style.backgroundColor && el.scrollWidth <= el.clientWidth + 1;
+        })(${statement})`), id);
+      }
+    } finally { win.webContents.debugger.detach(); }
+    await click(choice('cancel'));
+    await until('connectorWait.answers[7]?.action === "cancel"');
+    await fire({ kind: 'setup', requestId: 'i', provider: 'gmail', setup: true, tags: ['工作'],
+      title: '连接 Gmail 后继续' });
+    await click(choice('oauth'));
+    await until('connectorWait.answers[8]?.action === "connected"');
+    assert.equal(await js('fixtureData.myMcpServers.personal.at(-1).oauth.provider'), 'gmail');
     await js('connectorWait.fire(null)');
     await until('!document.querySelector("[data-creation-dialogue]")');
     assert.equal(await js('submitted.length'), before);
     assert.equal(await js('document.querySelector("#nchatInput").value'), '保留这条草稿');
-    assert.deepEqual(await js('connectorWait.answers.map(row => row.requestId)'), ['a', 'b', 'c', 'd', 'e', 'f']);
+    assert.deepEqual(await js('connectorWait.answers.map(row => row.requestId)'), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
     await js('connectorWait.restoreDatabase(); void 0');
-    assert.doesNotMatch(await js('JSON.stringify([submitted, localStorage, sessionStorage, connectorWait.answers])'),
-      /"connectionId":"binding"|customer@example/);
+    assert.doesNotMatch(await js('JSON.stringify([submitted, localStorage, sessionStorage, connectorWait.answers, document.body.innerText])'),
+      /"connectionId":"binding"|customer@example|<em>待核对|del_flag/);
   }
   async function qrFlow() {
     const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';

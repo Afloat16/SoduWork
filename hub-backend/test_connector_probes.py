@@ -101,7 +101,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(cursor.execute.call_args.args[1], ("shop", "invoices"))
                 else:
                     self.assertEqual(cursor.execute.call_args_list[-2].args[1], ("invoices",))
-                    cursor.execute.assert_called_with("SELECT * FROM `invoices` LIMIT 0")
+                    cursor.execute.assert_called_with("SELECT 1 FROM `invoices` LIMIT 0")
                 cursor.fetchmany.assert_not_called()
                 connect.return_value.commit.assert_not_called()
                 connect.return_value.rollback.assert_called_once()

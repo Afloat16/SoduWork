@@ -111,8 +111,17 @@
         preview = await api.discoverConnectorOAuth(input);
         if (!current()) return;
         if (preview.mode === 'issuer') {
-          if (preview.issuers?.length) return flow.ask('选择登录服务', target, preview.issuers.map((issuer, index) =>
-            choice('issuer-' + index, issuer, () => { input.issuer = issuer; return discover(); })));
+          if (preview.issuers?.length) {
+            if (!Array.isArray(preview.issuers) || preview.issuers.length > 8 ||
+                preview.issuers.some(issuer => typeof issuer !== 'string' || !address(issuer))) throw Error();
+            const choices = preview.issuers.map((issuer, index) =>
+              choice('issuer-' + index, issuer, () => { input.issuer = issuer; return discover(); }));
+            if (preview.issuerSource === 'saved') {
+              choices.push(choice('website', '原网站登录页', websiteHint),
+                choice('settings', '授权设置', () => settings('issuer')), ...alternative);
+            }
+            return flow.ask('选择登录服务', target, [...choices, edit]);
+          }
           if (input.website) return inspectWebsite();
           if (!loginOnly) return flow.ask('这个服务如何获取凭据？', target, [
             choice('login', '网页登录', websiteHint), ...alternative, edit,
@@ -120,7 +129,20 @@
           return websiteHint();
         }
         if (preview.mode === 'client') return settings('clientId', t('请使用已登记的客户端 ID。'));
-        if (preview.mode === 'scope') return settings('scopes', t('请填写服务要求的权限范围。'));
+        if (preview.mode === 'scope') {
+          const scopes = preview.scopeOptions;
+          if (!scopes) return settings('scopes', t('请填写服务要求的权限范围。'));
+          if (!address(preview.issuer) || !Array.isArray(scopes) || !scopes.length || scopes.length > 32 ||
+              scopes.some(s => typeof s !== 'string' || !/^[\x21\x23-\x5b\x5d-\x7e]{1,256}$/.test(s))) throw Error();
+          const manual = () => settings('scopes', join(t('只填写所需权限，多项用空格分隔。'), scopes.join(' ')));
+          if (scopes.length > 8) return manual();
+          const choices = scopes.map((scope, index) => choice('scope-' + index, scope, () => {
+            input = { ...input, issuer: preview.issuer, scopes: [scope] };
+            return discover();
+          }));
+          return flow.ask('选择本次需要的权限', join(target, preview.issuer),
+            [...choices, choice('settings', '填写多项权限', manual), edit]);
+        }
         if (!['register', 'registered', 'metadata'].includes(preview.mode) || preview.resource !== target ||
             !address(preview.issuer) || !Array.isArray(preview.scopes)) throw Error();
         return confirm();

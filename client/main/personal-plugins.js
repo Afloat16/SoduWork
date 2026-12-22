@@ -823,7 +823,7 @@ function resolve(app, rawIds, options = {}, plugins = read(app).plugins) {
         resources: pluginResources.normalize(version.body.resources, { allowLegacyContent: true }) });
     }
     return {
-      pluginId: plugin.id, key: plugin.key, name: plugin.name, version: version.version,
+      pluginId: plugin.id, key: plugin.key, name: plugin.name, version: version.version, checksum: version.checksum,
       scopeLabel: '仅自己', personal: true,
       workflow: hasWorkflow ? (version.workflow.nodes || []).map(
         (node) => ({ key: node.key, type: node.type, name: node.name })) : [],

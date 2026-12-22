@@ -79,7 +79,7 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', (_event, level, message) => { if (level >= 3) report.errors.push(message); });
   await win.loadFile(path.join(__dirname, 'fixtures/cloud-handoff.html')); await until('window.fixtureReady');
   assert.equal(await js('document.querySelector("[data-execution-menu]").disabled'), false);
-  assert.equal(await js('document.querySelector("[data-chat-cloud]").hidden'), false);
+  assert.equal(await js('!!document.querySelector("[data-chat-cloud]")'), false);
   assert.equal(await js('document.querySelectorAll("[data-execution-menu]").length'), 1);
   assert.equal(await js('document.querySelectorAll(".wc-execution-pop [role=menuitemradio]").length'), 2);
   assert.equal(await js('[...document.querySelectorAll("[data-execution-menu] svg")].filter(icon=>getComputedStyle(icon).display!=="none").length'), 1);
@@ -101,15 +101,12 @@ app.whenReady().then(async () => {
   assert.equal(await js('document.activeElement.dataset.chatExecution'), 'cloud');
   await key('Home');
   assert.equal(await js('document.activeElement.dataset.chatExecution'), 'local');
-  await click('[data-chat-menu]');
-  assert.equal(await js('document.querySelector(".wc-execution-pop").hidden'), true);
-  await click('[data-chat-menu]');
   assert.equal(previews, 0); assert.equal(stops, 0); assert.equal(uploads, 0); assert.equal(starts, 0);
-  report.checks.push('Single icon opens only the location menu; dismissing and keyboard navigation do not request or start a handoff');
+  report.checks.push('The title has no action menu; the single execution-location icon remains available and keyboard navigation does not request or start a handoff');
   await fs.mkdir(output, { recursive: true });
   for (const width of [1100, 620, 390]) {
     win.setSize(width, 860); await delay(100);
-    const geometry = await js('(()=>{const b=document.querySelector("[data-execution-menu]"),r=b.getBoundingClientRect();return{left:r.left,right:r.right,width:innerWidth,overflow:document.documentElement.scrollWidth>innerWidth,display:getComputedStyle(b).display,menuDisplay:getComputedStyle(document.querySelector("[data-chat-cloud]")).display}})()');
+    const geometry = await js('(()=>{const b=document.querySelector("[data-execution-menu]"),r=b.getBoundingClientRect();return{left:r.left,right:r.right,width:innerWidth,overflow:document.documentElement.scrollWidth>innerWidth,display:getComputedStyle(b).display}})()');
     assert.ok(geometry.left >= 0 && geometry.right <= geometry.width && !geometry.overflow, JSON.stringify(geometry));
     assert.notEqual(geometry.display, 'none');
     await click('[data-execution-menu]');
@@ -138,7 +135,7 @@ app.whenReady().then(async () => {
   await click('footer [data-cloud-close]'); await until('!document.querySelector("dialog")');
   assert.equal(stops, 0); assert.equal(uploads, 0); assert.equal(running, true);
   report.checks.push('Same-Agent preference and rejecting Pi fallback do not interrupt the local job');
-  await click('[data-chat-menu]'); await click('[data-chat-cloud]');
+  await chooseLocation('cloud');
   await until('document.querySelector("[data-cloud-instruction]")');
   for (const width of [1100, 620, 390]) {
     win.setSize(width, 860); await delay(100);

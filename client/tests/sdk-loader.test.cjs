@@ -48,6 +48,26 @@ test('Pi prewarm loads the lazy chat transport once without opening a conversati
   assert.ok(results.every(r => r.ok));
   assert.deepEqual(results[0].sdk.thinkingApi.calls, ['import']);
   assert.equal(entries.mock.callCount(), 1);
+
+  // The actual worker prepares the bundled command runtime as well. The first
+  // conversation must not launch another process for the same environment.
+  const shell = require('../main/pi-session/shell-runtime');
+  const resolve = shell.resolveAsync;
+  const bin = path.join(root, 'shell', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'bash.exe'), 'fixture');
+  const launches = [];
+  const options = { platform: 'win32', env: {}, resourceRoot: root, clientRoot: root,
+    run: async file => { launches.push(file); return {status: 0, stdout: 'SODUWORK_SHELL_OK\n'}; } };
+  t.mock.method(require('../main/agent-runtime/process-context'), 'current', () => ({}));
+  t.mock.method(shell, 'resolveAsync', opts => resolve({ ...options, ...opts }));
+  const warm = () => session.prewarm({}, { clientId: 'synthetic' }, 'fixture');
+  await Promise.all([warm(), warm()]);
+  assert.deepEqual(launches, [path.join(bin, 'bash.exe')], 'prime the bundle during worker warmup');
+  assert.ok(require.cache[require.resolve('../main/pi-session/session-send')], 'load the first-turn code before send');
+  assert.equal((await shell.resolveAsync()).shellPath, launches[0]);
+  assert.equal(launches.length, 1, 'opening the first session reuses the successful probe');
+  assert.deepEqual(results[0].sdk.thinkingApi.calls, ['import']);
 });
 
 test('warmup follows nested import exports and respects missing subpaths', async t => {

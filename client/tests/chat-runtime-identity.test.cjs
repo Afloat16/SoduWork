@@ -156,6 +156,22 @@ test('a history preview shows its own saved mode during discovery without granti
   assert.equal(label(), '权限未确认');
 });
 
+test('a loaded device page does not project the account default as an archive permission', async t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', devicePage: true, localReplica: true,
+    previewAccessMode: 'full', execution: { readOnly: true, canContinueOnDevice: true } });
+  const policy = { schema: 'soduwork.access-policy/v1', approval: 'native-acp', supported: true,
+    modes: ['standard', 'readonly', 'full'] };
+  f.ctx._api = () => ({ runtimes: async () => ({ ok: true,
+    availableRuntimes: [{ id: 'pi', accessControl: policy }] }) });
+  f.ctx._sessionOptions = { adapterId: 'pi' };
+  await f.options.draft.runtimes();
+  assert.equal(f.state().accessPolicy, null);
+  assert.equal(f.state().previewAccessMode, 'full');
+  f.ctx._sessionOptions.accessMode = 'readonly';
+  f.ctx._paintBar();
+  assert.equal(f.state().accessPolicy.mode, 'readonly');
+});
+
 test('a draft rechecks the chosen runtime on click, even when the open picker still lists it', async t => {
   const f = fixture(t);
   const runtime = { id: 'cursor', modelMode: 'account', availability: { ok: true } };
@@ -262,4 +278,14 @@ test('unfinished controlled review and rework keep their original dispatch ident
     assert.equal(f.state().adapterId, 'kimi');
     assert.equal(f.state().taskRuntime, 'qwen');
   }
+});
+
+test('a local history Agent switch marks the draft and clears the old Agent permission badge', t => {
+  const f = fixture(t, 'done', { adapterId: 'qwen', devicePage: true, localReplica: true, previewAccessMode: 'full',
+    execution: { readOnly: true, canContinueOnDevice: true } });
+  f.ctx._sessionOptions.deviceModelSelected = true;
+  f.select('pi');
+  assert.equal(f.ctx._sessionOptions.deviceRuntimeSelected, true);
+  assert.equal(f.ctx._sessionOptions.deviceModelSelected, undefined);
+  assert.equal(f.state().previewAccessMode, undefined);
 });

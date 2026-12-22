@@ -38,13 +38,52 @@ function currentSkinId() {
   return typeof SkinRegistry !== 'undefined' ? SkinRegistry.resolveSkin(cfg).id : 'soduwork-logo';
 }
 
-/*
- * Apply the skin locally and broadcast saved configuration through WinSync so the other
- * window refreshes its own theme and pet.
- */
+// Old profiles chose one skin for both surfaces. Resolve that choice before
+// changing a theme, or after restoring a full legacy snapshot. Do not save a
+// first-paint default while a delayed Hub restore may still provide a choice.
+function rememberPetStyle(config) {
+  if (!config.petStyleId && typeof CompanionRegistry !== 'undefined') {
+    config.petStyleId = CompanionRegistry.current(config).id;
+  }
+}
+
+function refreshPetAppearance() {
+  if (typeof applyPetVisible === 'function') applyPetVisible();
+  if (typeof updatePet === 'function') updatePet();
+  globalThis.CompanionHost?.sync?.();
+  globalThis.refreshCompanionSettings?.();
+}
+
+function applyCompanionBehavior(partial) {
+  // WinSync may still be delivering another window's edit to a different option.
+  const stored = Store.latestPetBehavior();
+  const current = CompanionBehavior.preferences({ petBehavior: stored });
+  const next = CompanionBehavior.preferences({ petBehavior: { ...current, ...partial } });
+  if (Object.keys(next).some(key => current[key] !== next[key])) {
+    cfg.petBehavior = next;
+    saveCfg('petBehavior');
+  } else if (stored) {
+    cfg.petBehavior = current;
+  }
+  globalThis.CompanionHost?.sync?.();
+  globalThis.refreshCompanionSettings?.();
+}
+
+function applyPetStyle(id) {
+  if (typeof CompanionRegistry === 'undefined' || !CompanionRegistry.get(id)) return false;
+  if (cfg.petStyleId !== id) {
+    cfg.petStyleId = id;
+    saveCfg('petStyleId');
+  }
+  refreshPetAppearance();
+  return true;
+}
+
+// Keep character and palette as theme selectors for existing CSS and older clients.
 function applySkin(skinId, { remote = false } = {}) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
   if (!s || s.legacy) return;
+  rememberPetStyle(cfg);
   const previousSkinId = cfg._lastSkinId;
   cfg.character = s.character;
   cfg.theme = s.palette;

@@ -14,6 +14,7 @@ const THEME = 'soduwork-full-access-consent:theme';
 function content(scope, bot) {
   const t = locale.translate;
   const value = {
+    scopeId: scope,
     lang: locale.getLocale(), title: t('允许完全访问？'),
     description: t('仅对此会话生效，可随时调整'),
     category: t('权限调整'), scope: t('访问范围'), scopeValue: t('仅此会话'), full: t('完全访问'),

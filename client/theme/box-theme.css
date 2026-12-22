@@ -26,7 +26,7 @@ html[data-skin="box"]:not([data-theme="vivid"]:is([data-character="box"],[data-c
     #wsSettingsDialog,.ws-rail-settings,.workspace-shell[data-layout="settings"] #wsNav,
     #personalAccountPanel,#usagePanel,#agPanel,#agDrawerWrap,#mdPanel,.md-delete-dialog,
     #sessionMemoryPanel,[data-rail-view="memory"],[data-view="memory"],
-    #cloudEnvironmentPanel,.ce-dialog,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,
+    #cloudEnvironmentPanel,.ce-dialog,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,#companionsPanel,
     .ws-nav-group .ws-nav-item:has(.ws-settings-icon)
   ){
     --box-ui-color:color-mix(in srgb,var(--box-ui-blue) 84%,var(--ink));

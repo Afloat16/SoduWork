@@ -12,6 +12,7 @@ import re
 import secrets
 import time
 from urllib.parse import urlencode
+from weakref import WeakValueDictionary
 
 import httpx
 from sqlalchemy import delete, select, update
@@ -23,7 +24,15 @@ from . import connector_oauth_registry as registry
 from . import managed_bindings
 
 PREFIX = "connector_oauth_"
-PINNED = {"google-drive", "linear"}
+PINNED = registry.PINNED
+
+# PostgreSQL serializes workers with SELECT FOR UPDATE. SQLite needs a local
+# lock as well. Never cache credentials or completed tasks between requests.
+_locks: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def grant_lock(connection_id):
+    return _locks.setdefault((asyncio.get_running_loop(), connection_id), asyncio.Lock())
 
 
 class AuthorizationExpired(ValueError):
@@ -46,6 +55,11 @@ class AccountChanged(ValueError):
 
 def now():
     return int(time.time())
+
+
+def refresh_grace(token, limit):
+    """Leave short-lived credentials usable for at least half their lifetime."""
+    return min(limit, max(0, (token["expiresAt"] - now()) // 2))
 
 
 def pack(record):
@@ -173,29 +187,43 @@ async def start(session, client, provider, connector_id, spec=None):
             "expiresAt": record["expiresAt"], "state": "pending"}
 
 
+async def provider_json(response, *, token_endpoint):
+    """Only an explicit grant rejection may invalidate a stored refresh token."""
+    if response.status_code == 401 and not token_endpoint:
+        raise AuthorizationExpired("平台授权已失效，请重新连接")
+    if response.status_code in {401, 403}:
+        raise AuthorizationUnavailable("平台拒绝访问，请检查应用配置与权限")
+    if not 200 <= response.status_code < 300 and not (token_endpoint and response.status_code == 400):
+        raise ValueError()
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(body) + len(chunk) > 65536:
+            raise ValueError()
+        body.extend(chunk)
+    value = json.loads(body)
+    if not isinstance(value, dict):
+        raise ValueError()
+    if token_endpoint and response.status_code == 400:
+        if value.get("error") == "invalid_grant":
+            raise AuthorizationExpired("平台授权已失效，请重新连接")
+        if value.get("error") in ("invalid_client", "invalid_scope", "unauthorized_client", "access_denied"):
+            raise AuthorizationUnavailable("授权服务拒绝客户端请求，请检查应用配置与权限")
+        raise ValueError()
+    if "error" in value:
+        raise ValueError()
+    return value
+
+
 async def request_json(url, *, data=None, token=None):
     # Use catalog-defined endpoints without redirects; never log or display failed responses or third-party profiles.
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        async with asyncio.timeout(15), httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
             async with client.stream("POST" if data else "GET", url, headers=headers, data=data) as response:
-                if response.status_code not in range(200, 300):
-                    if response.status_code in {400, 401, 403}:
-                        raise AuthorizationExpired("平台授权已失效，请重新连接")
-                    raise ValueError("平台授权未成功，请重新连接")
-                chunks, total = [], 0
-                async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total > 65536:
-                        raise ValueError("平台授权响应过大")
-                    chunks.append(chunk)
-                value = json.loads(b"".join(chunks))
-                if not isinstance(value, dict) or value.get("error"):
-                    raise ValueError("平台授权未成功，请重新连接")
-                return value
-    except AuthorizationExpired:
+                return await provider_json(response, token_endpoint=data is not None)
+    except (AuthorizationExpired, AuthorizationUnavailable):
         raise
     except Exception:
         raise AuthorizationUnavailable("平台授权暂时无法验证，请检查网络后重试") from None
@@ -219,9 +247,14 @@ def tokens(value, app, previous=None):
         if granted != ["read"] or value.get("resource", linear.RESOURCE) != linear.RESOURCE:
             raise AuthorizationExpired("Linear 仅允许只读授权")
     needed = app["scopes"]
-    # Normalize Microsoft permission names by removing the optional Graph URL prefix.
-    normalize = lambda scope: scope.removeprefix("https://graph.microsoft.com/")
-    if granted and not {normalize(s) for s in needed} <= {normalize(s) for s in granted}:
+    if app.get("exactScopes"):
+        if "scope" not in value and previous:
+            granted = previous.get("grantedScopes", [])
+        if set(granted) != set(needed):
+            raise AuthorizationExpired("平台授权范围与申请不一致，请重新授权")
+    normalized = ({s.removeprefix("https://graph.microsoft.com/") for s in granted}
+                  if app.get("family") == "microsoft" else set(granted))
+    if granted and not set(needed) <= normalized:
         raise ValueError("平台授权范围不足，请重新连接并同意所需权限")
     return {"accessToken": access, "refreshToken": refresh, "expiresAt": now() + seconds,
             "grantedScopes": granted or needed}
@@ -232,7 +265,9 @@ async def identity(app, token, *, login=False):
         from .mcp_http import AuthorizationRejected
         try:
             account, _ = await asyncio.to_thread(linear.identity, token)
-        except AuthorizationRejected:
+        except AuthorizationRejected as exc:
+            if exc.status == 403:
+                raise AuthorizationUnavailable("Linear 拒绝访问，请检查应用配置与权限") from None
             raise AuthorizationExpired("Linear 授权已失效") from None
         except Exception:
             raise AuthorizationUnavailable("暂时无法验证 Linear 账号和工作区") from None
@@ -248,7 +283,7 @@ async def identity(app, token, *, login=False):
     for key in app["identityPath"]:
         value = value.get(key) if isinstance(value, dict) else None
     if not isinstance(value, str) or not re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,256}", value):
-        raise ValueError("无法确认平台账号，请重新连接")
+        raise AuthorizationUnavailable("暂时无法确认平台账号，请稍后重试")
     return value, hint
 
 
@@ -338,7 +373,7 @@ async def finish(session, state, code, denied=False, *, issuer="", callback_rout
             await check_login(session, client, record, account)
         connection_id = secrets.token_urlsafe(24)
         saved = {k: record[k] for k in ("clientId", "userId", "hub", "provider", "connectorId", "application")}
-        saved.update(**token, account=account, state="connected")
+        saved.update(**token, account=account, state="connected", grace=refresh_grace(token, 30 if managed else 60))
         if record["provider"] == "api":
             saved["apiApplication"] = app
         elif managed or record["provider"] in PINNED:
@@ -504,13 +539,16 @@ async def resolve(session, client, spec):
     await validate_binding(session, client, spec, lock=False)
     # Commit rotated refresh tokens in a short independent transaction so later business rollbacks cannot lose them.
     sessions = async_sessionmaker(session.bind, expire_on_commit=False)
-    async with sessions() as auth_session:
+    async with grant_lock(binding["connectionId"]), sessions() as auth_session:
         row = await row_for(auth_session, "token", binding["connectionId"], True)
         record = unpack(row); guard(record, client)
         app = record["apiApplication"] if record["provider"] == "api" else registry.application(record["provider"])
-        if record["application"] != app["clientId"] or record["state"] != "connected":
-            raise ValueError("平台授权已失效，请重新连接")
-        grace = 0 if record["provider"] == "api" and not record.get("refreshToken") else 60
+        if (record["application"] != app["clientId"] or record["state"] != "connected"
+                or app.get("exactScopes") and set(record.get("grantedScopes", [])) != set(app["scopes"])):
+            raise AuthorizationExpired("平台授权已失效，请重新连接")
+        # The request's device snapshot may predate another caller's rotation.
+        await active_owner(auth_session, record)
+        grace = record.get("grace", 60) if record.get("refreshToken") else 0
         if record["expiresAt"] <= now() + grace:
             try:
                 if record["provider"] == "api":
@@ -526,25 +564,28 @@ async def resolve(session, client, spec):
                     refreshed = tokens(value, app, record)
                     try:
                         subject, _ = await identity(app, refreshed["accessToken"])
-                    except AuthorizationUnavailable:
+                    except (AuthorizationUnavailable, asyncio.CancelledError):
                         # A provider may have invalidated the old refresh token.
                         # Keep only its replacement and force identity validation
                         # on the next refresh. Never dispatch unverified access.
                         if refreshed["refreshToken"] != record["refreshToken"]:
-                            record.update(refreshToken=refreshed["refreshToken"], expiresAt=0)
+                            record.update(refreshToken=refreshed["refreshToken"], expiresAt=0, accessToken="")
                             await replace(auth_session, row, record)
                             await auth_session.commit()
                         raise
                     if subject != record["account"]:
                         raise AuthorizationExpired("续期后的平台账号不一致，请重新连接")
-                record.update(refreshed)
+                record.update(refreshed, grace=refresh_grace(refreshed, 60))
             except AuthorizationExpired:
-                record["state"] = "needs_auth"
+                record.update(state="needs_auth", accessToken="", refreshToken="")
                 await replace(auth_session, row, record)
                 await auth_session.commit()
                 raise
             await replace(auth_session, row, record)
             await auth_session.commit()
+            # A sign-out during the exchange must prevent dispatch. Retain any
+            # rotated refresh token only in its original encrypted grant.
+            await active_owner(auth_session, record)
         if record["provider"] == "linear":
             return linear.runtime(spec, record)
         env = {**spec.get("env", {}), app["tokenField"]: record["accessToken"]}

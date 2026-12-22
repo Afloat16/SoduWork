@@ -42,7 +42,7 @@
   },
   "homepage": "",
   "author": "SoduWork",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "desktopName": "soduwork.desktop",
   "dependencies": {
     "@cordisjs/core": "3.18.1",
@@ -90,6 +90,7 @@
       "distributions.json",
       "update-trust.json",
       "scripts/patch-pi-extension-cache.cjs",
+      "LICENSE",
       "THIRD_PARTY_NOTICES.md",
       "icon.ico",
       "icon.png",

@@ -1,6 +1,12 @@
 {
   "schemaVersion": 1,
   "id": "linear",
+  "accountLogin": {
+    "family": "linear",
+    "scopes": ["read"],
+    "pinned": true
+  },
+  "conversationWriteTool": "create_issue",
   "name": "Linear",
   "category": "项目管理",
   "description": "Linear 通用连接器：查看当前用户、团队和 Issue。使用个人密钥并获得写入授权后可创建 Issue。",

@@ -90,7 +90,7 @@ function fixture(options = {}) {
       if (name === '../conversation/device-local-continuation.cjs') return require('../main/conversation/device-local-continuation.cjs');
       if (name === '../conversation/retired-tool-continuation.cjs') return require('../main/conversation/retired-tool-continuation.cjs');
       if (name === '../agent-runtime/switchable-conversation') return require('../main/agent-runtime/switchable-conversation');
-      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-partitions.cjs', '../conversation/requirement-history-preview.cjs', '../conversation/native-history-opening.cjs', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation/enabled-skill-catalog.cjs', '../conversation/connector-checkpoint.cjs', '../conversation-connectors.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
+      if (!['../native-locale.cjs', '../agent-runtime/runtime-catalog', '../access-control/policy', '../access-control/preferences', '../access-control/automation-access', '../platform-connections/runtime.cjs', '../conversation/history-access', '../conversation/requirement-partitions.cjs', '../conversation/requirement-history-preview.cjs', '../conversation/native-history-opening.cjs', '../conversation/requirement-context', '../conversation/acceptance-session', '../conversation/work-conversation-opening', '../conversation/delivery-workspace.cjs', '../conversation/enabled-skill-catalog.cjs', './connector-turn.cjs', './resume-cwd', './task-access'].includes(name)) throw Error('Unexpected dependency ' + name);
       return require(path.join(__dirname, '../main/pi-session', name));
     },
   });
@@ -167,6 +167,89 @@ test('native requirement bot consent follows the account, role, adapter and plug
   const granted = await open({ requirementBotPluginId: 'new-plugin' });
   assert.equal(granted.reply.ok, true, granted.reply.reason);
   assert.equal(granted.dialogs.length, 0);
+});
+
+test('automatic file rework binds one fixed rejection to a fresh session on the original adapter', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-bot-rework-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, identity = automationIdentity(), identityOf = async () => identity;
+  const options = { taskRef: 'req', taskSession: true, adapterId: 'pi', accessMode: 'standard', projectId: 'p',
+    requirementBotMode: 'execute', requirementBotVersion: 2, requirementBotReworkId: 'rejection' };
+  const bot = { requirementVersion: 2, projectId: 'p', updatedAt: 37, artifactOnly: false };
+  const action = { executionChoice: 'native', agentId: 'local:pi', submissionMode: 'auto', reworkSession: true,
+    expectedReworkRequestId: 'rejection', requirementBot: { ...bot, reworkRequestId: 'rejection' } };
+  const task = { id: 'req', title: 'Original title', note: 'Original requirement', acceptanceCriteria: ['Reports 55'],
+    requirementVersion: 2, updatedAt: 37, projectId: 'p', status: 'doing', requirementStage: 'delivering',
+    ownerClientId: identity.clientId, assigneeUserId: 'owner', readOnly: false,
+    myRoles: ['executor', 'assignee'], canViewExecution: true, canContinueExecution: true,
+    workRouting: { selectedStrategy: 'direct',
+      executionContext: { strategy: 'direct', agent: { id: 'local:pi' }, runner: { mode: 'local' } },
+      conversationTurn: { conversationId: 'original', turnId: 'old-turn', executor: 'native', state: 'completed',
+        botAgentId: 'local:pi', requirementBot: { ...bot, allowRework: true } },
+      reworkPending: { requestId: 'rejection', versionId: 'fixed', ref: 'conversation:original',
+        state: 'awaiting_executor', feedback: 'Missing 55', botFileIds: ['report'] } } };
+  const handle = { sessionId: 'fresh', cwd: root, adapterId: 'pi', taskRef: 'req',
+    snapshot: () => ({ accessControl: { supported: true, modes: ['standard'] }, accessPolicy: { mode: 'standard' } }) };
+  const host = fixture({ app, identity, identityOf, request: () => task, openResult: { ok: true, session: handle } });
+  for (const patch of [{ requirementBotReworkId: 'other' }, { requirementBotReworkId: undefined },
+    { projectId: 'other' }, { adapterId: 'qwen' }, { requirementBotVersion: 3 }])
+    assert.equal((await host.open({ ...options, ...patch })).ok, false);
+  const { conversationTurn: previous, reworkPending: pending } = task.workRouting;
+  for (const [record, key, bad] of [[task, 'repoId', 'repo'], [task, 'status', 'paused'],
+    [task, 'assigneeUserId', 'other'], [task, 'canContinueExecution', false], [previous.requirementBot, 'allowRework', false],
+    [pending, 'feedback', ''], [pending, 'botFileIds', []], [pending, 'ref', 'conversation:other']]) {
+    const saved = record[key];
+    record[key] = bad;
+    assert.equal((await host.open(options)).ok, false, key);
+    record[key] = saved;
+  }
+  const opened = await host.open(options);
+  assert.equal(opened.ok, true, opened.reason);
+  const send = taskExecution => handle.requirementBotStart(identity, { taskId: 'req', taskExecution }, []);
+  assert.throws(() => send({ ...action, requirementBot: bot }));
+  assert.throws(() => send({ ...action, expectedReworkRequestId: 'other' }));
+  assert.throws(() => send({ ...action, requirementBot: { ...action.requirementBot, allowRework: true } }));
+  send(action);
+
+  const received = [], downloaded = [];
+  t.mock.method(global, 'fetch', async (url, init) => {
+    if (url.endsWith('/tasks/req')) return Response.json(task);
+    if (url.endsWith('/tasks/req/attachments')) return Response.json(['report', 'unselected'].map(id => ({
+      id, taskId: 'req', role: 'output', filename: id + '.md', url: '/api/v1/attachments/' + id + '?ticket=test' })));
+    if (url.includes('/attachments/')) { downloaded.push(url); return new Response('Original bytes'); }
+    assert.ok(url.endsWith('/tasks/req/conversation-turn'));
+    const body = JSON.parse(init.body);
+    received.push(body);
+    if (body.action === 'prepare') {
+      task.workRouting.conversationTurn = { ...body, botAgentId: body.agentId, state: 'queued',
+        reworkRequestId: body.expectedReworkRequestId };
+      delete task.workRouting.reworkPending;
+    }
+    return Response.json({ turn: task.workRouting.conversationTurn, task });
+  });
+  const prepare = (extra = {}, turnId = 'new-turn') => require('../main/pi-session/task-input').prepare(
+    identity, 'req', handle.sessionId, turnId, 'File delivery', { ...action, ...extra }, { app, identityOf, handle });
+  await assert.rejects(prepare({}, 'old-turn'));
+  await assert.rejects(prepare({ inputManifest: [] }));
+  pending.botFileIds = ['unselected'];
+  await assert.rejects(prepare());
+  pending.botFileIds = ['report'];
+  assert.deepEqual(received, []);
+  const input = await prepare();
+  assert.deepEqual(downloaded, [identity.hub + '/api/v1/attachments/report?ticket=test']);
+  assert.equal(input.attachments[0].data.toString(), 'Original bytes');
+  for (const section of ['Original requirement', 'Reports 55', 'Missing 55', '不代表新增授权', '完整的新交付文件'])
+    assert.ok(input.text.includes(section), section);
+  assert.doesNotMatch(input.text, /以本条为最高优先/);
+  assert.equal(received[0].expectedReworkRequestId, 'rejection');
+  assert.deepEqual(received[0].requirementBot, action.requirementBot);
+  task.workRouting.conversationTurn.reworkRequestId = 'other';
+  await assert.rejects(input.beforeTurn(), /返修轮次/);
+  task.workRouting.conversationTurn.reworkRequestId = 'rejection';
+  await input.beforeTurn();
+  await assert.rejects(input.beforeRetry(), /仅限一次/);
+  await assert.rejects(prepare());
+  assert.deepEqual(received.map(row => row.action), ['prepare', 'start']);
 });
 
 test('opening a saved Codex task on the desktop uses the ordinary composer and an explicit new local turn', async t => {

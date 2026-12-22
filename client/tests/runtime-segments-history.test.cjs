@@ -7,6 +7,50 @@ const os = require('node:os');
 const path = require('node:path');
 const segments = require('../main/conversation/runtime-segments');
 
+test('alias scans validate each small manifest in one open, including changed bytes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-history-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, record = { version: 1, id: 'parent', owner: 'owner-a',
+    segments: [], active: { sessionId: 'native-a', adapterId: 'pi' } };
+  await segments.save(app, record);
+  const dir = path.join(root, 'conversation-runtime-segments'), file = path.join(dir, fs.readdirSync(dir)[0]);
+  const open = fs.openSync, stat = fs.lstatSync;
+  let opens = 0, fileChecks = 0, directoryChecks = 0;
+  t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (target === file) opens++;
+    return open(target, ...args);
+  });
+  t.mock.method(fs, 'lstatSync', (target, ...args) => {
+    if (target === file) fileChecks++;
+    if (target === dir) directoryChecks++;
+    return stat(target, ...args);
+  });
+  for (const owner of ['owner-a', 'owner-a', 'owner-b']) {
+    if (owner !== record.owner) fs.writeFileSync(file, JSON.stringify({ ...record, owner }));
+    opens = fileChecks = directoryChecks = 0;
+    assert.equal(segments.identities(app)[0].owner, owner);
+    assert.equal(opens, 1, 'a cache miss parses the verified bytes without reopening');
+    assert.equal(fileChecks, 2, 'one pathname check before and one after reading');
+    assert.equal(directoryChecks, 2, 'the parent must remain link-free throughout the read');
+  }
+});
+
+test('an unchanged manifest below a replaced directory link cannot authorize a cached identity', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-history-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  await segments.save(app, { version: 1, id: 'parent', owner: 'owner-a', segments: [],
+    active: { sessionId: 'native-a', adapterId: 'pi' } });
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) =>
+    read(fd, buffer, offset, Math.min(length, 17), position));
+  assert.equal(segments.identities(app)[0].owner, 'owner-a', 'short reads preserve the entire verified manifest');
+  const dir = path.join(root, 'conversation-runtime-segments'), moved = path.join(root, 'moved');
+  fs.renameSync(dir, moved);
+  fs.symlinkSync(moved, dir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => segments.identities(app), /Agent/);
+});
+
 test('runtime identity cache observes same-size owner and alias changes despite identical file timestamps', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-history-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -11,7 +11,7 @@
 | [anthropics/skills](https://github.com/anthropics/skills/tree/2235be7c60b551f5de82ade908fd3816455afcda/skills/frontend-design) | Apache-2.0 | `frontend-design` |
 
 每个技能保留原始许可和 `UPSTREAM.md` 来源记录；经过适配的技能另有 `ADAPTATIONS.md` 或 `SODUWORK.md`
-说明变化。再次分发时需保留这些记录和原始声明，项目 MIT 许可不替代上游条款，引用
+说明变化。再次分发时需保留这些记录和原始声明。项目的 MITNC-1.0 许可不改变上游条款，引用
 上游名称不表示获得其背书。
 
 公开源码清单明确列出随附目录。第三方清单登记已核对的许可及资源摘要，按 UTF-8/LF

@@ -1,4 +1,5 @@
 """Offline tests for privacy at the actual model and task bridge boundaries."""
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -72,6 +73,55 @@ class GatewayPolicy(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError) as rejected:
                 await gateway.call_tool(None, None, claims, "work", "list_items")
             self.assertNotIn(private, str(rejected.exception))
+
+    def test_private_configuration_is_checked_in_keys_and_embedded_json(self):
+        spec = {"env": {"PG_HOST": "sql.example.test", "PG_USER": "synthetic.reader",
+                        "PG_PASSWORD": "synthetic.password"}, "url": "https://work.example.test:9443/mcp"}
+        for value in ({"sql.example.test": 1}, {"synthetic.reader": 1},
+                      {"port": 9443}, {"content": [{"text": r'{"name":"synthetic\u002ereader"}'}]},
+                      {"content": [{"text": r'{"value":"synthetic\u002epassword"}'}]}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                policy.check_output(spec, value)
+        for safe in ({"count": 9443}, {"table_name": "orders"}, {"rows": [{"user": "customer"}]}):
+            self.assertIs(policy.check_output(spec, safe), safe)
+
+    def test_task_database_grants_cannot_publish_or_invoke_unconfirmed_inserts(self):
+        from app.services import connector_broker, runner_mcp_lease
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE items (title TEXT NOT NULL)")
+            spec = {"command": "soduwork-connector", "args": ["sqlite"],
+                    "env": {"ALLOW_WRITES": "true", "SQLITE_PATH": str(path), "SQLITE_INSERT_TABLES": "items"}}
+            run = runner_mcp_lease._run
+            names = {tool["name"] for tool in run("work", spec, "tools/list", {})["tools"]}
+            self.assertIn("read_rows", names)
+            self.assertNotIn("insert_row", names)
+            args = {"table": "items", "values": {"title": "example"}}
+            with self.assertRaises(ValueError):
+                run("work", spec, "tools/call", {"name": "insert_row", "arguments": args})
+            proposal = {**spec, "allowedTools": ["insert_row"], "_databasePreview": True}
+            self.assertTrue(connector_broker.allowed(proposal, "insert_row"))
+            with self.assertRaises(ValueError):
+                connector_broker.invoke("work", proposal, "insert_row", args, 3)
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 0)
+
+    def test_all_bundled_database_writes_require_a_host_approval(self):
+        from app.services import connector_broker, connector_catalog
+        for template in connector_catalog.templates():
+            if not connector_catalog.database_template(template):
+                continue
+            spec = template["template"]
+            for tool in template["tools"]:
+                if tool["readOnly"]:
+                    continue
+                name = tool["name"]
+                with self.subTest(provider=template["providerId"], tool=name):
+                    self.assertFalse(connector_broker.allowed(spec, name))
+                    self.assertFalse(connector_broker.allowed(spec, name, invoking=True))
+                    approved = {**spec, "allowedTools": [name], "_databasePreview": True, "_databaseApproved": True}
+                    self.assertFalse(connector_broker.allowed(approved, name, invoking=True, task=True))
 
     def test_result_credential_fields_are_checked_without_saved_markers(self):
         for row in ({"access_token": "fresh"}, {"headers": {"X-MCP-Key": "fresh"}},

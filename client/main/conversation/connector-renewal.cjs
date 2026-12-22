@@ -13,8 +13,9 @@ function stopped(id) {
 // Never pass a Hub renewal proof, ticket or connector configuration through
 // the agent's loopback endpoint. Only the triggering read can be replayed.
 async function create({ choice, turn, url, ticket, lifetime, interact, authorize, fetchImpl = global.fetch,
-  verified, permitted, catalog, probe, request, timeoutMs, conversationId }) {
-  requireValid(choice.kind === 'personal' && choice.mode === 'read' && tags.isManaged(choice.provider) &&
+  verified, permitted, catalog, probe, request, timeoutMs, conversationId, onRenewed, results, localDispatch }) {
+  const renewable = choice.kind === 'personal' && tags.isManaged(choice.provider);
+  requireValid(choice.mode === 'read' && (renewable || results || localDispatch) &&
     /^https?:$/.test(new URL(url).protocol));
   let renewal;
   async function renew(renewalProof, signal) {
@@ -31,7 +32,7 @@ async function create({ choice, turn, url, ticket, lifetime, interact, authorize
       const row = routing.locate(data, selected, permitted);
       requireValid(row?.readAvailable === true && row.readRevision && row.approvedTarget === choice.target &&
         row.oauth?.provider === choice.provider && row.oauth.connectionId);
-      return { grants: new Set(data.personal.map(item => item.oauth?.connectionId)), row, selected };
+      return { grants: new Set(data.personal.map(item => item.oauth?.connectionId)), row, selected, data };
     }
     const prior = await snapshot(choice);
     await authorize(signal, true);
@@ -55,6 +56,7 @@ async function create({ choice, turn, url, ticket, lifetime, interact, authorize
       Object.entries(connectorSelection).every(([key, value]) => mcpGrant.connectorSelection?.[key] === value));
     const fresh = await snapshot(selected);
     requireValid(fresh.row.oauth.connectionId === row.oauth.connectionId);
+    onRenewed?.(fresh.data, fresh.row);
     return mcpGrant.ticket;
   }
 
@@ -71,11 +73,20 @@ async function create({ choice, turn, url, ticket, lifetime, interact, authorize
       if (method === 'tools/call' && (!plain(args) || args.server !== choice.server ||
           (read ? typeof args.tool !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(args.tool) : params.name !== 'plugin_mcp_list')))
         return stopped(id);
+      if (read && results && !results.matches(args.tool, args.arguments, false))
+        return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: results.unavailable }] } };
+      const record = read && results?.reading(args.tool, args.arguments);
       const serialized = JSON.stringify(body);
       const signal = AbortSignal.any([disconnected, AbortSignal.timeout(270000), ...(lifetime ? [lifetime] : [])]);
       async function dispatch(capability, replay = false) {
-        await authorize(signal, replay);
+        const actor = await authorize(signal, replay);
         signal.throwIfAborted();
+        if (localDispatch) {
+          const reply = await localDispatch(actor, JSON.parse(serialized), signal);
+          await authorize(signal, false);
+          if (read) record?.(reply.result);
+          return reply;
+        }
         const response = await fetchImpl(url, { method: 'POST', redirect: 'error', signal, body: serialized,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + capability } });
         requireValid(response.ok);
@@ -85,10 +96,11 @@ async function create({ choice, turn, url, ticket, lifetime, interact, authorize
         const marker = _meta?.soduwork;
         if (marker?.code !== 'managed_reauth_required') {
           await authorize(signal, false);
+          if (read) record?.(result);
           return { jsonrpc: '2.0', id, result };
         }
         // A network error, provider text or repeated challenge is never a reason to retry.
-        requireValid(read && verified && capability === ticket && result.isError === true &&
+        requireValid(renewable && read && verified && capability === ticket && result.isError === true &&
           typeof marker.renewalProof === 'string' && marker.renewalProof.length <= 512 && marker.renewalProof.trim());
         // Parallel reads share one prompt. Cancellation closes this lease to further reads.
         renewal ||= renew(marker.renewalProof, signal);

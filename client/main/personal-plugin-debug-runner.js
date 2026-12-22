@@ -133,11 +133,11 @@ function stageInput(root, category, index, name, data, contentType) {
 }
 function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, assertOwner = () => {}, runtime = require('./runner-runtime'), piSession,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)), interval = 450, stopTimeoutMs = 22000 }) {
-  const projections = new Map();
+  const projections = new Map(), localBindings = new Map();
   const directPi = require('./personal-plugin-direct-pi.cjs').create({ app, session: piSession, timeoutMs: stopTimeoutMs });
   const cwd = fs.realpathSync(handle.cwd);
   const requirements = require('./personal-plugin-runtime-preflight.cjs').create({
-    app, handle, plugin, identityOf, skillDirs, deviceGrants, runtime, assertOwner, probePi: directPi.probe,
+    app, handle, plugin, identityOf, skillDirs, deviceGrants, runtime, assertOwner, probePi: directPi.probe, localBindings,
   });
   const active = new Map(), dispatches = new Map();
   function ensureActive(record, token) {
@@ -256,7 +256,7 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
       ...(node.agent === 'codex' ? { codex_model: modelName } : {}) };
     const grants = await require('./pi-session/plugin-grant').resolve({
       app, identityOf: () => requirements.identity(record), ref: record.conversationId, pluginIds: [record.pluginId],
-      cwd: dir, personalMcpServers: node.capabilities.mcpServers || [],
+      cwd: dir, personalMcpServers: node.capabilities.mcpServers || [], localBindings,
     });
     let accessRelay = null;
     const resumed = Boolean(node.dispatched);
@@ -309,7 +309,8 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
         '只汇报当前节点的真实结果并自然承接；下一节点由平台自动调度。普通 AI 节点完成后不要宣称等待用户确认、要求用户重复目标或自行执行后续节点；仅平台安排的人工验收节点才请求验收。真实权限请求、缺失材料和执行失败必须如实说明，不得假装已通过。',
         '上方输入附件和上游材料已复制到本节点 .soduwork-inputs 内，按清单的本节点路径读取；不要修改输入副本或访问其他节点的目录。',
         ...grants.items.map(item => item.context),
-        grants.grant && grants.grant.guide || '',
+        // Pi attaches the grant guide in the shared plugin turn, outside the user text.
+        agent !== 'pi' && grants.grant?.guide || '',
         decisionPrompt(node),
       ].filter(Boolean).join('\n\n');
       const redact = value => {

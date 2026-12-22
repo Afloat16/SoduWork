@@ -369,7 +369,8 @@ if (typeof electron === 'string') {
         assert.equal(await js('!!document.querySelector("#deskToast.show")'), false);
         report.checks.push('delayed login restores the account overview; a background sync failure stays silent');
         const keys = await js('[...document.querySelectorAll("#wsSettingsDialog [data-view]")].map(item=>item.dataset.view)');
-        assert.equal(keys.length, 11);
+        assert.equal(keys.length, 12);
+        assert.deepEqual(keys.slice(-4), ['settings', 'skin', 'companions', 'shortcuts']);
         for (const width of [960,800,620]) {
           win.setContentSize(width, 700);
           for (const key of keys) {
@@ -602,7 +603,7 @@ if (typeof electron === 'string') {
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
         library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',
-        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
+        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',companions:'companionsPanel',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
       for (const [view, id] of Object.entries(views)) {
         try {
           await navigate(view);

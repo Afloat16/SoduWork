@@ -3,6 +3,7 @@ connections or business content.
 """
 import os
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+import asyncio
 import json
 import tempfile
 import unittest
@@ -15,6 +16,12 @@ from skill_test_support import fixture
 from app import models
 from app.api import admin
 from app.services import connector_oauth as oauth, connector_oauth_registry as registry, mcp_servers
+
+
+GMAIL_READ = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_TOKEN = {"access_token": "fixture-mail-access", "refresh_token": "fixture-mail-refresh",
+               "expires_in": 3600, "scope": GMAIL_READ + " openid"}
+GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
 
 
 class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
@@ -99,12 +106,48 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
                 "approved": True, "approvedTarget": "connector-" + binding["provider"], "enabled": True, "oauth": binding}
     async def test_oauth_metadata_no_secrets_and_setup_requirement(self):
         data = (await self.req("GET", "/mcp-servers/oauth/providers", who="alice")).json()
-        self.assertEqual(len(data["providers"]), 6)
+        self.assertCountEqual([p["id"] for p in data["providers"]],
+                              ["google-drive", "gmail", "onedrive", "outlook", "sharepoint", "microsoft-teams", "api"])
+        gmail = next(p for p in data["providers"] if p["id"] == "gmail")
+        self.assertTrue(gmail["available"] and gmail["readOnly"])
+        self.assertEqual(gmail["tokenField"], "GOOGLE_ACCESS_TOKEN")
+        self.assertCountEqual(gmail["scopes"], ["openid", GMAIL_READ])
         self.assertNotIn("fixture-app-secret", json.dumps(data))
         self.cfg.connector_oauth_key = ""
         data = (await self.req("GET", "/mcp-servers/oauth/providers", who="alice")).json()
         self.assertTrue(all(not row["available"] for row in data["providers"]))
         self.assertEqual((await self.req("POST", "/mcp-servers/oauth/start", who="alice", json={"provider":"google-drive","connectorId":"x"})).status_code, 400)
+
+    def test_only_registered_bundled_profiles_enable_account_login(self):
+        from app.services import connector_catalog
+
+        self.cfg.connector_linear_mcp_enabled = True
+        profiles = {row["providerId"]: row for row in connector_catalog.templates() if "accountLogin" in row}
+        self.assertEqual(set(profiles), set(registry.PROVIDERS))
+        for provider, row in profiles.items():
+            login = row["accountLogin"]
+            app = registry.application(provider)
+            self.assertEqual(login, {"family": app["family"], "scopes": app["scopes"],
+                                     "tokenField": app["tokenField"], "pinned": bool(app.get("pinned"))})
+            changes = [{"family": "microsoft" if login["family"] == "google" else "google"},
+                       {"scopes": [*login["scopes"], "extra"]}, {"tokenField": "OTHER_TOKEN"},
+                       {"pinned": not login["pinned"]}, {"tokenUrl": "https://unreviewed.invalid/token"}]
+            for change in changes:
+                modified = {**row, "accountLogin": {**login, **change}}
+                with self.subTest(provider=provider, change=change), patch.object(
+                        connector_catalog, "templates", return_value=(modified,)), self.assertRaises(ValueError):
+                    registry.application(provider)
+        other = {**profiles["gmail"], "providerId": "unregistered", "key": "connector-unregistered"}
+        with patch.object(connector_catalog, "templates", return_value=(other, profiles["google-drive"])):
+            with self.assertRaises(ValueError):
+                registry.application("unregistered")
+            with self.assertRaises(ValueError):
+                registry.application("gmail")
+            catalog = {row["id"]: row for row in registry.catalog()["providers"]}
+            self.assertNotIn("unregistered", catalog)
+            self.assertFalse(catalog["gmail"]["available"])
+            self.assertTrue(catalog["google-drive"]["available"])
+
     async def test_oauth_openapi_and_private_response_headers(self):
         schema = self.app.openapi()
         for path, method in (
@@ -144,6 +187,134 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         with patch.object(oauth, "now", lambda: another["expiresAt"] + 1):
             await self.req("GET", "/mcp-servers/oauth/callback", params={"state": another["query"]["state"][0], "code":"code"})
         self.assertEqual(self.calls, [])
+
+    async def saved_gmail(self):
+        with patch.object(oauth, "request_json", side_effect=[GMAIL_TOKEN, {"sub": "fixture-subject"}]) as platform:
+            started, binding = await self.connected("gmail")
+        self.assertEqual(binding["provider"], "gmail")
+        self.assertEqual(platform.await_args_list[0].args, ("https://oauth2.googleapis.com/token",))
+        platform.assert_awaited_with(GOOGLE_USERINFO, token=GMAIL_TOKEN["access_token"])
+        spec = {**self.personal(binding), "name": "mail-fixture"}
+        saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": spec})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        return started, saved.json()["personal"][0]
+
+    async def test_gmail_login_and_reopened_database_dispatch_stay_read_only(self):
+        started, saved = await self.saved_gmail()
+        self.assertEqual(urlsplit(started["authorizationUrl"]).hostname, "accounts.google.com")
+        self.assertEqual(started["query"]["client_id"], [self.cfg.connector_google_client_id])
+        self.assertEqual(started["query"]["access_type"], ["offline"])
+        self.assertEqual(started["query"]["code_challenge_method"], ["S256"])
+        self.assertCountEqual(started["query"]["scope"][0].split(), ["openid", GMAIL_READ])
+        self.assertEqual(saved["env"]["ALLOW_WRITES"], "false")
+        self.assertEqual(saved["env"]["GOOGLE_ACCESS_TOKEN"], "")
+        status = await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")
+        view = await self.req("GET", "/mcp-servers?conversation=true", who="alice")
+        row = view.json()["personal"][0]
+        self.assertTrue(row["readAvailable"])
+        self.assertFalse(row["writeTool"])
+        binding = saved["oauth"]
+        self.assertNotIn(binding["connectionId"], view.text)
+        async with self.sessions() as session:
+            grant = await oauth.row_for(session, "token", binding["connectionId"])
+            expiry = oauth.unpack(grant)["expiresAt"]
+            for private in ["fixture-subject", GMAIL_TOKEN["access_token"], GMAIL_TOKEN["refresh_token"]]:
+                self.assertNotIn(private, grant.value + status.text + view.text + json.dumps(saved))
+            engine = session.bind
+        await engine.dispose()
+        selection = {"id": row["id"], "name": row["name"], "kind": "personal", "mode": "read",
+                     "revision": row["readRevision"]}
+        refreshed = {"access_token": "fixture-renewed", "expires_in": 3600}
+        with patch.object(oauth, "now", return_value=expiry), patch.object(
+                oauth, "request_json", side_effect=[refreshed, {"sub": "fixture-subject"}]) as platform:
+            async with self.sessions() as session:
+                alice = await session.get(models.Client, "device-alice")
+                async def dispatch(target):
+                    return await mcp_servers.runtime_for_dispatch(session, [row["name"]], client=alice,
+                                                                  materialize=False, connector_selection=target)
+                with self.assertRaisesRegex(ValueError, "未授权"):
+                    await dispatch({**selection, "mode": "confirm", "operationId": "a" * 64})
+                platform.assert_not_awaited()
+                _, runtime = await dispatch(selection)
+                mail = runtime["servers"][row["name"]]
+                self.assertEqual(mail["env"]["GOOGLE_ACCESS_TOKEN"], "fixture-renewed")
+                self.assertEqual(mail["env"]["ALLOW_WRITES"], "false")
+                self.assertCountEqual(mail["allowedTools"], ["list_messages", "get_message", "list_labels"])
+            self.assertEqual(platform.await_args_list[0].kwargs["data"]["refresh_token"], GMAIL_TOKEN["refresh_token"])
+            platform.assert_awaited_with(GOOGLE_USERINFO, token="fixture-renewed")
+        async with self.sessions() as session:
+            token = oauth.unpack(await oauth.row_for(session, "token", binding["connectionId"]))
+            self.assertEqual(token["accessToken"], "fixture-renewed")
+            self.assertCountEqual(token["grantedScopes"], ["openid", GMAIL_READ])
+
+    async def test_gmail_reconnect_and_refresh_reject_a_different_subject(self):
+        _, saved = await self.saved_gmail()
+        binding = saved["oauth"]
+        started = await self.started(provider="gmail")
+        changed = [GMAIL_TOKEN, {"sub": "another-subject"}]
+        with patch.object(oauth, "request_json", side_effect=changed):
+            await self.req("GET", "/mcp-servers/oauth/callback",
+                           params={"state": started["query"]["state"][0], "code": "fixture-code"})
+        status = await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")
+        self.assertEqual(status.json()["state"], "account_changed")
+        self.assertNotIn("oauth", status.json())
+        self.assertNotIn("another-subject", status.text)
+        async with self.sessions() as session:
+            alice = await session.get(models.Client, "device-alice")
+            self.assertEqual(alice.mcp_servers[0]["oauth"], binding)
+            # The two Google providers share a client and token field, never a grant.
+            with self.assertRaises(ValueError):
+                await oauth.resolve(session, alice, self.personal({**binding, "provider": "google-drive"}))
+            with self.assertRaises(ValueError):
+                await oauth.resolve(session, await session.get(models.Client, "device-bob"), saved)
+            token = await oauth.validate_binding(session, alice, saved, lock=False)
+            with patch.object(oauth, "now", return_value=token["expiresAt"]), patch.object(
+                    oauth, "request_json", side_effect=changed), self.assertRaises(oauth.AuthorizationExpired):
+                await oauth.resolve(session, alice, saved)
+        async with self.sessions() as session:
+            token = oauth.unpack(await oauth.row_for(session, "token", binding["connectionId"]))
+            self.assertEqual(token["state"], "needs_auth")
+            self.assertFalse(token["accessToken"] or token["refreshToken"])
+
+    def test_gmail_scope_must_be_explicit_at_login_and_cannot_expand_on_refresh(self):
+        app = registry.application("gmail")
+        previous = oauth.tokens(GMAIL_TOKEN, app)
+        omitted = {k: v for k, v in GMAIL_TOKEN.items() if k != "scope"}
+        with self.assertRaises(ValueError):
+            oauth.tokens(omitted, app)
+        with self.assertRaises(ValueError):
+            oauth.tokens(omitted, app, {**previous, "grantedScopes": [GMAIL_READ]})
+        for scope in ["", "openid", GMAIL_READ, GMAIL_TOKEN["scope"] + " https://www.googleapis.com/auth/gmail.send",
+                      "https://graph.microsoft.com/openid " + GMAIL_READ]:
+            for original in [None, previous]:
+                with self.subTest(scope=scope, refreshing=bool(original)), self.assertRaises(ValueError):
+                    oauth.tokens({**GMAIL_TOKEN, "scope": scope}, app, original)
+
+    async def test_gmail_conversation_probe_distinguishes_invalid_grant_from_outage(self):
+        _, saved = await self.saved_gmail()
+        view = await self.req("GET", "/mcp-servers?conversation=true", who="alice")
+        row = view.json()["personal"][0]
+        body = {"id": row["id"], "conversationRef": True, "readRevision": row["readRevision"]}
+        grant_id = saved["oauth"]["connectionId"]
+        async with self.sessions() as session:
+            expiry = oauth.unpack(await oauth.row_for(session, "token", grant_id))["expiresAt"]
+
+        self.platform.stop()
+        for error, expected in [("temporarily_unavailable", "error"), ("invalid_grant", "needs_auth")]:
+            response = {"error": error, "error_description": "fixture-provider-detail"}
+            transport = httpx.MockTransport(lambda _: httpx.Response(400, json=response))
+            with patch.object(oauth, "now", return_value=expiry), patch.object(
+                    httpx, "AsyncClient", return_value=httpx.AsyncClient(transport=transport)) as platform:
+                probe = await self.req("POST", "/mcp-servers/probe", who="alice", json=body)
+                platform.assert_called_once()
+            self.assertEqual(probe.status_code, 200)
+            self.assertFalse(probe.json()["ok"])
+            self.assertEqual(probe.json()["connectionState"], expected)
+            self.assertNotIn("fixture-provider-detail", probe.text)
+            async with self.sessions() as session:
+                token = oauth.unpack(await oauth.row_for(session, "token", grant_id))
+                self.assertEqual(token["state"], "needs_auth" if error == "invalid_grant" else "connected")
+                self.assertEqual(token["refreshToken"], "" if error == "invalid_grant" else GMAIL_TOKEN["refresh_token"])
 
     async def test_drive_login_masks_identity_and_suggests_matching_owned_connections(self):
         _, binding = await self.connected()
@@ -257,6 +428,82 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-2][1]["grant_type"],"refresh_token")
         async with self.sessions() as session:
             self.assertGreater(oauth.unpack(await oauth.row_for(session,"token",binding["connectionId"]))["expiresAt"],oauth.now())
+    async def test_cancelled_identity_check_keeps_only_rotated_refresh_until_verified(self):
+        _, binding = await self.connected()
+        async with self.sessions() as session:
+            row = await oauth.row_for(session, "token", binding["connectionId"])
+            await oauth.replace(session, row, {**oauth.unpack(row), "expiresAt": 0})
+            await session.commit()
+
+        async def resolve():
+            async with self.sessions() as session:
+                alice = await session.get(models.Client, "device-alice")
+                return await oauth.resolve(session, alice, self.personal(binding))
+
+        rotated = {"access_token": "unverified-access", "refresh_token": "rotated-refresh", "expires_in": 3600}
+        with patch.object(oauth, "request_json", side_effect=[rotated, asyncio.CancelledError()]):
+            with self.assertRaises(asyncio.CancelledError):
+                await resolve()
+        async with self.sessions() as session:
+            row = await oauth.row_for(session, "token", binding["connectionId"])
+            record = oauth.unpack(row)
+            self.assertEqual(record["refreshToken"], "rotated-refresh")
+            self.assertFalse(record["accessToken"])
+            self.assertNotIn("rotated-refresh", row.value)
+        verified = await resolve()
+        self.assertEqual(self.calls[-2][1]["refresh_token"], "rotated-refresh")
+        self.assertEqual(verified["env"]["GOOGLE_ACCESS_TOKEN"], "fixture-access-token")
+
+    async def test_oauth_owner_disabled_during_rotation_never_receives_credentials(self):
+        _, binding = await self.connected()
+        async with self.sessions() as session:
+            row = await oauth.row_for(session, "token", binding["connectionId"])
+            await oauth.replace(session, row, {**oauth.unpack(row), "expiresAt": 0})
+            await session.commit()
+
+        async def identity(app, token):
+            async with self.sessions() as session:
+                owner = await session.get(models.Client, "device-alice")
+                owner.auth_state = "revoked"
+                await session.commit()
+            return "fixture-account", ""
+
+        with patch.object(oauth, "identity", identity):
+            async with self.sessions() as session:
+                alice = await session.get(models.Client, "device-alice")
+                with self.assertRaisesRegex(ValueError, "停用"):
+                    await oauth.resolve(session, alice, self.personal(binding))
+                # The next caller may have loaded the old client before the rotation.
+                with self.assertRaisesRegex(ValueError, "停用"):
+                    await oauth.resolve(session, alice, self.personal(binding))
+
+    async def test_oauth_transient_token_errors_preserve_grant_until_explicit_rejection(self):
+        _, binding = await self.connected()
+        async with self.sessions() as session:
+            row = await oauth.row_for(session, "token", binding["connectionId"])
+            await oauth.replace(session, row, {**oauth.unpack(row), "expiresAt": 0})
+            await session.commit()
+
+        self.platform.stop()
+        client_cls = httpx.AsyncClient
+        for status, error, expected in [(400, "temporarily_unavailable", oauth.AuthorizationUnavailable),
+                                        (401, "invalid_client", oauth.AuthorizationUnavailable),
+                                        (403, "access_denied", oauth.AuthorizationUnavailable),
+                                        (400, "invalid_grant", oauth.AuthorizationExpired)]:
+            body = {"error": error, "error_description": "private-provider-detail"}
+            transport = httpx.MockTransport(lambda _: httpx.Response(status, json=body))
+            with patch.object(httpx, "AsyncClient", return_value=client_cls(transport=transport)):
+                async with self.sessions() as session:
+                    alice = await session.get(models.Client, "device-alice")
+                    with self.assertRaises(expected) as failure:
+                        await oauth.resolve(session, alice, self.personal(binding))
+                    self.assertNotIn("private-provider-detail", str(failure.exception))
+            async with self.sessions() as session:
+                row = await oauth.row_for(session, "token", binding["connectionId"])
+                record = oauth.unpack(row)
+                self.assertEqual(record["state"], "needs_auth" if error == "invalid_grant" else "connected")
+                self.assertEqual(record["refreshToken"], "" if error == "invalid_grant" else "fixture-refresh-token")
+
     async def test_oauth_microsoft_fixed_endpoints_and_readonly_scope(self):
         started, binding = await self.connected("outlook")
         self.assertEqual(urlsplit(started["authorizationUrl"]).hostname,"login.microsoftonline.com")

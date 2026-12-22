@@ -147,6 +147,18 @@
     const setup = root.SoduWorkConnectorSetup?.setup;
     return setup ? setup({ key })?.kind === 'database' : Object.hasOwn(databaseAliases, key.slice('connector-'.length));
   }
+  // Routing and name matching must agree on when a user is picking a new account.
+  function selectionTarget(text) {
+    const input = fold(text.trim());
+    const rest = input.replace(/^(?:请)?(?:使用|用|选择|选|切换到|use )\s*/, '');
+    return rest === input ? '' : rest;
+  }
+  function namedTarget(text, command, name) {
+    if (typeof name !== 'string' || !name) return false;
+    const label = fold(name);
+    return label === text.trim() || command === label ||
+      command.startsWith(label) && /^[\s,;。]/.test(command.slice(label.length));
+  }
   function match(text, rows, databaseProvider = isDatabase) {
     const none = { status: 'none', rows: [] };
     if (typeof text !== 'string' || !Array.isArray(rows) || !text.trim()) return none;
@@ -167,11 +179,12 @@
     const negative = /不要用|别用|不用|排除|不要选|除了|不要使用|不使用|别选|do not use|don't use|except |exclude /.test(prose);
     if (negative && (providers.length || database || needed.length)) return ambiguous(pool);
     if (providers.length > 1 && needed.length) return ambiguous(pool);
+    const command = selectionTarget(prose);
     const named = pool.filter(row => {
       if (typeof row.name !== 'string' || !row.name) return false;
       const label = fold(row.name);
       if (aliases[kind(row)]?.includes(label)) return false;
-      if (label === prose.trim() || label === prose.trim().replace(/^(?:请)?(?:使用|用|选择|选|use )\s*/, '')) return true;
+      if (namedTarget(prose, command, label)) return true;
       return providers.length === 1 && label !== kind(row) && mentions(prose, label);
     });
     if (named.length && (negative || named.length > 1)) return ambiguous(named);
@@ -179,7 +192,8 @@
     if (!needed.length) {
       if (providers.length === 1 || database) {
         if (pool.length > 1) return ambiguous(pool);
-        if (pool.length === 1 && pool[0].connectionId && pool[0].connectionId !== 'default')
+        if (pool.length === 1 && (pool[0].connectionId && pool[0].connectionId !== 'default' ||
+            isSystem(providers[0]) && pool[0].templateKey === providers[0]))
           return { status: 'match', rows: pool };
       }
       return none;
@@ -191,7 +205,7 @@
   }
   const isManaged = key => typeof key === 'string' && /^managed:[a-z0-9][a-z0-9_.-]{0,63}$/.test(key);
   const api = Object.freeze({ normalize, safe, format, parse, suggest, service, services, match, hashtags, setupHashtags,
-    isSystem, isManaged, isDatabase, mentions, kind });
+    isSystem, isManaged, isDatabase, mentions, kind, selectionTarget, namedTarget });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SoduWorkConnectorTags = api;
 })(typeof window === 'object' ? window : globalThis);

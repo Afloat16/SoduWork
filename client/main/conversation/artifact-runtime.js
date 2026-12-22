@@ -460,7 +460,7 @@ async function resolveAsync(session, artifactId) {
   return resolveSnapshot(session, artifactId, await snapshotAsync(session));
 }
 
-async function resolveView(session, artifactId, actionName) {
+async function resolveView(session, artifactId, actionName, authorized) {
   if (typeof artifactId === 'string' && artifactId.startsWith('version:')) {
     const purpose = actionName === 'image' || actionName === 'image-full' ? 'image' : undefined;
     const [item] = /^version:[a-f0-9]{64}$/.test(artifactId)
@@ -476,7 +476,10 @@ async function resolveView(session, artifactId, actionName) {
   // even when the list has never been opened, and verify its bytes as usual.
   const history = session?.historyArtifacts;
   if (history?.findImage && (actionName === 'image' || actionName === 'image-full')) {
-    const item = await history.findImage(artifactId);
+    // action() already authorized this exact reader. Its synchronous index
+    // still checks ownership and the file stamp. A replacement must authorize itself.
+    const item = history === authorized && history.indexedImage
+      ? history.indexedImage(artifactId) : await history.findImage(artifactId);
     if (item) {
       if (history.prepare && !await history.prepare(item.path))
         return { ok: false, reason: '成果文件已改变或无法读取' };
@@ -955,8 +958,9 @@ async function previewInput(session, ref, rawTarget, cacheAccess) {
 
 async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
-  if (session?.historyArtifacts) {
-    await session.historyArtifacts.authorize();
+  const history = session?.historyArtifacts;
+  if (history) {
+    await history.authorize();
     if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'open-media-copy', 'location'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
@@ -975,7 +979,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   // Referencing a vector uses the same indexed revision as the image preview.
   const svgSource = actionName === 'svg-source';
-  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName);
+  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName, history);
   if (!found.ok) return found;
   const mediaCopy = actionName === 'open-media-copy';
   if (mediaCopy && (!archiveReaders.has(found.item) || !found.historyArtifacts || !found.item.versionId ||

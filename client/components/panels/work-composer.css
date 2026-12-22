@@ -105,8 +105,8 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .wc-context-copy i{display:none}
 .wc-context-copy b{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.35;font-weight:480;color:var(--ink-3)}
 .wc-context-button.muted .wc-context-copy i{display:none}
-.work-composer{--wc-access-risk:#be2943}
-[data-theme="dark"] .work-composer{--wc-access-risk:#ff8597}
+.work-composer{--wc-access-risk:var(--access-risk,#be2943)}
+[data-theme="dark"] .work-composer{--wc-access-risk:var(--access-risk,#ff8597)}
 .work-composer .wc-context-button.wc-permission-risk{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 8%,var(--bg-0));border-radius:999px}
 .work-composer .wc-context-button.wc-permission-risk:hover,.work-composer .wc-context-button.wc-permission-risk[aria-expanded="true"]{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 14%,var(--bg-0))}
 .work-composer .wc-permission-risk .wc-context-copy b,.work-composer .wc-permission-risk .nchat-access-pending{color:inherit}
@@ -299,9 +299,10 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
   margin:1px 0 6px;text-align:center;line-height:1.55;color:color-mix(in srgb,var(--ink-3) 86%,var(--bg-0))
 }
 #cpTask .work-composer.cp-box{
-  width:100%;max-width:892px;min-width:0;border-radius:20px;
+  width:100%;max-width:720px;min-width:0;border-radius:20px;
   box-shadow:var(--starter-shadow)
 }
+#cpTask .cp-requirement-dock{width:100%;max-width:720px}
 #cpTask .work-composer.cp-box:focus-within{
   box-shadow:var(--starter-shadow),0 0 0 2px color-mix(in srgb,var(--ink-3) 8%,transparent)
 }
@@ -309,13 +310,9 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 #cpTask .cp-box>.wc-placeholder-rail{top:20px;left:21px}
 #cpTask .cp-box>.wc-placeholder-rail .wc-placeholder-title{font-size:var(--ui-font-15,15px)}
 #cpTask .cp-box>.wc-toolbar{border-top:0;border-radius:0 0 20px 20px;padding-block:6px 12px}
-#cpTask .cp-requirement-dock button[data-queue-action="add"]:not(:hover){
-  box-shadow:none;background:color-mix(in srgb,var(--ink-3) 6%,var(--bg-0));color:var(--ink-3)
-}
 html[data-flow-visible] #cpTask{
   --starter-shadow:0 3px 17px color-mix(in srgb,var(--accent) 8%,transparent)
 }
-html[data-flow-visible] #cpTask .nqueue-curve-edge{stroke:color-mix(in srgb,var(--chart-secondary,var(--accent)) 62%,var(--line))}
 html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
 .compose-panel .cp-box>.wc-toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px}
 .compose-panel .cp-toolbar-context{flex-wrap:wrap;gap:4px}

@@ -17,6 +17,7 @@
       matches: text => intent(text) === kind,
       inputs: state => skill ? { operation: state.operation, target: 'soduwork' } : {},
       artifact: {
+        manualOnly: true,
         read(button, card) {
           const { pluginDraftRef: ref, installPluginDraft: target } = button.dataset;
           if (target && (card?.dataset.skillPackage === 'true') === skill)

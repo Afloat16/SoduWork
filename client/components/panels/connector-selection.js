@@ -4,7 +4,7 @@
   function create(options) {
     let base = {company: [], personal: [], enabledCompany: []};
     let pending = new Map(), serial = 0, epoch = 0, running = null, error = '';
-    let tagsDuringSave = null;
+    let editsDuringSave = null;
     const key = item => item.kind + ':' + item.id;
     function view() {
       const result = {...base, personal: (base.personal || []).map(x => ({...x}))};
@@ -19,25 +19,26 @@
     const state = () => ({saving: !!running, pending: pending.size, error});
     const emit = () => options.onChange(view(), state());
     function replace(value) { base = value; emit(); }
-    function mergeTags(value, {kind, id, tags}) {
+    function mergeEdit(value, {kind, id, patch}) {
       const rows = value[kind];
       if (!rows?.some(row => row.id === id)) return value;
-      return {...value, [kind]: rows.map(row => row.id === id ? {...row, tags} : row)};
+      return {...value, [kind]: rows.map(row => row.id === id ? {...row, ...patch} : row)};
     }
-    function applyTags(kind, id, tags) {
+    function applyEdit(kind, id, patch) {
       if (kind !== 'company' && kind !== 'personal') return;
-      const edit = {kind, id, tags: [...tags]};
-      base = mergeTags(base, edit);
-      // A selection response contains a full catalog captured before this edit.
-      tagsDuringSave?.set(key(edit), edit);
+      const edit = {kind, id, patch};
+      base = mergeEdit(base, edit);
+      // Selection responses contain the full catalog, possibly older than both edits.
+      if (editsDuringSave) {
+        const previous = editsDuringSave.get(key(edit));
+        editsDuringSave.set(key(edit), {kind, id, patch: {...previous?.patch, ...patch}});
+      }
       emit();
     }
-    function applyName(id, name) {
-      base = {...base, personal: (base.personal || []).map(row => row.id === id ? {...row, name} : row)};
-      emit();
-    }
+    function applyTags(kind, id, tags) { applyEdit(kind, id, {tags: [...tags]}); }
+    function applyName(id, name) { applyEdit('personal', id, {name}); }
     function reset(value) {
-      tagsDuringSave = null;
+      editsDuringSave = null;
       epoch++; pending.clear(); running = null; error = ''; base = value || {company: [], personal: [], enabledCompany: []}; emit();
     }
     function toggle(kind, id) {
@@ -56,11 +57,11 @@
         try {
           while (pending.size && generation === epoch) {
             const batch = [...pending.values()].slice(0, 50);
-            tagsDuringSave = new Map();
+            editsDuringSave = new Map();
             const result = await options.save(batch.map(({revision, ...item}) => item));
             if (generation !== epoch) return false;
-            base = [...tagsDuringSave.values()].reduce(mergeTags, result);
-            tagsDuringSave = null;
+            base = [...editsDuringSave.values()].reduce(mergeEdit, result);
+            editsDuringSave = null;
             for (const item of batch) if (pending.get(key(item))?.revision === item.revision) pending.delete(key(item));
             if (result.warning) options.onWarning?.(result.warning);
             emit();
@@ -70,7 +71,7 @@
           if (generation === epoch) error = options.errorText?.(e) || String(e.message || e);
           return false;
         } finally {
-          if (generation === epoch) { running = null; tagsDuringSave = null; emit(); }
+          if (generation === epoch) { running = null; editsDuringSave = null; emit(); }
         }
       });
       emit(); return running;
