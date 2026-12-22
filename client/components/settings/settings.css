@@ -297,8 +297,8 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-group {
 }
 #settingsPanel .set-access-options button.active { border-color: var(--settings-accent); background: color-mix(in srgb, var(--settings-accent) 5%, var(--settings-paper)); }
 #settingsPanel .set-access-options button.active b { color: var(--settings-accent); }
-#settingsPanel .set-access-options [data-default-access="full"].active { border-color: var(--s-urgent, #be2943); background: color-mix(in srgb, var(--s-urgent, #be2943) 5%, var(--settings-paper)); }
-#settingsPanel .set-access-options [data-default-access="full"].active b, #settingsPanel .set-note.is-full { color: var(--s-urgent, #be2943); }
+#settingsPanel .set-access-options [data-default-access="full"].active { border-color: var(--access-risk, #be2943); background: color-mix(in srgb, var(--access-risk, #be2943) 5%, var(--settings-paper)); }
+#settingsPanel .set-access-options [data-default-access="full"].active b, #settingsPanel .set-note.is-full { color: var(--access-risk, #be2943); }
 @media (max-width: 680px) { #settingsPanel .set-access-options { grid-template-columns: minmax(0, 1fr); } }
 
 /* Use the available content width, including in the separate preferences window. */

@@ -703,3 +703,37 @@ test('merged project rebuild keeps the dragged order across accounts and restart
   assert.deepEqual(plain(a.get().projects.map(p => p.id)), [second, 'project-a']);
   assert.deepEqual(plain(f.open('a').get().projects.map(p => p.id)), [second, 'project-a']);
 });
+
+test('the device catalog recovers older pinned rows from its scoped sidebar on upgrade', () => {
+  const f = fixture();
+  const older = { id: 'old', title: 'Older device chat', createdAt: 1, taskId: 'private-task' };
+  const latest = { id: 'new', title: 'First page', createdAt: 2 };
+  const previous = 'profile-one:' + 'b'.repeat(64);
+  const scopedKey = 'soduwork_sidebar_device_v1:' + encodeURIComponent(previous);
+  f.catalog(['old', 'new'], [older, latest], 1, previous);
+  f.open('a').togglePin('old', older, [older, latest]);
+  const original = f.values.get(scopedKey);
+  assert.ok(!JSON.parse(f.values.get(key('a'))).rows.length);
+  const other = JSON.stringify({ version: 1, rows: [{ ...older, title: 'Wrong profile' }] });
+  f.values.set('soduwork_sidebar_device_v1:' + encodeURIComponent('profile-two:' + 'a'.repeat(64)), other);
+  f.values.set(localKey + encodeURIComponent(':invalid'), other);
+  f.api.clearLocalHistory();
+  f.catalog([{ id: 'old', deviceHistory: true }, { id: 'new', deviceHistory: true }], [latest]);
+  const current = f.open('b');
+  assert.deepEqual(plain(current.view([latest]).pinned).map(row => row.title), ['Older device chat']);
+  assert.equal(f.values.get(scopedKey), original);
+  assert.doesNotMatch(f.values.get(localKey), /private-task|Wrong profile/);
+  current.togglePin('old');
+  assert.deepEqual(plain(f.open('a').view([latest]).pinned), []);
+});
+
+test('old device rows cannot add membership or expose out-of-scope history', () => {
+  const ids = ['app', 'copy', 'deleted', 'absent', 'removed'];
+  const prior = { version: 1, pins: ids, rows: ids.map(id => ({ id, title: 'Stale ' + id })) };
+  const f = fixture({ [localKey + encodeURIComponent(':signed-out')]: JSON.stringify(prior),
+    [key('a')]: JSON.stringify({ version: 1, pins: ids.slice(0, 4), rows: [] }) });
+  f.catalog([{ id: 'app', deviceHistory: false }, { id: 'copy' },
+    { id: 'deleted', deviceHistory: true, deleted: true }, { id: 'removed', deviceHistory: true }]);
+  assert.deepEqual(plain(f.open('a').view([]).pinned), []);
+  assert.doesNotMatch(f.values.get(localKey), /Stale/);
+});

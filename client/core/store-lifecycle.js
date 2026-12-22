@@ -8,7 +8,11 @@
   const SUPPORTED_LOCALES = new Set(['zh-CN', 'en-US', 'ja-JP', 'ko-KR']);
   const CFG_SERVER_OWNED = ['modelProviders'];
   const stripServerOwned = value => {
-    if (value && typeof value === 'object') CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+    if (value && typeof value === 'object') {
+      CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+      // Old profiles and Hubs can still contain the retired fullscreen opt-out.
+      delete value.petAboveFullscreen;
+    }
     return value;
   };
   function safeParseCfg(raw) {
@@ -66,7 +70,7 @@
     try {
       const raw = key && global.localStorage.getItem(LS_CFG_PENDING + '@' + key);
       // Compare drafts and live settings with the same device preference.
-      if (raw) return preserveExplicitLocale(JSON.parse(raw));
+      if (raw) return preserveExplicitLocale(stripServerOwned(JSON.parse(raw)));
     } catch (_) {}
     return null;
   }

@@ -1,6 +1,23 @@
 'use strict';
 const context = require('./connector-context.cjs');
 const unavailable = '本轮额外会话连接器暂时无法确认。正常处理不需要连接器的请求；需要外部数据时如实说明暂不可用，不声称已查询或成功执行。显式插件已有的授权保持独立。';
+
+// Bind the owner at open. Handle, skill policy and current identity stay live
+// across queued submissions, account changes and adapter switches.
+function resolver({ app, identity, identityOf, ref, getHandle, isActive, openingConnection, publish, allowed, selectedSkills }) {
+  return require('../conversation-connectors.cjs').resolver({
+    app, identity, identityOf, ref, allowed, explicitlySelected: selectedSkills.includes('mcp-tools'),
+    sessionId: () => getHandle()?.sessionId,
+    activeHandle: () => {
+      const handle = getHandle();
+      return handle && isActive(handle) ? handle : null;
+    },
+    interact: require('../conversation/connector-checkpoint.cjs').create({
+      app, openingConnection, identityOf, getHandle, publish,
+    }),
+  });
+}
+
 async function prepare(options, cancelled = () => false, excludeServers = [], { text = '', turn = {}, plugins = [] } = {}) {
   if (typeof options?.resolveConnectors !== 'function') return { cleanup() {}, redact: value => String(value || ''),
     augment: (value, extraGuide) => extraGuide ? context.augment(value, extraGuide) : value };
@@ -36,4 +53,4 @@ async function prepare(options, cancelled = () => false, excludeServers = [], { 
       augment: (value, extraGuide) => context.augment(value, [unavailable, extraGuide].filter(Boolean).join('\n\n')) };
   }
 }
-module.exports = { prepare };
+module.exports = { resolver, prepare };

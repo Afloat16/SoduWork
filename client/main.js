@@ -171,6 +171,7 @@ const _authorizeAI = require('./main/conversation/quota-admission.cjs').create({
     }
   } });
 const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWindow, identityOf: _sessionIdentity,
+  getOverlayWindow: () => _desktopOverlay.window,
   sendIdentityOf: _deviceAuth.authenticatedIdentity,
   capabilityGrantsOf: _runnerRuntime.capabilityGrants,
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
@@ -218,6 +219,8 @@ require('./main/file-type-icons.cjs').install({ app, ipcMain });
 _personalPlugins.install({ app, ipcMain, dialog: require('electron').dialog, safeStorage, identityOf: _sessionIdentity });
 _runnerRuntime.setMobileCapabilities(require('./main/mobile-capabilities.cjs').create({
   app, identityOf: _deviceAuth.authenticatedIdentity, conversation: _ordinaryConversations }));
+require('./main/personal-connectors/index.cjs').install({
+  app, ipcMain, identityOf: _sessionIdentity, safeStorage: _modelSafeStorage, shell });
 const _platformConnections = require('./main/platform-connections/index.cjs').install({
   app, ipcMain, identityOf: _sessionIdentity, onSessionIssued: _deviceAuth.onSessionIssued, safeStorage, shell });
 require('./main/connector-secrets.cjs').cleanupLegacy(app);
@@ -444,7 +447,9 @@ function openDeskWindow(payload, sourceWin) {
   if (panel === 'workspace') {
     const syncOverlayToWorkspaceState = () => {
       if (win.isDestroyed()) return;
-      try { _desktopOverlay.setWorkspaceMaximized(win.isMaximized() || win.isFullScreen()); }
+      try {
+        _desktopOverlay.setWorkspaceMaximized(!win.isMinimized() && (win.isMaximized() || win.isFullScreen()));
+      }
       catch (e) { console.error('[desk] 同步桌宠显隐失败', e); }
     };
     for (const evt of ['maximize', 'unmaximize', 'minimize', 'restore', 'enter-full-screen', 'leave-full-screen']) {
@@ -503,7 +508,7 @@ function openDeskWindow(payload, sourceWin) {
   win.on('closed', () => {
     if (revealTimer) clearTimeout(revealTimer);
     if (_workWindows.get(windowKey) === win) _workWindows.delete(windowKey);
-    /* Restore the pet and dock when closing a workspace that hid them while maximized. */
+    /* Release workspace-only dock suppression when the workspace closes. */
     if (panel === 'workspace') {
       try { _desktopOverlay.setWorkspaceMaximized(false); } catch (_e) { /* Application shutdown is in progress. */ }
     }

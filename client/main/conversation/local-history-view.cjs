@@ -8,7 +8,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
-async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
+async function create({ row, read, readWindow, initialLimit, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, canForkOnDevice = false, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -162,7 +162,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
     return result;
   }
   async function loadHistory(options = {}) {
-    const minimum = requirementPreview && options.toolBefore ? 1 : 80;
+    const minimum = requirementPreview && options.toolBefore ? 1 : (initialLimit || 80);
     const limit = Math.min(2000, Math.max(minimum, Number(options.messageLimit) || 100));
     const previous = pending;
     const job = (async () => {
@@ -170,7 +170,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
       if (closed) return;
       if (readWindow) {
         const explicit = Number.isSafeInteger(options.messageEnd) && options.messageEnd >= 0;
-        if (!explicit && value.history?.messageLimit === limit) return;
+        if (!explicit && !initialLimit && value.history?.messageLimit === limit) return;
         const result = await indexedWindow(limit, explicit ? options.messageEnd : undefined, options.toolBefore);
         if (explicit) return result;
         if (result) value = result;
@@ -188,7 +188,7 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
     pending = job;
     try { return await job; } finally { if (pending === job) pending = null; }
   }
-  await loadHistory();
+  await loadHistory({ messageLimit: initialLimit });
   const ref = historyPreview ? 'local-history-preview-' + require('node:crypto').randomUUID() : 'local-history-' + row.id;
   return { ref, sessionId: row.id, adapterId: value.adapterId, historyPreview,
     localReplica: true, readOnly: true, ui: { mode: 'readonly', title: row.title || '', capabilities: [] },

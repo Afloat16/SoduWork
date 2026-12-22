@@ -95,7 +95,8 @@ test('config writes send edited public fields and the revision seen by this edit
 
 test('independent companions sync only when advertised, with and without a config baseline', async () => {
   for (const preload of [false, true]) {
-    for (const keys of [undefined, ['theme'], ['theme', 'petStyleId'], ['theme', 'petStyleId', 'petBehavior']]) {
+    for (const keys of [undefined, ['theme'], ['theme', 'petStyleId'], ['theme', 'petStyleId', 'petBehavior'],
+      ['theme', 'petStyleId', 'petBehavior', 'petAboveFullscreen']]) {
       const base = {theme: 'jade', _configRevision: 'old', _configKeys: keys};
       const f = await fixture({clientDomainRead: async () => ({ok: true, value: base})});
       if (preload) await f.api.getConfig();
@@ -104,15 +105,17 @@ test('independent companions sync only when advertised, with and without a confi
         if (opts.method === 'PUT') writes.push(JSON.parse(opts.body));
         return {ok: true, status: 200, text: async () => JSON.stringify(base)};
       };
-      const cfg = {theme: 'ruby', petStyleId: 'red-panda',
+      const cfg = {theme: 'ruby', petStyleId: 'red-panda', petAboveFullscreen: false,
         petBehavior: {enabled: true, click: false, idle: true, idleMinutes: 5, follow: 'fixed'}};
       assert.equal(await f.api.syncConfig(cfg), true);
       const expected = {theme: 'ruby'};
       if (keys?.includes('petStyleId')) expected.petStyleId = 'red-panda';
       if (keys?.includes('petBehavior')) expected.petBehavior = cfg.petBehavior;
+      assert.equal('petAboveFullscreen' in writes[0], false, 'never send the retired fullscreen opt-out');
       if (preload) expected._configRevision = 'old';
       assert.deepEqual(writes, [expected]);
       assert.equal(cfg.petStyleId, 'red-panda');
+      assert.equal(cfg.petAboveFullscreen, false);
     }
   }
 });

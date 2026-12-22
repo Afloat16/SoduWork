@@ -291,3 +291,10 @@ test('confirmation content is localized through the native source dictionary', t
     for (const [key, value] of Object.entries(bot)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
   }
 });
+
+test('confirmation content preserves the scope that controls session pre-acknowledgement', () => {
+  assert.equal(content('session').scopeId, 'session');
+  assert.equal(content('fork').scopeId, 'fork');
+  assert.equal(content('default').scopeId, 'default');
+  assert.equal(content('requirement-bot', { mode: 'execute' }).scopeId, 'requirement-bot');
+});

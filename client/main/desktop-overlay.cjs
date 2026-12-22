@@ -179,8 +179,18 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
          interactive regions.
       */
       if (typeof mainWindow.setFocusable === 'function') {
+        // On Windows, disabling focus on a toolbar can synchronously deactivate
+        // its sibling. Only restore the work window displaced by this call.
+        const owner = next && process.platform === 'win32' ? BrowserWindow.getFocusedWindow?.() : null;
         mainWindow.setFocusable(!next);
+        if (owner && owner !== mainWindow && !BrowserWindow.getFocusedWindow() &&
+            !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized() && getWorkWindows().includes(owner)) {
+          owner.focus();
+        }
       }
+      // Redundant blur can activate another window on Windows and order the
+      // overlay out and back on macOS. A real click still releases focus.
+      if (next && (process.platform === 'darwin' || process.platform === 'win32') && !mainWindow.isFocused()) return;
       if (next && typeof mainWindow.blur === 'function') mainWindow.blur();
     } catch (e) {
       _overlayInputIgnored = null;
@@ -345,9 +355,28 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   let _overlayHiddenByWorkspace = false;
   let _workWindowFocused = false;
+  let workspaceMaximized = false, petEnabled = false;
+  let dockSuppressed = false, acrossSpaces = false;
+
+  // The dock still yields to a maximized workspace. The companion shares its
+  // native window, so only suppress the entire window when there is no companion.
+  function syncCompanionLayer() {
+    _overlayHiddenByWorkspace = workspaceMaximized && !petEnabled;
+    if (!isCurrent(mainWindow)) return;
+    const join = petEnabled && !_overlayHiddenByUser && !_emergencyMode && _rendererReady;
+    if (process.platform === 'darwin' && join !== acrossSpaces) {
+      mainWindow.setVisibleOnAllWorkspaces(join, { visibleOnFullScreen: join, skipTransformProcessType: true });
+      acrossSpaces = join;
+    }
+    const suppressDock = workspaceMaximized && petEnabled;
+    if (_rendererReady && suppressDock !== dockSuppressed) {
+      dockSuppressed = suppressDock;
+      mainWindow.webContents.send('overlay-dock-suppression', suppressDock);
+    }
+  }
   function _setOverlayTopmost(flag) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.setAlwaysOnTop(_overlayDragging ? true : !!flag, overlayTopLevel());
+    mainWindow.setAlwaysOnTop(_overlayDragging || petEnabled || !!flag, overlayTopLevel());
   }
   function setWorkWindowFocused(focused) {
     const next = !!focused;
@@ -365,7 +394,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     }
   }
   function setWorkspaceMaximized(maximized) {
-    _overlayHiddenByWorkspace = !!maximized;
+    workspaceMaximized = !!maximized;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -585,7 +615,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayDragging = false;
       _setOverlayInputIgnored(true);
       if (mainWindow.isVisible()) mainWindow.hide();
-      else publishCompanionVisibility(mainWindow); // Startup behind a maximized workspace has no hide event.
+      else publishCompanionVisibility(mainWindow); // Initially hidden windows have no hide event.
       return;
     }
     if (!mainWindow.isVisible()) {
@@ -598,11 +628,13 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   function show() {
     _overlayHiddenByUser = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
   function hide() {
     _overlayHiddenByUser = true;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -701,6 +733,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (!isCurrent(owner) || !event.isMainFrame || event.isSameDocument) return;
       _navigationId++;
       companionVisible = null;
+      dockSuppressed = false;
       if (_navigationId > 1) _overlayShapeRevision++;
       resetRendererHealth();
       _rendererReady = false;
@@ -834,6 +867,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayShapeRevision = 0;
       _overlayAwaitingShape = false;
       _workWindowFocused = false;
+      acrossSpaces = false;
+      petEnabled = false;
+      _overlayHiddenByWorkspace = workspaceMaximized;
     });
 
     /*
@@ -904,6 +940,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   onIpc('window-minimize', () => {
     hide();
+  });
+
+  onIpc('window-companion-layer', (event, enabled) => {
+    if (!isCurrent(mainWindow) || !trustedOverlayFrame(mainWindow, event.sender, event.senderFrame) ||
+        typeof enabled !== 'boolean') return;
+    petEnabled = enabled;
+    syncCompanionLayer();
+    if (petEnabled && !_emergencyMode && !mainWindow.isAlwaysOnTop?.()) _setOverlayTopmost(true);
+    syncOverlayVisibility();
   });
 
   onIpc('window-set-always-on-top', (event, flag) => {
@@ -1024,6 +1069,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_rendererReady || _emergencyMode) return;
     _documentLoadDeadline = null;
     _rendererReady = true;
+    syncCompanionLayer();
     if (_overlayShapeReported) clearReadyWatchdog();
     else startReadyWatchdog('桌面组件区域未完成初始化');
     resetRendererHealth();

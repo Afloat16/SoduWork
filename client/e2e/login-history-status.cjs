@@ -34,8 +34,20 @@ if (typeof electron === 'string') {
     return Buffer.from(JSON.stringify({ typ: 'device', uid, cid: device, iat: now - 1, exp: now + 3600 }))
       .toString('base64url') + '.' + 'a'.repeat(64);
   }
+  async function checkLoginBoundary() {
+    await until('document.querySelectorAll("#wsChats .ws-chat").length===5', 'preloaded device rows');
+    const hidden = await win.webContents.executeJavaScript(`(() => {
+      const gate = document.getElementById('soduWorkClientAuthGate');
+      const bounds = gate.getBoundingClientRect();
+      const visible = node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      return visible(gate) && gate.getAttribute('aria-modal') === 'true' && bounds.left === 0 &&
+        bounds.right >= innerWidth && ![...document.querySelectorAll('.ws-side, .ws-chat, #openedConversation')].some(visible);
+    })()`);
+    assert.equal(hidden, true, 'the login form covers the entire workspace even with populated history');
+  }
   async function login(account) {
     await until('!!document.querySelector("#soduWorkAuthAccount") && !document.querySelector(".soduwork-auth-submit").disabled', 'login form');
+    await checkLoginBoundary();
     const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
     await win.webContents.executeJavaScript(`document.querySelector('#soduWorkAuthAccount').value=${JSON.stringify(account)};
       document.querySelector('#soduWorkAuthPassword').value='synthetic-password';
@@ -43,6 +55,7 @@ if (typeof electron === 'string') {
     await Promise.race([loaded, sleep(6000).then(() => { throw Error('Login did not reload: ' + account); })]);
     await until(`SoduWorkAPI.clientAuthSnapshot().user?.id === ${JSON.stringify(account)}`, 'signed in ' + account);
     await until('document.querySelector("#soduWorkClientAuthGate")?.hidden === true', 'login gate closed');
+    await until('document.querySelector("#wsChats .ws-chat")?.checkVisibility({visibilityProperty:true})', 'signed-in sidebar visible');
   }
   async function logout() {
     const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
@@ -146,7 +159,7 @@ if (typeof electron === 'string') {
         status: failed || row.id === 'preflight-failure' ? 'failed' : 'idle',
         historyProtection: 'account', workOwner, creator: { account: owner, hub } };
     }));
-    require('../main/pi-session/environment-ipc').install({ app, ipcMain, session: bridge,
+    require('../main/pi-session/environment-ipc').install({ app, ipcMain, session: bridge, sharedHistory: shared,
       identityOf: async () => identity(), workDir: () => profile.root, _skillDirs: () => [], _conf: () => ({}) });
     const context = vm.createContext({ app, path, session: bridge, identityOf: async () => identity(), sendIdentityOf: null,
       _sharedHistory: shared, _accountSync: { isAccountConversation: () => false }, _cloudHandoff: { observe() {}, isRemote: () => false },
@@ -174,11 +187,11 @@ if (typeof electron === 'string') {
       'components/workspace/workspace-sidebar-state.js', 'components/workspace/workspace-chat-list.js',
       'components/workspace/workspace-shell.js'];
     const page = path.join(profile.root, 'lifecycle.html');
-    fs.writeFileSync(page, '<!doctype html><html><head><meta charset="utf-8"><base href="' + pathToFileURL(client + path.sep).href + '">' +
+    fs.writeFileSync(page, '<!doctype html><html data-desk-panel="workspace" data-workspace-view="create"><head><meta charset="utf-8"><base href="' + pathToFileURL(client + path.sep).href + '">' +
       ['theme/variables.css', 'components/client-auth/client-auth.css', 'components/workspace/workspace-shell.css',
         'components/workspace/workspace-navigation.css'].map(file => '<link rel="stylesheet" href="' + file + '">').join('') +
       '</head><body><button data-logout onclick="ClientAuth.logout()">Sign out</button><article id="openedConversation"></article>' +
-      '<script>window.fixtureErrors=[];addEventListener("error",e=>fixtureErrors.push(e.error?.stack||e.message));addEventListener("unhandledrejection",e=>fixtureErrors.push(String(e.reason)));</script>' +
+      '<script>window.__deskPanel="workspace";window.fixtureErrors=[];addEventListener("error",e=>fixtureErrors.push(e.error?.stack||e.message));addEventListener("unhandledrejection",e=>fixtureErrors.push(String(e.reason)));</script>' +
       scripts.map(file => '<script src="' + file + '"></script>').join('') +
       '<script>WorkspaceHost={async open(view,payload){const reply=await soduWorkAPI.conversationSession.open({chatId:payload.chatId,historyIntent:"view"});window.openedReply=reply;' +
       'if(reply.ok){openedConversation.textContent=reply.snapshot.messages.map(m=>m.text||"").join("\\n");WorkspaceShell.setActive("create");WorkspaceShell.setActiveChat(reply.sessionId);await WorkspaceShell.refreshConversationHistory();}return reply.ok;}};WorkspaceShell.mount();</script></body></html>');
@@ -194,7 +207,7 @@ if (typeof electron === 'string') {
     const expected = [['complete-one', 'completed'], ['complete-two', 'completed'], ['other-account', 'completed'], ['preflight-failure', 'failed'], ['real-failure', 'failed']];
     assert.deepEqual(await rows(), expected);
     report.checks.push('Authenticated alpha sees both accounts’ completed chats and genuine provider/preflight failures');
-    await logout(); report.checks.push('Logout reloads the login gate while keeping the local inventory available');
+    await logout(); report.checks.push('Logout covers the reloaded local inventory with a full-width login gate');
     await login('alpha'); await until('WorkspaceShell.searchChats().length===5', 'relogin history');
     assert.deepEqual(await rows(), expected);
     assert.deepEqual(await win.webContents.executeJavaScript('[...document.querySelectorAll(".ws-chat")].map(b=>[b.dataset.chatId,b.querySelector(".st-chat").className]).sort()'),

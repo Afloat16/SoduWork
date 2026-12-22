@@ -130,11 +130,18 @@ let _interactiveCache=null,_interactiveCacheDirty=true;
 let _shapeFrame=null,_shapeTimer=null,_shapeTrackUntil=0,_lastShapeKey=null,_lastShapeRects=[];
 let _shapeEnvelopes=new WeakMap();
 
-/* Only the pet and dock remain topmost. Drop overlay topmost state while a panel matched by
-   _TOP_DROPPERS is open, then restore it when those panels close. */
+/* Panels can yield stacking when no visible companion needs the native window pinned. */
 /* Independent workspace windows manage their own native stacking; only overlay panels belong in this selector. */
 const _TOP_DROPPERS='.task-area.show,.panel.show,.task-list-panel.show';
 let _lastTopmost=null,_topSyncTimer=null;
+let _lastPetEnabled;
+function syncCompanionLayer(){
+  if(!IS_ELECTRON || !window.soduWorkAPI?.setCompanionLayer || typeof cfg==='undefined' || !document.getElementById('pet'))return;
+  const enabled=cfg.petVisible===true;
+  if(_lastPetEnabled===enabled)return;
+  _lastPetEnabled=enabled;
+  window.soduWorkAPI.setCompanionLayer(enabled);
+}
 function _syncTopmost(){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setAlwaysOnTop)return;
   const anyOpen=!!document.querySelector(_TOP_DROPPERS);
@@ -363,6 +370,7 @@ function _companionInputRects(el,rect){
 }
 function _syncOverlayShape(settled){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
+  syncCompanionLayer();
   const els=interactiveEls(),rects=[],visualRects=[];
   for(let i=0;i<els.length;i++){
     const r=_shapeRect(els[i]);
@@ -392,6 +400,15 @@ function _syncOverlayShape(settled){
   _lastShapeKey=key;
   _lastShapeRects=rects;
   soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects);
+}
+// Let the dock yield to the workspace without changing its saved visibility.
+if(IS_ELECTRON && window.soduWorkAPI?.onDockSuppression){
+  window.soduWorkAPI.onDockSuppression(dock=>{
+    document.documentElement.toggleAttribute('data-dock-covered',dock);
+    if(dock && typeof closeDockMore==='function')closeDockMore();
+    _interactiveCacheDirty=true;
+    _syncOverlayShape(true);
+  });
 }
 /* Pet and dock drag implementations explicitly share this start and stop notification. */
 if(typeof window!=='undefined')window.beginOverlayDrag=function(){

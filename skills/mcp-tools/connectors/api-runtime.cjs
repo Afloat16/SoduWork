@@ -86,7 +86,11 @@ function scopedDefinition(spec) {
   const active = new Set(selected.flatMap(tool => Object.keys(tool.security)));
   const optional = new Set();
   for (const [name, scheme] of Object.entries(def.securitySchemes)) {
-    if (active.has(name)) continue;
+    if (active.has(name)) {
+      // Authorization-code tokens are exchanged outside the resource worker.
+      if (scheme.flow === 'authorizationCode' && spec.env?.[scheme.tokenKey]) optional.add(scheme.clientSecretKey);
+      continue;
+    }
     for (const key of ['key', 'usernameKey', 'passwordKey', 'clientIdKey', 'clientSecretKey', 'tokenKey'])
       if (scheme[key]) optional.add(scheme[key]);
   }

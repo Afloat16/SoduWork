@@ -4,7 +4,20 @@
 
 Personal built-in OAuth supports Gmail, Google Drive, OneDrive, Outlook, SharePoint, and Microsoft Teams. Existing native WeCom, Feishu, and DingTalk flows are separate. Organization-managed connections must not bind an administrator's personal OAuth account; users authorize their own connections through platform login.
 
+## Desktop account login
+
+For new local connections, the desktop main process opens the system browser and handles the callback on the IPv4 loopback interface. It uses a single-use state value and S256 PKCE. The renderer receives an opaque connection reference. The desktop stores the grant in the current user's encrypted local connector vault. No Hub OAuth key, Hub callback or enterprise sign-in provider is needed for these six desktop login profiles.
+
+Configure the desktop process before launch with the public application registration for each platform in use.
+
+- For Gmail and Google Drive, set `SODUWORK_CONNECTOR_GOOGLE_CLIENT_ID` to the client ID of a [Google desktop application](https://developers.google.com/identity/protocols/oauth2/native-app). Enable the corresponding API. The application must allow a public-client code exchange on an OS-selected loopback port. Google verification or test-user enrollment may be required.
+- For Outlook, OneDrive, SharePoint and Teams, use a [Microsoft public desktop application](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow). Set `SODUWORK_CONNECTOR_MICROSOFT_CLIENT_ID` and `SODUWORK_CONNECTOR_MICROSOFT_REDIRECT_PORT` (1024–65535). Register exactly `http://127.0.0.1:<port>/` as the [native app reply URL](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url#prefer-127001-over-localhost) in the application manifest. The desktop refuses to switch ports when that port is occupied. The tenant defaults to `organizations`. Set `SODUWORK_CONNECTOR_MICROSOFT_TENANT` to a tenant GUID, `common` or `consumers` if required by the registration.
+
+The desktop accepts the reviewed read-only scopes and requires a refresh token. Microsoft login also requests offline access. Each renewal checks the original account before using the new access token. If consent is revoked, sign in again with the same account. Create a separate connection to switch accounts. For a provider that requires a confidential client, use an approved managed connection or a supported access token in the private setup form. Never put a client secret in these desktop environment variables.
+
 ## Storage and upgrades
+
+The following Hub storage instructions apply to existing Hub-side catalogs and organization-managed connections.
 
 The Hub encrypts each personal and organization MCP catalog in full, including usernames, endpoints, database names, request headers and provider-specific fields. It uses authenticated Fernet encryption with separate HKDF keys for each device and the organization. A shared device has separate personal profiles for each Hub account. Connection names and tags remain available for routing. OAuth and managed authorization records use their existing `CONNECTOR_OAUTH_KEY`.
 
@@ -13,6 +26,19 @@ The Hub encrypts each personal and organization MCP catalog in full, including u
 - Protect pre-upgrade backups, database journals and replicas separately. The migration only updates live database rows. Rotate credentials that may already have been exposed.
 
 ## Personal MCP sign-in
+
+### Desktop MCP discovery
+
+New desktop connections discover the service locally. Upgrade the Hub and set `CONNECTOR_SELF_SERVICE_ENABLED=true`. The providers response must include `desktopDiscovery: 1` and `selfService: true`. The desktop checks `GET /api/v1/mcp-servers/oauth/desktop-policy` using the signed-in device. The request carries no personal service URL or connector credentials. The desktop compares the target host locally with the reserved host digests returned by the Hub. Discovery, login and use require a valid policy. For private networks or reserved hosts, [publish a managed connection](#managed-enterprise-connections). Hub routes in `CONNECTOR_SELF_SERVICE_ROUTES` do not extend desktop discovery.
+
+1. Enter a public HTTPS MCP URL on port 443. The desktop checks the Bearer challenge, protected resource metadata and OAuth or OIDC server metadata. Supply the issuer or select scopes if prompted. The authorization server must support authorization code with S256 PKCE. Discovery and token requests block private DNS answers and redirects.
+2. Register the **exact callback shown in the preview**. The default is `http://127.0.0.1:43731/`. To change the port, set `SODUWORK_CONNECTOR_REDIRECT_PORT` (1024–65535) before launching the desktop. If the issuer does not advertise `iss` in the authorization response, the desktop appends a 64-character issuer digest to the callback path. The desktop OpenAPI and Linear flows share the configured port and use the root path. Finish one sign-in before starting another.
+3. Supply a registered public client ID, or explicitly confirm dynamic client registration if the issuer offers it. Discovery alone never registers an application. The desktop repeats discovery before consent and rejects changes. Review the target, issuer and scopes, then sign in through the system browser. A separate gateway key goes only to the selected MCP endpoint.
+4. Approve only trusted read-only tools. The local Runner accepts simple string, integer and boolean arguments, compares tool definitions with the reviewed input schemas and blocks changed signatures. The desktop renews access when a refresh token is available. If the service provides a verified UserInfo subject, reauthorization must match it. Without one, create a new connection when another sign-in is needed.
+
+### Existing Hub authorization
+
+The following steps describe the Hub callback and its existing clients. New desktop connections use the local callback above.
 
 Hub account sign-in and connector authorization are independent. Personal sign-in needs a stable `CONNECTOR_OAUTH_KEY`, `AUTH_SECRET` and `HUB_PUBLIC_URL` on every Hub node. The local source launcher supplies these automatically. Set `CONNECTOR_SELF_SERVICE_ENABLED=false` to block discovery, sign-in and use of these grants. Removing a saved connection remains possible. Treat the callback query and all connector request bodies as confidential in proxies and logs.
 
@@ -84,6 +110,8 @@ If the refresh token is missing or rejected, the desktop offers sign-in inside t
 
 ## Administrator configuration
 
+These Hub settings apply to existing Hub-hosted Google and Microsoft grants. For new desktop connections, use [Desktop account login](#desktop-account-login).
+
 Register a Web application with the provider and set the callback to `HUB_PUBLIC_URL + /api/v1/mcp-servers/oauth/callback`. Production requires a fixed HTTPS root origin. Only loopback development may use HTTP. Clients cannot substitute callbacks or provider endpoints.
 
 | Setting | Purpose |
@@ -97,6 +125,8 @@ Store secrets only in private deployment configuration. All Hub nodes in one clu
 
 ## Authorization and execution boundaries
 
+This section describes Hub-issued grants. A local connector stores its grant on the device and uses the local Runner.
+
 The flow uses authorization codes, PKCE S256, random state, a ten-minute lifetime, and single consumption. Cancellation and callback persistence use conditional updates; cancellation prevents token storage. Provider requests do not follow redirects or expose raw third-party responses or personal profiles.
 
 Encrypted grants bind the Hub, device, signed-in user, connector, and connection ID. Configuration stores references only; execution/probes inject access tokens server-side. Refresh is saved in an independent transaction, retaining rotated refresh tokens even if a business operation rolls back. PostgreSQL row locks serialize production refresh. A refreshed account must match the original identity. Explicit expiry/revocation requests reconnection; transient network failure does not permanently invalidate a grant.
@@ -109,7 +139,7 @@ Authorization references never propagate through export or import. The target us
 
 ## Multiple personal connections
 
-Use a distinct ID and name for each instance of a provider. Each OAuth login belongs to its own connection. Personal connections accept up to ten `tags` of 1–24 Unicode characters each. Use descriptive labels such as `finance` and `staging`, and keep credentials out of labels. To edit just the labels, send `PATCH /api/v1/mcp-servers/{id}/tags` with `{"tags":["finance"],"originalTags":[]}`. The optional `originalTags` prevents conflicting edits. An empty list clears the labels. Omitting `tags` when updating the connection preserves them. Export omits personal labels.
+Use a distinct ID and name for each instance of a provider. Each OAuth login belongs to its own connection. Personal connections accept up to ten `tags` of 1–24 Unicode characters each. Use descriptive labels such as `finance` and `staging`, and keep credentials out of labels. For a local connection, edit labels on the device. To edit just the labels of a Hub record, send `PATCH /api/v1/mcp-servers/{id}/tags` with `{"tags":["finance"],"originalTags":[]}`. The optional `originalTags` prevents conflicting edits. An empty list clears the labels. Omitting `tags` when updating the connection preserves them. Export omits personal labels.
 
 For a company connection you have enabled, use `PATCH /api/v1/mcp-servers/company/{id}/tags` with the same request body. Labels are private to the current account and device, separate from the company configuration and from personal connections with the same ID. Changing labels on a built-in personal connection leaves its protected settings intact.
 
@@ -131,7 +161,13 @@ Google prompts for an account and consent. The Hub verifies Drive’s stable `pe
 
 ## Linear read-only MCP pilot
 
-The pilot is off by default. Upgrade the Hub, Runner and desktop together. Set a public HTTPS `HUB_PUBLIC_URL`, configure `CONNECTOR_OAUTH_KEY`, and set `CONNECTOR_LINEAR_MCP_ENABLED=true` on every Hub node. Restart the Hub. Linear must be able to fetch `/api/v1/mcp-servers/oauth/linear-client.json` publicly over HTTPS and return the browser to `/api/v1/mcp-servers/oauth/callback`. This public client uses PKCE S256 and requires no app secret. Keep callback query strings out of access logs.
+### Desktop registration
+
+The pilot is off by default. It requires a public client that Linear actually accepts for a loopback callback and S256 PKCE. Verify availability with the provider before rollout. Set `SODUWORK_CONNECTOR_LINEAR_CLIENT_ID` on the desktop and register the root callback described in [Desktop MCP discovery](#desktop-mcp-discovery). Enable both `CONNECTOR_SELF_SERVICE_ENABLED=true` and `CONNECTOR_LINEAR_MCP_ENABLED=true` on all Hub nodes and restart them. The desktop checks the policy and Linear metadata, requires the expected `iss` in the callback and verifies the user and workspace. The Hub’s client metadata URL cannot serve as the desktop registration. If the provider cannot issue this client, keep the pilot disabled and use a supported personal key.
+
+### Existing Hub registration
+
+Upgrade the Hub, Runner and desktop together. Set a public HTTPS `HUB_PUBLIC_URL`, configure `CONNECTOR_OAUTH_KEY`, and set `CONNECTOR_LINEAR_MCP_ENABLED=true` on every Hub node. Restart the Hub. Linear must be able to fetch `/api/v1/mcp-servers/oauth/linear-client.json` publicly over HTTPS and return the browser to `/api/v1/mcp-servers/oauth/callback`. This public client uses PKCE S256 and requires no app secret. Keep callback query strings out of access logs.
 
 Choose Linear login for a new personal read-only connection. The Hub checks the [official Linear MCP](https://linear.app/docs/mcp) authorization metadata and requests only `read` for `https://mcp.linear.app/mcp/readonly`. The Hub and Runner verify the workspace and signed-in user. Reauthorization must match both. The adapter exposes only `get_viewer`, `list_teams` and `list_issues`, subject to the saved tool filters. It verifies remote tools and identity before reading. Users need no `ALLOW_WRITES` setting.
 
@@ -168,15 +204,19 @@ Automated backend tests cover concurrency, encryption, account/Hub isolation, PK
 
 ## OAuth for imported API definitions
 
-The `soduwork-api` runner imports OpenAPI 3.0/3.1 JSON/YAML or simplified API definitions and generates API Key, Bearer, Basic, or OAuth2 fields. It accesses REST APIs; it is not a general MCP OAuth discovery client.
+The `soduwork-api` Runner supports OpenAPI 3.0/3.1 JSON or YAML and simplified REST definitions. Authentication fields depend on the definition and may include API keys, Bearer tokens, Basic authentication or OAuth 2.0.
 
-Authorization code supports PKCE S256, `client_secret_basic`, `client_secret_post`, and public-client `none`. Personal connection settings supply the system's Client ID/Secret and display the fixed Hub callback. The provider application must register it. Without a refresh_token, use the access token until expiry, then sign in again.
+### Desktop authorization code
 
-Generic OAuth reuses attempt/binding storage, encryption, and refresh transactions. It needs `CONNECTOR_OAUTH_KEY` and a valid `HUB_PUBLIC_URL`; new systems do not each require new server environment variables. Production endpoints must use HTTPS, with loopback HTTP allowed only for local development. Unencrypted internal OAuth endpoints are rejected.
+Use one `authorizationCode` scheme, an HTTPS API base URL and public HTTPS authorization and token endpoints on port 443. Register the exact root callback shown in the editor, normally `http://127.0.0.1:43731/`. Set `SODUWORK_CONNECTOR_REDIRECT_PORT` before launch if you need a different port. Enter the application ID and, only when required, its secret in the private form. The desktop main process handles client authentication, S256 PKCE and token exchange locally. It supports `client_secret_basic`, `client_secret_post` and public-client `none`. The Hub does not need application credentials or a callback for this flow.
 
-When a token response includes `scope`, its set must match the original request. A response without that field retains the requested scope. Reauthorize older connections whose recorded scopes exceed the request.
+The desktop requests scopes for the selected read-only `GET` and `HEAD` operations. If the token response includes `scope`, its set must match the request exactly. Otherwise the requested scopes still apply. You can narrow the allowed tools. Adding a tool, expanding scopes or changing the API or application requires fresh consent.
 
-Target, authentication scheme, application credentials, and callback remain bound to the original authorization. Tool scope may narrow; broadening scope or changing target/application identity requires new login. Writes are disabled by default and request scope only after explicit enabling. Organization-managed connections should use organizational API keys or Client Credentials instead of personal OAuth.
+A refresh token allows automatic renewal. Otherwise access lasts until expiry or rejection. Generic authorization codes do not establish a verified account identifier. When a new sign-in is required, authorize a new connection and verify it before removing the previous one. This prevents an account switch on the saved connection.
+
+### Existing Hub grants and other methods
+
+The Hub continues to manage existing grants using `CONNECTOR_OAUTH_KEY`, `HUB_PUBLIC_URL`, its registered callback and encrypted grant records. For organization-managed services use an approved organization key or Client Credentials.
 
 Client Credentials obtains short-lived tokens on the execution worker; configuration does not store access tokens. Export clears credentials, removes personal authorization references, disables writes, and retains definitions/tool scope. Generic API requests reject redirects, bound response size, validate actual destination addresses, and block metadata endpoints. Unknown write outcomes are not automatically retried.
 

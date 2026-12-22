@@ -109,11 +109,13 @@ if (typeof electron === 'string') {
       const summary = document.querySelector('[data-chat-summary]');
       const icons = [folder, summary].map(button => button.querySelector('svg').getBoundingClientRect());
       return {text: folder.textContent, label: folder.getAttribute('aria-label'), tooltip: folder.title,
-        aligned: icons[0].top === icons[1].top && icons[0].height === icons[1].height && icons[0].height >= 18};
+        aligned: icons[0].top === icons[1].top && icons.every(icon => icon.width === 16 && icon.height === 16),
+        targets: [folder, summary].map(button => button.getBoundingClientRect().height)};
     })()`);
     assert.equal(header.text, '');
     assert.equal(header.label, '打开位置');
     assert.ok(header.tooltip && header.aligned, JSON.stringify(header));
+    assert.deepEqual(header.targets, [32, 32], 'Compact header icons retain full-size click targets');
     for (const count of [1, 41, 100, 0]) {
       const badge = await js(`(() => {
         ChatChrome.workbenchState({count: ${count}});

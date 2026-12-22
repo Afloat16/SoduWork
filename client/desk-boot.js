@@ -489,6 +489,9 @@
     if (PANEL === 'workspace' && window.WorkspaceShell) {
       WorkspaceShell.mount();
       wireWorkspaceAutoReturn();
+      // The sidebar is interactive now. A slow or superseded restore must
+      // neither hold back the native window nor disable page recovery.
+      contentReady();
     }
     applyLook();                                   /* Apply the saved theme synchronously before backend loading. */
     /*
@@ -500,7 +503,7 @@
      * Read initial arguments from the URL because desk-open IPC can arrive before its listener
      * is registered.
      */
-    const args = window.__deskArgs || {};
+    const args = PANEL === 'workspace' && window.WorkspaceNavigation?.reloadDestination?.() || window.__deskArgs || {};
     const earlyWorkspace = PANEL === 'workspace' && EARLY[String(args.view || '')];
     if (EARLY[PANEL] || earlyWorkspace) openPage(args); /* Open configuration pages without waiting for task data. */
     boot().catch((e) => console.error('[desk] 引导失败', e)).then(() => {

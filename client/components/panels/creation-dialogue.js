@@ -570,7 +570,7 @@
       notify(unavailable);
       return;
     }
-    if (entry.artifact && (!plan || plan.preferArtifact)) {
+    if (entry.artifact && !entry.artifact.manualOnly && (!plan || plan.preferArtifact)) {
       const selector = '.nmsg.ai[data-delivery-current="true"][data-delivery-final="true"] ' + entry.artifact.selector;
       const actions = list.querySelectorAll(selector);
       if (actions.length === 1) return open(ctx, actions[0], false, entry);

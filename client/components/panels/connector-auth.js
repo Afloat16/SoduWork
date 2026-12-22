@@ -7,8 +7,8 @@
     const providerId=generic?'api':String(template?.key||value.templateKey||'').replace(/^connector-/,'');
     const config=global.SoduWorkConnectorConfig;
     const profile=generic?null:config.accountLogin(providerId);
-    const pinned=profile?.pinned&&!!value.oauth;
-    const supported=generic||!!profile&&(profile.family!=='linear'||value.oauth?.provider===providerId);
+    const pinned=!!value.oauth&&(profile?.pinned||value.oauth.connectionId?.startsWith('local-'));
+    const supported=generic||!!profile&&(profile.family!=='linear'||value.oauth?.provider===providerId||!!global.soduWorkAPI?.personalConnector);
     let provider=generic?{available:true,label:value.apiDefinition.name,tokenField:schemes[0].tokenKey}:null,loading=supported && !!api.connectorOAuthProviders,attempt='',pending=false,manual=false;
     let binding=value.oauth||null,completedAttempt='';
     function releaseCompleted(){const id=completedAttempt;completedAttempt='';if(id)api.cancelConnectorOAuth(id).catch(()=>{});}
@@ -22,8 +22,9 @@
       if(!current()||!host||!supported)return;
       const token=field(tokenKey()),writes=field('ALLOW_WRITES');
       if(token?.closest('label'))token.closest('label').hidden=enabled()||!!binding;
-      if(writes?.closest('label'))writes.closest('label').hidden=!generic&&(enabled()||!!binding);
-      if(writes&&!generic&&(enabled()||binding))writes.checked=false;
+      const readOnly = !generic || provider?.readOnly === true;
+      if(writes?.closest('label'))writes.closest('label').hidden=readOnly&&(enabled()||!!binding);
+      if(writes&&readOnly&&(enabled()||binding))writes.checked=false;
       const doc=host.ownerDocument;
       const node=(tag,cls,text)=>{const n=doc.createElement(tag);n.className=cls;n.textContent=text;return n;};
       host.replaceChildren();
@@ -31,7 +32,7 @@
       else {
         if(generic&&provider?.redirectUri){const callback=node('p','connector-inline-note','平台应用的回调地址：'+provider.redirectUri);host.append(callback);}
         const row=node('div','connector-auth-state','');
-        row.append(node('span','',binding?'账号已授权':enabled()?'使用 '+(provider.label||template.name)+(generic?' 账号登录 · 按接口范围授权':' 账号登录 · 只读访问'):provider?.connectionState==='error'?'暂时无法获取登录方式，可稍后重试':(provider?.message||'账号登录尚未开通，请联系管理员')));
+        row.append(node('span','',binding?'账号已授权':enabled()?'使用 '+(provider.label||template.name)+(readOnly?' 账号登录 · 只读访问':' 账号登录 · 按接口范围授权'):provider?.connectionState==='error'?'暂时无法获取登录方式，可稍后重试':(provider?.message||'账号登录尚未开通，请联系管理员')));
         if(binding&&(!pinned||provider?.available)){const button=node('button','connector-link',pinned?'重新授权':'更换账号');button.type='button';button.dataset.reauthorize='';row.append(button);}
         host.append(row);
         if(provider?.available&&!pinned){const button=node('button','connector-link',manual?'使用账号登录':'使用已有访问令牌');button.type='button';button.dataset.authMode='';host.append(button);}
@@ -57,18 +58,24 @@
         const started=await api.startConnectorOAuth(providerId,value.id,generic?compose():undefined);
         attempt=started.attemptId;
         if(!current()){await cancel();return false;}
-        const url=new URL(started.authorizationUrl);
-        if(!generic&&!config.accountLoginUrl(providerId,url,provider.redirectUri,attempt))throw Error('授权地址无效，请联系管理员');
-        if(url.protocol!=='https:'&&!(generic&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)))throw Error('授权地址无效，请联系管理员');
-        const open=global.soduWorkAPI?.openExternal;
-        if(!open)throw Error('当前客户端无法打开授权页面，请更新客户端');
-        if(await open(url.href)===false)throw Error('当前客户端无法打开授权页面，请更新客户端');
+        const local=provider.source==='local';
+        if(local){
+          if(!config.localLoginStarted(started))throw Error('本机授权未启动，请重试');
+        }else{
+          const url=new URL(started.authorizationUrl);
+          if(!generic&&!config.accountLoginUrl(providerId,url,provider.redirectUri,attempt))throw Error('授权地址无效，请联系管理员');
+          if(url.protocol!=='https:'&&!(generic&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)))throw Error('授权地址无效，请联系管理员');
+          const open=global.soduWorkAPI?.openExternal;
+          if(!open)throw Error('当前客户端无法打开授权页面，请更新客户端');
+          if(await open(url.href)===false)throw Error('当前客户端无法打开授权页面，请更新客户端');
+        }
         const deadline=Date.now()+10*60*1000;
         while(current()&&Date.now()<deadline){
           const result=await api.connectorOAuthStatus(attempt);
           if(!current()){await cancel();return false;}
           if(result.state==='connected'){
             if(!result.oauth?.connectionId||result.oauth.provider!==providerId)throw Error('授权信息不完整，请重新连接');
+            if(local&&!result.oauth.connectionId.startsWith('local-'))throw Error('本机授权信息无效，请重新连接');
             if(pinned&&result.previousConnectionId!==value.oauth.connectionId)throw Error('请登录原账号和工作区，其他账号请新增连接');
             binding=result.oauth;completedAttempt=attempt;attempt='';watchCompleted();if(field(tokenKey()))field(tokenKey()).value='';
             render();onChange();return true;

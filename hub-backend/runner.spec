@@ -137,7 +137,7 @@ a = Analysis(
         "app.services.model_runtime",
         # Catalog encryption, OAuth refresh and device grant issuance are Hub-only.
         "app.services.connector_oauth", "app.services.connector_storage", "app.services.managed_bindings",
-        "app.services.managed_execution", "app.services.conversation_reads",
+        "app.services.managed_execution", "app.services.mcp_company_write",
     ] + ([] if sys.platform == "win32" else ["winpty", "pywinpty"])),
     noarchive=False,
     optimize=1,

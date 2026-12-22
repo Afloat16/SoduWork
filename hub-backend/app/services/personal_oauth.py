@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import re
 from urllib.request import parse_http_list
 
@@ -409,35 +408,9 @@ async def catalog(session, client, summary, provider, deployment):
 
 def _project(tool, profile, secrets):
     from . import connector_model_policy
-
-    name = tool.get("name")
-    schema = tool.get("inputSchema")
-    hints = tool.get("annotations")
-    if (not isinstance(name, str) or not connector_model_policy.allowed(profile["request"], name)
-            or not isinstance(hints, dict) or hints.get("readOnlyHint") is not True
-            or hints.get("destructiveHint", False) is not False
-            or not isinstance(schema, dict) or schema.get("type") != "object"):
-        return
-    properties = schema.get("properties", {})
-    required = schema.get("required", [])
-    if (not isinstance(properties, dict) or len(properties) > 32 or not isinstance(required, list)
-            or any(not isinstance(k, str) or k not in properties for k in required)
-            or len(set(required)) != len(required) or any(not isinstance(p, dict) for p in properties.values())):
-        return
-    # Drop server-authored instructions and defaults. Project only simple, non-secret parameter names.
-    fields = [name, *properties]
-    if (any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key) for key in properties)
-            or any(re.search(r"password|secret|credential|access_?token|api_?key|authorization", key, re.I)
-                   for key in properties)
-            or any(s and s in field for s in secrets for field in fields)):
-        return
-    try:
-        encoded = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        return policies.Read(name=name, readOnly=True, scope="resource", required=required,
-                             parameters={k: p.get("type") for k, p in properties.items()},
-                             schemaDigest=hashlib.sha256(encoded).hexdigest()).model_dump()
-    except (ValueError, RecursionError):
-        return
+    read = connector_model_policy.project_read(tool, profile["request"], secrets)
+    if read:
+        return policies.Read(**read, readOnly=True, scope="resource").model_dump()
 
 
 async def review(session, client, connection_id):

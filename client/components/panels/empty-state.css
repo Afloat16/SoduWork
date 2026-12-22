@@ -1,0 +1,73 @@
+/* Shared empty-state geometry for the main desktop catalog and workspace pages. */
+.sw-empty-state {
+  box-sizing: border-box;
+  min-height: 296px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 30px 20px;
+  color: var(--ink-3);
+  text-align: center;
+  border: 0;
+  background: transparent;
+}
+.sw-empty-state[hidden] { display: none; }
+.sw-empty-state .sw-empty-state-icon {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 3px;
+  padding: 0;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--ink-3);
+}
+.sw-empty-state .sw-empty-state-icon svg {
+  width: 29px;
+  height: 29px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sw-empty-state.sw-empty-state--compact .sw-empty-state-icon {
+  background: var(--bg-2);
+  color: var(--ink-3);
+}
+.sw-empty-state .sw-empty-state-title,
+.sw-empty-state > b {
+  margin: 0;
+  color: var(--ink-2);
+  font: 600 var(--ui-font-16, 16px)/1.45 var(--font-ui);
+  letter-spacing: -.01em;
+}
+.sw-empty-state .sw-empty-state-description,
+.sw-empty-state > p,
+.sw-empty-state > span:not(.sw-empty-state-icon) {
+  max-width: 52ch;
+  margin: 0;
+  color: var(--ink-3);
+  font: 400 var(--ui-font-13, 13px)/1.7 var(--font-ui);
+}
+.sw-empty-state .sw-empty-state-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  margin-top: 5px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--action-primary, var(--accent));
+  color: var(--action-on-primary, #fff);
+  font: 650 var(--ui-font-12-5, 12.5px)/1 var(--font-ui);
+  cursor: pointer;
+}
+.sw-empty-state .sw-empty-state-action:hover { background: var(--action-primary, var(--accent-hover)); }
+.sw-empty-state .sw-empty-state-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.sw-empty-state .sw-empty-state-action[hidden] { display: none; }

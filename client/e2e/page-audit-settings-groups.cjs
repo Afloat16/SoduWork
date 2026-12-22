@@ -142,18 +142,34 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   near(skinTitleLeft - (await rect('.skin-grid')).left, 8, 'appearance section title marker');
   await shot('appearance-groups');
   assert.equal(await js('document.querySelectorAll("#companionsPanel .companion-visual").length'), 0);
+  await go('settings');
+  const visibilitySwitch = 'document.querySelector("#settingsPanel .desktop-entries #petVisibleChk")';
+  assert.equal(await js(visibilitySwitch + '.labels[0].textContent.trim()'), '桌面伙伴');
+  assert.equal(await js(visibilitySwitch + '.labels[0].checkVisibility()'), true);
+  const initialVisibility = await js(visibilitySwitch + '.checked');
   await go('companions');
-  assert.equal(await js('document.getElementById("petVisibleChk").labels[0].textContent.trim()'), '桌面伙伴');
+  assert.equal(await js('document.querySelectorAll("#petVisibleChk, #companionVisibleChk").length'), 1);
   assert.deepEqual(await js('[...document.querySelectorAll(".companion-heading")].map(el => el.firstChild.textContent)'),
-    ['桌角小星球', '萌宠事务所', '搭子工作室']);
+    ['桌角小星球', '像素小队', '萌宠事务所', '搭子工作室']);
   assert.deepEqual(await js('[...document.querySelectorAll(".companion-group")].map(el => [el.dataset.group, el.querySelectorAll(".companion-card").length])'),
-    [['still', 6], ['animal', 4], ['assistant', 4]]);
+    [['still', 6], ['pixel', 4], ['animal', 4], ['assistant', 4]]);
+  // Resolve the actual CSS URLs. A relative atlas can otherwise load in the
+  // canvas preview but leave all four cards blank when used from a stylesheet.
+  const cardsLoaded = await js(`Promise.all([...document.querySelectorAll('[data-group="pixel"] .companion-picture')].map(async frame => {
+    const source = getComputedStyle(frame).backgroundImage;
+    const img = source === 'none' ? frame.querySelector('img') : new Image();
+    if (source !== 'none') img.src = source.slice(5, -2);
+    await img.decode();
+    return img.naturalWidth > 0 && (source !== 'none' || img.checkVisibility());
+  }))`);
+  assert.deepEqual(cardsLoaded, [true, true, true, true]);
+  assert.equal(await js('document.querySelectorAll("#companionAppearance [role=switch]").length'), 0);
   const initialTheme = await js('currentSkinId()');
   await click('[data-companion-id="jade-orb"]');
   assert.equal(await js('document.querySelector(".companion-tabs").checkVisibility()'), false);
   assert.equal(await js('document.querySelector(".companion-actions").checkVisibility()'), false);
-  assert.equal(await js('document.querySelector("#companionVisibleChk").closest("label").checkVisibility()'), true);
-  for (const [id, group, name] of [['basketball-chick', 'animal', '篮球小鸡'], ['yaochuan', 'assistant', '曜川']]) {
+  assert.equal(await js('cfg.petVisible === true'), initialVisibility);
+  for (const [id, group, name] of [['basketball-chick', 'animal', '灌篮仔'], ['yaochuan', 'assistant', '曜川']]) {
     await click('[data-group="' + group + '"] .companion-card[data-companion-id="' + id + '"]');
     assert.equal(await js('document.getElementById("companionName").textContent'), name);
     assert.equal(await js('document.querySelector(".companion-model .companion-visual").dataset.characterId'), id);
@@ -168,6 +184,10 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const preview = await rect('.companion-preview'), catalog = await rect('.companions-catalog');
     assert.ok(preview.left >= catalog.right - 1 || preview.bottom <= catalog.top + 1, 'companion preview overlaps catalog at ' + width);
     assert.ok(await js('document.querySelector(".companions-body").scrollWidth <= document.querySelector(".companions-body").clientWidth + 1'));
+    if (width === 1440) {
+      const frame = await rect('.companions-body');
+      assert.ok(catalog.top >= frame.top - 1 && catalog.bottom <= frame.bottom + 1, 'all four rows fit at 1440 × 700');
+    }
   }
   await shot('desktop-companions');
   await click('[data-companion-tab="behavior"]');
@@ -234,9 +254,32 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   await click('[data-companion-tab="appearance"]');
   assert.equal(await js('document.querySelector(".companion-card[aria-pressed=true]").dataset.companionId'), 'red-panda');
   assert.equal(await js('document.querySelector(".companion-actions").hidden'), false);
+  await click('[data-companion-id="pixel-coder"]');
+  assert.equal(await js('document.getElementById("companionName").textContent'), '薄荷极客');
+  assert.equal(await js('cfg.petStyleId'), 'pixel-coder');
+  await click('[data-preview-state="working"]');
+  assert.equal(await js(previewPose), 'working');
+  if (!await js('matchMedia("(prefers-reduced-motion: reduce)").matches')) {
+    await until(`document.querySelector('.companion-model canvas[data-action="working"]')`);
+  }
+  await shot('desktop-companion-pixel');
+  await click('[data-companion-tab="behavior"]');
+  await until(`document.querySelectorAll(".companion-pose img").length === 3 &&
+    [...document.querySelectorAll(".companion-pose img")].every(img => img.naturalWidth &&
+      img.src.endsWith("pixel-coder-poses.png") && getComputedStyle(img).imageRendering === "pixelated")`);
+  assert.equal(await js(previewPose), 'ready');
+  await click('#companionTrySleep');
+  assert.equal(await js(previewPose), 'resting');
+  await until('document.getElementById("companionIdleFlow").dataset.current === "sleep"');
+  assert.equal(await js(previewPose), 'sleep');
+  await click('#companionTrySleep');
+  assert.equal(await js(previewPose), 'ready');
+  assert.equal(await js('currentSkinId()'), initialTheme);
+  assert.equal(await js('cfg.petVisible === true'), initialVisibility);
+  assert.equal(await js(visibilitySwitch + '.checked'), initialVisibility);
   await go('shortcuts');
   assert.equal(await js('document.querySelectorAll("#companionsPanel .companion-visual").length'), 0);
-  report.checks.push('Desktop companions: three categories, independent selection, action preview, behavior preferences, tilt, click, nap and wake, responsive layout and cleanup');
+  report.checks.push('Desktop companions: four categories, independent selection, 3D and pixel previews, behavior preferences, tilt, click, nap and wake, responsive layout and cleanup');
   for (const width of [560, 960]) {
     await resize(width, 700);
     const search = await rect('.shortcuts-search'), reset = await rect('[data-shortcut-reset-all]');

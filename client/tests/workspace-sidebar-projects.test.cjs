@@ -917,3 +917,17 @@ for (const status of [200, 409, 'lost response']) {
     }
   });
 }
+
+test('a stable remote project repaint cannot trigger another sync through remember', async () => {
+  const f = fixture();
+  let reads = 0, sync;
+  const store = f.api.create({ storage: f.storage, key: 'one', onChange: () => { void sync.run(); } });
+  const remote = { id: 'project-mobile', name: 'Mobile', revision: 1, chatIds: ['cloud-task:task-one'] };
+  sync = f.api.projectSync({ store, storage: f.storage, key: 'one', current: () => reads < 4, api: {
+    conversationProjects: async () => { reads++; return { items: [remote] }; },
+    saveConversationProject: () => assert.fail('unchanged remote project'),
+  }, changed: () => store.remember([]) });
+  await sync.run();
+  assert.equal(reads, 1);
+  assert.equal(store.get().projects[0].id, remote.id);
+});

@@ -13,9 +13,9 @@ function stopped(id) {
 // Never pass a Hub renewal proof, ticket or connector configuration through
 // the agent's loopback endpoint. Only the triggering read can be replayed.
 async function create({ choice, turn, url, ticket, lifetime, interact, authorize, fetchImpl = global.fetch,
-  verified, permitted, catalog, probe, request, timeoutMs, conversationId, onRenewed, results }) {
+  verified, permitted, catalog, probe, request, timeoutMs, conversationId, onRenewed, results, localDispatch }) {
   const renewable = choice.kind === 'personal' && tags.isManaged(choice.provider);
-  requireValid(choice.mode === 'read' && (renewable || results) &&
+  requireValid(choice.mode === 'read' && (renewable || results || localDispatch) &&
     /^https?:$/.test(new URL(url).protocol));
   let renewal;
   async function renew(renewalProof, signal) {
@@ -79,8 +79,14 @@ async function create({ choice, turn, url, ticket, lifetime, interact, authorize
       const serialized = JSON.stringify(body);
       const signal = AbortSignal.any([disconnected, AbortSignal.timeout(270000), ...(lifetime ? [lifetime] : [])]);
       async function dispatch(capability, replay = false) {
-        await authorize(signal, replay);
+        const actor = await authorize(signal, replay);
         signal.throwIfAborted();
+        if (localDispatch) {
+          const reply = await localDispatch(actor, JSON.parse(serialized), signal);
+          await authorize(signal, false);
+          if (read) record?.(reply.result);
+          return reply;
+        }
         const response = await fetchImpl(url, { method: 'POST', redirect: 'error', signal, body: serialized,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + capability } });
         requireValid(response.ok);

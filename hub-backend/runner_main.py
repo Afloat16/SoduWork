@@ -2525,6 +2525,12 @@ def _release(handle) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--personal-connector"]:
+        from app.services import personal_connector
+        os.environ["PATH"] = _ensure_node_shim(
+            os.environ.get("PATH", ""), os.environ.get("SODUWORK_BUNDLED_NODE", ""),
+            os.environ.get("SODUWORK_DATA_ROOT", ""))
+        raise SystemExit(personal_connector.main())
     if sys.argv[1:2] == ["--museapp-acp"]:
         from app.services import museapp_acp
         raise SystemExit(museapp_acp.main())

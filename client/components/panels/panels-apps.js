@@ -5,7 +5,7 @@
  * catalog, and isolated web views receive only manifest-authorized bridge capabilities.
  */
 
-const APPS_GLYPH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" d="M5 4.75h5.5v5.5H5zM13.5 4.75H19v5.5h-5.5zM5 13.75h5.5v5.5H5zM13.5 13.75H19v5.5h-5.5z"/></svg>';
+const APPS_GLYPH = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="8" y="19" width="24" height="13" rx="2"/><rect x="6" y="13" width="28" height="6" rx="2"/><path d="M19 19v13M11 9h.01M20 6h.01M29 10h.01"/></svg>';
 const APPS_ICONS = {
   gift: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><g stroke="none"><rect x="5" y="12.75" width="14" height="7.5" rx="1.5" fill="#7c5cf0"/><rect x="3.75" y="9.5" width="16.5" height="3.9" rx="1.4" fill="#4f8df7"/><path d="M11.25 13.4v7.4a.75.75 0 0 0 1.5 0v-7.4Z" fill="#ffffff" opacity=".85"/><rect x="5.35" y="4.35" width="3.2" height="3.2" rx=".9" fill="#f59e0b"/><rect x="10.55" y="2.6" width="2.9" height="2.9" rx=".8" fill="#ec4899"/><circle cx="17.35" cy="5.6" r="1.6" fill="#22d3ee"/></g><path d="M12 7.25V5.9" stroke="#7c5cf0" stroke-width="1.5" stroke-linecap="round"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16.2 16.2 4.3 4.3"/></svg>',
@@ -287,19 +287,18 @@ function appsEmptyHtml(query, section, allInFavorites) {
     return '<p class="appsx-section-empty">' + (query ? '常用即用中没有匹配结果。' : '点击即用卡片上的 ★，将常用即用固定在这里。') + '</p>';
   }
   if (query) {
-    return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_ICONS.search + '</span>' +
-      '<b>没有找到「' + escapeAppsHtml(query) + '」</b>' +
-      '<span>换个关键词，或浏览下方的市场即用。</span></div>';
+    return '<div class="appsx-empty sw-empty-state"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_ICONS.search + '</span>' +
+      '<b class="sw-empty-state-title">没有找到「' + escapeAppsHtml(query) + '」</b>' +
+      '<span class="sw-empty-state-description">换个关键词，或浏览下方的市场即用。</span></div>';
   }
   if (section === 'mine') {
-    return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_GLYPH + '</span>' +
-      '<b>还没有我的即用</b>' +
-      '<span>从市场添加远端即用，或导入本机的 .soduwork-plugin 即用包。</span>' +
-      '<button class="appsx-pill small" id="appsEmptyInstall" type="button">安装即用包</button></div>';
+    return '<div class="appsx-empty sw-empty-state sw-empty-state--compact"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_GLYPH + '</span>' +
+      '<b class="sw-empty-state-title">还没有我的即用</b>' +
+      '<span class="sw-empty-state-description">从市场添加远端即用，或导入本机的即用包。</span></div>';
   }
-  return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_GLYPH + '</span>' +
-    '<b>市场暂无即用</b>' +
-    '<span>这里展示远端发布并向你开放的即用。</span></div>';
+  return '<div class="appsx-empty sw-empty-state"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_GLYPH + '</span>' +
+    '<b class="sw-empty-state-title">市场暂无即用</b>' +
+    '<span class="sw-empty-state-description">这里展示远端发布并向你开放的即用。</span></div>';
 }
 
 function renderAppsError(body, error) {
@@ -374,8 +373,6 @@ function renderAppsInto(body, all) {
     const set = card.querySelector('.appsx-set');
     if (set) set.addEventListener('click', function () { openAppSettings(app); });
   });
-  const emptyInstall = body.querySelector('#appsEmptyInstall');
-  if (emptyInstall) emptyInstall.addEventListener('click', installAppPackage);
 }
 
 /* Application settings and H5 settings.get/update share main-process secure storage. */

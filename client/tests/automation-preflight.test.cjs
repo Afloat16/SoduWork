@@ -126,6 +126,56 @@ test('disconnect during an in-flight dependency check cannot return or cache sta
   assert.equal((await checking).state, 'waiting'); assert.equal((await f.run()).state, 'blocked');
 });
 
+test('personal connector changes invalidate only matching automation checks, including an empty directory', async t => {
+  let rows = [], calls = 0;
+  const local = require('../main/personal-connectors/index.cjs');
+  t.mock.method(local, 'localRows', () => rows);
+  const f = fixture({ connectorProbe: async (_, names, options) => {
+    calls++;
+    assert.equal(options.localPlugin, true);
+    return names.map(name => ({ key: 'connector', name, state: rows.some(item => item.name === name && !item.enabled)
+      ? 'blocked' : 'ready' }));
+  } });
+  f.state.plugin.pluginId = 'local:method';
+  assert.equal((await f.run()).state, 'ready');
+  rows.push({ name: 'other', id: 'other', enabled: true, readRevision: 'a' });
+  assert.equal((await f.run()).state, 'ready');
+  assert.equal(calls, 1);
+  const row = { name: 'docs', id: 'item', enabled: true, readRevision: 'b' };
+  rows.push(row);
+  assert.equal((await f.run()).state, 'ready');
+  assert.equal(calls, 2);
+  row.readRevision = 'c';
+  assert.equal((await f.run()).state, 'ready');
+  assert.equal(calls, 3);
+  row.enabled = false;
+  row.readRevision = 'd';
+  assert.equal((await f.run()).state, 'blocked');
+  rows = [];
+  assert.equal((await f.run()).state, 'ready');
+  assert.equal(calls, 5);
+});
+
+test('removing a local connector during a pending automation probe invalidates its result', async t => {
+  const local = require('../main/personal-connectors/index.cjs');
+  const rows = [{ name: 'docs', id: 'item', enabled: true, readRevision: 'a' }];
+  t.mock.method(local, 'localRows', () => rows);
+  const wait = deferred();
+  let calls = 0;
+  const f = fixture({ connectorProbe: () => ++calls === 1 ? wait.promise :
+    [{ key: 'connector', name: 'docs', state: 'blocked' }] });
+  f.state.plugin.pluginId = 'local:method';
+  const checking = f.run({ force: true });
+  await new Promise(r => setImmediate(r));
+  rows.pop();
+  const second = f.run();
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls, 2);
+  wait.resolve([{ key: 'connector', name: 'docs', state: 'ready' }]);
+  assert.equal((await checking).state, 'waiting');
+  assert.equal((await second).state, 'blocked');
+});
+
 test('local automation models are verified on the owning desktop before plugin checks', async () => {
   const model = 'local:model-0123456789abcdef0123456789abcdef';
   let resolved = 0;

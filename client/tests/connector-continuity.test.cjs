@@ -681,6 +681,29 @@ test('a new Drive account continues the original read after verification and sco
   grant.cleanup();
 });
 
+test('desktop OAuth without a pinned identity checks the current grant before every read and never switches accounts', async () => {
+  for (const provider of ['api', 'managed:self-' + '1'.repeat(32)]) {
+    const row = entry('Catalog', ['资料'], 'custom', { storage: 'local', type: 'http', templateKey: '', command: '',
+      oauth: { provider, connectionId: 'opaque' } });
+    const data = catalog(row);
+    let status = 'needs_auth', probes = 0;
+    const resolve = text => routing.resolve({ text, catalog: data, permitted: source => source.personal,
+      refresh: async () => data, recall: () => row, verify: async () => { probes++; return status; },
+      ask: async question => {
+        assert.equal(question.kind, 'select');
+        return { action: 'select', key: '0' };
+      } });
+    assert.match((await resolve('查询 #资料 的列表')).stop, /重新授权/);
+    status = 'configured';
+    assert.equal((await resolve('查询 #资料 的列表')).id, row.id);
+    status = 'verified';
+    assert.equal((await resolve('打开第二条')).id, row.id);
+    assert.match((await resolve('请删除 #资料 的第一条')).stop, /读取/);
+    assert.equal(await resolve('谢谢你'), undefined);
+    assert.equal(probes, 3);
+  }
+});
+
 test('Gmail OAuth resumes only after a new grant on the same saved account passes a fresh probe', async t => {
   for (const change of ['valid', 'old-grant', 'old-revision', 'manual', 'target', 'tags']) {
     const row = entry('Inbox', [], 'gmail', { approvedTarget: 'approved', oauth: { provider: 'gmail', connectionId: 'old' } });

@@ -483,7 +483,6 @@ const openContext = {
   get nativeLocale() { return nativeLocale; },
   get outputContinuation() { return outputContinuation; },
   get PLUGIN_SELECTION_ENTRY_TYPE() { return PLUGIN_SELECTION_ENTRY_TYPE; },
-  get pluginContext() { return pluginContext; },
   get protocolGuard() { return protocolGuard; },
   get runControl() { return runControl; },
   get SCOPE_ENTRY_TYPE() { return SCOPE_ENTRY_TYPE; },

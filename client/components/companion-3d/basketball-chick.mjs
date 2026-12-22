@@ -1,74 +1,53 @@
 import * as T from './vendor/three.module.min.mjs'
-import { group, shapes } from './chick-shapes.mjs'
+import { group, kit, shapes } from './chick-shapes.mjs'
 import { createRig } from './chick-rig.mjs'
 import { chickHead } from './chick-head.mjs'
+import { pointerPitch } from './tianqing/PetMotion.mjs'
 
 const { PI, cos, sin, abs, max } = Math
 const { damp, clamp, lerp, smoothstep } = T.MathUtils
-const jersey = 0x1e242c, binding = 0xeeeaf7
+const { navy, blue, cream, orange, down } = kit
 const ballRadius = 129
 
-// Varsity numerals on the slightly curved front of the jersey.
-function jerseyNumber(parent, surface) {
-  const two = [[0,0], [0,53], [14,65], [47,65], [47,88], [22,88], [22,77],
-    [0,77], [0,99], [12,112], [58,112], [70,99], [70,57], [58,44],
-    [23,44], [23,24], [70,24], [70,0]]
-  const three = [[0,13], [0,34], [22,34], [22,23], [47,23], [47,46],
-    [27,46], [27,66], [47,66], [47,89], [22,89], [22,78], [0,78],
-    [0,99], [12,112], [58,112], [70,99], [70,67], [60,56], [70,45],
-    [70,13], [58,0], [12,0]]
-  for (const [index, points] of [two, three].entries()) {
-    const side = index ? 1 : -1
-    const coords = [], indices = []
-    // Split each polygon into horizontal strips to wrap the jersey curvature.
-    const levels = [...new Set(points.map(p => p[1]))].sort((a, b) => a - b)
-    for (let i = 1; i < levels.length; i++) {
-      const low = levels[i-1], high = levels[i]
-      const edges = []
-      for (let j = 0; j < points.length; j++) {
-        const [x, y] = points[j], [u, v] = points[(j+1) % points.length]
-        if (Math.min(y,v) <= low && Math.max(y,v) >= high) {
-          edges.push(r => x + (u-x) * (r-y) / (v-y))
-        }
-      }
-      edges.sort((a,b) => a(low) - b(low))
-      for (let j = 0; j < edges.length; j+=2) {
-        const k = coords.length / 3
-        for (const y of [low, high]) {
-          for (const edge of [edges[j], edges[j+1]]) {
-            const x = side * 44 + edge(y) - 35
-            coords.push(x, y + 189, 165 - 0.00125 * x*x)
-          }
-        }
-        indices.push(k, k+1, k+2, k+2, k+1, k+3)
-      }
-    }
-    surface(parent, 0xffffff, coords, indices)
-  }
-}
-
-function uniform(parent, shapes) {
-  const { form, line, surface } = shapes
-  form(parent, jersey, [
-    [485,1,1], [458,112,90], [402,166,134], [340,182,153],
-    [264,190,160], [186,188,159], [144,182,148], [132,165,130], [130,1,1]
+function uniform(parent, { form, line, print }) {
+  // Rounded shoulders continue up behind the cheeks, even at full tilt.
+  form(parent, down, [
+    [540,1,1,0,0.56], [483,140,119,0,0.54], [451,151,136,0,0.66],
+    [415,146,141,5,0.89], [387,109,135,12,1], [370,1,1,0,1]
+  ], { steps: 16, segments: 28, power: 0.84 })
+  form(parent, cream, [
+    [488,1,1], [452,119,97], [402,166,125], [340,182,153],
+    [264,190,160], [186,188,159], [158,181,148], [149,165,130], [147,1,1]
   ], { power: 0.8, segments: 28, steps: 20 })
-  jerseyNumber(parent, surface)
-  for (const side of [-1, 1]) {
-    line(parent, binding, 7, [[0,362,151], [side*78,373,137], [side*148,397,90]])
-    line(parent, binding, 7, [[0,362,-151], [side*78,373,-137], [side*148,397,-90]])
-    line(parent, binding, 7, [[side*165,146,83], [side*172,199,89], [side*172,265,93]])
-    line(parent, binding, 13, [[side*184,423,-77], [side*219,440,5],
-      [side*177,432,93], [side*140,397,121], [side*126,338,133],
-      [side*142,287,126], [side*172,265,93]])
+  form(parent, navy, [[178,177,144], [168,188,159], [147,185,152], [136,168,141], [136,1,1]],
+    { power: 0.8, steps: 7, segments: 24 })
+  form(parent, orange, [[186,181,148], [183,190,161], [171,190,161], [167,183,154]],
+    { power: 0.8, steps: 5, segments: 24 })
+
+  // Slightly slanted 07. Bridge the two contours of the 0 at mid-height.
+  const zero = [[0,56], [0,96], [16,112], [56,112], [72,96], [72,16],
+    [56,0], [16,0], [0,16], [0,56], [23,56], [23,27], [28,22], [44,22],
+    [49,27], [49,85], [44,90], [28,90], [23,85], [23,56]]
+  const seven = [[0,112], [70,112], [70,90], [32,0], [4,0], [44,89], [22,89], [22,78], [0,78]]
+  for (const [offset, digit] of [[-79, zero], [9, seven]]) {
+    print(parent, navy, digit, (u, v) => {
+      const x = u + offset + (v-56)*0.08
+      return [x, v + 216, 165 - 0.00125*x*x - 0.0008*(v-42)**2]
+    })
   }
-  // Overlapping folds leave enough room to turn the head above the collar.
-  form(parent, 0x10131c, [
-    [534,1,1], [517,188,151], [479,241,188], [428,224,174], [412,1,1]
-  ], { tilt: -0.066, steps: 10, segments: 22 })
-  form(parent, 0x1b1d28, [
-    [499,1,1], [472,220,185], [436,231,188], [401,171,146], [390,1,1]
-  ], { tilt: 0.086, steps: 10, segments: 22 })
+
+  for (const side of [-1, 1]) {
+    line(parent, orange, 17, [[side*150,174,82], [side*152,218,114], [side*139,292,121],
+      [side*129,354,119], [side*151,419,84], [side*155,449,4], [side*146,421,-86],
+      [side*129,346,-121], [side*154,232,-112], [side*150,174,-82]])
+    line(parent, navy, 8, [[side*174,168,84], [side*168,225,101], [side*154,291,109],
+      [side*144,354,106], [side*159,418,73], [side*165,438,6]])
+  }
+  // Closed binding avoids a gap at the point of the V.
+  const neck = [[0,368,154], [95,406,125], [139,448,68], [151,453,0], [137,444,-78],
+    [0,421,-144], [-137,444,-78], [-151,453,0], [-139,448,68], [-95,406,125]]
+  line(parent, blue, 17, neck, true)
+  line(parent, orange, 9, neck.map(([x,y,z]) => [x,y+15,z*1.02]), true)
 }
 
 function basketball(parent, { line, form }) {
@@ -104,9 +83,9 @@ export class BasketballChick {
     this.body = group(this.object3D, -78)
     uniform(this.body, sculpt)
     this.rig = createRig(this.object3D, sculpt)
-    const { head, hair, express } = chickHead(this.body, sculpt)
+    const { head, crest, express } = chickHead(this.body, sculpt)
     this.head = head
-    this.hair = hair
+    this.crest = crest
     this.express = express
     this.ball = basketball(this.object3D, sculpt)
     this.time = this.roll = this.listen = this.work = 0
@@ -242,12 +221,13 @@ export class BasketballChick {
     this.body.updateMatrix()
     const follow = (1 - this.work) * (1 - sleep) * (1 - toss)
     this.head.rotation.set(
-      damp(this.head.rotation.x, -0.18*y - 0.06*lookY*follow + 0.012*breath + 0.16*sleep + 0.06*landing, 8, dt),
+      damp(this.head.rotation.x, -0.18*y - pointerPitch(lookY, follow, 0.06) + 0.012*breath + 0.16*sleep + 0.06*landing, 8, dt),
       damp(this.head.rotation.y, 0.285*x + 0.105*lookX*follow + this.work*(0.145 + 0.025*sin(t)) + 0.1*sleep, 8, dt),
       damp(this.head.rotation.z, 0.026*sin(t*1.4)*this.work + 0.1*hello + 0.13*lift + 0.17*sit - 0.31*sleep, 8, dt))
-    this.head.position.y = 700 + 4*breath - 42*sleep + 6*defend - 16*landing - 17*sit
-    this.hair.rotation.z = damp(this.hair.rotation.z, -0.13*this.head.rotation.z, 5, dt)
-    this.hair.rotation.y = damp(this.hair.rotation.y, -0.18*this.head.rotation.y, 5, dt)
+    this.head.position.y = 673 + 4*breath - 24*sleep + 6*defend - 16*landing - 11*sit
+    this.crest.rotation.z = damp(this.crest.rotation.z, -0.32*this.head.rotation.z + 0.09*bounce, 9, dt)
+    this.crest.rotation.x = damp(this.crest.rotation.x, 0.14*bend - 0.2*jump + 0.13*lift, 9, dt)
+    this.crest.rotation.y = damp(this.crest.rotation.y, -0.18*this.head.rotation.y, 5, dt)
     for (const leg of this.rig.legs) leg.pose(this.body, motion)
     for (const arm of this.rig.arms) arm.pose(this.body, this.ball.position, motion)
   }

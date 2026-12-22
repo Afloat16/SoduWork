@@ -44,8 +44,8 @@ html[data-window-titlebar] .window-menu button,html[data-window-titlebar] .windo
 html[data-window-menu] .workspace-shell{top:var(--window-menu-height)}
 html[data-window-menu]:not([data-desk-panel="workspace"]) :is(#deskRoot,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#historyBoard,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#multiPanel,#mcPanel,#aiConsolePanel,#briefPanel,#addMask){top:var(--window-menu-height)!important}
 
-html[data-window-sidebar-hidden][data-desk-panel="workspace"]{--ws-main-left:var(--ws-rail-w,52px)!important}
-html[data-window-sidebar-hidden] #workspaceShell{--ws-main-left:var(--ws-rail-w,52px);grid-template-columns:var(--ws-rail-w,52px) minmax(0,1fr)}
+html[data-window-sidebar-hidden][data-desk-panel="workspace"]{--ws-main-left:var(--ws-rail-w,48px)!important}
+html[data-window-sidebar-hidden] #workspaceShell{--ws-main-left:var(--ws-rail-w,48px);grid-template-columns:var(--ws-rail-w,48px) minmax(0,1fr)}
 html[data-window-sidebar-hidden] #workspaceShell .ws-side,html[data-window-sidebar-hidden] #wsResizer{display:none}
 /* macOS owns the application menu and exposes the same sidebar action there. */
 html[data-window-native-menu] .wm-sidebar{display:none}

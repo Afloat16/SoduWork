@@ -63,6 +63,36 @@ test('awake rest sits smoothly, stands to interact, and returns to rest without 
   assert.equal(standing.advance(90).sit, 0);
 });
 
+test('each companion looks about three degrees farther up without changing its downward reach', async t => {
+  installFaceCanvas(t);
+  const { loadModel } = await import('../components/companion-3d/scene.mjs');
+  const downwardReach = {
+    tianqing: .265, yaochuan: .265, 'silver-boy': .265, 'silver-girl': .265,
+    'red-panda': .265, 'basketball-chick': .24, 'office-hamster': .227, 'soduwork-signature': .245,
+  };
+  for (const [id, down] of Object.entries(downwardReach)) {
+    const { Model } = await loadModel(id);
+    // Advance a second rig in lockstep to subtract breathing and posture changes.
+    const neutral = new Model({ compact: true });
+    const tracking = new Model({ compact: true });
+    function pitch(lookY, pose = { state: 'listening' }) {
+      for (let i = 0; i < 60; i++) {
+        neutral.update(1 / 30, pose);
+        tracking.update(1 / 30, { ...pose, lookY });
+      }
+      const head = tracking.head.rotation, baseline = neutral.head.rotation;
+      assert.equal(head.y, baseline.y, id + ' yaw');
+      assert.equal(head.z, baseline.z, id + ' roll');
+      return baseline.x - head.x;
+    }
+    assert.ok(Math.abs(pitch(-1) + down) < .001, id + ' down');
+    assert.ok(Math.abs(pitch(1) - down - .05) < .001, id + ' up');
+    assert.ok(Math.abs(pitch(0)) < .001, id + ' neutral');
+    assert.ok(Math.abs(pitch(1, { state: 'thinking' })) < .001, id + ' working');
+    assert.ok(Math.abs(pitch(1, { sleep: 1, sit: 1 })) < .001, id + ' asleep');
+  }
+});
+
 test('ready chick and panda face forward with level heads above their feet, including after gestures', async () => {
   const { loadModel } = await import('../components/companion-3d/scene.mjs');
   const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');

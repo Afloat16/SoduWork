@@ -71,6 +71,13 @@ function matches(part, id) {
 function assertVisible(app, id) {
   if (typeof id !== 'string' || !matches(read(app, id), id)) throw Error('需求会话分段不可用，请重新打开原会话');
 }
+// A device history read needs only the lifecycle of legacy backing branches.
+// Normal conversations, including requirements, need no sidecar lookup.
+function visibleDeviceBranch(app, id) {
+  if (id.startsWith('rq-view-')) return false;
+  if (!id.startsWith(prefix)) return true;
+  try { return matches(read(app, id), id); } catch { return false; }
+}
 function filter(app, entries) {
   const records = entries && new Map(entries.filter(entry => entry.name === 'requirement-chat-partitions')
     .map(entry => [entry.file.slice(0, -5), entry.bytes]));
@@ -104,4 +111,4 @@ async function ensure({ app, handle, identity, assertCurrent }) {
   await assertCurrent();
   persist(app, { version: 1, logicalId: id, ordinaryId: prefix + hash(id), owner: runtime.scope(identity), hub: identity.hub });
 }
-module.exports = { read, ensure, assertVisible, filter, visibleRows, MAX_BYTES };
+module.exports = { read, ensure, assertVisible, filter, visibleRows, visibleDeviceBranch, MAX_BYTES };

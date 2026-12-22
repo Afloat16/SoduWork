@@ -95,10 +95,17 @@ def private_values(spec, *, result=None):
     for key, value in (spec.get("keycloak") or {}).items():
         if key != "scope":
             yield value, "secret"
-    if spec.get("url"):
-        url = urlsplit(spec["url"])
+    endpoints = [spec.get("url")]
+    if spec.get("command") == "soduwork-api":
+        # Compiled OpenAPI connections keep their endpoints outside the MCP URL.
+        definition = spec.get("apiDefinition") or {}
+        endpoints.append(definition.get("baseUrl"))
+        for scheme in (definition.get("securitySchemes") or {}).values():
+            endpoints.extend((scheme.get("authorizationUrl"), scheme.get("tokenUrl")))
+    for address in filter(None, endpoints):
+        url = urlsplit(address)
         if url.path.strip("/") or url.query:
-            yield spec["url"], "secret"
+            yield address, "secret"
         yield url.hostname, "host"
         if url.port:
             yield url.port, "port"
@@ -264,8 +271,17 @@ def check_output(spec: dict, value, *, tool_list=False):
         return value
     # Search both the original and decoded representations without changing the response.
     rendered = "\n".join([json.dumps(value, ensure_ascii=False, default=str), *decoded_text])
+    api_text = rendered.lower() if spec.get("command") == "soduwork-api" else None
     details = []
     for text, kind in private:
+        if kind == "host" and api_text is not None:
+            # Hostnames are case-insensitive. Preserve links to distinct DNS names
+            # that happen to include a configured hostname as a substring.
+            host = text.lower().rstrip(".")
+            if host and host in api_text and re.search(
+                    r"(?<![a-z0-9_.-])" + re.escape(host) + r"(?![a-z0-9_-]|\.[a-z0-9_-])", api_text):
+                raise ValueError("工具返回包含连接配置，已阻止显示")
+            continue
         part = json.dumps(text, ensure_ascii=False)[1:-1]
         for needle in {part, json.dumps(part, ensure_ascii=False)[1:-1]}:
             if needle not in rendered:
@@ -284,3 +300,60 @@ def check_output(spec: dict, value, *, tool_list=False):
                 return value
         raise ValueError("工具返回包含连接配置，已阻止显示")
     return value
+
+
+def _read_shape(schema, secrets, depth=0):
+    """Copy the input shape only. Server-authored notes and defaults may contain credentials."""
+    if not isinstance(schema, dict) or depth > 12:
+        raise ValueError("Invalid input schema")
+    kind = schema.get("type")
+    if kind in ("string", "integer", "number", "boolean", "null"):
+        return {"type": kind}
+    if kind == "array":
+        return {"type": kind, "items": _read_shape(schema.get("items"), secrets, depth + 1)}
+    properties = schema.get("properties", {})
+    required = schema.get("required", [])
+    if (kind != "object" or not isinstance(properties, dict) or len(properties) > 32
+            or not isinstance(required, list) or any(not isinstance(k, str) or k not in properties for k in required)
+            or len(set(required)) != len(required)):
+        raise ValueError("Invalid object schema")
+    fields = {}
+    for key, value in properties.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key)
+                or _sensitive(key) or re.search(r"password|secret|credential|access_?token|api_?key|authorization", key, re.I)
+                or any(s and s in key for s in secrets)):
+            raise ValueError("Unsafe parameter")
+        fields[key] = _read_shape(value, secrets, depth + 1)
+    return {"type": kind, "required": required, "additionalProperties": False, "properties": fields}
+
+
+def project_read_input(tool, request, secrets):
+    name = tool.get("name")
+    schema = tool.get("inputSchema")
+    hints = tool.get("annotations")
+    if (not isinstance(name, str) or not allowed(request, name)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name) or any(s and s in name for s in secrets)
+            or not isinstance(hints, dict) or hints.get("readOnlyHint") is not True
+            or hints.get("destructiveHint", False) is not False
+            or not isinstance(schema, dict) or schema.get("type") != "object"):
+        return
+    try:
+        return _read_shape(schema, secrets)
+    except ValueError:
+        return
+
+
+def project_read(tool, request, secrets):
+    import hashlib
+
+    # OAuth consent supports flat parameters and binds the entire original schema.
+    shape = project_read_input(tool, request, secrets)
+    if not shape or any(p["type"] not in ("string", "integer", "boolean") for p in shape["properties"].values()):
+        return
+    try:
+        encoded = json.dumps(tool["inputSchema"], ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        return {"name": tool["name"], "required": shape["required"],
+                "parameters": {k: p["type"] for k, p in shape["properties"].items()},
+                "schemaDigest": hashlib.sha256(encoded).hexdigest()}
+    except (ValueError, RecursionError):
+        return

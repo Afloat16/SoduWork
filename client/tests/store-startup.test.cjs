@@ -302,6 +302,48 @@ test('saveCfg 发起即置待同步标记，后台确认送达后才摘除', asy
   assert.equal(f.values.get('soduwork_work_cfg_v5_sync_pending'), undefined, '送达后摘除标记');
 });
 
+test('legacy fullscreen values cannot override visibility or undo a concurrent style selection', () => {
+  const key = 'soduwork_work_cfg_v5';
+  const values = new Map([[key, JSON.stringify({petVisible: true, petAboveFullscreen: false})]]);
+  const pet = fixture({}, values), settings = fixture({}, values);
+  assert.equal(pet.Store.cfg.petVisible, true);
+  assert.equal('petAboveFullscreen' in pet.Store.cfg, false);
+  pet.Store.cfg.petStyleId = 'tianqing';
+  pet.Store.saveCfg('petStyleId');
+  settings.Store.saveCfg('hubX');
+  assert.equal(settings.Store.cfg.petStyleId, 'tianqing');
+  const patch = { petAboveFullscreen: false };
+  pet.Store._applyConfigPatch(patch);
+  assert.equal(pet.Store.cfg.petVisible, true);
+  assert.equal('petAboveFullscreen' in JSON.parse(values.get(key)), false);
+  assert.equal(patch.petAboveFullscreen, false, 'preserve the caller’s input');
+  pet.Store._applyConfigPatch({petVisible: false, petAboveFullscreen: true});
+  assert.equal(pet.Store.cfg.petVisible, false);
+  assert.equal('petAboveFullscreen' in pet.Store.cfg, false);
+});
+
+test('a pending draft from an older client syncs its visible pet without the retired fullscreen opt-out', async () => {
+  const pending = 'soduwork_work_cfg_v5_sync_pending', draft = pending + '@alice:ops';
+  const sent = [];
+  const f = fixture({
+    taskStorageKey: kind => 'alice:' + kind,
+    getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => { sent.push(cfg); return true; },
+  });
+  f.values.set(draft, JSON.stringify({ ...f.Store.cfg, petVisible: true, petAboveFullscreen: false, petStyleId: 'red-panda' }));
+  f.values.set(pending, '1');
+  f.values.set(pending + '_scope', 'alice:ops');
+  await f.Store.init();
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].petVisible, true);
+  assert.equal(sent[0].petStyleId, 'red-panda');
+  assert.equal('petAboveFullscreen' in sent[0], false);
+  assert.equal(f.values.has(draft), false);
+  assert.equal(f.values.has(pending), false);
+});
+
 test('companion saves wait for the prior Hub revision and keep the last selection', async () => {
   const first = deferred(), last = deferred(), writes = [];
   const key = 'soduwork_work_cfg_v5', pending = key + '_sync_pending';

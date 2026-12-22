@@ -32,6 +32,8 @@
     get pinnedChats() { return pinnedChats; },
     get chats() { return chats; },
     get _empty() { return _empty; },
+    get _historyLoading() { return _historyLoading; },
+    get _clearHistoryLoading() { return _clearHistoryLoading; },
     get chatsLoading() { return chatsLoading; }, set chatsLoading(value) { chatsLoading = value; },
   };
 
@@ -341,7 +343,7 @@
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
-  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
+  const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
     updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
     subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
@@ -394,7 +396,7 @@
     if (finishSidebarDrag) finishSidebarDrag();
     restoreSidebarWidth(key);
     html.dataset.workspaceLayout = layout;
-    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,52px)');
+    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,48px)');
     else html.style.removeProperty('--ws-main-left');
   }
 
@@ -635,7 +637,7 @@
       root, getItems: () => chatItems, render: renderChats, legacyPins: legacyPinnedIds,
     });
     if (document.documentElement.dataset.deskPanel === 'workspace') {
-      document.documentElement.style.setProperty('--ws-rail-w', '52px');
+      document.documentElement.style.setProperty('--ws-rail-w', '48px');
     }
     syncWorkspaceLayout(document.documentElement.dataset.workspaceView || 'create');
     renderRail();
@@ -812,7 +814,36 @@
   }
 
   /* Render independent empty states without changing the parallel scroll hierarchy. */
+  function _clearHistoryLoading(box) {
+    box?.querySelectorAll?.('.ws-history-skeleton-list').forEach(node => node.remove());
+  }
+  function _historyLoading(box, label = '正在加载聊天…') {
+    if (!box) return;
+    _clearHistoryLoading(box);
+    const status = document.createElement('div');
+    status.className = 'ws-history-skeleton-list';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-label', label);
+    const widths = [68, 45, 60, 52, 74, 40, 56, 64, 48, 70, 44, 58];
+    widths.forEach((width, index) => {
+      const row = document.createElement('div');
+      row.className = 'ws-history-skeleton';
+      row.setAttribute('aria-hidden', 'true');
+      row.style.setProperty('--ws-skeleton-title-width', `${width}%`);
+      row.style.setProperty('--ws-skeleton-delay', `${index * -0.1}s`);
+      const avatar = document.createElement('span');
+      avatar.className = 'ws-history-skeleton-avatar';
+      const title = document.createElement('span');
+      title.className = 'ws-history-skeleton-title';
+      const time = document.createElement('span');
+      time.className = 'ws-history-skeleton-time';
+      row.append(avatar, title, time);
+      status.appendChild(row);
+    });
+    box.appendChild(status);
+  }
   function _empty(box, text) {
+    _clearHistoryLoading(box);
     const d = document.createElement('div'); d.className = 'ws-list-empty'; d.textContent = text;
     box.appendChild(d);
   }
@@ -946,7 +977,7 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
+  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

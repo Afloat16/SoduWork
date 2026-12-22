@@ -6,8 +6,10 @@ The shared scene adapts the camera, lighting and mesh picking in src/index.js.
 Imports point at the local Three.js subset. Yaochuan and the two Silver Blue
 assistants share Tianqing's rig. Their hair, clothing, accessories and office
 actions are local additions. The otter adapts the bundled SoduWork mascot.
-The red panda, hamster, basketball chick and silver assistants were modeled
-using the character sheets supplied by the user. No reference sheet is shipped.
+The red panda, hamster, silver assistants and original basketball chick used
+character sheets supplied by the user. Dunk Buddy keeps the chick's rig and
+ball animation. Its new crest, face, headband, uniform and shoes are modeled
+locally in code. No reference sheet is shipped.
 The PNG portraits, animated WebP cards and reduced-motion strips are local
 renders of these models. Rebuild from client with the Electron binary running
 scripts/render-companions.cjs and FFmpeg on PATH. No network, microphone,

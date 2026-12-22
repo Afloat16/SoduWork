@@ -260,6 +260,10 @@ async function probe(identity, fetchImpl, signal, row, selected) {
   if (selected.provider === 'feishu') return await require('../platform-connections/feishu.cjs')
     .ownsActiveRegistration(identity, row, { verify: true }) ? 'verified' : 'needs_auth';
   const company = selected.kind === 'company';
+  if (!company && row.storage === 'local') {
+    const result = await require('../personal-connectors/index.cjs').probe(identity, row, signal);
+    return probeState(row, selected, result);
+  }
   const endpoint = company ? 'company/' + encodeURIComponent(row.id) + '/probe' : 'probe';
   const response = await fetchWithDeviceAuthRetry(identity, identity.hub.replace(/\/+$/, '') + '/api/v1/mcp-servers/' + endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error', signal,
@@ -268,6 +272,9 @@ async function probe(identity, fetchImpl, signal, row, selected) {
   }, fetchImpl);
   if (!response.ok) return 'error';
   const result = await response.json();
+  return probeState(row, selected, result);
+}
+function probeState(row, selected, result) {
   if (tags.isManaged(selected.provider) && result?.connectionState === 'needs_auth' &&
       result.requiresNewConnection === true) return 'new_connection';
   if (['offline', 'needs_auth'].includes(result?.connectionState)) return result.connectionState;
@@ -291,7 +298,8 @@ async function probe(identity, fetchImpl, signal, row, selected) {
       return 'configured';
   }
   if (result.connectionState === 'verified' && result.authenticationTested === true) return 'verified';
-  if (tags.isManaged(selected.provider) && result.connectionState === 'configured' && result.authenticationTested === false)
+  if ((tags.isManaged(selected.provider) || row.storage === 'local' && row.oauth) &&
+      result.connectionState === 'configured' && result.authenticationTested === false)
     return 'configured';
   return 'error';
 }
@@ -374,7 +382,8 @@ async function resolve({ text, catalog, permitted, ask, refresh, verify, recall,
     if (!row) return stop;
     const db = database(row);
     const login = profile && row.oauth?.provider === provider;
-    if (login && target.writing)
+    const desktopLogin = selected.kind === 'personal' && row.storage === 'local' && !!row.oauth;
+    if ((login || desktopLogin) && target.writing)
       return { stop: '此账号登录仅授权读取。请告知用户当前连接无法写入，不要改用其他账号或直接访问服务。' };
     if (target.writing && process.env.SODUWORK_CHAT_CONNECTOR_WRITES !== '0' &&
         supported(provider, row.writeTool)) {
@@ -390,10 +399,10 @@ async function resolve({ text, catalog, permitted, ask, refresh, verify, recall,
       if (!target.writing && !db && !reviewed(row)) return { ...selected, custom: true, picked: target.ask };
       return stop;
     }
-    if (!info && !db && !['google-drive', 'feishu'].includes(selected.provider) && !(login && profile.pinned)) return selected;
+    if (!desktopLogin && !info && !db && !['google-drive', 'feishu'].includes(selected.provider) && !(login && profile.pinned)) return selected;
     const state = await verify(row, selected);
     if (state === 'verified' || state === 'file' && db?.setup?.auth?.mode === 'file') return selected;
-    if (state === 'configured' && (info || db)) {
+    if (state === 'configured' && (info || db || desktopLogin)) {
       if (target.writing || selected.mode !== 'read' || db && !anonymousRead(row, selected, db)) return stop;
       const answer = await ask({ kind: 'select', title: db ? '连接可用，未验证账号身份。是否继续只读查询？' : '账号身份尚未核实，是否继续只读查询？',
         options: [{ key: '0', name: [row.name, info?.environment].filter(Boolean).join(' · '),
@@ -414,6 +423,8 @@ async function resolve({ text, catalog, permitted, ask, refresh, verify, recall,
       reconnect = true;
       continue;
     }
+    if (desktopLogin && state === 'needs_auth')
+      return { stop: '本机授权已失效。请提示用户从连接器目录重新授权，无法核实原账号时请新增连接。不要切换账号或尝试直连。' };
     const title = state === 'offline' ? '执行机离线，启动后可重试' :
       state === 'needs_auth' ? '账号或权限验证未通过' : '连接验证未通过';
     const answer = await ask({ kind: 'retry', retry: true, provider: selected.provider, title, label: selected.server });

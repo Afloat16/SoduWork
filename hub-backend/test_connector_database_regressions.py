@@ -17,6 +17,106 @@ from app.services.connector_mysql_auth import CachingSha2Authentication
 from test_connector_database_extra import health, http_server, result, spec, sql_spec
 
 
+class MySqlColumnGrants(unittest.TestCase):
+    def test_insert_locks_metadata_without_reading_a_business_column(self):
+        target = sql_spec("mysql", ALLOW_WRITES="true", MYSQL_INSERT_TABLES="items")
+        args = {"table": "items", "values": {"state": 9}}
+        with patch.object(db, "connect") as connect:
+            conn = connect.return_value
+            cur = conn.cursor.return_value.__enter__.return_value
+            cur.rowcount, cur.lastrowid = 1, 42
+            cur.fetchone.side_effect = [("InnoDB",), (0,)]
+            cur.fetchall.return_value = [("state", "int", "NO", "int", None, 10, 0, None, "")]
+            self.assertEqual(result(target, "insert_row", args)["inserted"], 1)
+            sql = [call.args[0] for call in cur.execute.call_args_list]
+            lock = sql.index("SHOW COLUMNS FROM `items` WHERE FALSE")
+            self.assertLess(sql.index("START TRANSACTION READ WRITE"), lock)
+            self.assertLess(lock, sql.index("INSERT INTO `items` (`state`) VALUES (%s)"))
+            self.assertFalse(any(s.startswith("SELECT ") and "FROM `items`" in s for s in sql))
+            conn.commit.assert_called_once()
+
+    def test_update_does_not_require_select_on_the_changed_column(self):
+        target = sql_spec("mysql", ALLOW_WRITES="true", DATA_WRITE_SCOPE="items")
+        target.update(_databaseApproved=True, allowedTools=["database_change", "read_rows"])
+        args = dict(table="items", operation="update", where={"id": 42}, values={"state": 7})
+        with patch.object(db, "connect") as connect:
+            conn = connect.return_value
+            cur = conn.cursor.return_value
+            cur.rowcount = 1
+            cur.fetchone.side_effect = [("InnoDB",), (0,)]
+            cur.fetchall.return_value = [("id", "int")]
+
+            def execute(sql, params=()):
+                if sql.startswith(("SELECT *", "SELECT t.`state`")):
+                    raise PermissionError(1143, "restricted field")
+
+            cur.execute.side_effect = execute
+            receipt = result(target, "database_change", args)
+            self.assertTrue(receipt["completed"])
+            self.assertEqual(receipt["readback"], "unavailable")
+            conn.commit.assert_called_once()
+            statements = [call.args[0] for call in cur.execute.call_args_list]
+            self.assertEqual(sum(sql.startswith("UPDATE ") for sql in statements), 1)
+            self.assertIn("SHOW COLUMNS FROM `items` WHERE FALSE", statements)
+            self.assertIn("information_schema.statistics", " ".join(statements))
+
+    def test_incomplete_primary_index_never_authorizes_a_partial_key(self):
+        target = sql_spec("mysql", ALLOW_WRITES="true", DATA_WRITE_SCOPE="items")
+        target.update(_databaseApproved=True, allowedTools=["database_change", "read_rows", "describe_table"])
+        for op in ("update", "delete"):
+            args = dict(table="items", operation=op, where={"id": 42})
+            if op == "update":
+                args["values"] = {"state": 7}
+            with self.subTest(op=op), patch.object(db, "connect") as connect:
+                conn = connect.return_value
+                cur = conn.cursor.return_value
+                cur.fetchone.return_value = ("InnoDB",)
+                cur.fetchall.side_effect = lambda: (
+                    [("id", "int"), (None, None)] if "statistics" in cur.execute.call_args.args[0] else [("id", "int")]
+                )
+                with self.assertRaisesRegex(extra.InputError, "完整主键"):
+                    result(target, "database_change", args)
+                conn.commit.assert_not_called()
+                self.assertFalse(any(c.args[0].startswith(("UPDATE ", "DELETE ")) for c in cur.execute.call_args_list))
+
+        for index, expected in (([("id", "int"), (None, None)], None), ([("id", "int")], ["id"])):
+            with self.subTest(index=index), patch.object(db, "connect") as connect:
+                cur = connect.return_value.cursor.return_value
+                cur.description = [("id",)]
+                cur.fetchmany.return_value = [(42,)]
+                cur.fetchall.return_value = index
+                page = result(target, "read_rows", {"table": "items", "columns": ["id"]})
+                self.assertEqual(page.get("primaryKey"), expected)
+                self.assertIn("information_schema.statistics", cur.execute.call_args.args[0])
+                cur.description = [("column_name",)]
+                cur.fetchmany.return_value = [("id",)]
+                details = result(target, "describe_table", {"table": "items"})
+                self.assertEqual(details["columns"][-1], "primary_key")
+                self.assertEqual(details["rows"][0][-1], int(bool(expected)))
+
+    def test_only_implicit_mysql_projection_can_be_narrowed_after_column_denial(self):
+        target = sql_spec("mysql", READ_TABLES="items")
+        args = dict(table="items", where={"id": 42}, order_by="id", limit=1, offset=0)
+        with patch.object(db, "connect") as connect:
+            cur = connect.return_value.cursor.return_value
+            cur.description = [("id",)]
+            cur.execute.side_effect = [None, None, PermissionError(1142, "restricted field"), None, None]
+            cur.fetchmany.side_effect = [[("id",)], [(42,)]]
+            page = result(target, "read_rows", args)
+            self.assertEqual(page["rows"], [[42]])
+            first, metadata, final = cur.execute.call_args_list[-3:]
+            self.assertIn("privileges", metadata.args[0])
+            self.assertIn("INVISIBLE", metadata.args[0])
+            self.assertEqual(metadata.args[1], ("items",))
+            self.assertEqual(final.args, (first.args[0].replace("*", "`id`"), first.args[1]))
+        with patch.object(db, "connect") as connect:
+            cur = connect.return_value.cursor.return_value
+            cur.execute.side_effect = [None, None, PermissionError(1143, "restricted field")]
+            with self.assertRaises(extra.InputError):
+                result(target, "read_rows", {**args, "columns": ["id", "state"]})
+            self.assertEqual(cur.execute.call_count, 3)
+
+
 class DatabaseReadScope(unittest.TestCase):
     def test_conversation_page_reports_only_complete_visible_keys(self):
         with tempfile.TemporaryDirectory() as folder:

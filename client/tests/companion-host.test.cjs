@@ -180,6 +180,71 @@ test('only continuous idle seats the live actor, even across task refreshes and 
   assert.equal(timers.size, 0);
 });
 
+test('waiting stands through idle and remounts, then celebrates an actual completion', () => {
+  const { ctx, sync, actors, pet, timers, listeners, fire } = overlay();
+  ctx.cfg.petBehavior = { follow: 'fixed', idleMinutes: 1 };
+  ctx.soduWorkAPI.getCompanionInput = () => ({ idleSeconds: 900 });
+  pet.addEventListener = pet.removeEventListener = () => {};
+  vm.runInContext(source('companion-behavior'), ctx);
+  sync('working');
+  sync('waiting');
+  sync('waiting');
+  assert.deepEqual(actors[0].poses, ['working', 'ready']);
+  assert.equal(pet.dataset.companionFeedback, 'waiting');
+  assert.equal(timers.size, 0, 'no idle sampler while confirmation is pending');
+  listeners.nativeVisibility(false);
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  listeners.nativeVisibility(true);
+  assert.equal(pet.dataset.companionFeedback, 'waiting');
+  assert.equal(timers.size, 0);
+  sync('complete');
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  fire(2600);
+  assert.deepEqual(actors[1].poses, ['ready', 'complete', 'ready']);
+  assert.deepEqual([...timers.values()], [0], 'idle sampling resumes after feedback');
+});
+
+test('live failure is brief, does not replay on refresh and yields to new work', () => {
+  const { sync, actors, pet, timers, fire } = overlay();
+  sync('failed');
+  assert.equal(pet.dataset.companionFeedback, 'failed');
+  assert.deepEqual(actors[0].poses, ['ready']);
+  const timer = [...timers.keys()][0];
+  sync('failed');
+  assert.equal(timers.get(timer), 2600);
+  fire(2600);
+  sync('failed');
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  sync('complete');
+  assert.equal(timers.size, 0, 'completed history cannot celebrate a failure');
+  sync('waiting');
+  sync('failed');
+  assert.equal(pet.dataset.companionFeedback, 'failed');
+  sync('working');
+  assert.equal(timers.size, 0);
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  fire(2600);
+  assert.equal(actors[0].poses.at(-1), 'working');
+});
+
+test('changing to static art clears cues and never replays an old failure', () => {
+  const { ctx, sync, actors, pet, timers } = overlay();
+  sync('working');
+  sync('failed');
+  ctx.cfg.petStyleId = 'jade-orb';
+  sync();
+  sync('waiting');
+  sync('failed');
+  assert.equal(actors.length, 1);
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  assert.equal(timers.size, 0);
+  ctx.cfg.petStyleId = 'tianqing';
+  sync();
+  assert.deepEqual(actors[1].poses, ['ready']);
+  assert.equal(pet.dataset.companionFeedback, undefined);
+  assert.equal(timers.size, 0);
+});
+
 test('completion plays once and cannot carry over to a different or hidden companion', () => {
   const { ctx, sync, actors, timers, fire, listeners, pet } = overlay();
   sync('working');

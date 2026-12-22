@@ -376,3 +376,125 @@ test('search copy registers complete English, Japanese and Korean packs after a 
   }
   assert.equal(packs['en-US'].Existing, 'Existing');
 });
+
+test('desktop search pages local task text and titles without account checks and keeps imports scoped', async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-search-text-'));
+  const app = { getPath: () => root };
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(root, 'history.sqlite'));
+  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const [task] = store.register([
+    { id: 'task', historyProtection: 'account', taskId: 'private', creator: { account: 'other' }, title: 'Research', adapterId: 'runner' },
+    { id: 'form', workOnly: true, workOwner: 'other', title: 'Research form' },
+    { id: 'app', workOnly: true, title: 'Research app' },
+    { id: 'retired', title: 'Research retired' },
+    { id: 'copy', cached: true, title: 'Research imported', source: { id: 'foreign' } },
+  ]);
+  store.lifecycle('retired', 'delete');
+  const messages = Array.from({ length: 240 }, (_, i) => ({ role: 'user', text: 'message ' + i }));
+  messages[0] = { role: 'user', text: 'x'.repeat(140000) + ' needle ' + 'y'.repeat(140000), token: 'private-token' };
+  store.saveDeviceHistory(task.id, { coverage: { complete: true }, snapshot: { messages, tools: [] } }, { expectedRevision: 0 });
+  const bridge = require('../main/agent-runtime/pi-session-bridge');
+  const access = require('../main/conversation/history-access');
+  const origins = require('../main/conversation/app-origin.cjs');
+  let signedIn = false;
+  const checked = [];
+  t.mock.method(origins, 'hasBindings', () => true);
+  t.mock.method(origins, 'exists', (_app, id) => id === 'app');
+  t.mock.method(access, 'actor', () => ({ readScope: signedIn ? 'current' : '', identity: {} }));
+  t.mock.method(access, 'assertLocalCurrent', () => {});
+  t.mock.method(access, 'visibleOnDevice', (_app, rows) => rows);
+  t.mock.method(access, 'assertDeviceReadable', (_app, id) => {
+    checked.push(id);
+    if (id !== 'copy') throw Error('not readable');
+  });
+  t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
+  t.mock.method(bridge, 'desktopHistoryStore', () => store);
+  const remote = t.mock.method(bridge, 'history', async () => ({ ok: true, chats: [{ id: 'remote', cloud: true, title: 'Research remote' }] }));
+  const handlers = {}, event = { sender: { id: 300, once() {} } };
+  nativeSearch.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on() {} } });
+  const result = await handlers['conversation-search'](event, 'Research needle');
+  assert.deepEqual(result.chats.map(row => row.id), ['task']);
+  assert.equal(result.chats[0].messageIndex, 0);
+  assert.equal(result.chats[0].pageRevision, store.localHistoryWindow('task').pageRevision);
+  assert.equal(result.chats[0].deviceHistory, true);
+  assert.match(result.chats[0].text, /needle/);
+  assert.doesNotMatch(JSON.stringify(result), /private-token|creator|taskId|workOwner/);
+  const titles = await handlers['conversation-search-history'](event);
+  assert.deepEqual(titles.items.map(row => row.id).sort(), ['app', 'form', 'task']);
+  assert.equal(titles.items.find(row => row.id === 'app').deviceHistory, false);
+  assert.equal(titles.items.find(row => row.id === 'form').deviceHistory, true);
+  assert.equal(remote.mock.callCount(), 0);
+  assert.deepEqual(checked, []);
+  signedIn = true;
+  const all = await handlers['conversation-search-history'](event);
+  assert.deepEqual(all.items.map(row => row.id).sort(), ['app', 'copy', 'form', 'task']);
+  assert.deepEqual(checked.sort(), ['copy', 'remote']);
+  assert.equal(remote.mock.calls[0].arguments[1].source, 'account');
+  const matches = await handlers['conversation-search'](event, 'Research');
+  assert.deepEqual(matches.chats.map(row => row.id).sort(), ['app', 'copy', 'form', 'task']);
+  assert.ok(!matches.chats.find(row => row.id === 'copy').deviceHistory);
+  assert.ok(!checked.includes('task'));
+  store.lifecycle(task.id, 'delete');
+  assert.ok(!(await handlers['conversation-search'](event, 'Research')).chats.some(row => row.id === task.id));
+});
+
+test('desktop search routes only explicit local hits to the passive viewer', async () => {
+  const f = sourceFixture();
+  const jumps = [];
+  f.window.NativeChat = { revealSearchMatch: (query, current, hit) => jumps.push([query, hit.messageIndex, hit.pageRevision]) };
+  f.window.soduWorkAPI.conversationSession = {
+    history: async () => ({ chats: [] }),
+    searchHistory: async () => ({ items: [{ id: 'form', title: 'Form', deviceHistory: true, adapterId: 'runner' },
+      { id: 'app', title: 'App', deviceHistory: false }] }),
+    search: async () => ({ chats: [{ id: 'body', title: 'Note', messageIndex: 0, text: 'needle', deviceHistory: true, pageRevision: 'current' }] }),
+  };
+  const result = await f.api.createSources().find(item => item.id === 'chats').load('needle');
+  assert.equal(result.partial, false);
+  for (const id of ['form', 'body', 'app']) await f.api.open(result.rows.find(row => row.id === id));
+  assert.equal(f.routes[0][1].deviceHistory, true);
+  assert.equal(f.routes[1][1].deviceHistory, true);
+  assert.equal(f.routes[1][1].restoreReadingPosition, false);
+  assert.equal(f.routes[2][1].deviceHistory, undefined);
+  assert.deepEqual(jumps, [['needle', 0, 'current']]);
+  f.window.WorkspaceHost.open = () => false;
+  await f.api.open(result.rows.find(row => row.id === 'body'));
+  assert.equal(jumps.length, 1, 'A failed navigation cannot reposition the previous page');
+});
+
+test('a desktop search shares directory reads, recovers legacy Pi text locally and fences cancellations', async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-search-legacy-'));
+  const app = { getPath: () => root }, file = path.join(root, 'history.sqlite');
+  const store = require('../main/conversation/replica-store.cjs').create(file);
+  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  store.register([{ id: 'legacy', title: 'Old chat' }, { id: 'runner', adapterId: 'opencode', title: 'Runner' }]);
+  const directory = path.join(require('../main/pi-session/model-config').agentDir(app), 'sessions', 'fixture');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'legacy.jsonl'), [
+    { type: 'session', id: 'legacy', timestamp: new Date().toISOString(), cwd: root },
+    { type: 'message', id: 'one', message: { role: 'user', content: [{ type: 'text', text: 'needle' }], timestamp: Date.now() } },
+  ].map(value => JSON.stringify(value)).join('\n') + '\n');
+  const bridge = require('../main/agent-runtime/pi-session-bridge');
+  const access = require('../main/conversation/history-access');
+  t.mock.method(bridge, 'desktopHistoryStore', () => store);
+  t.mock.method(access, 'actor', () => ({ readScope: '' }));
+  t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
+  const runner = t.mock.method(require('../main/runner-runtime'), 'rpc', async () => { throw Error('unexpected runtime'); });
+  const agent = t.mock.method(bridge, 'historyEntry', async () => { throw Error('unexpected agent'); });
+  const pages = t.mock.method(store, 'localHistoryPage');
+  const handlers = {}, event = { sender: { id: 328, once() {} } };
+  const handle = (name, fn) => { handlers[name] = fn; };
+  nativeSearch.install({ app, ipcMain: { handle, on: handle } });
+  const [result] = await Promise.all([handlers['conversation-search'](event, 'needle'),
+    handlers['conversation-search-history'](event)]);
+  assert.equal(pages.mock.callCount(), 1);
+  assert.deepEqual(result.chats.map(row => row.id), ['legacy']);
+  assert.equal(result.partial, true);
+  assert.equal(agent.mock.callCount(), 0);
+  assert.equal(runner.mock.callCount(), 0);
+  const cancelled = handlers['conversation-search'](event, 'needle');
+  handlers['conversation-search-cancel'](event);
+  await assert.rejects(cancelled, /SEARCH_CANCELLED/);
+  const stale = handlers['conversation-search'](event, 'Old chat');
+  store.lifecycle('legacy', 'delete');
+  await assert.rejects(stale, /SEARCH_CANCELLED/);
+});

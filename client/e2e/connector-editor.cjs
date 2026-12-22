@@ -100,6 +100,21 @@ app.whenReady().then(async()=>{try{
  await click('#capModalCancel');
  win.webContents.debugger.detach();
  results.push('endpoint TLS honors keyboard focus and theme changes and preserves the selected port');
+ const mysql = require('../../skills/mcp-tools/connectors/providers/mysql.json');
+ const template = { key:'connector-mysql',name:'MySQL',configurable:true,setup:mysql.setup,connectionFields:mysql.fields,
+   template:{command:'soduwork-connector',args:['mysql']} };
+ const existing = { ...template.template,id:'db',name:'Sample',type:'stdio',templateKey:template.key,storage:'local',
+   env:{MYSQL_HOST:'db.invalid',MYSQL_PORT:'3306',MYSQL_USER:'example',MYSQL_PASSWORD:'••••',MYSQL_DATABASE:'sample'} };
+ await js('originalEditorOpen(apiEditorContext,'+JSON.stringify(existing)+','+JSON.stringify(template)+')');
+ await click('#capModalBody details summary');
+ await fill('#capMcpName','Renamed');
+ await click('#capMcpCheck');
+ await wait('requests.at(-1).action==="probe" && requests.at(-1).spec.name==="Renamed"');
+ assert.equal(await js('requests.at(-1).spec.command'),existing.command);
+ assert.deepEqual(await js('requests.at(-1).spec.args'),existing.args);
+ assert.equal(await js('requests.at(-1).spec.env.MYSQL_PASSWORD'),'••••');
+ await click('#capModalCancel');
+ results.push('editing an existing MySQL target preserves the masked credential and trusted command');
  for(const name of ['platform-plugin-connect.js','platform-connection-directory.js']){
   await js(fs.readFileSync(path.join(__dirname,'../components/panels',name),'utf8'));
  }

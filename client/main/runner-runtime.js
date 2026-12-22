@@ -102,7 +102,7 @@ function _runnerEnv(base, deviceSecret, app, resourceRoot) {
   const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
   Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase()) ||
-    /^(?:CONNECTOR_|AUTH_SECRET$|DATABASE_URL$|ADMIN_PASS$)/i.test(key)) delete env[key]; });
+    /^(?:CONNECTOR_|SODUWORK_CONNECTOR_|AUTH_SECRET$|DATABASE_URL$|ADMIN_PASS$)/i.test(key)) delete env[key]; });
   if (process.platform === 'darwin' && app?.getPath)
     env.SODUWORK_PRIVATE_PATHS = JSON.stringify(require('./agent-runtime/connector-isolation.cjs').privatePaths(app, env));
   require('./runner-museapp-environment.cjs').applyToRunner(env);
@@ -735,7 +735,7 @@ function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf
 }
 
 module.exports = {
-  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities,
+  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities, connectorRuntime: _spec,
   _clean, _stored, _grants, _migrateRaw, _mergeRaw, _prepareWorkRoot, _runnerEnv, _bundledPi,
   _bundledShell, _skillRoots,
   CAPABILITY_KEYS, CAPABILITY_GRANT_VERSION, DEFAULT_CAPABILITY_GRANTS, RUNNER_ENV_DENY,

@@ -15,9 +15,30 @@
   const validSelection = value => value && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).every(name => selectionFields.includes(name) || (name === 'modelProviderId' && typeof value[name] === 'string')) &&
     selectionFields.every(name => typeof value[name] === 'string');
+  const savedLabels = {
+    title: '标题', note: '说明', pendingChange: '补充要求', check: '验收标准', checklist: '验收标准',
+    acceptance: '验收标准', acceptanceCriteria: '验收标准', tags: '标签', priority: '优先级', due: '截止日期',
+    kind: '类型', visibility: '可见范围', triageStage: '需求阶段', who: '执行人', assigneeName: '负责人',
+    every: '重复周期', runAt: '运行时间', onceAt: '运行时间', atHour: '小时', atMinute: '分钟', weekday: '星期',
+    weekdays: '星期', monthDays: '每月日期', monthDayPolicy: '月末处理', startDate: '开始日期', endDate: '结束日期',
+    customRule: '自定义规则', timeZone: '时区', retryLimit: '重试次数', retryDelayMinutes: '重试间隔（分钟）',
+    enabled: '启用', flow: '工作流', status: '状态', result: '处理结果', warn: '提示',
+  };
+  const savedValues = {
+    priority: { urgent: '紧急', high: '高', normal: '普通', low: '低' },
+    kind: { requirement: '需求', task: '任务', bug: '缺陷' },
+    visibility: { related: '仅相关人可见', team: '团队可见' },
+    status: { todo: '待办', doing: '进行中', done: '已完成', cancelled: '已取消' },
+    every: { once: '仅一次', hourly: '每小时', daily: '每天', weekly: '每周', monthly: '每月', custom: '自定义' },
+    triageStage: { intake: '待整理', clarifying: '待澄清', ready: '可执行' },
+    monthDayPolicy: { last_day: '当月最后一天', skip: '跳过' },
+  };
   function create(ctx) {
     const sessions = new Map(), fileBytes = new WeakMap(), draftSelections = new Map();
     const pageSlots = new WeakMap();
+    // Independent of the current account. An authorized editor is a separate
+    // record and cannot be carried across a change of the operation scope.
+    let localView = null;
     let active = null, viewSession = '', sharedView = false, reserve = null, scopeEpoch = 0, navigation = 0;
     const scope = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
     const key = (owner, sessionId) => owner + '\n' + sessionId;
@@ -27,7 +48,9 @@
       return sessions.get(name);
     };
     const owned = record => record.owner === scope() && record.scopeEpoch === scopeEpoch;
-    const current = record => owned(record) && record.sessionId === String(ctx._sessionId || '');
+    const current = record => record.sessionId === String(ctx._sessionId || '') &&
+      (record.historyOnly ? localView?.records.get(record.id) === record : owned(record));
+    const displayed = () => localView?.records || rows(scope(), viewSession);
     const tell = message => global.petSay?.(message);
     const isRequirement = record => record.actionId === 'work.requirement.create';
     const isInline = record => isRequirement(record) || record.actionId === 'work.automation.create';
@@ -41,8 +64,8 @@
     function timeline(messages = [], start = 0, snapshot = ctx._snap) {
       if (!viewSession || viewSession !== String(ctx._sessionId)) return [];
       const positions = [];
-      for (const record of rows(scope(), viewSession).values()) {
-        if (!isInline(record)) continue;
+      for (const record of displayed().values()) {
+        if (!isInline(record) && !record.historyOnly) continue;
         const anchor = record.seed?.transcriptAnchor;
         let index = -1;
         if (anchor && Number.isSafeInteger(anchor.after) && anchor.after >= -1) {
@@ -61,20 +84,20 @@
       }
       return positions;
     }
-    function cardHost(record) {
-      if (!current(record)) return null;
+    function mountedSlot(record) {
       const saved = pageSlots.get(record)?.deref();
       if (saved?.isConnected) return saved;
       const list = ctx._mount?.()?.querySelector('#nchatList');
       return list && [...list.children].find(node => node.dataset.workCardSlot === record.id) || null;
     }
+    const cardHost = record => current(record) ? mountedSlot(record) : null;
     function hasCreatedTask(taskId, sessionId = ctx._sessionId) {
       if (!taskId || !sessionId || String(sessionId) !== String(ctx._sessionId)) return false;
       return [...rows(scope(), String(sessionId)).values()].some(record => current(record) && !record.sharedOnDevice && isRequirement(record) &&
         record.state?.phase === 'succeeded' && String(record.state.receipt?.id || '') === String(taskId) &&
         !record.state.receipt.gone && (!record.state.ownerScope || record.state.ownerScope === scope()));
     }
-    const draftActive = () => !ctx._ref && !!ctx._sessionId && ctx._snap?.workOnly === true;
+    const draftActive = () => !localView && !ctx._ref && !!ctx._sessionId && ctx._snap?.workOnly === true;
     function draftRecord(sessionId, selection, revision = 0, dirty = false) {
       const record = {owner:scope(), scopeEpoch, sessionId:String(sessionId), selection:selectionOf(selection),
         revision, dirty, version:0, pending:null, error:''};
@@ -179,6 +202,14 @@
           if (!result?.ok) throw Error(result?.reason || '会话存储没有确认写入');
           record.revision = result.card?.revision || record.revision;
           record.createdAt = result.card?.createdAt || record.createdAt;
+          if (result.display && localView) {
+            localView.saved.set(record.id, result.display);
+            // A closed editor must be authorized again on the next click.
+            const visible = localView?.records.get(record.id);
+            if (record.closed && active !== record && record.version === version &&
+                (visible === record || visible?.historyOnly))
+              showSavedRecord(result.display, record);
+          }
           record.persistedVersion = version;
           record.error = '';
           if (record.version !== version) record.dirty = true;
@@ -207,7 +238,7 @@
       navigation++;
       capture();
       const previous = active;
-      active = null; viewSession = ''; sharedView = false;
+      active = null; viewSession = ''; sharedView = false; localView = null;
       if (previous) void persist(previous);
     }
     async function restoreRequirement(record) {
@@ -247,7 +278,7 @@
     async function restoreRequirements() {
       // Passive readers already display saved receipts and any authorized task bindings.
       // Reopening history cannot create a new native binding from an old receipt.
-      if (!ctx._sessionId || ctx._snap?.localReplica) return;
+      if (!ctx._sessionId || ctx._snap?.localReplica || localView) return;
       await Promise.all([...rows(scope(), String(ctx._sessionId)).values()].map(restoreRequirement));
     }
     function hooks(record, options) {
@@ -336,7 +367,10 @@
     async function prepare(command, options = {}) {
       if (!supported(command?.id)) return options;
       const openingScope = scope(), openingEpoch = ctx._viewEpoch, authEpoch = scopeEpoch;
-      const fromShared = !!ctx._sessionId && (sharedView && viewSession === ctx._sessionId || ctx._snap?.sharedOnDevice === true);
+      const editing = options.cardRecord && localView?.records.get(options.cardRecord.id) === options.cardRecord &&
+        !options.cardRecord.historyOnly && current(options.cardRecord);
+      if (localView && !editing && (options.cardRecord || options.restoreCard)) return null;
+      const fromShared = !editing && !!ctx._sessionId && (sharedView && viewSession === ctx._sessionId || ctx._snap?.sharedOnDevice === true);
       if (fromShared && (options.cardRecord || options.restoreCard)) return null;
       const files = fromShared ? ctx._messageAttachments?.files?.().slice() || [] : null;
       const sessionId = await ensureConversation(command.title || command.text, fromShared);
@@ -373,6 +407,7 @@
         record = {id: 'card-' + crypto.randomUUID(), owner, scopeEpoch, sessionId, actionId: id, prompt: command.text || '',
           seed, state: {phase: 'loading'}, files: [], closed: false, version: 0, revision: 0};
         rows(owner, sessionId).set(record.id, record);
+        if (localView && viewSession === sessionId) localView.records.set(record.id, record);
         queue(record);
       }
       if (record.sharedOnDevice || record.owner !== owner || record.sessionId !== sessionId) return null;
@@ -411,6 +446,61 @@
       return record.sameHub && isRequirement(record) && phase === 'succeeded' && !receipt?.gone &&
         global.RequirementsDetail?.open && receipt?.id;
     }
+    function showSavedRecord(card, old) {
+      const record = { ...card, sessionId: viewSession, historyOnly: true, version: navigation };
+      const slot = pageSlots.get(old);
+      if (slot) pageSlots.set(record, slot);
+      localView.records.set(card.id, record);
+    }
+    function showLocalHistory(value) {
+      if (!value?.sessionId || value.sessionId !== String(ctx._sessionId)) return false;
+      const saved = new Map((value.cards || []).map(card => [card.id, card]));
+      navigation++;
+      active = null; viewSession = value.sessionId; sharedView = false;
+      localView = { saved, records: new Map(), workOnly: value.workOnly, warning: value.warning };
+      for (const card of saved.values()) showSavedRecord(card);
+      return true;
+    }
+    async function editSaved(record) {
+      if (!current(record) || !cardHost(record)) return;
+      const nav = navigation, epoch = ctx._viewEpoch, owner = scope(), authEpoch = scopeEpoch;
+      const valid = () => nav === navigation && epoch === ctx._viewEpoch && owner === scope() &&
+        authEpoch === scopeEpoch && current(record);
+      const result = await ctx._api().editWorkCard(record.sessionId, record.id, record.revision);
+      if (!valid() || !cardHost(record)) return;
+      if (!result?.ok) throw Error(result?.code === 'WORK_CARD_FORBIDDEN' ? '无权操作' :
+        result?.reason || '当前无法操作，请稍后重试');
+      const value = result.card;
+      if (result.sessionId !== record.sessionId || value?.id !== record.id || value.actionId !== record.actionId ||
+          (value.revision || 0) !== record.revision) throw Error('工作卡片已变化，请重新打开会话');
+      if (isRequirement(record) && value.state?.phase === 'succeeded' && value.state.receipt?.id &&
+          !value.state.receipt.gone && global.RequirementsDetail?.open)
+        return global.RequirementsDetail.open(value.state.receipt.id);
+      const files = (value.files || []).map(file => new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))],
+        file.name, {type: file.type, lastModified: file.lastModified}));
+      const editor = { ...value, files, owner, scopeEpoch, sessionId: record.sessionId, version: navigation };
+      const list = rows(owner, record.sessionId);
+      if (list.get(record.id)?.pending || list.get(record.id)?.dirty) throw Error('卡片尚未保存，请稍后重试');
+      const slot = pageSlots.get(record);
+      if (slot) pageSlots.set(editor, slot);
+      list.set(record.id, editor);
+      localView.records.set(record.id, editor);
+      let accepted = false;
+      try {
+        accepted = await activate(editor);
+        if (!accepted) throw Error('工作表单没有打开，请重试');
+      } catch (error) {
+        if (!current(editor)) return;
+        throw error;
+      } finally {
+        if (!accepted && localView?.records.get(record.id) === editor && !editor.pending && !editor.dirty) {
+          if (active === editor) active = null;
+          localView.records.set(record.id, record);
+          list.delete(record.id);
+          paint();
+        }
+      }
+    }
     async function activate(record) {
       if (!current(record) || rows(record.owner, record.sessionId).get(record.id) !== record) return false;
       if (isInline(record) && ctx._mount?.()?.querySelector('#nchatList') && !cardHost(record)) return false;
@@ -428,13 +518,25 @@
         return global.WorkspaceHost.open('create', { newSession: true, tab: 'chat',
           pluginId: actionId(record.actionId), historyDraftText: text });
       }
+      // Closing one editor to open another is silent in the form components, so
+      // its close callback cannot mark the previous record as closed. Mark and
+      // persist it here before replacing the active editor.
+      const previous = active && active !== record ? active : null;
       capture();
+      if (previous) {
+        previous.closed = true;
+        previous.version++;
+        queue(previous);
+        active = null;
+        void persist(previous);
+      }
       global.WorkEntrySheet?.close?.(false, true);
       return ctx._openWorkAction({id: record.actionId, text: record.prompt, parseText: record.seed.parseText},
         {...record.seed, cardRecord: record});
     }
     async function restore(sessionId) {
       if (!sessionId || !ctx._api()?.workCards) return null;
+      localView = null;
       const owner = scope(), epoch = ctx._viewEpoch, authEpoch = scopeEpoch, nav = ++navigation;
       let expired = false, timer;
       const valid = () => !expired && owner === scope() && epoch === ctx._viewEpoch && authEpoch === scopeEpoch && nav === navigation;
@@ -464,7 +566,7 @@
           sessionId = String(result.sessionId);
           list = rows(owner, sessionId);
         }
-        if (result.workOnly && !ctx._ref && result.draftSelection != null &&
+        if (result.workOnly && !ctx._ref && (result.draftSelection !== null && result.draftSelection !== undefined) &&
             (!validSelection(result.draftSelection) || !Number.isSafeInteger(result.draftSelectionRevision) || result.draftSelectionRevision < 0)) {
           return {blocked:true, reason:'会话模型选择格式异常，请重新打开会话后重试'};
         }
@@ -535,6 +637,7 @@
       } finally { clearTimeout(timer); }
     }
     async function restoreActive() {
+      if (localView) return;
       const last = [...rows(scope(), String(ctx._sessionId)).values()].filter(record =>
         !record.sharedOnDevice && !(record.actionId==='work.automation.create' && record.seed.source==='web-app') &&
         (!record.closed || (isRequirement(record) && record.state.phase === 'succeeded'))).at(-1);
@@ -547,27 +650,76 @@
       let history = host.querySelector('[data-work-card-history]');
       if (!history) { history = document.createElement('section'); history.dataset.workCardHistory = ''; history.className = 'nchat-work-history'; host.prepend(history); }
       history.replaceChildren();
-      for (const record of rows(scope(), viewSession).values()) {
+      if (localView?.warning) {
+        const warning = document.createElement('p'); warning.className = 'cp-warn';
+        warning.setAttribute('role', 'status'); warning.textContent = localView.warning; history.appendChild(warning);
+      }
+      for (const record of displayed().values()) {
         if (record.error) {
           const error = document.createElement('div'); error.className = 'cp-warn'; error.setAttribute('role', 'status');
           error.textContent = '卡片尚未写入会话：' + record.error + ' ';
           const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '重试保存';
           retry.onclick = () => { record.error = ''; void persist(record); }; error.appendChild(retry); history.appendChild(error);
         }
-        paintRecord(record, isInline(record) ? cardHost(record) : history);
+        paintRecord(record, isInline(record) || record.historyOnly ? cardHost(record) : history);
       }
       history.hidden = !history.childElementCount;
     }
     function paintPage(page) {
       if (!viewSession || viewSession !== String(ctx._sessionId)) return;
-      const records = rows(scope(), viewSession);
+      const records = displayed();
       for (const slot of page.querySelectorAll('[data-work-card-slot]')) {
         const record = records.get(slot.dataset.workCardSlot);
-        if (!record || !isInline(record) || !current(record)) continue;
+        if (!record || (!isInline(record) && !record.historyOnly) || !current(record)) continue;
         // The reading window may evict this page. Retain neither the page DOM nor its messages.
         pageSlots.set(record, new WeakRef(slot));
         paintRecord(record, slot);
       }
+    }
+    function paintSaved(record, row, expanded) {
+      const { draft, proposal, receipt, error, phase } = record.state;
+      const details = document.createElement('details'); details.className = 'nchat-work-saved';
+      details.open = expanded ?? Boolean(localView.workOnly);
+      const summary = document.createElement('summary'); summary.textContent = '已保存的内容';
+      const fields = document.createElement('dl');
+      const add = (label, value) => {
+        const term = document.createElement('dt'), description = document.createElement('dd');
+        term.textContent = label; description.dataset.userContent = '';
+        description.textContent = Array.isArray(value) ? value.join('\n') : String(value);
+        fields.append(term, description);
+      };
+      const values = { ...draft, ...proposal, ...receipt };
+      for (const [name, label] of Object.entries(savedLabels)) {
+        const value = values[name];
+        if (value === null || value === undefined || value === '') continue;
+        const labels = savedValues[name];
+        add(label, typeof value === 'boolean' ? value ? '是' : '否' :
+          labels && Object.hasOwn(labels, value) ? labels[value] : value);
+      }
+      if (record.files?.length) add('附件', record.files.map(file => file.name));
+      if (error) add('上次操作提示', error);
+      if (fields.childElementCount) details.append(summary, fields);
+      if (!isInline(record) || (phase === 'succeeded' && receipt?.gone)) {
+        if (fields.childElementCount) row.appendChild(details);
+        return;
+      }
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'sw-btn sw-btn-subtle';
+      button.textContent = phase === 'succeeded' ? isRequirement(record) ? '查看需求' : '管理自动化' :
+        phase === 'cancelled' ? '查看记录' : phase === 'submitting' ? '确认保存结果' : '继续编辑';
+      const feedback = document.createElement('span'); feedback.setAttribute('role', 'status');
+      feedback.hidden = true;
+      button.onclick = async () => {
+        if (!current(record) || button.disabled) return;
+        button.disabled = true; feedback.hidden = true;
+        try { await editSaved(record); }
+        catch (error) {
+          if (!current(record)) return;
+          feedback.textContent = error?.status === 403 ? '无权操作' : String(error?.message || '当前无法操作，请稍后重试');
+          feedback.hidden = false;
+        } finally { button.disabled = false; }
+      };
+      row.append(button, feedback);
+      if (fields.childElementCount) row.appendChild(details);
     }
     function paintRecord(record, destination) {
       // A requirement is prepared asynchronously. Keep its transcript slot empty
@@ -577,15 +729,16 @@
           !cardHost(record)?.querySelector('.pui-surface')) return;
       if (active === record && (!isRequirement(record) || cardHost(record)?.querySelector('.pui-surface'))) return;
       if (!destination) return;
-      const version = String(record.version || 0) + ':' + String(record.revision || 0);
-      if (isInline(record) && destination.dataset.workCardVersion === version &&
+      const version = (record.historyOnly ? 'history:' : '') + String(record.version || 0) + ':' + String(record.revision || 0);
+      if ((isInline(record) || record.historyOnly) && destination.dataset.workCardVersion === version &&
           destination.querySelector('.nchat-work-record')) return;
-      if (isInline(record)) destination.replaceChildren();
+      const expanded = record.historyOnly ? destination.querySelector('.nchat-work-saved')?.open : undefined;
+      if (isInline(record) || record.historyOnly) destination.replaceChildren();
       destination.dataset.workCardVersion = version;
       const row = document.createElement('article'); row.className = 'cp-card nchat-work-record';
       const prompt = document.createElement('p'); prompt.className = 'nchat-work-prompt';
       const prefix = document.createElement('span');
-      prefix.textContent = record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：';
+      prefix.textContent = record.actionId === 'work.automation.create' ? '【自动化】：' : isRequirement(record) ? '【需求】：' : '【工作记录】';
       const content = document.createElement('span');
       content.dataset.userContent = '';
       content.textContent = record.prompt;
@@ -596,6 +749,15 @@
       title.textContent = savedTitle || '工作记录';
       const status = document.createElement('span');
       status.textContent = record.seed.source==='web-app' && record.state.phase==='loading'?'正在整理计划…':({succeeded:record.state.receipt?.enabled === false ? '已停用' : '已创建', cancelled:'已取消', submitting:'正在保存', loading:'待完善', error:'需要处理'})[record.state.phase] || '草稿 · 尚未创建';
+      if (record.historyOnly) {
+        if (record.state.receipt?.gone) status.textContent = '已删除';
+        if (record.state.phase === 'submitting') status.textContent = '上次提交尚未确认';
+        if (record.state.phase === 'submitted') status.textContent = '已提交';
+        row.append(prompt, status, title);
+        paintSaved(record, row, expanded);
+        destination.appendChild(row);
+        return;
+      }
       const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
       open.textContent = record.state.phase === 'succeeded' ? '查看创建结果' : record.state.phase === 'cancelled' ? '查看记录' : '继续编辑';
       if (record.sharedOnDevice) {
@@ -604,7 +766,18 @@
           content.textContent += '\n' + record.state.draft.note;
         open.textContent = sharedRequirementId(record) ? '查看需求' : '复制到新对话';
       }
-      open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
+      // A closed editor with a pending or failed write must not reopen its old
+      // form. Let the user retry the durable write first, then require a fresh
+      // explicit edit authorization from the passive projection.
+      if (record.closed && (record.pending || record.dirty || record.error)) {
+        open.textContent = record.pending ? '正在保存' : '重试保存';
+        open.disabled = Boolean(record.pending);
+        open.onclick = () => {
+          if (record.pending) return;
+          record.error = '';
+          void persist(record);
+        };
+      } else open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
       row.append(prompt, status, title, open); destination.appendChild(row);
     }
     async function flush(options = {}) {
@@ -635,9 +808,16 @@
     function clearScope() {
       scopeEpoch++; navigation++;
       for (const list of sessions.values()) for (const record of list.values()) clearTimeout(record.timer);
-      active = null; viewSession = ''; sharedView = false; sessions.clear(); draftSelections.clear();
+      active = null; sharedView = false; sessions.clear(); draftSelections.clear();
+      if (localView && viewSession === String(ctx._sessionId)) {
+        const previous = localView.records;
+        localView.records = new Map();
+        for (const card of localView.saved.values()) showSavedRecord(card, previous.get(card.id));
+        for (const record of previous.values()) if (!localView.saved.has(record.id)) mountedSlot(record)?.replaceChildren();
+        paint();
+      } else { viewSession = ''; localView = null; }
     }
-    return {prepare, restore, restoreActive, restoreRequirements, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
+    return {prepare, restore, restoreActive, restoreRequirements, showLocalHistory, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
       saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};
   }
   global.ChatWorkCards = {create};

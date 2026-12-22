@@ -10,6 +10,7 @@ const { scope, connectionScope, scopeMatches } = require('../platform-connection
 const memories = require('./session-memory');
 const titles = require('./titles');
 const metadataSnapshot = require('./metadata-snapshot.cjs');
+const history = require('./work-card-history.cjs');
 const ENTRY_TYPE = 'soduwork.work-entry';
 const MAX_FILES = 32, MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_JSON_BYTES = 8 * 1024 * 1024, MAX_STORE_BYTES = 256 * 1024 * 1024, MAX_CARDS = 100;
@@ -43,7 +44,7 @@ function protectionSnapshot(app, file) {
     revision = 'prefix:' + snapshot.revision;
     const prefix = snapshot.bytes.toString('utf8');
     // New records place the small authoritative header before attachment data.
-    const boundary = prefix.indexOf(',"cards":');
+    const boundary = prefix.search(/,"(?:display|cards)":/);
     let legacyOwner = '';
     if (boundary > 0) {
       const cached = protectionCache.get(file);
@@ -84,6 +85,9 @@ const sessionId = value => {
   if (typeof value !== 'string' || !value.trim() || value.length > 512) throw Error('会话标识无效');
   return value.trim();
 };
+function readLocalHistory(app, row) {
+  return history.read(app, row, location(app, sessionId(row.id)), MAX_STORE_BYTES);
+}
 function jsonValue(value) {
   let count = 0;
   const seen = new Set();
@@ -199,6 +203,26 @@ function historicalCard(card, sameHub) {
       ...(receipt ? { receipt: { title: text(receipt.title), gone: receipt.gone === true,
         ...(sameHub && text(receipt.id) ? { id: receipt.id } : {}) } } : {}) } };
 }
+function draftHeader(prefix, id, acceptsOwner) {
+  const boundary = prefix.search(/,"(?:display|cards)":/);
+  if (boundary < 1) return '';
+  const record = JSON.parse(prefix.slice(0, boundary) + '}');
+  if (record.version !== 1 || record.sessionId !== id || !acceptsOwner(record.owner) ||
+      !Number.isSafeInteger(record.draftSelectionRevision) || record.draftSelectionRevision <= 0 ||
+      !record.draftSelection) return '';
+  return normalizeDraftSelection(record.draftSelection).adapterId;
+}
+
+// Only the sidebar badge is shared across device users. Never hydrate an
+// executable draft or return the selected model and provider from this path.
+async function localDraftAdapter(app, id) {
+  try {
+    const header = await metadataSnapshot.readAsync(app.getPath('userData'), location(app, id),
+      { maxBytes: PROTECTION_PREFIX_BYTES, prefix: true, maxFileBytes: MAX_STORE_BYTES, singleLink: true });
+    return draftHeader(header.bytes.toString('utf8'), id, () => true);
+  } catch { return ''; }
+}
+
 function visibleHistory(app, rows, identity, desktop = false, captured) {
   return require('./history-access').visible(app, rows, identity, desktop, captured).map(row => {
     // Draft selection is separate from the Pi archive format and execution
@@ -209,14 +233,7 @@ function visibleHistory(app, rows, identity, desktop = false, captured) {
       try {
         const prefix = metadataSnapshot.read(app.getPath('userData'), location(app, row.id),
           { maxBytes: PROTECTION_PREFIX_BYTES, prefix: true, maxFileBytes: MAX_STORE_BYTES }).bytes.toString('utf8');
-        const boundary = prefix.indexOf(',"cards":');
-        if (boundary > 0) {
-          const record = JSON.parse(prefix.slice(0, boundary) + '}');
-          if (record.version === 1 && record.sessionId === row.id &&
-              scopeMatches(record.owner, identity, accountCandidates(app)) &&
-              Number.isSafeInteger(record.draftSelectionRevision) && record.draftSelectionRevision > 0 &&
-              record.draftSelection) selected = normalizeDraftSelection(record.draftSelection).adapterId;
-        }
+        selected = draftHeader(prefix, row.id, owner => scopeMatches(owner, identity, accountCandidates(app)));
       } catch (_) { /* Missing legacy selection is not evidence of a chosen runtime. */ }
     }
     return { ...row, draftAdapterId: selected };
@@ -224,7 +241,7 @@ function visibleHistory(app, rows, identity, desktop = false, captured) {
 }
 async function storedText(app, file) {
   const stat = await fsp.lstat(file);
-  if (!stat.isFile()) return null;
+  if (!stat.isFile() || stat.nlink !== 1) return null;
   try {
     return await metadataSnapshot.readText(app.getPath('userData'), file, MAX_STORE_BYTES);
   } catch (error) {
@@ -324,14 +341,18 @@ function removeReservedSelection(app, created, owner, selection) {
 }
 
 function create({ app, identityOf, session, accountHistory, sharedHistory, cloudHistory, newCwd, loadStorageSdk: load, replace = fsp.rename, notify = () => {} }) {
+  const epoch = identity => require('../device-auth').historyEpoch(identity);
   async function auth() {
+    const selection = epoch();
     const identity = await identityOf(app);
+    if (selection !== epoch()) throw Error('账号或服务已切换，请在当前会话重试');
     if (!identity) throw Error('请先登录 SoduWork');
-    return { identity, owner: scope(identity), connection: connectionScope(identity) };
+    return { identity, owner: scope(identity), connection: connectionScope(identity), epoch: epoch(identity) };
   }
   async function guard(captured) {
     const now = await auth();
-    if (captured.owner !== now.owner || captured.connection !== now.connection) throw Error('账号或服务已切换，请在当前会话重试');
+    if (captured.owner !== now.owner || captured.connection !== now.connection || captured.epoch !== now.epoch)
+      throw Error('账号或服务已切换，请在当前会话重试');
   }
   async function nativeRow(id, captured, lookup) {
     await guard(captured);
@@ -346,7 +367,6 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
     const access = require('./history-access');
     access.assertReadable(app, id, access.actor(app, captured.identity), { ...row, id });
     if (row.cached === true) throw Error('这条会话是只读历史副本，不能保存工作表单');
-    memories.binding(app, id, captured.identity);
     // usageIdentity contains Hub and client identifiers, not an account-signed credential.
     // Validate account ownership through persisted memory, requirement, and segment bindings rather than treating missing tokens as unauthorized history.
     if (row.workOwner && !scopeMatches(row.workOwner, captured.identity, accountCandidates(app))) throw Error('这条会话属于另一个账号');
@@ -354,6 +374,9 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
     if (segments) require('./runtime-segments').assertOwner(app, segments, captured.identity);
     const linked = require('./requirement-context').read(app, id);
     if (linked && !scopeMatches(linked.owner, captured.identity, accountCandidates(app))) throw Error('这条需求会话属于另一个账号');
+    // Legacy bindings can migrate on first use. Finish all non-mutating
+    // permission checks before allowing that migration.
+    memories.binding(app, id, captured.identity);
     return { ...row, id };
   }
   async function resolve(id, captured) {
@@ -365,8 +388,14 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
   }
   const attempt = async action => {
     try { return await action(); }
-    catch (error) { return { ok: false, reason: String(error.message || error),
-      ...(['STALE_DRAFT_SELECTION', 'WORK_CONVERSATION_STARTED'].includes(error.code) ? { code: error.code } : {}) }; }
+    catch (error) {
+      const reason = String(error.message || error);
+      if (error.status === 403 || error.status === 401 || error.code === 'WORK_CARD_FORBIDDEN' ||
+          /另一个账号|其他账号|请切回原账号|请先登录|请切回原连接|无权操作/.test(reason))
+        return { ok: false, code: 'WORK_CARD_FORBIDDEN', reason: '无权操作，请检查当前账号和服务' };
+      return { ok: false, reason,
+        ...(['STALE_DRAFT_SELECTION', 'WORK_CONVERSATION_STARTED'].includes(error.code) ? { code: error.code } : {}) };
+    }
   };
   function draftOnly(id, row) {
     return row.workOnly === true && !session.findBySessionId?.(id) && !require('./runtime-segments').read(app, id);
@@ -376,7 +405,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
   }
   async function writeRecord(id, captured, record, validate = resolve) {
     const { cards, ...header } = record;
-    const file = location(app, id), text = JSON.stringify({ ...header, protection: protectionSummary(record), cards });
+    const file = location(app, id), text = history.encode({ ...header, protection: protectionSummary(record) }, cards, MAX_STORE_BYTES);
     if (Buffer.byteLength(text) > MAX_STORE_BYTES) throw Error('本会话的表单材料超过 256 MB，未保存，请减少附件或新建会话');
     await fsp.mkdir(directory(app), { recursive: true });
     // Some Windows filesystems reject extension changes during atomic rename.
@@ -632,12 +661,43 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
       return restoredCards(id, latest, record, captured);
     });
   }
+  // Only an explicit action can hydrate a saved editor. Resolve the actor and
+  // canonical local row again; the display projection grants no authority.
+  async function edit(rawId, cardId, revision) {
+    return attempt(async () => {
+      const id = sessionId(rawId);
+      if (typeof cardId !== 'string' || !Number.isSafeInteger(revision) || revision < 0) throw Error('工作表单标识或版本无效');
+      const captured = await auth();
+      return serial(location(app, id), async () => {
+        const access = require('./history-access'), actor = access.actor(app, captured.identity);
+        const validate = row => {
+          if (!require('./local-history-store.cjs').isLocalHistoryRow(row) || row.id !== id)
+            throw Error('本机工作表单已变化，请重新打开会话');
+          require('./requirement-partitions.cjs').assertVisible(app, id);
+          access.assertReadable(app, id, actor, row);
+          access.assertOwner(app, id, actor, row);
+        };
+        // Reject mismatched owners before reading the editable attachment bytes.
+        validate(await sharedHistory?.store?.get(id));
+        const record = await diskRecord(app, id);
+        owner(record, captured);
+        const card = record?.cards.find(item => item.id === cardId);
+        if (!card || !ACTIONS.has(card.actionId) || (card.revision || 0) !== revision)
+          throw Error('工作表单已变化，请重新打开会话');
+        const latest = await sharedHistory.store.get(id);
+        await guard(captured);
+        validate(latest);
+        return { ok: true, sessionId: id, card: restoredRequirementCard(card, captured) };
+      });
+    });
+  }
   async function save(rawId, value) {
     return attempt(async () => {
       const id = sessionId(rawId), captured = await auth(), card = normalizeCard(value), file = location(app, id);
       return serial(file, async () => {
-        const row = await resolve(id, captured), previous = await diskRecord(app, id);
+        const previous = await diskRecord(app, id);
         owner(previous, captured);
+        const row = await resolve(id, captured);
         const cards = previous?.cards.slice() || [], index = cards.findIndex(item => item.id === card.id);
         const before = index < 0 ? null : cards[index];
         if (before && !ACTIONS.has(before.actionId)) throw Error('这条历史记录只可查看');
@@ -659,7 +719,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
             draftSelectionRevision: previous.draftSelectionRevision } : {}) });
         notify({ kind: 'work-card-saved', sessionId: id, ref: '', cardId: saved.id, revision: saved.revision,
           presence: { ...publicPresence(row, previous?.draftSelection), at } });
-        return { ok: true, card: saved };
+        return { ok: true, card: saved, display: history.project(saved) };
       });
     });
   }
@@ -674,8 +734,10 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
           !Number.isSafeInteger(value.revision) || value.revision < 0) throw Error('草稿执行选项版本无效');
       const selected = normalizeDraftSelection(value.selection);
       return serial(location(app, id), async () => {
-        const row = await resolve(id, captured), previous = await diskRecord(app, id);
-        owner(previous, captured); assertDraftOnly(id, row);
+        const previous = await diskRecord(app, id);
+        owner(previous, captured);
+        const row = await resolve(id, captured);
+        assertDraftOnly(id, row);
         if (value.revision !== (previous?.draftSelectionRevision || 0))
           throw Object.assign(Error('执行选项已在其他窗口更新，请重新打开会话后选择'), { code: 'STALE_DRAFT_SELECTION' });
         const revision = value.revision + 1;
@@ -717,7 +779,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
       return { ok: true, sessionId: '' };
     });
   }
-  return { reserve, read, save, saveDraftSelection, findTaskCreation };
+  return { reserve, read, edit, save, saveDraftSelection, findTaskCreation };
 }
 function install({ ipcMain, BrowserWindow, ...options }) {
   const controller = create({ ...options, notify: event => {
@@ -726,6 +788,7 @@ function install({ ipcMain, BrowserWindow, ...options }) {
     }
   } });
   for (const [channel, method] of [['pi-session-reserve-work', 'reserve'], ['pi-session-work-cards', 'read'],
+    ['pi-session-edit-work-card', 'edit'],
     ['pi-session-save-work-card', 'save'], ['pi-session-save-work-draft-selection', 'saveDraftSelection'],
     ['pi-session-find-task-creation', 'findTaskCreation']]) {
     ipcMain.handle(channel, (event, ...args) => {
@@ -737,4 +800,4 @@ function install({ ipcMain, BrowserWindow, ...options }) {
   }
   return controller;
 }
-module.exports = { protection, protectionSnapshot, create, install, normalizeCard, visibleHistory, assertCreatedTask, location, ENTRY_TYPE, MAX_FILES, MAX_FILE_BYTES, MAX_STORE_BYTES };
+module.exports = { protection, protectionSnapshot, create, install, normalizeCard, visibleHistory, localDraftAdapter, readLocalHistory, assertCreatedTask, location, ENTRY_TYPE, MAX_FILES, MAX_FILE_BYTES, MAX_STORE_BYTES };

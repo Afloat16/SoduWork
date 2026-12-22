@@ -119,6 +119,9 @@ if (typeof electron === 'string') {
           modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', baseUrl: 'https://fixture.invalid', key: 'fixture-key' } }) },
           runnerRuntime: { async rpc(op, input) {
             calls.push({ op, input });
+            if (op === 'runtime.models') return { ok: true, data: {
+              ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [],
+            } };
             if (op === 'job.dispatch') {
               contract = input.ctx.taskGoal;
               return { ok: true, data: { ref: adapters._uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId), state: 'running' } };

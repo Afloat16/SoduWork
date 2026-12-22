@@ -349,6 +349,22 @@ function _placePetPosition(x, y, display, size, persist) {
     persist = false;
   }
   const nx = point.x, ny = point.y;
+  if (dragging) {
+    // Move the existing layer directly. The independent translate property
+    // composes with the pet's UI scale and bypasses its transform transition.
+    const delta = (nx + size.shiftX - _dragLeft) + 'px ' + (ny + size.shiftY - _dragTop) + 'px';
+    if (pet.style.translate !== delta) pet.style.translate = delta;
+    // Only a visible notice needs layout. Coalesce its measurement separately
+    // so the pointer never waits for a frame or forces a synchronous reflow.
+    if (bubbleVisible && _dragBubbleFrame === null) {
+      _dragBubbleFrame = requestAnimationFrame(() => {
+        _dragBubbleFrame = null;
+        positionPetBubble();
+      });
+    }
+    return;
+  }
+  if (pet.style.translate) pet.style.translate = '';
   const left = (nx + size.shiftX) + 'px', top = (ny + size.shiftY) + 'px';
   if (pet.style.right !== 'auto') pet.style.right = 'auto';
   if (pet.style.bottom !== 'auto') pet.style.bottom = 'auto';
@@ -424,8 +440,9 @@ let petPointerId = null;
 let releasePetPointer = null;
 let dragOX = 0, dragOY = 0;       /* Initial pointer coordinates. */
 let dragPX = 0, dragPY = 0;       /* Initial pet coordinates. */
+let _dragLeft = 0, _dragTop = 0;  /* Fixed layout origin until release. */
 let dragEndTime = 0;
-let _dragFrame = null;
+let _dragBubbleFrame = null;
 let _dragSize = null;
 let _pendX = 0, _pendY = 0;
 let _downOnRing = false;   /* Track whether pointerdown targeted a ring action. */
@@ -436,10 +453,12 @@ function _onPetPointerDown(e) {
   petPointerId = e.pointerId;
   dragOX = e.clientX;
   dragOY = e.clientY;
+  _dragLeft = pet.offsetLeft;
+  _dragTop = pet.offsetTop;
   if (pet.dataset?.companionId && typeof _petPositionSize === 'function') {
     _dragSize = _petPositionSize();
-    dragPX = pet.offsetLeft - _dragSize.shiftX;
-    dragPY = pet.offsetTop - _dragSize.shiftY;
+    dragPX = _dragLeft - _dragSize.shiftX;
+    dragPY = _dragTop - _dragSize.shiftY;
   } else {
     const rect = pet.getBoundingClientRect();
     dragPX = rect.left;
@@ -487,12 +506,7 @@ function _onPetPointerMove(e) {
   }
   _pendX = dragPX + dx;
   _pendY = dragPY + dy;
-  /* Throttle updates to animation frames. */
-  if (_dragFrame !== null) return;
-  _dragFrame = requestAnimationFrame(() => {
-    _dragFrame = null;
-    setPetPos(_pendX, _pendY, false);
-  });
+  setPetPos(_pendX, _pendY, false);
 }
 
 /*
@@ -501,9 +515,20 @@ function _onPetPointerMove(e) {
  */
 function _onPetPointerUp(e) {
   if (petPointerId === null || (e && e.pointerId !== petPointerId)) return;
+  // Chromium can deliver the release ahead of the last move. A cancellation,
+  // blur or missing button must still use the last known pressed position.
+  if (dragging && e?.type === 'pointerup' && e.button === 0 &&
+      Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+    const x = dragPX + (e.clientX - dragOX), y = dragPY + (e.clientY - dragOY);
+    if (x !== _pendX || y !== _pendY) {
+      _pendX = x;
+      _pendY = y;
+      setPetPos(x, y, false);
+    }
+  }
   petPointerId = null;
   const wasDragging = dragging;
-  if (_dragFrame !== null) { cancelAnimationFrame(_dragFrame); _dragFrame = null; }
+  if (_dragBubbleFrame !== null) { cancelAnimationFrame(_dragBubbleFrame); _dragBubbleFrame = null; }
   _dragSize = null;
   dragging = false;
   dragOX = dragOY = 0;
@@ -523,7 +548,7 @@ function _onPetPointerUp(e) {
     shrinkFromOverlay();
     dragEndTime = Date.now();
     globalThis.CompanionHost?.drag(false);
-    // A release, lost capture or blur can precede the last animation frame.
+    // Replace the temporary translation with the saved layout position once.
     setPetPos(_pendX, _pendY);
   } else if (!_downOnRing && e?.type === 'pointerup' && e.button === 0) {
     globalThis.CompanionHost?.click();
@@ -578,9 +603,10 @@ function updatePet() {
   /* Rebuild the SVG when character or gender changes. */
   renderPetSVG(cfg.gender);
 
-  /* All companions share the same authoritative task state. */
+  /* Static orbs keep their existing task and reminder behavior. */
   const soduWorkState = allDone ? 'complete' : (doing.length ? 'working' : (unfinished.length ? 'ready' : 'resting'));
-  globalThis.CompanionHost?.sync(soduWorkState);
+  if (globalThis.CompanionActivity) globalThis.CompanionActivity.sync(tasks);
+  else globalThis.CompanionHost?.sync(soduWorkState);
   if (typeof SoduWorkPetSkin !== 'undefined' && SoduWorkPetSkin.setState) {
     SoduWorkPetSkin.setState(soduWorkState);
   }

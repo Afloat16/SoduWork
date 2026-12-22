@@ -2,9 +2,9 @@
 (function (global) {
   'use strict';
   const MODES = [
-    ['standard', '默认权限', '常规操作自动执行，敏感操作询问'],
-    ['full', '完全访问', '读写文件、运行命令、访问网络'],
-    ['readonly', '只读', '仅分析和读取，不修改文件'],
+    ['standard', '默认权限', '工作区内处理文件，其他操作先询问'],
+    ['full', '完全访问', '可读写文件、运行命令、访问网络'],
+    ['readonly', '只读', '仅查看和分析，不修改文件'],
   ];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const text = source => global.SoduWorkI18n?.html ? global.SoduWorkI18n.html(source, source) : '<span>' + esc(source) + '</span>';

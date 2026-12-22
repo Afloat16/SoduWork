@@ -663,7 +663,7 @@
       buttons.push(edit);
       const gmail = templateKey === 'connector-gmail' && !plan.oauth;
       flow.form(join(plan.name, t('填写凭据')), join(t('填写内容不会进入对话。'),
-        plan.managed && t('下一步将提交至当前 Hub 授权。'),
+        plan.managed && plan.oauth?.source !== 'local' && t('下一步将提交至当前 Hub 授权。'),
         input?.ignored && t('未应用额外的连接串参数，请核对后继续。'),
         needsLocalCa() && t('当前 Hub 的本机 TLS 连接需要 CA 证书。'),
         gmail && (plan.allowWrites ? t('请准备具有 Gmail 读取和发送权限的 Google 访问令牌。') :

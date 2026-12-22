@@ -544,6 +544,7 @@
     restoreLoginAccount(reset);
     document.documentElement.classList.add('soduwork-auth-pending');
     document.body.classList.add('soduwork-client-auth-open');
+    if (global.SoduWorkGlobalSearch?.isOpen?.()) global.SoduWorkGlobalSearch.close();
     var detail = reason || {};
     if (detail.code === 'TOKEN_QUOTA_EXCEEDED' || detail.state === 'quota') {
       setStatus(detail.error || '\u672c\u6708 AI Token \u989d\u5ea6\u5df2\u7528\u5b8c\uff0c\u53ef\u6362\u7528\u5176\u4ed6\u8d26\u53f7\u6216\u8054\u7cfb\u7ba1\u7406\u5458\u3002', 'quota');

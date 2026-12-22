@@ -159,7 +159,11 @@ async function verifyFlowLaunch() {
   };
   const marker = "localStorage.getItem('soduwork.skin-flow.v2:' + JSON.stringify(['fixture', 'launch']))";
   async function launch(previewFlow, limited, setup = '') {
+    // Same-URL navigation can briefly keep the previous document alive. Send
+    // the preview state only after the new document has installed its listener.
+    const prior = await js('performance.timeOrigin');
     await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace' } });
+    await until(() => js(`performance.timeOrigin !== ${prior} && document.readyState === 'complete'`), 'new workspace document');
     win.webContents.send('workspace-motion-state', { active: true, limited, previewFlow });
     await js(`SoduWorkAPI.hubBase=()=> 'fixture'; ${setup}
       dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'launch'}}}));`);

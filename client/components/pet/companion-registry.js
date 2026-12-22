@@ -10,14 +10,14 @@
   function register(manifest) {
     const item = { width: 72, height: 72, renderer: 'static', group: 'still', ...manifest };
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(item.id) || !item.name || catalog.has(item.id) ||
-        !['still', 'animal', 'assistant'].includes(item.group) ||
-        !['static', 'three'].includes(item.renderer) ||
+        !['still', 'animal', 'assistant', 'pixel'].includes(item.group) ||
+        !['static', 'three', 'pixel'].includes(item.renderer) ||
         ![item.width, item.height].every(n => Number.isInteger(n) && n > 0 && n <= 256)) {
       throw new Error('Invalid or duplicate desktop companion: ' + item.id);
     }
     item.capabilities = Object.freeze({
-      gaze: item.renderer === 'three' ? 'eyes' : 'none',
-      speech: item.renderer === 'three'
+      gaze: item.renderer === 'static' ? 'none' : 'eyes',
+      speech: item.renderer !== 'static'
     });
     catalog.set(item.id, Object.freeze(item));
   }
@@ -33,7 +33,7 @@
   for (const [id, name, group, width] of [
     ['soduwork-signature', '背包海獭', 'animal', 144],
     ['red-panda', '围巾小熊猫', 'animal', 136],
-    ['basketball-chick', '篮球小鸡', 'animal', 136],
+    ['basketball-chick', '灌篮仔', 'animal', 136],
     ['office-hamster', '加班仓鼠', 'animal', 144],
     ['tianqing', '天青', 'assistant', 96],
     ['yaochuan', '曜川', 'assistant', 96],
@@ -42,6 +42,14 @@
   ]) {
     register({ id, name, group, renderer: 'three', width, height: 152,
       portrait: base + id + '.png', clip: base + id + '.webp', poses: base + id + '-poses.webp' });
+  }
+
+  for (const [id, name] of [
+    ['pixel-courier', '橘子邮差'], ['pixel-coder', '薄荷极客'],
+    ['pixel-bot', '星屏小瓦'], ['pixel-fox', '团尾小狐']
+  ]) {
+    register({ id, name, group: 'pixel', renderer: 'pixel', width: 144, height: 144,
+      portrait: base + id + '.png', poses: base + id + '-poses.png', atlas: base + id + '-atlas.png' });
   }
 
   // Resolve retired choices locally without rewriting a synced preference.

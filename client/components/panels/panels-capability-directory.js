@@ -3,6 +3,7 @@
   'use strict';
 
   const APP_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>';
+  const MARKET_EMPTY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6V5a2.75 2.75 0 1 1 5.5 0v1H16a2.25 2.25 0 0 1 2.25 2.25v2.5h1a2.75 2.75 0 0 1 0 5.5h-1v2.5A2.25 2.25 0 0 1 16 21H5.75a2.25 2.25 0 0 1-2.25-2.25v-2.5H4.75a2.75 2.75 0 0 0 0-5.5H3.5v-2.5A2.25 2.25 0 0 1 5.75 6Z"/></svg>';
 
   function h(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -220,6 +221,11 @@
       '<div class="cap-market-controls">' + dots + '</div></div>';
   }
 
+  function marketEmpty(title, detail) {
+    return '<div class="cap-empty sw-empty-state"><span class="sw-empty-state-icon">' + MARKET_EMPTY_ICON +
+      '</span><b class="sw-empty-state-title">' + h(title) + '</b><p class="sw-empty-state-description">' + h(detail) + '</p></div>';
+  }
+
   function bindMarketActions(root, ctx) {
     root.querySelectorAll('[data-cap-market-open]').forEach(button => {
       button.addEventListener('click', () => ctx.onOpenPlugin?.(button.dataset.capMarketOpen));
@@ -316,9 +322,9 @@
         '<button type="button" class="cap-market-toggle" data-market-available aria-pressed="' +
         onlyUninstalled + '"><i aria-hidden="true"></i>仅看未安装</button></div>' +
         (rows.length ? '<div class="cap-market-list">' + rows.map(item => marketRow(item)).join('') + '</div>' :
-          fallback ? '' : '<div class="cap-empty"><b>' + (query ? '没有匹配的企业插件' :
-            onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' :
-              '企业市场还没有可用插件') + '</b></div>');
+          fallback ? '' : marketEmpty(
+            query ? '没有匹配的企业插件' : onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' : '企业市场还没有可用插件',
+            query ? '换个关键词搜索能力、来源或分类。' : onlyUninstalled ? '取消筛选后可以查看市场中的全部插件。' : view.selected ? '管理员将已上架的插件分配到此分类后，你可以在这里查看。' : '发布的插件会在这里展示，稍后可以刷新市场。'));
       target.innerHTML = target === content
         ? '<section class="cap-market" aria-label="发现企业已发布的插件，查看详情后按需安装。">' +
           marketBanner(highlights) + '<div class="cap-market-results">' + results + '</div></section>'

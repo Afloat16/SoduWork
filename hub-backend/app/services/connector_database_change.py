@@ -218,6 +218,34 @@ def _sqlite_guard(conn, table, operation):
     conn.set_authorizer(only_target)
 
 
+def mysql_write_transaction(cur, table, timeout, *, create=False):
+    cur.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
+    cur.execute("SET SESSION innodb_lock_wait_timeout = %s", (timeout,))
+    if create:
+        return
+    cur.execute("START TRANSACTION READ WRITE")
+    # Acquire a transaction-duration metadata lock without reading rows
+    # or requiring SELECT from a column-only INSERT account.
+    cur.execute(f"SHOW COLUMNS FROM `{table}` WHERE FALSE")
+    cur.execute("SELECT engine FROM information_schema.tables WHERE table_schema=CAST(DATABASE() AS BINARY) "
+                "AND table_name=CAST(%s AS BINARY) AND table_type='BASE TABLE'", (table,))
+    if cur.fetchone() != ("InnoDB",):
+        raise InputError("只允许修改当前库中的 InnoDB 基础表")
+
+
+def mysql_primary_key(cur, table):
+    # COLUMNS hides ungranted columns. Start from the table's primary index
+    # and retain missing components so a visible prefix is never a row key.
+    cur.execute("SELECT c.column_name, c.data_type FROM information_schema.statistics AS s "
+                "LEFT JOIN information_schema.columns AS c "
+                "ON c.table_schema=CAST(s.table_schema AS BINARY) AND c.table_name=CAST(s.table_name AS BINARY) "
+                "AND c.column_name=CAST(s.column_name AS BINARY) AND FIND_IN_SET('select', c.privileges) "
+                "WHERE s.table_schema = CAST(DATABASE() AS BINARY) AND s.table_name = CAST(%s AS BINARY) "
+                "AND s.index_name=CAST('PRIMARY' AS BINARY) AND s.non_unique=0 ORDER BY s.seq_in_index", (table,))
+    rows = cur.fetchall()
+    return dict(rows) if all(name and kind for name, kind in rows) else {}
+
+
 def _lock(kind, cur, target, args, timeout):
     table = args["table"]
     create = args["operation"] == "create_table"
@@ -258,23 +286,15 @@ def _lock(kind, cur, target, args, timeout):
                     "ON a.attrelid=k.conrelid AND a.attnum=ANY(k.conkey) "
                     "WHERE k.contype='p' AND k.conrelid=%s", (row[0],))
     else:
-        cur.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
-        cur.execute("SET SESSION innodb_lock_wait_timeout = %s", (timeout,))
-        if create:
+        mysql_write_transaction(cur, table, timeout, create=create)
+        if "where" not in args:
             return
-        cur.execute("START TRANSACTION READ WRITE")
-        cur.execute(f"SELECT * FROM {target} LIMIT 0")
-        cur.execute("SELECT engine FROM information_schema.tables WHERE table_schema=CAST(DATABASE() AS BINARY) "
-                    "AND table_name=CAST(%s AS BINARY) AND table_type='BASE TABLE'", (table,))
-        if cur.fetchone() != ("InnoDB",):
-            raise InputError("只允许修改当前库中的 InnoDB 基础表")
-        cur.execute("SELECT column_name, data_type FROM information_schema.columns "
-                    "WHERE table_schema=CAST(DATABASE() AS BINARY) AND table_name=CAST(%s AS BINARY) "
-                    "AND column_key='PRI'", (table,))
-        keys = dict(cur.fetchall())
+        keys = mysql_primary_key(cur, table)
         # Numeric comparisons in MySQL can coerce a nonnumeric text key to zero.
-        for key, value in args.get("where", {}).items():
-            if keys.get(key) in {"tinyint", "smallint", "mediumint", "int", "bigint"}:
+        for key, value in args["where"].items():
+            if key not in keys:
+                continue  # The caller rejects incomplete or unknown keys.
+            if keys[key] in {"tinyint", "smallint", "mediumint", "int", "bigint"}:
                 if type(value) is not int and not (isinstance(value, str) and value.removeprefix("-").isascii()
                                                   and value.removeprefix("-").isdigit()):
                     raise InputError("请使用整数主键")

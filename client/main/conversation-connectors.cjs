@@ -3,6 +3,7 @@
 const { scope } = require('./platform-connections/runtime.cjs');
 const { fetchWithDeviceAuthRetry } = require('./device-auth-request');
 const grants = require('./pi-session/plugin-grant');
+const personal = require('./personal-connectors/index.cjs');
 const tags = require('../core/connector-tags');
 const credentials = require('../core/creation-credentials');
 const routing = require('./conversation/connector-routing.cjs');
@@ -113,7 +114,7 @@ async function catalog(identity, fetchImpl, signal) {
   if (!response.ok) throw Error('连接器目录不可用');
   const data = await response.json();
   if (!data || !Array.isArray(data.company) || !Array.isArray(data.personal)) throw Error('连接器目录不完整');
-  return data;
+  return personal.merge(identity, data);
 }
 function guidance(file, bridge, servers, platform = process.platform) {
   const q = value => JSON.stringify(value);
@@ -329,7 +330,8 @@ function resolver(options) {
         const renewable = managed && choice.kind === 'personal' && choice.mode === 'read' && tags.isManaged(choice.provider);
         const operationId = confirming && writes.operationId(owner, current.clientId, turn.submissionId);
         const conversationId = String(typeof options.ref === 'function' ? options.ref() : options.ref || 'conversation').slice(0, 128);
-        const data = await wait((options.request || grants.request)(current, {
+        const local = personal.forTurn(current, directory, choice, operationId);
+        const data = local || await wait((options.request || grants.request)(current, {
           pluginIds: [], personalMcpServers: selected, resourceProtocol: 1,
           ...(choice?.id ? { connectorSelection: { id: choice.id, name: choice.server, kind: choice.kind,
             ...(choice.mode ? { mode: choice.mode, revision: choice.revision } : {}),
@@ -373,7 +375,7 @@ function resolver(options) {
           if (!results || results.live()) receipt?.remember(directory, selectedRow);
         };
         ticket = data.mcpGrant.ticket;
-        if (confirming || renewable || results) {
+        if (local || confirming || renewable || results) {
           // The worker releases its cancellation callback as soon as this
           // resolver returns. The host owns the lease for the rest of the turn.
           const handle = options.activeHandle?.();
@@ -381,6 +383,7 @@ function resolver(options) {
           const host = confirming ? writes : renewals;
           lease = await host.create({
             choice, turn: { submissionId: turn.submissionId, text: turn.text }, ticket, lifetime, results,
+            localDispatch: local?.dispatch,
             ...(confirming ? { confirmation: data.mcpGrant.writeConfirmation, onWritten: remember } : {
               onRenewed: receipt?.remember,
               verified: Boolean(renewable && choice.revision && verifiedRevision === choice.revision), conversationId, timeoutMs,

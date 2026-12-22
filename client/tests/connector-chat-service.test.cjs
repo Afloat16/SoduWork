@@ -273,6 +273,27 @@ test('Gmail uses the bundled read-only account profile and keeps manual write se
   await unverified.cancel();
 });
 
+test('desktop OAuth already opened in the main process requires a local reference without a browser URL', async () => {
+  const f = gmailLogin();
+  delete f.meta.redirectUri;
+  f.meta.source = 'local';
+  const start = { source: 'local', openedExternally: true, attemptId: 'local-test' };
+  f.api.startConnectorOAuth = async () => start;
+  f.api.connectorOAuthStatus = async () => ({ state: 'connected', oauth: { provider: 'gmail', connectionId: 'local-grant' } });
+  const plan = await f.prepare('connector-gmail');
+  await plan.authorize();
+  await plan.probe();
+  const spec = f.calls.at(-1)[1];
+  assert.equal(spec.oauth.connectionId, 'local-grant');
+  assert.equal(spec.env.GOOGLE_ACCESS_TOKEN, '');
+  assert.equal((await plan.save()).id, spec.id);
+  for (const change of [{ source: 'remote' }, { attemptId: 'remote' }, { authorizationUrl: 'https://example.invalid' }]) {
+    f.api.startConnectorOAuth = async () => ({ ...start, ...change });
+    await assert.rejects((await f.prepare('connector-gmail')).authorize(), { code: 'oauth' });
+  }
+  assert.equal(f.calls.some(([op]) => op === 'open'), false);
+});
+
 test('an unreviewed account profile or altered authorization request never opens a browser', async () => {
   for (const edit of [meta => { meta.scopes = [...meta.scopes, 'https://www.googleapis.com/auth/gmail.send']; },
     meta => { meta.tokenField = 'OTHER'; }, meta => { meta.readOnly = false; }, (meta, rows) => rows.push(meta)]) {
@@ -2032,6 +2053,31 @@ test('new accounts rediscover the public application without copying the first a
   assert.equal(question.request.header, 'X-Gateway');
   assert.deepEqual(Array.from(question.request.enabledTools), info.tools);
   assert.deepEqual(f.calls, []);
+});
+
+test('personal discovery uses the main process browser and keeps the local binding through save', async () => {
+  const f = personalLoginFixture('registered');
+  Object.assign(f.preview, { source: 'local', redirectUri: 'http://127.0.0.1:43731/' });
+  f.api.startConnectorOAuth = async (provider, id, spec) => {
+    assert.equal(provider, 'managed:self-' + id.replaceAll('-', ''));
+    f.provider.id = provider;
+    f.calls.push(['start', provider, id, spec]);
+    return { attemptId: 'local-attempt', source: 'local', openedExternally: true };
+  };
+  f.api.connectorOAuthStatus = async () => ({ state: 'connected',
+    oauth: { provider: f.provider.id, connectionId: 'local-grant' } });
+  f.api.reviewConnectorOAuth = async ref => {
+    assert.equal(ref, 'local-grant');
+    return { provider: f.provider.id, tools: ['list_items'] };
+  };
+  await f.custom();
+  await f.submit({ endpoint: f.provider.url });
+  await f.choose('oauth');
+  assert.match(f.prompt.detail, /list_items/);
+  await f.choose('probe');
+  await f.choose('save');
+  assert.deepEqual(f.calls.map(row => row[0]), ['discover', 'start', 'preflight', 'probe', 'save']);
+  assert.equal(f.calls.at(-1)[1].oauth.connectionId, 'local-grant');
 });
 
 test('registration requires separate consent and secret input stays out of discovery, probe and save', async () => {

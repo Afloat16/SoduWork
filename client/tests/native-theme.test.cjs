@@ -52,12 +52,13 @@ test('navigation invalidates cached appearance; stale and ID-reused sources cann
 test('appearance payload only allows bounded literal colors and font names, never URLs, CSS rules or approval fields', () => {
   const value = normalize({ theme: 'x\" onclick=allow()', skin: '../other', decision: 'allow', acknowledged: true,
     tokens: { '--bg-0': '#fffdfa', '--accent': 'url(https://example.com)', '--ink': '#fffdfa',
-      '--line': 'rgba(0, 0, 0, .08)', '--bg-2': 'rgba(0,0,0,0)', '--font-ui': 'A;opacity:0',
+      '--line': 'rgba(0, 0, 0, .08)', '--bg-2': 'rgba(0,0,0,0)', '--access-risk': '#be2943', '--font-ui': 'A;opacity:0',
       '--font-display': '"Segoe UI Variable Display","Noto Sans SC",sans-serif', '--consent-risk': 'transparent',
       '--bg-3': 'rgb(999,0,0)', '--accent-soft': 'expression(alert(1))', '--evil': 'red' } });
   assert.equal(value.theme, 'vivid'); assert.equal(value.skin, ''); assert.equal(value.decision, undefined);
   assert.equal(value.tokens['--accent'], undefined); assert.equal(value.tokens['--font-ui'], undefined);
   assert.equal(value.tokens['--bg-2'], undefined); assert.equal(value.tokens['--bg-3'], undefined);
+  assert.equal(value.tokens['--access-risk'], '#be2943');
   assert.equal(value.tokens['--consent-risk'], undefined); assert.equal(value.tokens['--ink'], '#242427');
   assert.equal(value.tokens['--line'], 'rgba(0, 0, 0, .08)');
   assert.equal(value.tokens['--font-display'], '"Segoe UI Variable Display","Noto Sans SC",sans-serif');

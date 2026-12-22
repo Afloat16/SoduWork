@@ -11,7 +11,6 @@ from ..db import get_session
 from ..deps import current_client
 from ..models import Client
 from ..services import (
-    capability_catalog,
     mcp_export,
     mcp_import,
     mcp_personal_write,
@@ -30,36 +29,7 @@ async def upload(file):
         raise HTTPException(400, str(exc)) from exc
 
 
-def personal_candidates(parsed):
-    for item in parsed["items"]:
-        row = item["row"]
-        if not item["valid"]:
-            continue
-        if row.get("command") == "soduwork-api":
-            row.update(approved=True, approvedTarget="api:" + row["apiDefinition"]["id"])
-            try:
-                item["row"] = mcp_servers.personal_spec(row)
-            except ValueError as exc:
-                item["valid"] = False
-                item["errors"].append(str(exc))
-            continue
-        if row["type"] == "stdio":
-            template = next((t for t in capability_catalog.MCP_TEMPLATES
-                             if t.get("template", {}).get("command") == row["command"]
-                             and t.get("template", {}).get("args", []) == row["args"]
-                             and (t.get("configurable") or t.get("template", {}).get("env", {}) == row["env"])), None)
-            if not template:
-                item["valid"] = False
-                item["errors"].append("自定义本地命令需管理员导入；个人连接仅支持可信模板")
-                continue
-            row["templateKey"] = template["key"]
-        row.update(approved=True, approvedTarget=row.get("templateKey") or row["url"])
-        try:
-            item["row"] = mcp_servers.personal_spec(row)
-        except ValueError as exc:
-            item["valid"] = False
-            item["errors"].append(str(exc))
-    return parsed
+personal_candidates = mcp_import.personal_candidates
 
 
 @router.post("/mcp-servers/export")

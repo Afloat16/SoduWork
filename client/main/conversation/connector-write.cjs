@@ -78,7 +78,7 @@ function failed(id, text) {
 
 // Keep the Hub capability in the host. The agent receives only this revocable
 // local lease. Sign and dispatch the original arguments, never the rendered SQL.
-async function create({ choice, turn, ticket, url, lifetime, authorize, interact, confirmation, onWritten, results, fetchImpl = global.fetch }) {
+async function create({ choice, turn, ticket, url, lifetime, authorize, interact, confirmation, onWritten, results, localDispatch, fetchImpl = global.fetch }) {
   if (!supported(choice.provider, choice.writeTool) || choice.writeTool === 'database_change' && confirmation !== 1) throw Error('未知写入操作');
   if (confirmation !== undefined && confirmation !== 1) throw Error('请更新客户端以确认写入');
   let used = false;
@@ -138,7 +138,7 @@ async function create({ choice, turn, ticket, url, lifetime, authorize, interact
         const identity = await authorize(signal, writing);
         if (writing && !matches()) return failed(id, results.unavailable);
         let capability = ticket;
-        if (writing && confirmation === 1) {
+        if (writing && confirmation === 1 && !localDispatch) {
           // Only the trusted host can turn the approved preview into a short-lived write grant.
           const hub = String(identity?.hub || '').replace(/\/+$/, '');
           if (!identity?.session || url !== hub + '/api/v1/mcp') return reject();
@@ -155,7 +155,8 @@ async function create({ choice, turn, ticket, url, lifetime, authorize, interact
         signal.throwIfAborted();
         if (writing && !matches()) return failed(id, results.unavailable);
         dispatched = true;
-        const response = await fetchImpl(url, { method: 'POST', redirect: 'error', signal, body: serialized,
+        const response = localDispatch ? Response.json(await localDispatch(identity, JSON.parse(serialized), signal, writing)) :
+          await fetchImpl(url, { method: 'POST', redirect: 'error', signal, body: serialized,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + capability } });
         if (!response.ok) throw Error();
         const reply = await response.json();

@@ -30,7 +30,8 @@ function fixture(config = {}, initialDisplays) {
   pet.getBoundingClientRect = () => {
     if (hidden()) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
     const width = pet.offsetWidth * state.scale, height = pet.offsetHeight * state.scale;
-    const left = pet.offsetLeft + (pet.offsetWidth - width) / 2, top = pet.offsetTop + (pet.offsetHeight - height) / 2;
+    const [dx = 0, dy = 0] = pet.style.translate ? pet.style.translate.split(' ').map(parseFloat) : [];
+    const left = pet.offsetLeft + dx + (pet.offsetWidth - width) / 2, top = pet.offsetTop + dy + (pet.offsetHeight - height) / 2;
     return { left, top, right: left + width, bottom: top + height, width, height };
   };
   const bubbleWidth = () => Math.min(220, parseFloat(bubble.style.maxWidth) || Infinity,
@@ -453,8 +454,11 @@ test('portrait drag paints without layout reads or Store writes until one final 
     inside(f.rect(), primary().workArea);
   }
   assert.equal(reads, baseline, 'steady drag frames reuse measured dimensions');
-  assert.equal(f.pet.style.left, '368px');
-  assert.equal(f.pet.style.top, '170px');
+  assert.equal(f.pet.style.left, '188px');
+  assert.equal(f.pet.style.top, '110px');
+  assert.equal(f.pet.style.translate, '180px 60px');
+  assert.equal(f.rect().left, 356);
+  assert.equal(f.rect().top, 151);
   assert.equal(JSON.stringify(f.config), before);
   assert.equal(writes, 0);
   assert.equal(f.store._cfgRevision, 0);
@@ -464,6 +468,7 @@ test('portrait drag paints without layout reads or Store writes until one final 
   f.context._onPetPointerUp(pointer(620, 410));
   f.context._onPetPointerBlur();
   f.flushFrames();
+  assert.equal(f.pet.style.translate, '');
   assert.equal(f.pet.style.left, '588px');
   assert.equal(f.pet.style.top, '300px');
   assert.equal(f.store._cfgRevision, 1);
@@ -491,7 +496,8 @@ test('a display or scale change during drag keeps the live point and re-clamps w
   f.context._onPetPointerMove(pointer(725));
   f.flushFrames();
   f.restore();
-  assert.equal(f.pet.style.left, '700px');
+  assert.equal(f.rect().left, 700);
+  assert.equal(f.pet.style.left, '200px');
   const screen = primary({ workArea: { x: 0, y: 20, width: 600, height: 450 } });
   f.state.scale = 1.25;
   f.displays([screen]);
@@ -505,4 +511,30 @@ test('a display or scale change during drag keeps the live point and re-clamps w
   assert.equal(f.config.hubX, 519);
   assert.equal(f.config.petAnchor.savedX, 519);
   assert.equal(f.config.petAnchor.displayId, 1);
+});
+
+test('an open notice measures once per frame while the pet tracks every move and release', () => {
+  const f = fixture({ hubX: 200, hubY: 200 }, [primary()]);
+  const pointer = (x, y, type) => ({ pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: y, type, preventDefault() {} });
+  f.pet.dataset.companionId = 'soduwork-logo';
+  f.show('Ready to review');
+  const before = f.bubbleRect();
+  f.context._onPetPointerDown(pointer(225, 225));
+  for (const x of [240, 270, 300]) {
+    f.context._onPetPointerMove(pointer(x, 225));
+    assert.equal(f.rect().left, x - 25);
+    assert.equal(f.frames.size, 1);
+    assert.deepEqual(f.bubbleRect(), before);
+  }
+  f.flushFrames();
+  assert.equal(f.bubbleRect().left, before.left + 75);
+  f.context._onPetPointerMove(pointer(380, 225));
+  assert.equal(f.frames.size, 1);
+  f.context._onPetPointerUp(pointer(410, 225, 'pointerup'));
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.pet.style.translate, '');
+  assert.equal(f.rect().left, 385);
+  assert.equal(f.bubbleRect().left, before.left + 185);
+  assert.equal(f.config.hubX, 385);
+  assert.equal(f.saves(), 1);
 });

@@ -14,4 +14,17 @@ function strip(value) {
   const text = String(value || ''), start = text.lastIndexOf(START), end = text.lastIndexOf(END);
   return start >= 0 && end >= start ? text.slice(0, start).trimEnd() : text;
 }
-module.exports = { START, END, augment, strip };
+// Intent checks need an exact generated suffix. A correction or attachment
+// after a literal marker must not turn into a bare "continue".
+function stripGenerated(text) {
+  if (!text.endsWith(END)) return text;
+  const start = text.lastIndexOf('\n\n' + START);
+  if (start < 0) return text;
+  const visible = text.slice(0, start);
+  try {
+    const guide = JSON.parse(text.slice(start + 2 + START.length, -END.length));
+    if (typeof guide?.runtimeGuide === 'string' && augment(visible, guide.runtimeGuide) === text) return visible;
+  } catch { /* Ordinary text. */ }
+  return text;
+}
+module.exports = { START, END, augment, strip, stripGenerated };

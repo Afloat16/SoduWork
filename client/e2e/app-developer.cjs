@@ -51,6 +51,16 @@ app.whenReady().then(async () => {
   // real client is deliberately not allowed to invoke the selected-draft IPC.
   const read = await js(host.webContents, 'soduWorkAPI.conversationSession.recentPluginDraft()');
   assert.equal(read.ok, true, read.reason);
+  // Render the generated app through the same install card used for plugin drafts.
+  await js(host.webContents, fs.readFileSync(path.resolve(__dirname, '../components/panels/chat-output-links.js'), 'utf8'));
+  const artifact = { artifactId: entry.artifactId, name: entry.relative, pluginDraft: true, pluginName: read.body.name,
+    pluginIdentity: read.body.key, pluginValidation: { state: 'ready' } };
+  await js(host.webContents, `ChatOutputLinks.pluginDrafts(document.body, [${JSON.stringify(artifact)}],
+    ${JSON.stringify(session.sessionId)}); void 0`);
+  const button = 'document.querySelector("[data-install-plugin-draft=app-draft]")';
+  assert.equal(await js(host.webContents, button + '.textContent'), '检查并安装');
+  assert.equal(await js(host.webContents, button + '.checkVisibility() && !' + button + '.disabled'), true);
+  report.cases.push('A ready app shows the shared review button before preflight.');
   const checked = await js(host.webContents, 'soduWorkAPI.personalPlugins.preflight(' + JSON.stringify(read.body) + ')');
   assert.equal(checked.ok, true); assert.equal(checked.manifest.template, 'app');
   const created = await js(host.webContents, 'soduWorkAPI.personalPlugins.create(' + JSON.stringify(read.body) + ')');

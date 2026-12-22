@@ -4,6 +4,7 @@ import { batch, box, cord, joint, loft } from './tianqing/Body.mjs'
 import { profile } from './tianqing/Surface.mjs'
 import { makeOtterHead, oval, graphite, silver, teal } from './office-pet-face.mjs'
 import { otterArm } from './pet-arm.mjs'
+import { pointerPitch } from './tianqing/PetMotion.mjs'
 
 const { sin, cos, max, abs, PI } = Math
 const { damp, lerp, smoothstep } = T.MathUtils
@@ -171,7 +172,7 @@ export class Otter {
     this.head.scale.set(1-.041*ease,1+.056*fold,1)
     this.head.position.set(11*ease,694+5*breath-24*sleep-28*ease+work*3*sin(t*13),24+19*fold+38*sleep)
     const follow = (1-work)*(1-sleep)
-    this.head.rotation.set(damp(this.head.rotation.x,-.18*y-.065*follow*lookY+.31*sleep+.018*breath+.16*settle+.05*ease+.20*work,11,dt),
+    this.head.rotation.set(damp(this.head.rotation.x,-.18*y-pointerPitch(lookY, follow, .065)+.31*sleep+.018*breath+.16*settle+.05*ease+.20*work,11,dt),
       damp(this.head.rotation.y,.32*x+.07*follow*lookX+.038*sin(t*1.6)-.47*turn+.04*ease,10,dt),
       damp(this.head.rotation.z,.076*ready*step-.17*sleep+.14*smile+.13*lift+work*.04*focus
         -.12*ease+fold*.025*breath,8,dt))

@@ -56,7 +56,8 @@ function fixture({ id = 'tianqing', preview = false, prefs = {}, reduced = false
 
 test('all animated companions turn as far on desktop as in a larger preview, without oversteering', async () => {
   const ids = ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster',
-    'tianqing', 'yaochuan', 'silver-boy', 'silver-girl'];
+    'tianqing', 'yaochuan', 'silver-boy', 'silver-girl',
+    'pixel-courier', 'pixel-coder', 'pixel-bot', 'pixel-fox'];
   for (const id of ids) {
     const desk = fixture({ id });
     const preview = fixture({ id, preview: true });

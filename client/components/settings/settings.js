@@ -84,6 +84,7 @@ function applyPetVisible() {
   if (!p) return;                       /* Workspace windows have no desktop pet. */
   /* Visibility follows the persisted preference; no temporary override is applied. */
   const on = cfg.petVisible === true;
+  globalThis.syncCompanionLayer?.();
   p.style.display = on ? '' : 'none';
   if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
@@ -96,7 +97,7 @@ function applyDockVisible() {
 }
 /* Refresh form values when tray actions change the same preferences. */
 function syncDeskFlagChks() {
-  [['dockVisibleChk', 'dockVisible'], ['petVisibleChk', 'petVisible'], ['companionVisibleChk', 'petVisible'],
+  [['dockVisibleChk', 'dockVisible'], ['petVisibleChk', 'petVisible'],
    ['trayVisibleChk', 'trayVisible']].forEach(([id, key]) => {
     const el = document.getElementById(id);
     if (el) el.checked = key === 'trayVisible' ? cfg[key] !== false : cfg[key] === true && (key !== 'dockVisible' || cfg.tasksOn !== false);
@@ -293,14 +294,12 @@ function _bindSettingsEvents() {
   _bindAccount();
 
   /* Persist desktop-pet visibility and broadcast it to the overlay window. */
-  for (const id of ['petVisibleChk', 'companionVisibleChk']) {
-    const pv = document.getElementById(id);
-    if (!pv) continue;
+  const pv = document.getElementById('petVisibleChk');
+  if (pv) {
     pv.checked = cfg.petVisible === true;
     pv.addEventListener('change', () => {
       cfg.petVisible = pv.checked;
       saveCfg('petVisible');
-      syncDeskFlagChks();
       applyPetVisible();
     });
   }

@@ -137,7 +137,7 @@ def statement(kind: str, name: str, args: dict, *, values: dict | None = None) -
         columns = "column_name, data_type, is_nullable"
         if kind == "mysql":
             from .connector_mysql_insert import COLUMN_FIELDS
-            columns = COLUMN_FIELDS + ", column_key = 'PRI' AS primary_key"
+            columns = COLUMN_FIELDS
         elif kind == "postgres":
             columns += (", character_maximum_length, numeric_precision, numeric_scale, column_default, is_identity, "
                         "is_generated, EXISTS (SELECT 1 FROM pg_catalog.pg_constraint pk "
@@ -226,8 +226,8 @@ def _verify_target(cursor, kind, values):
         if (not isinstance(visible, (tuple, list)) or len(visible) != 1
                 or type(visible[0]) is not int or visible[0] != 1):
             raise AuthenticationError()
-        # Table visibility alone does not imply SELECT on every column.
-        cursor.execute("SELECT * FROM `" + table + "` LIMIT 0")
+        # Verify read access without requesting every column.
+        cursor.execute("SELECT 1 FROM `" + table + "` LIMIT 0")
         if not cursor.description or cursor.fetchone() is not None:
             raise ValueError("数据库未返回有效检查结果")
     return "table_read"
@@ -252,11 +252,36 @@ def _sql(kind, values, name, args, timeout, *, include_keys=False):
             cursor.execute("START TRANSACTION READ ONLY")
         if name is None:
             return True, _verify_target(cursor, kind, values)
-        cursor.execute(sql, params)
+        try:
+            cursor.execute(sql, params)
+        except Exception as exc:
+            # Narrow only an implicit MySQL wildcard rejected for column access.
+            # Keep explicit projections, filters, ordering and pagination intact.
+            if (kind != "mysql" or name != "read_rows" or "columns" in args
+                    or not exc.args or exc.args[0] not in (1142, 1143)):
+                raise
+            cursor.execute("SELECT column_name FROM information_schema.columns "
+                           "WHERE table_schema=CAST(DATABASE() AS BINARY) AND table_name=CAST(%s AS BINARY) "
+                           "AND FIND_IN_SET('select', privileges) AND NOT INSTR(UPPER(extra), 'INVISIBLE') "
+                           "ORDER BY ordinal_position LIMIT 65", (args["table"],))
+            readable = [row[0] for row in cursor.fetchmany(65)]
+            if not readable:
+                raise
+            sql, params, limit = statement(kind, name, {**args, "columns": readable}, values=values)
+            cursor.execute(sql, params)
         columns = [str(c[0]) for c in cursor.description]
         rows = cursor.fetchmany(limit)
         keys = []
-        if include_keys and rows:
+        if kind == "mysql" and name == "describe_table":
+            # COLUMN_KEY can report PRI for a unique index on a table without a primary key.
+            primary = changes.mysql_primary_key(cursor, args["table"]) if rows else {}
+            if not primary.keys() <= {row[0] for row in rows}:
+                primary = {}
+            columns.append("primary_key")
+            rows = [(*row, int(row[0] in primary)) for row in rows]
+        elif include_keys and rows and kind == "mysql":
+            keys = list(changes.mysql_primary_key(cursor, args["table"]))
+        elif include_keys and rows:
             scope = {key: args[key] for key in ("schema", "table") if key in args}
             describe, bound, cap = statement(kind, "describe_table", scope, values=values)
             cursor.execute(describe, bound)

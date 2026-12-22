@@ -100,9 +100,15 @@
     if (row.tokenField !== profile.tokenField || row.readOnly === false ||
         !Array.isArray(row.scopes) || row.scopes.length !== profile.scopes.length ||
         !profile.scopes.every(scope => row.scopes.includes(scope))) return null;
+    if (row.source === 'local') return ['google', 'microsoft', 'linear'].includes(profile.family) &&
+      row.readOnly === true && !row.redirectUri ? { ...row, ...profile } : null;
     // Older Hubs omit redirectUri. Tie their callback to the active Hub.
     const redirectUri = row.redirectUri ?? (hubBase && new URL('/api/v1/mcp-servers/oauth/callback', hubBase).href);
     return redirectUri ? { ...row, ...profile, redirectUri } : null;
+  }
+  function localLoginStarted(started) {
+    return started?.source === 'local' && started.openedExternally === true && !started.authorizationUrl &&
+      typeof started.attemptId === 'string' && started.attemptId.startsWith('local-');
   }
   // Validate both editor and chat launches against the bundled profile.
   function accountLoginUrl(id, url, redirect, attempt) {
@@ -130,7 +136,7 @@
       requested.length === scopes.length && scopes.every(scope => requested.includes(scope)) &&
       [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
   }
-  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, loginMetadata, accountLoginUrl, ...controls };
+  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, loginMetadata, localLoginStarted, accountLoginUrl, ...controls };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.SoduWorkConnectorConfig = api;
 })(typeof window === 'undefined' ? globalThis : window);

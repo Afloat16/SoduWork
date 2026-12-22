@@ -942,3 +942,20 @@ for (const [locale, welcome, register, recover, script] of [
     f.setLocale(locale); assert.equal(f.gate.querySelector('h1').textContent, recover);
   });
 }
+
+test('preloaded local history cannot dismiss the modal login gate while restoring or offline', async () => {
+  const f = bootView();
+  f.window.__deskPanel = 'workspace';
+  f.window.soduWorkAPI = { conversationSession: { readLocalHistory() {} } };
+  f.window.WorkspaceNavigation = { deviceHistoryId: 'local' };
+  f.window.NativeChat = { sessionInfo: () => ({ sessionId: 'local', devicePage: true }) };
+  const checkGate = () => {
+    assert.equal(f.document.documentElement.classList.contains('soduwork-auth-pending'), true);
+    assert.equal(f.gate.getAttribute('aria-modal'), 'true');
+    assert.equal(f.gate.hidden, false);
+  };
+  const startup = f.window.ClientAuth.bootForTest();
+  checkGate();
+  f.failEnrollment(Error('offline')); await startup;
+  checkGate();
+});

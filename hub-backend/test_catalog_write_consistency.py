@@ -136,7 +136,8 @@ class CatalogWriteTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.http.put(route, params={"withRevision": "true"}, json={**base, "petStyleId": "tianqing"})
         self.assertEqual(saved.status_code, 200, saved.text)
         for companion in ("soduwork-signature", "red-panda", "basketball-chick", "office-hamster",
-                          "tianqing", "yaochuan", "silver-boy", "silver-girl", "floating-boy"):
+                          "tianqing", "yaochuan", "silver-boy", "silver-girl", "floating-boy",
+                          "pixel-courier", "pixel-coder", "pixel-bot", "pixel-fox"):
             change = {"petStyleId": companion, "_configRevision": saved.json()["_configRevision"]}
             saved = await self.http.put(route, params={"withRevision": "true"}, json=change)
             self.assertEqual(saved.status_code, 200, saved.text)

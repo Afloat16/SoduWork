@@ -7,7 +7,8 @@
   let behavior = null;
   let id = '';
   let taskState = 'resting';
-  let completion = 0;
+  let afterFeedback = 'resting';
+  let feedbackTimer = 0;
   // Mount on first paint so the overlay can submit its initial native shape.
   let nativeVisible = true;
   let shape = null;
@@ -98,7 +99,8 @@
   }
 
   function release() {
-    clearTimeout(completion);
+    clearTimeout(feedbackTimer);
+    delete node.dataset.companionFeedback;
     behavior?.dispose();
     behavior = null;
     active?.dispose();
@@ -107,10 +109,25 @@
     node.classList.remove('companion-active');
   }
 
-  function sync(next = taskState) {
+  function apply(state) {
+    // Both cues use the standing pose. Pending confirmation must keep the
+    // idle controller awake, even if the desktop has been idle for hours.
+    const cue = state === 'waiting' || state === 'failed';
+    if (cue) node.dataset.companionFeedback = state;
+    else delete node.dataset.companionFeedback;
+    const activity = cue ? 'ready' : state;
+    behavior?.setState(activity);
+    // Only the idle controller may seat a character when no tasks are open.
+    active?.setState(activity === 'resting' ? 'ready' : activity);
+  }
+
+  function sync(next = taskState, fallback = afterFeedback) {
     const changed = next !== taskState;
-    // Hydrating a history of finished tasks is not a new completion.
-    const celebrate = next === 'complete' && (taskState === 'working' || taskState === 'ready');
+    afterFeedback = fallback;
+    // Completed history is silent. Failures come from live notifications.
+    // Neither outcome should replay when an actor is mounted again.
+    const outcome = next === 'complete' || next === 'failed';
+    const play = next === 'failed' ? changed : ['working', 'ready', 'waiting'].includes(taskState);
     taskState = next;
     const item = CompanionRegistry.current(cfg);
     if (id !== item.id) {
@@ -134,17 +151,9 @@
     if (!behavior && host.CompanionBehavior) {
       behavior = host.CompanionBehavior.desktop(node, active, item, cfg);
     }
-    clearTimeout(completion);
-    // "resting" in the legacy task feed means no open tasks. Only the idle
-    // controller may seat an actor. Pending tasks keep it standing indefinitely.
-    const apply = state => {
-      behavior?.setState(state);
-      active?.setState(state === 'resting' ? 'ready' : state);
-    };
-    apply(next === 'complete' && !celebrate ? 'resting' : next);
-    if (celebrate) {
-      completion = setTimeout(() => apply('resting'), 2600);
-    }
+    clearTimeout(feedbackTimer);
+    apply(outcome && !play ? afterFeedback : next);
+    if (outcome && play) feedbackTimer = setTimeout(() => apply(afterFeedback), 2600);
   }
 
   document.addEventListener('visibilitychange', () => sync());
@@ -160,6 +169,7 @@
   });
   host.CompanionHost = Object.freeze({
     sync, hitRects,
+    get activeId() { return active ? id : null; },
     get nativeVisible() { return nativeVisible; },
     click: () => behavior?.click(),
     resetClicks: () => behavior?.resetClicks(),

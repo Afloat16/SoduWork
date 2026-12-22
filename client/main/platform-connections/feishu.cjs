@@ -86,6 +86,8 @@ async function verifyCredentials(appId, appSecret, fetchImpl = fetch) {
   return true;
 }
 async function request(identity, method, route, body, headers = {}) {
+  const local = require('../personal-connectors/index.cjs').current();
+  if (local) return require('../personal-connectors/feishu.cjs').request(local, identity, method, route, body, headers);
   let response, data;
   try {
     response = await require('../device-auth-request').fetchWithDeviceAuthRetry(identity, identity.hub.replace(/\/+$/, '') + '/api/v1' + route, {
@@ -151,7 +153,7 @@ async function register(identity, scope, value, guard = async () => {}, verifyLo
   await guard();
   const existing = snapshot === undefined ? await registrationSnapshot(identity, scope, profile) : snapshot;
   const selected = spec(scope, value, profile);
-  // The Hub replaces a whole row on upsert. Keep its policy even during a new consent.
+  // Upsert replaces a whole row. Preserve tool restrictions across renewals.
   if (existing) {
     for (const field of ['enabledTools', 'disabledTools', 'startupTimeoutSeconds', 'toolTimeoutSeconds']) {
       if (Object.hasOwn(existing, field)) selected[field] = existing[field];
@@ -173,7 +175,7 @@ async function register(identity, scope, value, guard = async () => {}, verifyLo
     } catch { throw conflict; } finally { proof.close(); }
     selected.id = existing.id;
   }
-  // Hub-side edits win over a stale local copy on automatic restart.
+  // The directory wins over a stale profile on automatic restart.
   if (Array.isArray(existing?.tags)) selected.tags = require('../../core/connector-tags').normalize(existing.tags);
   // The real Runner performs initialize + tools/list before the connection is enabled.
   await guard();
@@ -425,6 +427,9 @@ async function connect(app, identity, scope, options, safeStorage, identityOf) {
   verifyAccount(value, account);
   await sameOwner(app, scope, identityOf, signal, profile);
   value = { ...value, ...granted, ...account, authMode: 'user' };
+  // An older Hub may still hold the previous proxy credential. Never reuse
+  // it for a new device-local registration after an explicit authorization.
+  if (require('../personal-connectors/index.cjs').current()) value.bearer = crypto.randomBytes(32).toString('base64url');
   let result;
   try {
     result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile, { onActivated });

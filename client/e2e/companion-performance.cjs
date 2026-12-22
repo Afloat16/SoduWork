@@ -79,15 +79,28 @@ async function measure() {
     pet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0,
       buttons: type === 'pointerup' ? 0 : 1, pointerId: 2, pointerType: 'mouse', clientX:x, clientY:y }));
   }
-  let last;
+  // Measure the pointer event to style update, not the time to GPU presentation.
+  let last, lastMove, lag, layoutMoves;
   new MutationObserver(() => {
-    if (moves && pet.style.left !== last) {
-      last = pet.style.left;
-      moves.push(performance.now());
-    }
+    if (!moves || lastMove == null) return;
+    const { left, top, translate } = pet.style;
+    const layout = left + '/' + top;
+    if (last.layout === layout && last.translate === translate) return;
+    if (last.layout !== layout) layoutMoves++;
+    last = { layout, translate };
+    const now = performance.now();
+    moves.push(now);
+    lag.push(now - lastMove);
+    lastMove = null;
   }).observe(pet, { attributes: true, attributeFilter: ['style'] });
   rememberOverlayDisplays({ displays: [{ id: 1, x: 0, y: 0, width: innerWidth, height: innerHeight, primary: true }] });
+  // Canvas readback misses CSS opacity applied by the desktop container.
+  function checkOpacity(id, phase) {
+    const opacity = getComputedStyle(pet).opacity;
+    if (opacity !== '1') throw Error(id + ' desktop opacity during ' + phase + ': ' + opacity);
+  }
   const challenge = async (id, phase, ms) => {
+    checkOpacity(id, phase);
     const dragging = phase === 'drag';
     const bounds = phase === 'look' && pet.getBoundingClientRect();
     const picture = pet.querySelector('.companion-picture');
@@ -97,6 +110,8 @@ async function measure() {
     if (dragging) pointer('pointerdown');
     const frames = [];
     draws = []; moves = []; samples = 0;
+    last = { layout: pet.style.left + '/' + pet.style.top, translate: pet.style.translate };
+    lastMove = null; lag = []; layoutMoves = 0;
     bench.shapes = bench.saves = 0;
     const start = await next();
     let t = start;
@@ -106,6 +121,7 @@ async function measure() {
       if (dragging) {
         x = Math.round(startX + k*600);
         y = Math.round(220 + Math.sin(k*6.28)*70);
+        lastMove = performance.now();
         pointer('pointermove');
       }
       if (phase === 'look') {
@@ -122,8 +138,10 @@ async function measure() {
     const dragShapes = bench.shapes;
     if (dragging) pointer('pointerup');
     const elapsed = t-start;
+    lag.sort((a,b) => a-b);
     rows.push({ id, phase, raf: summary(frames,elapsed), render: summary(draws,elapsed),
-      ...(dragging ? { position:summary(moves,elapsed), savesDuring:during, savesAfter:bench.saves } : {}),
+      ...(dragging ? { position:summary(moves,elapsed), savesDuring:during, savesAfter:bench.saves,
+        layoutMoves, styleLagP95ms: Number(lag[Math.floor(lag.length * .95)]?.toFixed(2)) } : {}),
       shapes:dragShapes, samples });
     draws = moves = null;
     if (phase === 'look') {
@@ -136,6 +154,7 @@ async function measure() {
   for (const id of ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster', 'tianqing', 'yaochuan', 'silver-boy', 'silver-girl']) {
     cfg.petStyleId = id;
     CompanionHost.sync('resting');
+    checkOpacity(id, 'mount');
     setPetPos(125,220);
     x = 160; y = 220;
     bench.input = { x, y, idleSeconds:5 };
@@ -154,6 +173,7 @@ async function measure() {
     await delay(1100);
     await challenge(id,'drag',2500);
     await delay(550);
+    checkOpacity(id, 'after drag');
     if (!pet.querySelector('canvas')) throw Error('WebGL context lost');
     if (Math.abs(cfg.hubX - (x-35)) > 1) throw Error('Incorrect final placement');
     if (!CompanionHost.hitRects(pet.getBoundingClientRect())?.length) throw Error('Missing hit region');
@@ -183,7 +203,8 @@ async function run() {
       }
     }
     for (const row of results.filter(item => item.phase === 'drag')) {
-      if (!row.render.fps || !row.position.fps || row.savesDuring !== 0 || row.savesAfter !== 1 ||
+      if (!row.render.fps || !row.position.fps || row.layoutMoves !== 0 ||
+          row.savesDuring !== 0 || row.savesAfter !== 1 ||
           row.samples !== 0 || !row.shapes || row.shapes > 12) {
         throw Error('Unexpected drag work for ' + row.id + ': ' + JSON.stringify(row));
       }

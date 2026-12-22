@@ -263,18 +263,20 @@ test('the original seven companions stay selected across theme changes and resta
   }
 });
 
-test('all eight animated companions can be chosen and restored independently of the theme', () => {
+test('all twelve animated companions can be chosen and restored independently of the theme', () => {
   const catalog = companionFixture().run('CompanionRegistry.list()');
   const animals = ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster'];
   const assistants = ['tianqing', 'yaochuan', 'silver-boy', 'silver-girl'];
+  const pixels = ['pixel-courier', 'pixel-coder', 'pixel-bot', 'pixel-fox'];
   const ids = group => Array.from(catalog.filter(item => item.group === group), item => item.id);
   assert.deepEqual(ids('still'), ['soduwork-logo', 'bear-vivid', 'box-biz', 'diamond-ice', 'bear-ruby', 'jade-orb']);
   assert.deepEqual(ids('animal'), animals);
   assert.deepEqual(ids('assistant'), assistants);
-  assert.equal(catalog.length, 14);
-  for (const id of [...animals, ...assistants]) {
+  assert.deepEqual(ids('pixel'), pixels);
+  assert.equal(catalog.length, 18);
+  for (const id of [...animals, ...assistants, ...pixels]) {
     const choice = catalog.find(item => item.id === id);
-    assert.equal(choice.renderer, 'three');
+    assert.equal(choice.renderer, pixels.includes(id) ? 'pixel' : 'three');
     assert.equal(choice.capabilities.gaze, 'eyes');
     assert.equal(choice.capabilities.speech, true);
     const f = companionFixture({ petStyleId: 'soduwork-logo', petVisible: true, petBehavior: adjustedBehavior });
@@ -623,7 +625,8 @@ test('each featured skin has separate banner and thumbnail art, with transparent
         assert.equal(file, '');
         continue;
       }
-      assert.equal(file, 'components/skin-manager/previews/featured/' + id + '-' + kind + '.png');
+      const suffix = '-' + kind;
+      assert.equal(file, 'components/skin-manager/previews/featured/' + id + suffix + '.png');
       const png = fs.readFileSync(path.join(root, file));
       assert.equal(png.toString('ascii', 1, 4), 'PNG', file);
       if (kind === 'pet') assert.equal(png[25], 6, file + ' needs RGBA');

@@ -14,7 +14,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const js = code => win.webContents.executeJavaScript(code);
 async function until(code) { for(let i=0;i<100;i++){if(await js(code))return;await delay(40);}throw Error('Timed out: '+code); }
 function key(code){win.webContents.sendInputEvent({type:'keyDown',keyCode:code});if(code==='ENTER')win.webContents.sendInputEvent({type:'char',keyCode:'\r'});win.webContents.sendInputEvent({type:'keyUp',keyCode:code});}
-async function escape(){key('ESC');await until('!document.querySelector(".nchat-rename-dialog") && document.querySelector("#nchatTitleMenu").hidden');}
+async function escape(){key('ESC');await until('!document.querySelector(".nchat-rename-dialog")');}
 async function shot(name){await delay(150);const file=path.join(root,name+'.png');fs.writeFileSync(file,(await win.webContents.capturePage()).toPNG());report.screenshots.push(file);}
 async function run(){
   const rows=Array.from({length:50},(_,i)=>({id:'chat-'+i,title:i===0?'整理本周项目进展':'项目讨论与方案复核 '+(i+1),
@@ -60,17 +60,13 @@ async function run(){
   const name='客户年度方案 · 复核完成';
   assert.equal(await js('document.querySelectorAll(".ws-chat-rename").length'),50);
   assert.ok(await js('[...document.querySelectorAll(".ws-chat-rename")].every(button=>button.closest(".ws-chat-menu").hidden&&button.getClientRects().length===0)'));
-  await js('document.querySelector("[data-chat-menu]").click()');
-  assert.equal(await js('document.querySelector("[data-chat-menu]").getAttribute("aria-expanded")'),'true');
-  assert.equal(await js('document.activeElement.getAttribute("role")'),'menuitem');
-  await shot('title-menu');await escape();
-  assert.ok(await js('document.querySelector("#nchatTitleMenu").hidden&&document.activeElement.matches("[data-chat-menu]")'));
+  assert.ok(await js('!document.querySelector("[data-chat-menu],[data-chat-rename],[data-chat-cloud]")'));
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'R',modifiers:['control','alt']});
   win.webContents.sendInputEvent({type:'keyUp',keyCode:'R',modifiers:['control','alt']});
   await until('!!document.querySelector(".nchat-rename-dialog[open]")');
   assert.ok(await js('document.querySelector("input.nchat-rename-input").selectionEnd===document.querySelector("input.nchat-rename-input").value.length'));
   await escape();
-  report.cases.push('sidebar rename actions stay inside closed row menus; title menu focus, Escape and Ctrl+Alt+R work');
+  report.cases.push('sidebar rename actions stay inside closed row menus; the title has no action menu and Ctrl+Alt+R still works');
   await js('startRename("chat-0");typeName('+JSON.stringify(name)+')');
   assert.equal(await js('opens.length'),0);
   key('ENTER');await until('!document.querySelector(".nchat-rename-form")');

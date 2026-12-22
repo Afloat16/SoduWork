@@ -5,13 +5,14 @@ const sessionHelpers = require('./session-helpers');
 const modelErrors = require('./model-errors');
 const drawingDelivery = require('./drawing-delivery.cjs');
 const creation = require('./creation-turn.cjs');
+const pluginTurn = require('./plugin-turn');
 
 function create(ctx) {
   let openingImagesRejected = false;
   const {
     _openTiming, _pluginIds, attachmentContract, attachments, finalAnswer,
     goalFinalizer, goalLoop, goalQuality, goalReview, goalToolStages,
-    independentReview, pluginContext, runControl, sessionResources, skillTurn,
+    independentReview, runControl, sessionResources, skillTurn,
     stream, imageRouting, vision, visionContract,
   } = ctx.shared;
   const titleForTurn = value => {
@@ -20,9 +21,10 @@ function create(ctx) {
     return sessionHelpers.title({ firstMessage: text });
   };
   return {
-async send(text, turnAttachments, sendOptions) {
-        const turn = sendOptions || {};
-        let deliveryResult = null;
+    async send(text, turnAttachments, sendOptions) {
+      const turn = sendOptions || {};
+      let deliveryResult = null, selection, started = false;
+      try {
         const queuedTurn = turn.fromQueue ? ctx.turnQueue.active() : null;
         const interrupted = () => Boolean(queuedTurn?.stopRequested);
         const rawText = String(text || '');
@@ -134,46 +136,13 @@ async send(text, turnAttachments, sendOptions) {
           ctx.skillSelectionFailure = selectedSkills; ctx.failedLastTurn = true;
           return { ...selectedSkills, snapshot: ctx._snapshot() };
         }
-        let resolvedPlugins = { items: [], grant: null };
-        if (effectivePluginIds.length && typeof ctx.opts.resolvePlugins !== 'function') {
-          return {
-            ok: false, failureKind: 'plugin-grant', retrySafe: true,
-            reason: '当前会话没有可用的插件授权解析器，请重新打开会话',
-          };
-        }
-        if (effectivePluginIds.length) {
-          try {
-            resolvedPlugins = await ctx.opts.resolvePlugins(effectivePluginIds, turn.projectId || '', {
-              allowUnavailableApp: !turn.taskId && !ctx.handle.taskRef && !turn.goalMode &&
-                !ctx.goalEnabled && !ctx.goalVisible && !(turnAttachments || []).length,
-            });
-          } catch (error) {
-            return {
-              ok: false, failureKind: 'plugin-grant', retrySafe: true,
-              reason: '插件没能在发送前完成授权：' + String((error && error.message) || error),
-            };
-          }
-        }
-        const turnPlugins = pluginContext.compact(resolvedPlugins.items);
-        const pluginGrant = resolvedPlugins.grant || null;
-        const pluginAuthorization = pluginContext.authorization(turnPlugins, {
-          requestedIds: effectivePluginIds,
-          capabilityIds: ctx.opts.capabilityIds,
-          readOnly: ctx.opts.readOnly,
-          mcpServers: pluginGrant && pluginGrant.servers,
+        selection = await pluginTurn.authorize(ctx.opts, turn, effectivePluginIds, {
+          allowUnavailableApp: !turn.taskId && !ctx.handle.taskRef && !turn.goalMode &&
+            !ctx.goalEnabled && !ctx.goalVisible && !(turnAttachments || []).length,
         });
-        if (!pluginAuthorization.ok) {
-          if (pluginGrant && typeof pluginGrant.cleanup === 'function') pluginGrant.cleanup();
-          return {
-            ok: false, failureKind: 'plugin-grant', retrySafe: pluginAuthorization.retrySafe !== false,
-            reason: pluginAuthorization.reason, pluginAuthorization,
-          };
-        }
+        if (!selection.ok) return selection;
         const continuing = Boolean(turn.continuing);
-        if (interrupted() || ctx.closed) {
-          pluginGrant?.cleanup?.();
-          return { ok: true, cancelled: true, manualStop: true };
-        }
+        if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
         // A rejected preflight must not make later plain messages inherit an unusable plugin.
         if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
         const internal = Boolean(turn.internal);
@@ -202,6 +171,7 @@ async send(text, turnAttachments, sendOptions) {
           ctx.run.stopReason = '';
           ctx._endGoalTurn();
         }
+        started = true;
         ctx.inFlight = true;
         ctx.failedLastTurn = false;
         // Count retries per submitted turn, not across the lifetime of a chat.
@@ -249,19 +219,16 @@ async send(text, turnAttachments, sendOptions) {
         let releaseImageTool = () => {};
         let releaseSetupTool = () => {};
         let releaseReminder;
-        let connectors = null;
         let modelRequestError = null;
         let checkingImageInput = false;
         try {
           const turnCancelled = () => interrupted() || ctx.closed || ctx.goalCancelled;
           const stopped = () => turnCancelled() || Boolean(ctx.run.stopReason);
-          connectors = await require('./connector-turn.cjs').prepare(creating || resolvedPlugins.applicationUnavailable
-            ? { ...ctx.opts, resolveConnectors: undefined } : ctx.opts, stopped, pluginGrant?.servers || [],
-            { text: rawText, turn, plugins: resolvedPlugins.items });
+          const prepared = await selection.activate(stopped, rawText);
           if (stopped()) return { ok: true, cancelled: true, manualStop: true };
-          if (connectors.blocked) return connectors.blocked;
+          if (!prepared.ok || prepared.cancelled) return prepared;
           restoreSkills = skillTurn.installPi(ctx.piSession, ctx.resources, selectedSkills, creating);
-          ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(resolvedPlugins.readRoots || []), selectedSkills.readScope);
+          ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(prepared.readRoots), selectedSkills.readScope);
           if (runAsGoal && !continuing && profile.kind !== 'conversation') {
             ctx._beginGoalTurn();
             ctx.qualityPhase = 'executing';
@@ -278,7 +245,7 @@ async send(text, turnAttachments, sendOptions) {
           if (files.length) {
             try {
               materialUnderstanding = await require('../conversation/conversation-input-preparation.cjs').prepare({
-                text: inputPrepText, files, plugins: turnPlugins,
+                text: inputPrepText, files, plugins: prepared.plugins,
                 fallback: Boolean(turn.inputPreparation?.fallback), signal: turn.signal,
               });
             } catch (error) {
@@ -291,9 +258,6 @@ async send(text, turnAttachments, sendOptions) {
           }
           const promptText = !runAsGoal && ctx.goal.intent === 'goal'
             ? goalQuality.normalPrompt(rawText) : rawText;
-          let modelPrompt = pluginContext.augment(
-            attachmentContract.augment(promptText, files), turnPlugins,
-            [resolvedPlugins.applicationGuide, pluginGrant?.guide].filter(Boolean).join('\n\n'), turn.pluginInputs);
           const visualFiles = files.filter(attachments.analysisImageMime);
           // Only local attachment checks are safe to replay. A vision service
           // or a later read tool may already have executed a request.
@@ -323,7 +287,7 @@ async send(text, turnAttachments, sendOptions) {
           const nativeImages = Boolean(ctx.prep.model?.imageRouting === 'native' &&
             ctx.prep.model?.input?.includes('image'));
           const historyNotice = imageRouting.historyNotice(ctx.prep.model, visualInputs, ctx.piSession.messages);
-          modelPrompt = connectors.augment(modelPrompt, historyNotice);
+          let modelPrompt = prepared.augment(attachmentContract.augment(promptText, files), historyNotice);
           if (observationInputs.length) {
             const observed = await vision.analyze(ctx.identity, observationInputs, promptText);
             if (!observed.ok) throw new Error(observed.reason || '视觉模型没有完成图片识别');
@@ -713,20 +677,22 @@ async send(text, turnAttachments, sendOptions) {
           releaseReminder?.();
           releaseImageTool();
           releaseSetupTool();
-          try { restoreTools(); restoreSkills(); }
-          finally {
-            connectors?.cleanup();
-            if (pluginGrant && typeof pluginGrant.cleanup === 'function') pluginGrant.cleanup();
-            ctx.turnReadScope = undefined;
-            await ctx.finishTurnJournal(deliveryResult);
-            const capture = ctx._captureDirectDelivery(turn, deliveryResult);
-            if (capture) await capture;
-            ctx.inFlight = false;
-            ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
-            queueMicrotask(ctx._drainTurns);
-          }
+          try { restoreTools(); } finally { restoreSkills(); }
+        }
+      } finally {
+        // Preflight can fail after issuing a grant, before a Pi turn exists.
+        selection?.cleanup?.();
+        if (started) {
+          ctx.turnReadScope = undefined;
+          await ctx.finishTurnJournal(deliveryResult);
+          const capture = ctx._captureDirectDelivery(turn, deliveryResult);
+          if (capture) await capture;
+          ctx.inFlight = false;
+          ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
+          queueMicrotask(ctx._drainTurns);
         }
       }
+    }
   };
 }
 module.exports = { create };

@@ -18,7 +18,7 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
   const hint = { textContent: '正在载入…' };
   const retry = Object.assign(new EventTarget(), { hidden: true, textContent: '' });
   const elements = { deskBlank: blank, deskBlankHint: hint, deskBlankRetry: retry };
-  let deadline, start, detailDrawer, reloads = 0;
+  let deadline, start, detailDrawer, reloads = 0, ready = 0;
   const scope = {
     __deskPanel: 'workspace', __deskArgs: { view, taskId }, navigator: { language: 'zh-CN' },
     addEventListener: events.addEventListener.bind(events),
@@ -36,6 +36,7 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
       setTasks() {}, setConnected() {}, setActive() {},
     },
     WorkspaceNavigation: { open: navigate },
+    soduWorkAPI: { deskContentReady() { ready++; } },
     console: { error() {}, warn() {} },
   };
   scope.window = scope;
@@ -43,12 +44,13 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
   const recovery = html.match(/<script id="deskStartupRecovery">([\s\S]*?)<\/script>/)?.[1];
   if (recovery) vm.runInContext(recovery, scope);
   vm.runInContext(boot, scope);
-  return { start, blank, hint, retry, classes, deadline, host: scope.WorkspaceHost, reloads: () => reloads };
+  return { start, blank, hint, retry, classes, deadline, host: scope.WorkspaceHost, ready: () => ready, reloads: () => reloads };
 }
 
 test('a workspace mount failure exposes a reload action after the startup timeout', () => {
   const f = fixture({ failMount: true });
   assert.throws(f.start, /fixture mount failure/);
+  assert.equal(f.ready(), 0);
   assert.equal(f.retry.hidden, true);
   assert.equal(f.deadline?.ms, 15000);
   f.deadline.callback();
@@ -82,6 +84,7 @@ test('a slow workspace can still open and dismiss recovery without reloading', a
   assert.equal(f.retry.hidden, false);
   finish();
   await new Promise(setImmediate);
+  assert.equal(f.ready(), 1);
   assert.equal(f.blank.style.display, 'none');
   assert.equal(f.reloads(), 0);
 });
@@ -107,11 +110,13 @@ test('a pending restore is not treated as a mounted page or retried at boot', as
   f.start();
   await new Promise(setImmediate);
   assert.equal(attempts, 1);
+  assert.equal(f.ready(), 1, 'the sidebar may receive clicks before navigation settles');
   assert.notEqual(f.blank.style.display, 'none');
   f.deadline.callback();
   assert.equal(f.retry.hidden, false);
   finish();
   await new Promise(setImmediate);
+  assert.equal(f.ready(), 1);
   assert.equal(f.blank.style.display, 'none');
 });
 
@@ -138,6 +143,7 @@ test('a legacy approval opens the workspace as soon as its detail drawer mounts'
   assert.equal(f.retry.hidden, true);
   finish();
   await new Promise(setImmediate);
+  assert.equal(f.ready(), 1);
   assert.equal(f.blank.style.display, 'none');
 });
 

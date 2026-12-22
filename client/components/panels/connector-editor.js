@@ -10,6 +10,22 @@
       type:template?'stdio':'http',templateKey:template?.key||'',url:'',headers:{},env:{},
       description:template?.description||String(options.description||''),enabled:false,
       startupTimeoutSeconds:10,toolTimeoutSeconds:60,enabledTools:[],disabledTools:[]};
+    // A legacy credential is never downloadable. Start a separate, read-only
+    // connection and leave the old record intact until the user removes it.
+    const copying = (initial?.storage === 'hub' || initial?.requiresNewConnection === true) &&
+      !String(initial.templateKey || '').startsWith('managed:');
+    if (copying) {
+      initial = null;
+      value.id = global.crypto.randomUUID();
+      const suffix = ' (' + (global.SoduWorkI18n?.t?.('本机') || '本机') + ')';
+      value.name = value.name.slice(0, 60 - suffix.length) + suffix;
+      delete value.oauth;
+      value.enabled = false;
+      value.headers = Object.fromEntries(Object.keys(value.headers || {}).map(key => [key, '']));
+      value.env = Object.fromEntries(Object.entries(value.env || {}).filter(([key, field]) =>
+        field !== '••••' && !['ALLOW_WRITES', 'DATA_WRITE_SCOPE', 'SCHEMA_WRITE_SCOPE'].includes(key) &&
+        !key.includes('_INSERT_')));
+    }
     if (!initial && template && options.draft) {
       for (const key of ['name','enabledTools','disabledTools','startupTimeoutSeconds','toolTimeoutSeconds'])
         value[key] = options.draft[key];
@@ -53,8 +69,8 @@
       (acl && [setup.user,setup.auth.password].includes(field.key)));
     const moreFields = fields.filter(x=>!mainFields.includes(x) && x.key !== setup.tls?.local);
     const address = port ? '<div><div class="connector-db-address">'+fields.filter(field => field.key === hostKey || field === port).map(fieldMarkup).join('')+'</div><small class="connector-inline-note">localhost 指运行连接器的那台电脑。</small></div>' : '';
-    const layer = ctx.openModal(initial ? '管理连接' : (template?'连接 '+template.name:'添加连接器'),
-      '连接一次，在对话、插件和自动化中使用',
+    const layer = ctx.openModal(copying ? '在本机重新连接' : initial ? '管理连接' : (template?'连接 '+template.name:'添加连接器'),
+      copying ? '请重新授权或填写凭据。保存后生成本机副本，原 Hub 连接保持不变。' : '连接一次，在对话、插件和自动化中使用',
       '<div class="connector-intro"><span class="connector-intro-icon">'+brand+'</span><div><strong>'+h(template?.name||value.name||'远程连接')+'</strong><p>'+h(global.SoduWorkConnectorConfig.summary(template?.description||value.description)||'接入你已经使用的业务工具')+'</p></div></div>'+
       (value.apiDefinition?'<p class="connector-inline-note">'+h(value.apiDefinition.baseUrl)+' · '+Number(value.apiDefinition.tools?.length||0)+' 个接口</p>':'')+
       (!local?'<label class="cap-field"><span>连接地址或配置</span><textarea class="cap-textarea compact" id="capMcpQuickConfig" placeholder="粘贴连接地址或 JSON 配置">'+h(value.url||'')+'</textarea></label><select class="cap-input" id="capMcpQuickChoice" aria-label="选择连接" hidden></select><p class="connector-inline-note" id="capMcpAutoFillStatus" role="status"></p>':'')+
@@ -69,7 +85,8 @@
       moreFields.map(fieldMarkup).join('')+
       '<label class="cap-field"><span>启动超时（秒）</span><input class="cap-input" id="capMcpStartup" type="number" min="3" max="120" value="'+h(value.startupTimeoutSeconds||10)+'"></label>'+
       '<label class="cap-field"><span>调用超时（秒）</span><input class="cap-input" id="capMcpToolTimeout" type="number" min="3" max="300" value="'+h(value.toolTimeoutSeconds||60)+'"></label>'+
-      '<label class="cap-field"><span>允许的工具</span><textarea class="cap-textarea compact" id="capMcpEnabledTools" placeholder="留空表示使用全部已授权工具">'+h((value.enabledTools||[]).join('\n'))+'</textarea></label>'+
+      '<label class="cap-field"><span>允许的工具</span><textarea class="cap-textarea compact" id="capMcpEnabledTools" placeholder="'+
+      (!local && global.soduWorkAPI?.personalConnector ? '请填写允许调用的只读工具名称，每行一个' : '留空表示使用全部已授权工具')+'">'+h((value.enabledTools||[]).join('\n'))+'</textarea></label>'+
       '<label class="cap-field"><span>禁用的工具</span><textarea class="cap-textarea compact" id="capMcpDisabledTools" placeholder="每行一个工具名">'+h((value.disabledTools||[]).join('\n'))+'</textarea></label></div>'+
       '<div class="connector-extra-actions"><button class="btn-mini" id="capMcpCheck" type="button">仅检查连接</button><button class="btn-mini" id="capMcpDraft" type="button">保存为停用配置</button>'+
       (initial&&template&&options.allowAdditional?'<button class="btn-mini" id="capMcpAnother" type="button">连接其他账号</button>':'')+'</div>'+
@@ -121,9 +138,13 @@
       return config.formTls(setup, env, savedEnv, tlsChoice).env;
     }
     const compose = (enabled = value.enabled) => ({
+      ...(copying ? { tags: value.tags || [] } : {}),
       ...(auth?.binding()?{oauth:auth.binding()}:{}),
       id:value.id,name:form('capMcpName').value.trim(),type:local?'stdio':'http',templateKey:value.templateKey,
-      url:local?'':form('capMcpUrl').value.trim(),command:value.apiDefinition?'soduwork-api':'',args:[],
+      url:local?'':form('capMcpUrl').value.trim(),
+      // Preserve the trusted template identity when a saved credential is masked.
+      command:value.apiDefinition?'soduwork-api':bundled && initial ? value.command : '',
+      args:bundled && initial ? value.args || [] : [],
       ...(value.apiDefinition?{apiDefinition:value.apiDefinition}:{}),
       env:environment(),
       headers:local?{}:parseKv(form('capMcpHeaders').value),keycloak:{},description:form('capMcpDesc').value.trim(),
@@ -261,6 +282,11 @@
       show('loading','正在检查授权','完成后会自动连接');
       const result=await api.probeMyMcpServer(spec);
       if (!valid()) return null;
+      if (result?.requiresReadTools) {
+        form('capMcpEnabledTools').closest('details').open = true;
+        form('capMcpEnabledTools').focus();
+        throw Error('请在高级设置中填写允许调用的只读工具名称');
+      }
       if (result?.ok===false) throw Error(result.error||result.message||'暂时无法连接，请检查授权或执行设备');
       if (config.accountLogin(spec.oauth?.provider)?.pinned &&
           (result?.ok !== true || result.connectionState !== 'verified' || result.authenticationTested !== true))

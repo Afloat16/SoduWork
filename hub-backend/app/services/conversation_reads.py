@@ -7,7 +7,6 @@ from . import (
     capability_catalog,
     connector_catalog,
     connector_model_policy,
-    mcp_company_write,
     mcp_servers,
 )
 from .connector_insert_schema import insert_tables
@@ -32,8 +31,13 @@ def valid_operation(value):
     return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
 
 
-def revision(client, row):
-    return mcp_company_write.revision(["conversation-connector", client.id, row])
+def _revision(value):
+    from . import mcp_company_write
+    return mcp_company_write.revision(value)
+
+
+def revision(client, row, *, digest=_revision):
+    return digest(["conversation-connector", client.id, row])
 
 
 # Audited against the desktop's pinned @larksuiteoapi/lark-mcp 0.5.1 default preset.
@@ -104,27 +108,27 @@ def write_tool(row):
     return name
 
 
-def describe(client, row, personal):
+def describe(client, row, personal, *, digest=_revision):
     spec = mcp_servers.expand_rows([{**row, "_personal": True} if personal else row])[0]
-    return {"readRevision": revision(client, spec), "readAvailable": bool(actions(spec)),
+    return {"readRevision": revision(client, spec, digest=digest), "readAvailable": bool(actions(spec)),
             "writeTool": write_tool(spec)}
 
 
-def summary(client, row, personal):
+def summary(client, row, personal, *, digest=_revision):
     """Return routing facts only. A probe resolves the saved row by revision."""
     result = {key: row[key] for key in ("id", "name", "tags", "type", "templateKey", "approved",
                                          "enabled", "enabledTools", "disabledTools") if key in row}
-    result.update(describe(client, row, personal))
+    result.update(describe(client, row, personal, digest=digest))
     result.update(conversationRef=True, headers={}, env={})
     if row.get("approvedTarget"):
-        result["approvedTarget"] = mcp_company_write.revision(["target", client.id, row["approvedTarget"]])
+        result["approvedTarget"] = digest(["target", client.id, row["approvedTarget"]])
     if personal and _native_feishu({**row, "_personal": True}):
         # The desktop must still prove ownership of the exact loopback socket.
         result["url"] = result["approvedTarget"] = row["url"]
     if row.get("oauth"):
         grant = row["oauth"]
         result["oauth"] = {"provider": grant.get("provider"), "connectionId":
-                           mcp_company_write.revision(["grant", client.id, grant["connectionId"]])}
+                           digest(["grant", client.id, grant["connectionId"]])}
     if _template(row):
         result.update(command=row["command"], args=row["args"])
         # Anonymous-read checks need presence, never field values.

@@ -138,7 +138,7 @@ if (typeof electron === 'string') {
         conversationSession: {
           capabilities: options => ipcRenderer.invoke('conversation-capabilities', options),
           outputs: ref => ipcRenderer.invoke('pi-session-outputs', ref),
-          pluginDraft: (ref, target) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target)
+          pluginDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target, revision)
         }, sendFixture: turn => ipcRenderer.invoke('created-skill-send', turn)
       });`);
     win = new BrowserWindow({ show: false, width: 1280, height: 1000,
@@ -251,7 +251,24 @@ if (typeof electron === 'string') {
     assert.notEqual(current.ref, firstRef);
     assert.equal(await js(`document.querySelector('[data-install-plugin-draft]').dataset.pluginDraftRef`), current.ref);
     report.cases.push('A second Electron process restores the skill action from SQLite and rebinds it after switching chats');
-    await click('[data-install-plugin-draft]');
+    async function openSkillReview(cancel = false) {
+      const before = await mutations();
+      assert.equal(await js('document.querySelector("[data-install-plugin-draft]").textContent.trim()'), '检查并安装');
+      await click('[data-install-plugin-draft]');
+      await until(() => js('!!document.querySelector("#capSkillPreflight")'), 'consent before uploading a skill');
+      assert.deepEqual(await mutations(), before, 'Review must wait for consent before uploading the archive');
+      if (cancel) {
+        await click('#capModalCancel');
+        await until(() => js('!document.querySelector("[data-install-plugin-draft]").disabled'), 'review unlocked');
+        assert.deepEqual(await mutations(), before, 'Cancelling must not submit or install the package');
+        return;
+      }
+      await click('#capSkillPreflight');
+      await until(async () => (await mutations()).preflights === before.preflights + 1, 'one approved preflight');
+    }
+    await openSkillReview(true);
+    report.cases.push('Cancelled review does not upload the archive or install the skill');
+    await openSkillReview();
     await until(() => js('document.querySelector("#capModalTitle")?.textContent === "安装技能"'), 'skill installation dialog');
     await expectInstallAction('安装并启用', false);
     assert.equal((await request('/capabilities')).skills.some(item => item.name === name), false);
@@ -268,7 +285,7 @@ if (typeof electron === 'string') {
     assert.equal((await request('/plugins/catalog')).items.some(item => item.key === name || item.key === 'skill-' + name), false);
     assert.equal((await mutations()).imports, 1);
     report.cases.push('Confirmation imports an enabled private skill with both files, without adding a personal or Hub plugin');
-    await click('[data-install-plugin-draft]');
+    await openSkillReview();
     await expectInstallAction('已安装并启用', true);
     assert.equal((await mutations()).imports, 1, 'Reopening an installed package must not import it again');
     fs.writeFileSync(path.join(out, 'reopened-installed-skill.png'), (await win.webContents.capturePage()).toPNG());
@@ -283,7 +300,7 @@ if (typeof electron === 'string') {
     await click(`[data-skill="${name}"]`);
     await until(async () => (await request('/capabilities')).skills.some(item => item.name === name && !item.enabled), 'personal skill disabled');
     await click('#capClose');
-    await click('[data-install-plugin-draft]');
+    await openSkillReview();
     await expectInstallAction('已安装（未启用）', true);
     assert.equal((await mutations()).imports, 1, 'Inspecting a disabled installed skill must not enable it');
     assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
@@ -306,7 +323,8 @@ if (typeof electron === 'string') {
     const replacement = require('../../skills/skill-studio/scripts/skill-package.cjs').build({
       source, out: replacementDelivery, targets: 'soduwork' });
     fs.copyFileSync(path.join(replacementDelivery, replacement.exports[0].file), packagePath);
-    await click('[data-install-plugin-draft]');
+    assert.equal(await activate(handle.ref), 1, 'Review the new archive under its own revision');
+    await openSkillReview();
     await expectInstallAction('替换并启用', false);
     assert.equal((await mutations()).imports, 1, 'A same-name changed package must await replacement confirmation');
     assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
@@ -315,7 +333,7 @@ if (typeof electron === 'string') {
     await until(async () => (await request('/skills/' + name + '/details')).checksum !== details.checksum, 'explicit same-name replacement');
     await until(() => js('document.getElementById("capModalLayer").hidden'), 'replacement completion');
     assert.equal((await mutations()).imports, 2);
-    await click('[data-install-plugin-draft]');
+    await openSkillReview();
     await expectInstallAction('已安装并启用', true);
     assert.equal((await mutations()).imports, 2, 'Reopening the replacement must not repeat its installation');
     await click('#capModalClose');
@@ -332,7 +350,7 @@ if (typeof electron === 'string') {
     report.cases.push('The original history card reads the exact archived package after the live workspace changes');
     await require('./fixtures/created-plugin-history.cjs').verify({ app, root, activate, click, js, until, report });
     report.mutations = await mutations();
-    assert.deepEqual(report.mutations, { imports: 2, selections: 2 });
+    assert.deepEqual(report.mutations, { imports: 2, selections: 2, preflights: 5 });
     report.ok = true;
   }).catch(async error => {
     report.error = error.stack;

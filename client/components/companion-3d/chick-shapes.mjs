@@ -4,6 +4,11 @@ import * as T from './vendor/three.module.min.mjs'
 import { profile } from './tianqing/Surface.mjs'
 
 const { PI, sin, cos, sign, abs } = Math
+// Character colors stay consistent across desktop themes and exported cards.
+export const kit = {
+  cream: 0xfff6e1, orange: 0xff6222, navy: 0x152d59, blue: 0x2462cb,
+  down: 0xffd447, gold: 0xffb625, ink: 0x14111e
+}
 export const round = (n, power) => sign(n) * abs(n) ** power
 export function group(parent, x = 0, y = 0, z = 0) {
   const node = new T.Group()
@@ -14,13 +19,14 @@ export function group(parent, x = 0, y = 0, z = 0) {
 
 export function shapes(compact) {
   const unit = new T.SphereGeometry(1, compact ? 16 : 36, compact ? 11 : 24)
+  const detail = new T.SphereGeometry(1, compact ? 10 : 20, compact ? 7 : 14)
   const materials = new Map()
   function mesh(parent, geometry, color, x = 0, y = 0, z = 0) {
     const painted = !!geometry.attributes.color
     const key = painted ? color + '-tint' : color
     if (!materials.has(key)) {
       materials.set(key, new T.MeshStandardMaterial({
-        color, vertexColors: painted, roughness: color === 0x14111e ? 0.42 : 0.68
+        color, vertexColors: painted, roughness: color === kit.ink ? 0.34 : 0.68
       }))
     }
     const node = new T.Mesh(geometry, materials.get(key))
@@ -29,7 +35,7 @@ export function shapes(compact) {
     return node
   }
   function oval(parent, color, x, y, z, w, h, d) {
-    const node = mesh(parent, unit, color, x, y, z)
+    const node = mesh(parent, Math.max(w, h, d) <= 36 ? detail : unit, color, x, y, z)
     node.scale.set(w, h, d)
     return node
   }
@@ -73,5 +79,31 @@ export function shapes(compact) {
       }
     })
   }
-  return { surface, oval, line, loft, form }
+  // Slice a flat design at each corner, then fit the strips to the fabric.
+  // Even-odd filling also handles the open centre of the jersey's zero.
+  function print(parent, color, points, project) {
+    const coords = [], indices = []
+    const levels = [...new Set(points.map(p => p[1]))].sort((a, b) => a - b)
+    for (let i = 1; i < levels.length; i++) {
+      const low = levels[i-1], high = levels[i]
+      const edges = []
+      for (let j = 0; j < points.length; j++) {
+        const [x, y] = points[j], [u, v] = points[(j+1) % points.length]
+        if (Math.min(y,v) <= low && Math.max(y,v) >= high) {
+          edges.push(r => x + (u-x) * (r-y) / (v-y))
+        }
+      }
+      const mid = (low + high) / 2
+      edges.sort((a,b) => a(mid) - b(mid))
+      for (let j = 0; j < edges.length; j += 2) {
+        const k = coords.length / 3
+        for (const y of [low, high]) {
+          coords.push(...project(edges[j](y), y), ...project(edges[j+1](y), y))
+        }
+        indices.push(k, k+1, k+2, k+2, k+1, k+3)
+      }
+    }
+    return surface(parent, color, coords, indices)
+  }
+  return { surface, oval, line, loft, form, print }
 }

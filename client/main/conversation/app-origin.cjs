@@ -17,10 +17,17 @@ function hasBindings(app) {
   assertNoLinks(app.getPath('userData'), dir);
   return fs.existsSync(dir);
 }
+// An inventory can contain thousands of rows. Match names from a single
+// directory read instead of synchronously probing a file for each row.
+const filename = id => crypto.createHash('sha256').update(id).digest('hex') + '.json';
+async function inventory(app) {
+  if (!hasBindings(app)) return () => false;
+  const files = new Set(await fs.promises.readdir(directory(app)));
+  return id => files.size > 0 && files.has(filename(id));
+}
 function location(app, id) {
   if (typeof id !== 'string' || !id || id.length > 512) throw Error('会话标识无效');
-  const file = path.join(directory(app),
-    crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  const file = path.join(directory(app), filename(id));
   assertNoLinks(app.getPath('userData'), file);
   return file;
 }
@@ -50,4 +57,4 @@ function bind(app, id, identity, origin) {
   catch (error) { if (error.code !== 'EEXIST') throw error; return bind(app, id, identity, origin); }
   return value;
 }
-module.exports = { read, bind, owner, hasBindings, exists: (app, id) => fs.existsSync(location(app, id)) };
+module.exports = { read, bind, owner, hasBindings, inventory, exists: (app, id) => fs.existsSync(location(app, id)) };

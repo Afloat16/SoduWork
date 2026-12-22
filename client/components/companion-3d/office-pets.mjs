@@ -4,6 +4,7 @@ import { batch, box, cord, joint, loft } from './tianqing/Body.mjs'
 import { makeHamsterHead } from './hamster-face.mjs'
 import { uniform, limb } from './office-pet-body.mjs'
 import { oval, teal } from './office-pet-face.mjs'
+import { pointerPitch } from './tianqing/PetMotion.mjs'
 
 const { sin, cos, max, abs } = Math
 const { damp, lerp } = T.MathUtils
@@ -100,7 +101,7 @@ export class Hamster {
     this.head.position.set(-6*ease-14*cradle,
       691+4*breath-4*sleep+12*ease+work*2*type,37+9*fold+6*sleep)
     const follow = (1-work)*(1-sleep)
-    this.head.rotation.set(damp(this.head.rotation.x,-.142*y-.085*follow*lookY+.265*sleep+.015*breath+.087*settle+.026*ease,11,dt),
+    this.head.rotation.set(damp(this.head.rotation.x,-.142*y-pointerPitch(lookY, follow, .085)+.265*sleep+.015*breath+.087*settle+.026*ease,11,dt),
       damp(this.head.rotation.y,.244*x+.13*follow*lookX+.024*sin(t*1.6)-.3*turn+.035*ease,10,dt),
       damp(this.head.rotation.z,.032*ready*step-.102*sleep+.084*smile+.079*lift+work*.026*focus
         +ease*.048+.094*cradle+fold*.025*breath,8,dt))

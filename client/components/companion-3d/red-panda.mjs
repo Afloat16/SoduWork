@@ -1,6 +1,7 @@
 import * as T from './vendor/three.module.min.mjs'
 import { joint, pandaForms, tint } from './panda-forms.mjs'
 import { pandaFace } from './panda-face.mjs'
+import { pointerPitch } from './tianqing/PetMotion.mjs'
 
 const { PI, sin, cos, abs, max } = Math
 const { damp, clamp, smoothstep } = T.MathUtils
@@ -206,7 +207,7 @@ export class RedPanda {
       12 + 57*curled + 210*sleep + 46*settle)
     const follow = (1-read)*(1-sleep)
     this.head.rotation.set(
-      damp(this.head.rotation.x, -0.21*y - 0.055*follow*lookY + 0.012*breath + 0.21*sleep + 0.16*settle + 0.045*curled, 9, dt),
+      damp(this.head.rotation.x, -0.21*y - pointerPitch(lookY, follow, 0.055) + 0.012*breath + 0.21*sleep + 0.16*settle + 0.045*curled, 9, dt),
       damp(this.head.rotation.y, 0.3*x + 0.1*follow*lookX + 0.038*sin(t)*read, 9, dt),
       damp(this.head.rotation.z, 0.024*sin(t*1.2)*read + 0.13*greet + 0.09*lift - 0.14*sleep + 0.13*curled, 9, dt))
     this.halo.position.set(0, 276 + 5*sin(t*2.9), 0)

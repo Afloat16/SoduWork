@@ -443,12 +443,18 @@ function renderPetSVG(gender) {
   };
   let html;
   try {
-    const selected = chosen.id || (typeof currentSkinId === 'function' && currentSkinId());
-    const cutout = selected && typeof SkinArt !== 'undefined'
-      ? SkinArt.source(selected, 'pet') : '';
-    html = cutout
-      ? `<image x="8" y="8" width="104" height="104" href="${cutout}"/>`
-      : ch.render(gender || cfg.gender || 'boy', cv);
+    const selected = chosen.id || (typeof currentSkinId === 'function' && currentSkinId()) ||
+      cfg.petStyleId || cfg._lastSkinId;
+    if (selected === 'soduwork-logo') {
+      // Keep the default desktop companion identical to the borderless picker art.
+      html = '<image class="soduwork-logo-art" x="0" y="0" width="120" height="120" href="icon.png" preserveAspectRatio="xMidYMid meet"/>';
+    } else {
+      const cutout = selected && typeof SkinArt !== 'undefined'
+        ? SkinArt.source(selected, 'pet') : '';
+      html = cutout
+        ? `<image x="8" y="8" width="104" height="104" href="${cutout}"/>`
+        : ch.render(gender || cfg.gender || 'boy', cv);
+    }
   } catch (e) {
     console.error('[renderPetSVG] render failed, fallback bear', e);
     html = PET_CHARACTERS.bear.render(gender || cfg.gender || 'boy', cv);

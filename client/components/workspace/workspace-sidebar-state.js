@@ -18,7 +18,7 @@
       const records = new Map(), aliases = new Map(), origins = new Map();
       for (const item of catalog.items) {
         if (!item || typeof item.id !== 'string' || !item.id || item.id.length >= 512) continue;
-        records.set(item.id, { id: item.id, archived: item.archived === true, deleted: item.deleted === true,
+        records.set(item.id, { id: item.id, deviceHistory: item.deviceHistory === true, archived: item.archived === true, deleted: item.deleted === true,
           historyAliasIds: unique(item.historyAliasIds), originIds: unique(item.originIds) });
       }
       const claims = new Map();
@@ -298,6 +298,26 @@
       return result.concat(buckets.get(local.length) || []);
     }
     const owns = id => (shared.projectOwners[id] || []).includes(key);
+    // Older builds stored local titles separately from the account's layout.
+    // Recover missing rows only for verified device IDs still in that layout.
+    // A stale account partition must never bring back a removed pin or group.
+    function recoverScopedRows(next, fresh, keys) {
+      if (!keys.length) return;
+      const missing = new Set([...next.pins, ...next.recent,
+        ...next.projects.flatMap(project => project.chatIds), ...next.archivedProjects.flatMap(project => project.chatIds)]
+        .filter(id => fresh.has(id) && localHistory.records.get(id)?.deviceHistory && !localHistory.records.get(id).deleted));
+      for (const row of next.rows) missing.delete(row.id);
+      for (const sourceKey of keys.sort()) {
+        if (!missing.size) break;
+        let previous;
+        try { previous = JSON.parse(storage.getItem(sourceKey)); } catch (_) { continue; }
+        if (previous?.version !== 1 || !Array.isArray(previous.rows)) continue;
+        for (const row of previous.rows) {
+          const id = canonical(row?.id);
+          if (missing.delete(id)) next.rows.push(localSnapshot({ ...row, id }));
+        }
+      }
+    }
     function read(account) {
       if (!enabled()) return account;
       sharedKey = localPrefix + encodeURIComponent(localHistory.workspace);
@@ -328,10 +348,13 @@
       const migrated = new Set(shared.migratedIds);
       const fresh = new Set([...localHistory.records.keys()].filter(id => !migrated.has(id)));
       if (fresh.size) {
-        const next = copy(shared), sources = [];
+        const next = copy(shared), sources = [], scopedKeys = [];
+        const scopedPrefix = sharedKey + encodeURIComponent(':');
         for (let index = 0; index < storage.length; index++) {
           const sourceKey = storage.key(index), owner = sourceOwner(sourceKey || '');
           if (owner) sources.push({ sourceKey, owner });
+          else if (sourceKey?.startsWith(scopedPrefix) && /^(?:[a-f0-9]{64}|signed-out)$/.test(sourceKey.slice(scopedPrefix.length)))
+            scopedKeys.push(sourceKey);
         }
         sources.sort((a, b) => Number(b.sourceKey === key) - Number(a.sourceKey === key) || a.sourceKey.localeCompare(b.sourceKey));
         const freshIds = ids => unique((ids || []).map(migrationId))
@@ -364,6 +387,7 @@
             }
           }
         }
+        recoverScopedRows(next, fresh, scopedKeys);
         // Record even ungrouped IDs so later unpin/remove operations cannot be
         // undone by an obsolete account snapshot during another account's login.
         next.migratedIds = unique([...next.migratedIds, ...fresh]);
@@ -559,6 +583,9 @@
         ...normalizedNext.projects.flatMap(p => p.chatIds), ...normalizedNext.archivedProjects.flatMap(p => p.chatIds)]);
       const retained = references(held, normalizedNext.rows);
       normalizedNext.rows = normalizedNext.rows.filter(row => retained.has(row.id));
+      // Remember is called on every repaint, including the one after project
+      // sync. An unchanged snapshot must not enqueue another sync.
+      if (options?.remember && JSON.stringify(normalizedNext.rows) === JSON.stringify(state.rows)) return;
       if (device.enabled()) {
         const result = device.write(normalizedNext, accountState, options);
         accountState = result.account; raw = result.raw;
@@ -736,7 +763,7 @@
           return 'cloud-task:' + row.taskId;
         }));
       },
-      remember: items => { if (writable || device.enabled()) commit(next => remember(next, items)); },
+      remember: items => { if (writable || device.enabled()) commit(next => remember(next, items), { remember: true }); },
       recordAppChat(appId, name, row, appIcon) {
         appId = String(appId || '').trim();
         const id = String(row?.id || '').trim();

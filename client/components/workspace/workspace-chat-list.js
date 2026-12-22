@@ -77,6 +77,7 @@
     return String(api?.taskStorageKey?.('tasks') || '');
   }
   let historyOwner = accountOwner(), historyEpoch = 0;
+  let historyViewReady = false, initialHistoryPending = new Set();
   let authState = global.SoduWorkAPI?.clientAuthSnapshot?.()?.state;
   let recoveringSelection = null;
   const historyViewer = () => global.WorkspaceSidebarState?.accountOptions?.({ api: global.SoduWorkAPI }).viewer;
@@ -120,12 +121,21 @@
   let mutationGeneration = 0, accountMutationGeneration = 0, lifecycleOverflow = false;
   const lifecycle = new Map(), MAX_LIFECYCLE_IDS = 1024;
   let localRows = [], localLoad = null, localReady = false, localNext = null, localRestart = false;
+  let accountRows = [], accountLoadAppend = false, accountReady = false, accountNext = null;
   let localCatalog = null, localRecords = new Map(), localAliases = new Set();
   let accountDisplayLinks = new Map();
   const cloudCacheKeys = new Map();
-  let localError = '', accountError = '', nativeRefreshStarted = false;
+  let localError = '', accountError = '', localSlow = false, accountSlow = false;
+  let localLoadAppend = false;
+  let localRetryAppend = false, accountRetryAppend = false;
+  let localSlowTimer = null, accountSlowTimer = null;
+  let localRequestId = 0, accountRequestId = 0;
+  let historyObserver = null, historyObserverRoot = null, historyObserverSentinel = null;
+  let historyScrollRoot = null, historyScrollHandler = null, historyAutoScheduled = false;
+  const HISTORY_SLOW_MS = 8000;
+  let nativeRefreshStarted = false;
   let localRefreshTimer = null, localRefreshPending = false, closed = false;
-  let issueHistoryTimer = null;
+  let issueHistoryTimer = null, discoveryTimer = null, prefetchTicket = 0;
   const historyApi = () => global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
   function sidebarProjectContext(id, pendingProjectId) {
     const project = ctx.sidebarProjects?.projectForChat(id, pendingProjectId);
@@ -158,6 +168,123 @@
         ...sidebarProjectContext(id, row.sidebarProjectId) });
     } });
   const supportsLocalHistory = () => historyApi()?.localHistorySupported === true;
+  function beginInitialHistory() {
+    if (historyViewReady || !historyOwner || initialHistoryPending.size) return false;
+    initialHistoryPending = new Set(['account']);
+    if (supportsLocalHistory()) initialHistoryPending.add('local');
+    ctx.chatsLoading = initialHistoryPending.size > 0;
+    return true;
+  }
+  function settleInitialHistory(source, epoch) {
+    if (epoch !== historyEpoch || historyViewReady || !initialHistoryPending.has(source)) return;
+    initialHistoryPending.delete(source);
+    if (initialHistoryPending.size) return;
+    historyViewReady = true;
+    ctx.chatsLoading = false;
+    if (ctx.root) ctx.renderChats();
+  }
+  function initialHistoryLoading() {
+    return !historyViewReady && Boolean(ctx.chatsLoading);
+  }
+  function clearSlowTimer(source) {
+    const key = source === 'local' ? 'localSlowTimer' : 'accountSlowTimer';
+    if (key === 'localSlowTimer' && localSlowTimer !== null) global.clearTimeout(localSlowTimer);
+    if (key === 'accountSlowTimer' && accountSlowTimer !== null) global.clearTimeout(accountSlowTimer);
+    if (key === 'localSlowTimer') localSlowTimer = null;
+    else accountSlowTimer = null;
+  }
+  function armSlowTimer(source, epoch, requestId, current) {
+    clearSlowTimer(source);
+    const timer = global.setTimeout?.(() => {
+      if (!current() || epoch !== historyEpoch) return;
+      if (source === 'local') localSlow = true;
+      else accountSlow = true;
+      if (ctx.root) ctx.renderChats();
+    }, HISTORY_SLOW_MS);
+    if (source === 'local') localSlowTimer = timer ?? null;
+    else accountSlowTimer = timer ?? null;
+    void requestId;
+  }
+  function clearPagingStatus(source, preserveRefresh = false) {
+    if (source === 'local') {
+      localSlow = false;
+      if (!preserveRefresh || localError !== 'refresh') localError = '';
+      localRetryAppend = false;
+    } else {
+      accountSlow = false; accountError = ''; accountRetryAppend = false;
+    }
+    clearSlowTimer(source);
+  }
+  function nextAutoSource() {
+    // The initial barrier suppresses premature empty states. It must not
+    // block a verified local cursor while the account service is offline.
+    if ((historyViewReady || (supportsDeviceHistory() && localReady)) && (localNext || localRestart) &&
+        !['unavailable', 'pagination'].includes(localError) && !localSlow) return 'local';
+    if (!historyViewReady) return '';
+    if (accountNext && !accountError && !accountSlow) return 'account';
+    return '';
+  }
+  function scheduleAutoHistoryPage() {
+    if (historyAutoScheduled) return;
+    historyAutoScheduled = true;
+    const run = () => {
+      historyAutoScheduled = false;
+      const source = nextAutoSource();
+      if (localLoad || (ctx.historyLoad && !(source === 'local' && supportsDeviceHistory()))) return;
+      if (source === 'local') void refreshLocalHistory({ append: true });
+      else if (source === 'account') void refreshAccountHistory({ append: true });
+    };
+    if (typeof global.requestAnimationFrame === 'function') global.requestAnimationFrame(run);
+    else global.setTimeout?.(run, 0);
+  }
+  function syncHistoryPaginationObserver() {
+    const root = ctx.root?.querySelector?.('#wsSideScroll');
+    const sentinel = ctx.root?.querySelector?.('#wsHistoryLoadSentinel');
+    if (!root || !sentinel) return;
+    if (historyObserver && (historyObserverRoot !== root || historyObserverSentinel !== sentinel)) {
+      historyObserver.disconnect(); historyObserver = null;
+    }
+    if (typeof global.IntersectionObserver === 'function' && !historyObserver) {
+      historyObserverRoot = root; historyObserverSentinel = sentinel;
+      historyObserver = new global.IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) scheduleAutoHistoryPage();
+      }, { root, rootMargin: '0px 0px 360px 0px', threshold: 0.01 });
+      historyObserver.observe(sentinel);
+    }
+    if (historyScrollRoot !== root) {
+      if (historyScrollRoot && historyScrollHandler) historyScrollRoot.removeEventListener('scroll', historyScrollHandler);
+      historyScrollRoot = root;
+      historyScrollHandler = () => {
+        if (root.scrollHeight - root.scrollTop - root.clientHeight <= 420) scheduleAutoHistoryPage();
+      };
+      root.addEventListener('scroll', historyScrollHandler, { passive: true });
+    }
+  }
+  const supportsDeviceHistory = () => typeof historyApi()?.readLocalHistory === 'function';
+  function isDeviceHistory(id) {
+    if (!supportsDeviceHistory() || !id) return false;
+    // Pins and project members can be visible before their page arrives.
+    // Trust only the current catalog, never persisted sidebar metadata.
+    const record = localRecords.get(id);
+    if (!record || record.archived || record.deleted || hiddenRow(record)) return false;
+    return record.deviceHistory === true ||
+      ((record.deviceHistory === undefined || record.deviceHistory === null) && localRows.some(row => row.deviceHistory === true && row.id === id && !hiddenRow(row)));
+  }
+  function prefetchLocalHistory(id) {
+    const api = historyApi(), ticket = ++prefetchTicket;
+    if (!api?.prefetchLocalHistory || !isDeviceHistory(id)) return;
+    const idle = () => {
+      if (closed || ticket !== prefetchTicket || ctx.active !== 'create' || ctx.activeChatId !== id ||
+          global.document?.hidden || !isDeviceHistory(id)) return;
+      const rows = ctx.chatItems.filter(row => row.deviceHistory === true && !row.pending && !hiddenRow(row));
+      const at = rows.findIndex(row => row.id === id);
+      if (at < 0) return;
+      const ids = [rows[at - 1]?.id, rows[at + 1]?.id].filter(Boolean);
+      if (ids.length) Promise.resolve().then(() => api.prefetchLocalHistory(ids)).catch(() => {});
+    };
+    if (global.requestIdleCallback) global.requestIdleCallback(idle);
+    else global.setTimeout?.(idle, 100);
+  }
   const isLocalId = id => localAliases.has(String(id || ''));
   const canonicalLocalId = id => global.WorkspaceSidebarState?.localHistoryId(id) || '';
   function cloudDisplaySource(id) {
@@ -291,11 +418,17 @@
     const next = accountOwner();
     if (next === historyOwner) return false;
     historyOwner = next;
-    resetHistoryView();
+    resetHistoryView(supportsDeviceHistory());
     return true;
   }
-  function resetHistoryView() {
+  function resetHistoryView(keepDevice = false) {
+    const retained = keepDevice ? localRows.filter(row => row.deviceHistory === true && !hiddenRow(row)) : [];
+    const keepSelection = keepDevice && ctx.activeChatId &&
+      (isDeviceHistory(ctx.activeChatId) || global.WorkspaceNavigation?.deviceHistoryId === ctx.activeChatId);
     recoveringSelection = null;
+    if (discoveryTimer !== null) global.clearTimeout(discoveryTimer);
+    discoveryTimer = null;
+    prefetchTicket++;
     if (issueHistoryTimer !== null) {
       global.clearTimeout(issueHistoryTimer);
       issueHistoryTimer = null;
@@ -305,16 +438,32 @@
     accountDisplayLinks.clear();
     cloudCacheKeys.clear();
     historyEpoch++;
+    historyViewReady = false; initialHistoryPending = new Set();
+    accountRows = []; localLoadAppend = false; accountLoadAppend = false; accountReady = false; accountNext = null;
+    localSlow = false; accountSlow = false; localRetryAppend = false; accountRetryAppend = false;
+    if (localSlowTimer !== null) global.clearTimeout(localSlowTimer);
+    if (accountSlowTimer !== null) global.clearTimeout(accountSlowTimer);
+    localSlowTimer = null; accountSlowTimer = null;
+    localRequestId++; accountRequestId++;
     presenceSequence++; presenceFloor = 0; presenceVersions.clear();
     mutationGeneration++;
     lifecycle.clear(); lifecycleOverflow = false;
     ctx.historyLoad = null;
-    localRows = []; localLoad = null; localReady = false; localNext = null; localRestart = false;
-    localCatalog = null; localRecords = new Map(); localAliases = new Set();
-    nativeRefreshStarted = false; localRefreshPending = false; localError = '';
+    localRows = retained; localLoad = null; localReady = retained.length > 0;
+    localNext = null; localRestart = false;
+    // Account-specific downloads can be present in a local page. Keep only
+    // device rows and their aliases until the next complete catalog arrives.
+    const records = retained.map(row => localRecords.get(row.id)).filter(Boolean);
+    localRecords = new Map(records.map(row => [row.id, row]));
+    localAliases = new Set(records.flatMap(row => [row.id, ...(row.historyAliasIds || [])]));
     global.WorkspaceSidebarState?.clearLocalHistory?.();
-    ctx.chatItems = []; ctx.chatNames?.clear(); ctx.activeChatId = '';
-    ctx.chatsLoading = Boolean(historyOwner); accountError = '';
+    if (records.length && localCatalog) global.WorkspaceSidebarState.setLocalHistory({ ...localCatalog, items: records }, retained);
+    localCatalog = null;
+    nativeRefreshStarted = false; localRefreshPending = false; localError = '';
+    ctx.chatNames?.clear();
+    ctx.chatItems = retained.map(rememberChatName);
+    if (!keepSelection) ctx.activeChatId = '';
+    ctx.chatsLoading = !localReady && Boolean(historyOwner); accountError = '';
     closeChatMenu();
     try { ctx.sessionOff?.(); } finally { ctx.sessionOff = null; }
     if (ctx.root) ctx.renderChats();
@@ -326,6 +475,7 @@
       if (ctx.root && historyOwner && authState === 'active' && previous !== authState && supportsLocalHistory()) {
         localRefreshPending = true;
         flushLocalHistoryRefresh();
+        if (supportsDeviceHistory()) void refreshAccountHistory();
       }
       return;
     }
@@ -367,8 +517,14 @@
   global.addEventListener?.('beforeunload', () => {
     closed = true; localRefreshPending = false;
     firstSends?.clear();
+    historyObserver?.disconnect(); historyObserver = null;
+    if (historyScrollRoot && historyScrollHandler) historyScrollRoot.removeEventListener('scroll', historyScrollHandler);
+    historyScrollRoot = null; historyScrollHandler = null;
+    clearSlowTimer('local'); clearSlowTimer('account');
     if (localRefreshTimer !== null) global.clearTimeout(localRefreshTimer);
     if (issueHistoryTimer !== null) global.clearTimeout(issueHistoryTimer);
+    if (discoveryTimer !== null) global.clearTimeout(discoveryTimer);
+    discoveryTimer = null;
     localRefreshTimer = null;
     issueHistoryTimer = null;
   });
@@ -654,14 +810,14 @@ function closeChatMenu(restoreFocus = false) {
     if (restoreFocus && current.more?.isConnected) current.more.focus({ preventScroll: true });
   }
 
-function openChatRename(id, value) {
+function openChatRename(id, value, restoreFocus) {
     const targetId = String(id || '');
     if (!targetId) return;
     // Reuse the header dialog when the conversation page is mounted so both
     // entry points share validation and persistence.
     if (typeof global.ChatChrome?.openRename === 'function') {
       try {
-        global.ChatChrome.openRename(targetId, value);
+        global.ChatChrome.openRename(targetId, value, restoreFocus);
         if (document.querySelector('.nchat-rename-dialog')) return;
       } catch (_) { /* Use the sidebar dialog when no chat header is mounted. */ }
     }
@@ -785,6 +941,7 @@ function _newChatRow() {
     bindTitleScroll(row, title, titleText);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (document.documentElement?.classList?.contains('soduwork-auth-pending')) return;
       if (b.dataset.forkId) { void global.LocalChatFork.resume(b.dataset.forkId); return; }
       if (b.dataset.firstSend) { firstSends?.show(b.dataset.firstSend); return; }
       const id = b.dataset.chatId || '';
@@ -798,7 +955,7 @@ function _newChatRow() {
       if (id) ctx.setActiveChat(id);
     });
     b.addEventListener('keydown', event => {
-      if (event.key === 'F2' && b.dataset.chatId) { event.preventDefault(); global.ChatChrome?.openRename?.(b.dataset.chatId, title.textContent); }
+      if (event.key === 'F2' && b.dataset.chatId && !document.documentElement.classList.contains('soduwork-auth-pending')) { event.preventDefault(); global.ChatChrome?.openRename?.(b.dataset.chatId, title.textContent); }
     });
     const pin = document.createElement('button');
     pin.type = 'button'; pin.className = 'ws-chat-pin';
@@ -827,7 +984,8 @@ function _newChatRow() {
       e.stopPropagation();
       const id = b.dataset.chatId || '';
       const label = b.querySelector('.ws-chat-title')?.textContent || '';
-      closeChatMenu(); openChatRename(id, label);
+      const restoreFocus = more;
+      closeChatMenu(); openChatRename(id, label, restoreFocus);
     });
     const move = chatMenuItem('移动到…', ctx.icon('move'), 'ws-chat-move');
     move.addEventListener('click', (e) => {
@@ -1094,11 +1252,10 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
 
 function renderChats() {
     ctx.mount();
-    let accountCount = 0;
+    ctx._clearHistoryLoading?.(ctx.chats);
     // Source-specific read limits do not create separate presentation groups.
     // Existing project state owns chronological and manual placement.
-    const list = localReady ? ctx.chatItems.filter(item => isLocalId(item.id) || ++accountCount <= ctx.MAX_CHAT_ITEMS)
-      : ctx.chatItems.slice(0, ctx.MAX_CHAT_ITEMS);
+    const list = localReady || accountReady ? ctx.chatItems.slice() : ctx.chatItems.slice(0, ctx.MAX_CHAT_ITEMS);
     ctx.sidebarProjects?.remember(list);
     const pins = pinnedIds();
     const scroller = ctx.root.querySelector('#wsSideScroll');
@@ -1132,7 +1289,7 @@ function renderChats() {
     ctx.root.querySelector('#wsChatsBox').classList.toggle('is-empty', !recent.length);
     _syncChatList(ctx.pinnedChats, pinned, true, pool);
     _syncChatList(ctx.chats, recent, false, pool);
-    if (supportsLocalHistory()) {
+    if (supportsLocalHistory() || localError || accountError || localSlow || accountSlow || accountNext) {
       let accountStatus = ctx.root.querySelector('#wsAccountHistoryStatus');
       if (!accountStatus) {
         accountStatus = document.createElement('div'); accountStatus.id = 'wsAccountHistoryStatus';
@@ -1145,30 +1302,46 @@ function renderChats() {
       if (!actions) {
         actions = document.createElement('div'); actions.id = 'wsLocalHistoryActions'; actions.className = 'ws-history-actions';
         const status = document.createElement('span'); status.setAttribute('role', 'status');
-        const more = document.createElement('button'); more.type = 'button';
-        more.onclick = () => { void refreshLocalHistory({ append: true }); };
         const retry = document.createElement('button'); retry.type = 'button';
-        retry.onclick = () => { void refreshLocalHistory({ refresh: true }); };
-        actions.append(status, more, retry); ctx.root.querySelector('#wsChatsBox').appendChild(actions);
+        retry.onclick = () => {
+          if (localError || localSlow) {
+            const append = localRetryAppend || localLoadAppend;
+            void refreshLocalHistory({ append, refresh: !append && localError === 'refresh', force: localSlow });
+          } else if (accountError || accountSlow) {
+            void refreshAccountHistory({ append: accountRetryAppend || accountLoadAppend, force: accountSlow });
+          }
+        };
+        actions.append(status, retry); ctx.root.querySelector('#wsChatsBox').appendChild(actions);
       }
-      actions.hidden = !localNext && !localRestart && !localError && (localReady || !localLoad);
-      const [status, more, retry] = actions.children;
+      const [status, retry] = actions.children;
       let message = '';
-      if (localError === 'refresh') message = historyText('workspace.history.accountError', '部分会话暂时无法读取');
+      if (localSlow || accountSlow) message = historyText('workspace.history.slow', '加载会话较慢，请重试');
+      else if (localError === 'pagination' || accountError === 'pagination') message = historyText('workspace.history.paginationError', '会话加载未完成，请重试');
+      else if (localError === 'refresh') message = historyText('workspace.history.accountError', '部分会话暂时无法读取');
       else if (localError) message = historyText('workspace.history.localError', '本机历史暂时无法读取');
+      else if (accountError) message = historyText('workspace.history.accountError', '部分会话暂时无法读取');
       status.textContent = message;
-      more.hidden = localError === 'unavailable' || !(localNext || localRestart || !localReady && localLoad);
-      retry.hidden = !localError;
-      more.disabled = retry.disabled = !!localLoad;
-      more.textContent = localLoad ? historyText('workspace.history.loading', '正在加载…') : historyText('workspace.history.more', '加载更多');
+      const hasIssue = Boolean(localError || accountError || localSlow || accountSlow);
+      actions.hidden = !hasIssue;
+      retry.hidden = !hasIssue;
+      const busy = localError && supportsDeviceHistory() ? localLoad : localLoad || ctx.historyLoad;
+      retry.disabled = Boolean(busy && !localSlow && !accountSlow);
       retry.textContent = historyText('workspace.history.retry', '重新加载');
+      let sentinel = ctx.root.querySelector('#wsHistoryLoadSentinel');
+      if (!sentinel) {
+        sentinel = document.createElement('div'); sentinel.id = 'wsHistoryLoadSentinel';
+        sentinel.className = 'ws-history-load-sentinel'; sentinel.setAttribute('aria-hidden', 'true');
+        ctx.root.querySelector('#wsChatsBox').appendChild(sentinel);
+      }
+      sentinel.hidden = !nextAutoSource();
+      syncHistoryPaginationObserver();
     }
     for (const project of groups?.projects || []) {
       const items = projects.get(project.id);
       _syncChatList(project.target, ctx.sidebarProjects.previewItems(project, items), false, pool, '拖入会话，开始整理');
     }
-    if (!recent.length && !localError && !accountError) ctx._empty(ctx.chats, list.length ? '没有更多聊天' :
-      (ctx.chatsLoading ? '正在加载聊天…' : '还没有聊天'));
+    if (!recent.length && initialHistoryLoading()) ctx._historyLoading?.(ctx.chats, historyText('workspace.history.loading', '正在加载聊天…'));
+    else if (!recent.length && !localError && !accountError) ctx._empty(ctx.chats, list.length ? '没有更多聊天' : '还没有聊天');
     if (ctx.openChatMenu && !ctx.openChatMenu.row?.isConnected) closeChatMenu();
     scroller.scrollTop = scrollTop;
   }
@@ -1183,31 +1356,48 @@ function subscribeConversationPresence() {
       ? api.onEventBatch(receive, { presenceOnly: true }) : api.onEvent(receive);
   }
 
-function refreshAccountHistory() {
+function refreshAccountHistory({ initial = false, append = false, force = false } = {}) {
     syncHistoryOwner();
     // Main-process history captures an authenticated actor before reading.
     // A pre-login request cannot be reused when the first account arrives.
-    if (!historyOwner) return Promise.resolve(false);
-    if (ctx.historyLoad) return ctx.historyLoad;
+    if (!historyOwner || (supportsDeviceHistory() && authState && authState !== 'active')) {
+      // A deferred account read must not keep the initial paging barrier open.
+      if (initial) settleInitialHistory('account', historyEpoch);
+      return Promise.resolve(false);
+    }
+    if (ctx.historyLoad && !force) return ctx.historyLoad;
     const api = global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
     if (!api || typeof api.history !== 'function') {
-      ctx.chatsLoading = false;
+      if (initial) settleInitialHistory('account', historyEpoch);
       ctx.renderChats();
       return Promise.resolve(false);
     }
+    const requestId = ++accountRequestId;
+    accountLoadAppend = append;
+    clearPagingStatus('account');
     const epoch = historyEpoch, generation = accountMutationGeneration, localRevision = localCatalog?.revision;
     const presenceAtStart = presenceSequence;
-    const current = () => { syncHistoryOwner(); return epoch === historyEpoch && generation === accountMutationGeneration; };
+    const after = append ? accountNext : null;
+    const current = () => { syncHistoryOwner(); return epoch === historyEpoch && generation === accountMutationGeneration && requestId === accountRequestId; };
     const job = Promise.resolve().then(() => {
       if (!current()) return null;
-      return supportsLocalHistory() ? api.history({ source: 'account', viewer: historyViewer() }) : api.history();
+      return supportsLocalHistory() ? api.history({ source: 'account', viewer: historyViewer(), limit: 50,
+        ...(after ? { after } : {}) }) : api.history();
     }).then((got) => {
       if (!current()) return false;
       if (got && got.ok) {
         const rowsBefore = ctx.chatItems.length;
         accountError = '';
-        accountDisplayLinks = new Map((got.chats || []).filter(row => row.accountProjection === true &&
-          typeof row.displayNativeId === 'string' && row.displayNativeId).map(row => [String(row.id), row.displayNativeId]));
+        const incoming = preserveNewerPresence(got.chats, presenceAtStart);
+        const remoteIncoming = incoming.filter(row => !isLocalId(row.id));
+        const ids = new Set(remoteIncoming.map(row => row.id));
+        accountRows = append ? [...accountRows.filter(row => !ids.has(row.id)), ...remoteIncoming] : remoteIncoming;
+        accountNext = got.next || null;
+        accountReady = true;
+        accountRetryAppend = false;
+        accountDisplayLinks = append ? new Map(accountDisplayLinks) : new Map();
+        for (const row of incoming.filter(row => row.accountProjection === true &&
+          typeof row.displayNativeId === 'string' && row.displayNativeId)) accountDisplayLinks.set(String(row.id), row.displayNativeId);
         // Native history supplies authenticated lifecycle records, including
         // cold-start tombstones that have not produced a presence event.
         const archived = new Set(), deleted = new Set();
@@ -1225,37 +1415,47 @@ function refreshAccountHistory() {
         // response's accepted cleanup IDs even when old ledger entries expire.
         forgetPinned([...archived], '这条会话暂时无法归档', true);
         forgetPinned([...deleted]);
-        const incoming = preserveNewerPresence(got.chats, presenceAtStart);
-        ctx.setChats(supportsLocalHistory() ? [...localRows, ...incoming.filter(row => !isLocalId(row.id))] : incoming);
+        const merged = supportsLocalHistory() ? [...localRows, ...accountRows] : (append ? [...accountRows] : incoming);
+        ctx.setChats(merged);
         global.RequirementDiagnostics?.historyMerge?.('account', got.chats?.length || 0, rowsBefore, ctx.chatItems.length);
+        if (append && after && accountNext && after.at === accountNext.at && after.id === accountNext.id) {
+          accountError = 'pagination'; accountRetryAppend = true;
+        }
       }
-      else { accountError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); }
+      else { accountError = append ? 'pagination' : 'unavailable'; accountRetryAppend = append; ctx.renderChats(); }
       return Boolean(got && got.ok);
     }).catch(() => {
       if (!current()) return false;
-      accountError = 'unavailable';
-      ctx.chatsLoading = false;
+      accountError = append ? 'pagination' : 'unavailable'; accountRetryAppend = append;
       ctx.renderChats();
       return false;
     }).finally(() => {
       if (ctx.historyLoad !== job) return;
       ctx.historyLoad = null;
+      clearSlowTimer('account'); accountSlow = false; accountLoadAppend = false;
+      if (initial) settleInitialHistory('account', epoch);
+      ctx.renderChats();
       // Local indexing can finish after the account snapshot was prepared.
       // Recheck its display associations once, without racing a newer account.
       if (!closed && epoch === historyEpoch && localCatalog?.revision !== localRevision) void refreshAccountHistory();
     });
     ctx.historyLoad = job;
+    if (append) armSlowTimer('account', epoch, requestId, current);
     return job;
   }
-  function refreshLocalHistory({ append = false, refresh = false } = {}) {
+  function refreshLocalHistory({ append = false, refresh = false, initial = false, force = false } = {}) {
     syncHistoryOwner();
     if (!supportsLocalHistory()) return Promise.resolve(false);
-    if (localLoad) return localLoad;
+    if (localLoad && !force) return localLoad;
     if (append && !localNext && !localRestart) return Promise.resolve(true);
+    const requestId = ++localRequestId;
+    localLoadAppend = append;
+    clearPagingStatus('local', append);
     const workspace = localCatalog?.workspace, epoch = historyEpoch, startedAt = mutationGeneration;
     const presenceAtStart = presenceSequence;
-    const current = () => { syncHistoryOwner(); return !closed && epoch === historyEpoch; };
-    const options = { source: 'local', viewer: historyViewer(), limit: 50, ...(refresh ? { refresh: true } : {}),
+    const current = () => { syncHistoryOwner(); return !closed && epoch === historyEpoch && requestId === localRequestId; };
+    const options = { source: 'local', viewer: historyViewer(), limit: 50,
+      ...(historyApi()?.readLocalHistory ? { deviceHistory: true } : {}), ...(refresh ? { refresh: true } : {}),
       ...(append && localNext && !localRestart ? { after: localNext } : {}),
       ...(localCatalog ? { workspace, catalogRevision: localCatalog.revision } : {}) };
     const job = Promise.resolve().then(() => historyApi().history(options)).then(got => {
@@ -1295,21 +1495,25 @@ function refreshAccountHistory() {
       const previousRevision = localCatalog?.revision;
       localCatalog = { workspace: catalog.workspace, revision: catalog.revision };
       const oldRows = localRows.filter(localVisible), incoming = preserveNewerPresence(got.chats, presenceAtStart).filter(localVisible);
+      const oldIds = new Set(oldRows.map(row => row.id));
+      const addedRows = incoming.filter(row => !oldIds.has(row.id));
       const ids = new Set(incoming.map(row => row.id));
       localRows = append ? [...oldRows.filter(row => !ids.has(row.id)), ...incoming]
         : [...incoming, ...oldRows.filter(row => !ids.has(row.id))];
       const loadedIds = new Set(localRows.map(row => canonicalLocalId(row.id)));
       const addedUnloaded = addedLocalIds.some(id => !loadedIds.has(id));
+      const next = got.next || null;
+      const stalled = append && options.after && next && options.after.at === next.at && options.after.id === next.id && !addedRows.length;
       // A newly imported older record can precede an existing cursor or follow
       // an exhausted one. Restart traversal without discarding loaded rows.
-      if (append || !localReady || localRestart || addedUnloaded) localNext = got.next || null;
-      else if (oldRows.length <= 50) localNext = got.next || null;
+      if (append || !localReady || localRestart || addedUnloaded) localNext = next;
+      else if (oldRows.length <= 50) localNext = next;
       localRestart = append && addedUnloaded;
       localReady = true;
       if (got.refreshError) localError = 'refresh';
+      else if (stalled) { localError = 'pagination'; localRetryAppend = true; }
       else if (refresh || localError !== 'refresh') localError = '';
-      const remote = ctx.chatItems.filter(row => !isLocalId(row.id));
-      ctx.setChats([...localRows, ...remote]);
+      ctx.setChats([...localRows, ...accountRows]);
       global.RequirementDiagnostics?.historyMerge?.('local', got.chats?.length || 0, rowsBefore, ctx.chatItems.length);
       if (recoveringSelection) {
         const selection = recoveringSelection;
@@ -1326,31 +1530,53 @@ function refreshAccountHistory() {
       if (!current()) return false;
       recoveringSelection = null;
       subscribeConversationPresence();
-      localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); return false;
+      localError = append ? 'pagination' : 'unavailable'; localRetryAppend = append;
+      ctx.renderChats(); return false;
     })
-      .finally(() => { if (localLoad !== job) return; localLoad = null; ctx.renderChats(); flushLocalHistoryRefresh(); });
+      .finally(() => {
+        if (localLoad !== job) return;
+        localLoad = null;
+        clearSlowTimer('local'); localSlow = false; localLoadAppend = false;
+        if (initial) settleInitialHistory('local', epoch);
+        ctx.renderChats(); flushLocalHistoryRefresh();
+      });
     localLoad = job;
+    if (append) armSlowTimer('local', epoch, requestId, current);
     return job;
   }
   function refreshConversationHistory() {
     syncHistoryOwner();
     const epoch = historyEpoch;
+    const initial = beginInitialHistory();
     void global.LocalChatFork?.refresh(() => {
       if (!closed && ctx.root && epoch === historyEpoch && historyOwner === accountOwner()) ctx.renderChats();
     });
     void firstSends?.refresh();
-    const local = supportsLocalHistory() ? refreshLocalHistory() : null;
+    const local = supportsLocalHistory() ? refreshLocalHistory({ initial }) : null;
     if (local && !nativeRefreshStarted) {
       nativeRefreshStarted = true;
       const epoch = historyEpoch;
-      void local.then(() => { if (epoch === historyEpoch) return refreshLocalHistory({ refresh: true }); });
+      void local.then(() => {
+        if (closed || epoch !== historyEpoch) return;
+        const refresh = () => {
+          discoveryTimer = null;
+          if (closed || epoch !== historyEpoch) return;
+          if (localLoad) return void localLoad.then(refresh);
+          void refreshLocalHistory({ refresh: true });
+        };
+        // Keep native discovery off the first click. An empty index needs
+        // discovery immediately, including upgrades from pre-index clients.
+        if (supportsDeviceHistory() && localRows.length && global.setTimeout)
+          discoveryTimer = global.setTimeout(refresh, 1000);
+        else refresh();
+      });
     }
-    const remote = refreshAccountHistory();
+    const remote = refreshAccountHistory({ initial });
     return local ? Promise.all([local, remote]).then(values => values.some(Boolean)) : remote;
   }
   /* Insert an optimistic row on the first message, then replace it by title and time once Pi's archive index is available. */
   function setChats(items) {
-    ctx.chatsLoading = false;
+    if (historyViewReady) ctx.chatsLoading = false;
     // Apply lifecycle visibility before the existing optimistic-row reconciliation.
     ctx.chatItems = ctx.chatItems.filter(item => !hiddenRow(item));
     items = (items || []).filter(item => !hiddenRow(item));
@@ -1405,7 +1631,7 @@ function refreshAccountHistory() {
     }
   }
 
-  return { mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
+  return { isDeviceHistory, prefetchLocalHistory, mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
   }
   global.WorkspaceChatList = { create };
 })(window);

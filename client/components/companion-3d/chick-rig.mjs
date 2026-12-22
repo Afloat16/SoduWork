@@ -1,10 +1,10 @@
 import { Vector3, MathUtils } from './vendor/three.module.min.mjs'
-import { group } from './chick-shapes.mjs'
+import { group, kit } from './chick-shapes.mjs'
 
 const { cos, sin, hypot, sqrt, min, max } = Math
 const { lerp } = MathUtils
-const down = new Vector3(0, -1, 0)
-const black = 0x171b21, yellow = 0xffbf31
+const armAxis = new Vector3(0, -1, 0)
+const { down, gold, cream, orange, navy, blue } = kit
 // Court-space radii include the sleeve thickness and extra room for the
 // fingers that open for a shot. A dribble uses the pads of the fingers.
 const gripRadius = 180, dribbleRadius = 172, sleeveRadius = 215
@@ -15,12 +15,15 @@ function arm(parent, side, { form, oval }) {
   const upper = group(parent), lower = group(parent), palm = group(parent)
   const sleeve = [[46,1,1], [38,38,45], [2,54,63], [-72,51,55], [-104,44,49], [-136,1,1]]
   const forearm = [[41,1,1], [22,42,46], [0,49,53], [-67,43,45], [-88,31,34], [-95,1,1]]
-  form(upper, black, sleeve, { steps: 10, segments: 14 })
-  form(lower, black, forearm, { steps: 10, segments: 14 })
-  oval(lower, 0x292c36, 0, -65, 0, 45, 14, 48)
-  oval(palm, yellow, 0, -2, 0, 34, 32, 30)
-  const fingers = [-1, 0, 1].map(i => oval(palm, yellow, i * 19, -22, 8, 13, 20, 16))
-  oval(palm, yellow, -side * 23, -6, 16, 16, 18, 17)
+  form(upper, down, sleeve, { steps: 10, segments: 14 })
+  form(lower, down, forearm, { steps: 10, segments: 14 })
+  form(lower, blue, [[-32,44,48], [-39,52,54], [-77,48,51], [-83,34,37]],
+    { steps: 7, segments: 14 })
+  form(lower, cream, [[-45,51,53], [-48,54,56], [-57,54,56], [-60,51,53]],
+    { steps: 4, segments: 14 })
+  oval(palm, gold, 0, -2, 0, 34, 32, 30)
+  const fingers = [-1, 0, 1].map(i => oval(palm, gold, i * 19, -22, 8, 13, 20, 16))
+  oval(palm, gold, -side * 23, -6, 16, 16, 18, 17)
   const shoulder = upper.position, elbow = lower.position, wrist = palm.position
   const axis = new Vector3(), normal = new Vector3(), delta = new Vector3()
 
@@ -30,7 +33,7 @@ function arm(parent, side, { form, oval }) {
   function segment(bone, endpoint, length) {
     delta.subVectors(endpoint, bone.position)
     bone.scale.y = delta.length() / length
-    bone.quaternion.setFromUnitVectors(down, delta.normalize())
+    bone.quaternion.setFromUnitVectors(armAxis, delta.normalize())
   }
 
   function pose(body, ball, motion) {
@@ -148,16 +151,33 @@ function arm(parent, side, { form, oval }) {
   return { upper, lower, palm, pose }
 }
 
-function leg(parent, side, { oval, form, line }) {
+function sneaker(foot, side, { form, line }) {
+  // The outsole sits 54 units below the ankle. Round off the heel so a
+  // seated foot can roll backwards without sinking through the court.
+  const shoe = { power: 0.75, steps: 8, segments: 16 }
+  form(foot, navy, [[-32,65,86,4], [-41,70,90,7], [-51,62,81,9], [-54,45,53,9], [-54,1,1,9]], shoe)
+  form(foot, cream, [[-9,63,93,12], [-18,73,99,12], [-35,73,96,11],
+    [-43,64,86,10], [-44,1,1,10]], shoe)
+  form(foot, orange, [[47,1,1,-12], [43,47,58,-12], [21,58,72,-9],
+    [4,67,91,9], [-15,70,98,12], [-22,67,91,10]], { ...shoe, steps: 11 })
+  form(foot, cream, [[12,1,1,68], [9,41,30,68], [-2,60,47,67],
+    [-17,65,51,63], [-23,58,44,61]], { ...shoe, steps: 7 })
+  line(foot, blue, 9, [[side*53,29,-29], [side*61,18,11], [side*63,-4,36], [side*48,-13,85]])
+  for (let i = 0; i < 2; ++i) {
+    const y = 27 - i*14, z = 60 + i*21
+    line(foot, cream, 6, [[-32,y,z-9], [0,y+2,z], [32,y,z-9]])
+  }
+}
+
+function leg(parent, side, shapes) {
+  const { oval, form, line } = shapes
   const thigh = group(parent), calf = group(parent), foot = group(parent)
-  form(thigh, 0x21252d, [
-    [46, 1, 1], [29, 80, 122], [-42, 81, 116], [-58, 78, 108], [-74, 67, 94], [-84, 45, 61], [-89, 1, 1]
+  form(thigh, navy, [
+    [46,1,1], [29,80,122], [-28,81,116], [-43,78,109], [-51,67,94], [-54,1,1]
   ], { power: 0.7, steps: 10, segments: 16 })
-  line(thigh, 0xe8e8f8, 7, [[side * 58, 13, 89], [side * 59, -33, 84], [side * 58, -62, 77]])
-  oval(calf, black, 0, -12, 0, 58, 42, 64)
-  oval(foot, 0x301f22, 0, -6, 0, 61, 48, 84)
-  oval(foot, 0xffaa2a, 0, -12, 8, 55, 45, 82)
-  oval(foot, 0xffab28, 0, -31, 1, 54, 24, 69)
+  line(thigh, orange, 9, [[side*58,13,89], [side*59,-16,87], [side*58,-43,81]])
+  oval(calf, cream, 0, -4, 0, 54, 46, 55)
+  sneaker(foot, side, shapes)
   function pose(body, motion) {
     const { sit, lift, jump, dribble, defend, bend, time } = motion
     const stance = 16 * defend + 48 * dribble

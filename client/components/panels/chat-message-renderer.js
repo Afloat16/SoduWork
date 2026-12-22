@@ -395,6 +395,10 @@
   }
 
   function historyOmission(message) {
+    if (message.historyDisplayTruncated && ctx._snap?.devicePage && Number.isSafeInteger(message.position)) {
+      return '<button type="button" class="sw-btn nchat-history-gap" data-device-expand="' + message.position +
+        '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
+    }
     return message.historyDisplayTruncated ? '<div class="nruntime-notice is-info">' +
       ctx.esc(uiText('单条历史消息过大，请在原执行底座查看完整内容')) + '</div>' : '';
   }
@@ -818,6 +822,11 @@
     const history = ctx._snap.history || {};
     if (messageStart > 0 || history.truncated) {
       parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
+    }
+    if (ctx._snap.devicePage && ctx._ref && (ctx._snap.execution?.canContinueOnDevice || ctx._snap.historyRecovery?.bodyMissing)) {
+      const label = ctx._snap.historyRecovery?.bodyMissing ? '加载原始记录' : '加载工具记录和附件';
+      parts.push('<button type="button" class="sw-btn nchat-history-gap" data-chat-node="device-details" data-device-details>' +
+        ctx.esc(uiText(label)) + '</button>');
     }
     if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';

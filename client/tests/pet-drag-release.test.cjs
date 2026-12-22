@@ -141,12 +141,15 @@ test('static orbs retain double click, ignoring badge and ring actions and post-
   assert.equal(opened, 1);
 });
 
-test('release retains a fast final move even before the animation frame runs', () => {
+test('drag updates immediately and uses the release point even without a final move', () => {
   const f = fixture();
+  const steps = [];
+  f.sandbox.setPetPos = (x, y, commit = true) => steps.push([x, y, commit]);
   f.sandbox._onPetPointerDown(f.event(20, 20));
   f.handlers.get('pointermove')(f.event(410, 310));
-  f.handlers.get('pointerup')(f.event(410, 310, { buttons: 0 }));
-  assert.deepEqual(f.calls.positions, [[400, 300]]);
+  assert.deepEqual(steps, [[400, 300, false]]);
+  f.handlers.get('pointerup')(f.event(430, 335, { type: 'pointerup', buttons: 0 }));
+  assert.deepEqual(steps, [[400, 300, false], [420, 325, false], [420, 325, true]]);
   assert.equal(f.frames.size, 0);
 });
 
@@ -175,18 +178,18 @@ for (const finish of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'
     assert.equal(f.calls.begin, 0);
     for (const px of [14, 40, 80]) {
       move(f.event(px, 20));
+      assert.deepEqual(painted.at(-1), [px, 20]);
       move(f.event(px, 35));
-      assert.equal(f.frames.size, 1);
-      const [[id, paint]] = f.frames;
-      f.frames.delete(id);
-      paint();
+      assert.deepEqual(painted.at(-1), [px, 35]);
+      assert.equal(f.frames.size, 0);
     }
-    assert.deepEqual(painted, [[14, 35], [40, 35], [80, 35]]);
+    assert.deepEqual(painted, [[14, 20], [14, 35], [40, 20], [40, 35], [80, 20], [80, 35]]);
     assert.deepEqual(committed, []);
     move(f.event(128, 81));
     if (finish === 'lostpointercapture') lost();
     else if (finish === 'blur') f.windowHandlers.get('blur')();
     else if (finish === 'missing button') move(f.event(175, 110, { buttons: 0 }));
+    else if (finish === 'pointercancel') f.handlers.get(finish)(f.event(0, 0, { type: finish, buttons: 0 }));
     else f.handlers.get(finish)(f.event(128, 81, { type: finish, buttons: 0 }));
     lost();
     f.sandbox._onPetPointerUp(f.event(128, 81));

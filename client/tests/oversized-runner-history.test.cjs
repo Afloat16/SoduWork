@@ -239,3 +239,65 @@ test('one large supported Runner event retains its full native cursor and digest
     { role: 'user', text: 'Original question' }, { role: 'assistant', text: 'Whole answer' },
   ]);
 });
+
+test('a bounded desktop journal reads completed local text without RPC or account authorization', async t => {
+  const { readDesktopMessages } = require('../main/conversation/oversized-runner-history.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-desktop-runner-'));
+  const app = { getPath: () => root }, cli = 'codex', taskId = 'chat-old-desktop';
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = runnerRefForDispatch('chat:' + taskId + ':' + cli);
+  const folder = path.join(root, 'runner', 'data', 'local-runs', id);
+  fs.mkdirSync(folder, { recursive: true });
+  const journal = path.join(folder, 'events.jsonl'), receipt = path.join(folder, 'meta.json');
+  const row = { id, adapterId: cli, path: id, historyProtection: 'account', taskId: 'local-task' };
+  const events = [
+    { seq: 1, kind: 'user', text: 'question', attachments: [{ path: 'private-file' }] },
+    { seq: 2, kind: 'thinking', text: 'private reasoning' },
+    { seq: 3, kind: 'do', arguments: { token: 'private argument' } },
+    { seq: 4, kind: 'text', streamId: 'answer', delta: true, text: 'first ' },
+    { seq: 5, kind: 'text', streamId: 'answer', delta: true, text: 'second', done: true },
+    { seq: 6, kind: 'text', streamId: 'unfinished', text: 'private draft', delta: true },
+    { seq: 7, kind: 'say', text: '<|DSML|invoke name="read">private protocol' },
+    { seq: 8, kind: 'user', text: 'follow-up' }, { seq: 9, kind: 'say', text: 'answer' },
+  ];
+  const body = events.map(line).join('');
+  const save = patch => fs.writeFileSync(receipt, JSON.stringify({ ref: id, cli, taskId, state: 'done', seq: 9, ...patch }));
+  const rpc = t.mock.method(require('../main/runner-runtime'), 'rpc', () => { throw Error('unexpected RPC'); });
+  const auth = t.mock.method(require('../main/conversation/history-access'), 'assertDeviceReadable', () => { throw Error('unexpected auth'); });
+  const expected = [{ role: 'user', text: 'question' }, { role: 'assistant', text: 'first second' },
+    { role: 'user', text: 'follow-up' }, { role: 'assistant', text: 'answer' }];
+  fs.writeFileSync(journal, body);
+  save();
+  assert.deepEqual(await readDesktopMessages(app, row), expected);
+  save({ eventDestination: 'local' });
+  assert.deepEqual(await readDesktopMessages(app, row), expected);
+  for (const patch of [{ deleted: true }, { cached: true }, { deviceTransferId: 'x' }, { path: '/some/path' },
+    { historyAliasIds: ['earlier'] }, { adapterId: 'pi' }, { id: '../other' }])
+    assert.deepEqual(await readDesktopMessages(app, { ...row, ...patch }), []);
+  for (const patch of [{ eventDestination: 'hub' }, { ref: 'another' }, { cli: 'opencode' }, { taskId: 'chat-other' },
+    { taskId: 'work' }, { state: 'running' }, { seq: 10 }, { detached: true }, { conversationMode: 'goal' }, { failureKind: 'history_storage' }]) {
+    save(patch);
+    assert.deepEqual(await readDesktopMessages(app, row), [], JSON.stringify(patch));
+  }
+  save();
+  for (const invalid of [body.slice(0, -1), body.replace(line(events[3]), ''), body + 'invalid\n', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+    fs.writeFileSync(journal, invalid);
+    assert.deepEqual(await readDesktopMessages(app, row), []);
+  }
+  fs.writeFileSync(journal, body);
+  let checks = 0;
+  assert.deepEqual(await readDesktopMessages(app, row, () => {
+    if (++checks === 2) save({ state: 'running' });
+  }), []);
+  save();
+  await assert.rejects(readDesktopMessages(app, row, () => { throw Error('cancelled'); }), /cancelled/);
+  const original = path.join(folder, 'other');
+  fs.renameSync(journal, original);
+  fs.linkSync(original, journal);
+  assert.deepEqual(await readDesktopMessages(app, row), []);
+  fs.unlinkSync(journal);
+  fs.symlinkSync(original, journal);
+  assert.deepEqual(await readDesktopMessages(app, row), []);
+  assert.equal(rpc.mock.callCount(), 0);
+  assert.equal(auth.mock.callCount(), 0);
+});

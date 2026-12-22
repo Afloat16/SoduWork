@@ -19,6 +19,7 @@
     offline: '执行机不在线，请启动对应客户端或云端电脑',
     needs_auth: '授权已失效或权限不足，请重新连接平台账号',
     preflight: '配置预检未通过，请核对目标和授权范围',
+    readTools: '请在连接器编辑器的高级设置中指定允许调用的只读工具',
     probe: '连接暂时无法验证，请检查配置、网络及执行机',
     untested: '没有收到数据库实测结果，暂不能启用。请检查执行机版本后重试。',
     dbAuth: '数据库认证失败或没有探测权限，请核对账号、凭据和访问权限。',
@@ -46,7 +47,12 @@
   const allRows = catalog => [...(catalog.personal || []), ...(catalog.company || [])];
   const managedId = id => global.SoduWorkConnectorTags?.isManaged?.(id) === true;
 
-  function checkManagedCallback(value, api) {
+  function checkManagedCallback(value, api, source) {
+    if (source === 'local') {
+      if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{3,4}\/(?:[a-f0-9]{64})?$/.test(value) ||
+          Number(new URL(value).port) < 1024) fail('managed');
+      return;
+    }
     const url = new URL(value);
     if (url.username || url.password || url.search || url.hash) fail('managed');
     if (url.protocol === 'https:') return;
@@ -70,7 +76,7 @@
         !Array.isArray(info.scopes) || info.scopes.some(scope => !text(scope))) fail('managed');
     const login = info.flow === 'authorizationCodePkce';
     try {
-      if (login) checkManagedCallback(info.redirectUri, api);
+      if (login) checkManagedCallback(info.redirectUri, api, info.source);
       for (const value of [info.url, ...(login ? [info.authorizationUrl] : [])]) {
         const url = new URL(value);
         if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) fail('managed');
@@ -341,7 +347,7 @@
       const limit = routeHttp ? row : { enabledTools: managed.tools };
       if (!sameList(limit.enabledTools || [], request.enabledTools) || !sameList(limit.disabledTools || [], request.disabledTools) ||
           route && route.question.request.header && route.question.request.header !== request.header) fail('stale');
-      checkManagedCallback(preview.redirectUri, api);
+      checkManagedCallback(preview.redirectUri, api, preview.source);
       const endpoint = new URL(preview.authorizationUrl);
       if (endpoint.protocol !== 'https:' || endpoint.origin !== new URL(preview.issuer).origin ||
           endpoint.search || endpoint.hash || endpoint.password || endpoint.username) fail('managed');
@@ -396,7 +402,7 @@
           if (status?.connectionState === 'offline') fail('offline');
           if (status?.connectionState !== 'needs_auth' && (status?.ok !== true ||
               !['configured', 'verified'].includes(status.connectionState))) fail('probe');
-          if (status.requiresNewConnection === true)
+          if (status.requiresNewConnection === true || prior.requiresNewConnection === true)
             independentTags = Object.freeze(global.SoduWorkConnectorTags.safe(prior.tags));
         }
         if (!independentTags && !matches(prior)) fail('stale');
@@ -457,17 +463,19 @@
     const providerId = managed?.id || (flow ? 'api' : login && !writes ? provider : null);
     let oauth = null;
     if (managed) {
-      if (managed.flow === 'authorizationCodePkce') oauth = Object.freeze({ provider, label: managed.label, scopes: managed.scopes });
+      if (managed.flow === 'authorizationCodePkce') oauth = Object.freeze({ provider, label: managed.label, scopes: managed.scopes,
+        ...(managed.source === 'local' ? { source: 'local' } : {}) });
     } else if (providerId && api.connectorOAuthProviders && api.startConnectorOAuth && global.soduWorkAPI?.openExternal) {
       const meta = await api.connectorOAuthProviders().catch(() => null);
       assertCurrent();
       const info = flow ? meta?.providers?.find(item => item.id === providerId) :
         global.SoduWorkConnectorConfig.loginMetadata(meta, providerId, api.hubBase?.());
       const tokenField = flow?.tokenKey || info?.tokenField;
-      if (info?.available === true && fields.some(field => field.key === tokenField && field.secret)) {
+      if (info?.available === true && !(writes && info.readOnly) && fields.some(field => field.key === tokenField && field.secret)) {
         const hosts = flow ? [...new Set([new URL(flow.authorizationUrl).host, new URL(flow.tokenUrl).host])] : [];
         oauth = Object.freeze({ provider: providerId, pinned, label: flow ? hosts.join(' / ') : info.label,
-          scopes: Object.freeze([...(auth.scopes || info.scopes || [])]), tokenField, redirectUri: text(info.redirectUri) });
+          scopes: Object.freeze([...(auth.scopes || info.scopes || [])]), tokenField, redirectUri: text(info.redirectUri),
+          ...(info.source === 'local' ? { source: 'local' } : {}) });
       }
     }
 
@@ -613,7 +621,9 @@
           attempt = started?.attemptId;
           assertCurrent();
           if (!attempt) fail(managed ? 'managed' : 'oauth');
-          if (oauth) {
+          if (oauth?.source === 'local') {
+            if (!global.SoduWorkConnectorConfig.localLoginStarted(started)) fail('oauth');
+          } else if (oauth) {
             const url = new URL(started.authorizationUrl);
             validateLogin(url, spec, started);
             await verify();
@@ -629,7 +639,8 @@
                 typeof result.oauth.connectionId === 'string' && result.oauth.connectionId) {
               await verify();
               assertCurrent();
-              if ((managed || pinned) && (result.previousConnectionId || null) !== (reconnect?.oauth.connectionId || null))
+              if (oauth?.source === 'local' && !result.oauth.connectionId.startsWith('local-')) fail('oauth');
+              if ((managed || pinned || oauth?.source === 'local') && (result.previousConnectionId || null) !== (reconnect?.oauth.connectionId || null))
                 fail('account_changed');
               if (managed && !reconnect && connections.personal?.some(item => item.oauth?.connectionId === result.oauth.connectionId))
                 fail('account_changed');
@@ -668,6 +679,7 @@
     }
 
     function verification(result, spec) {
+      if (result?.requiresReadTools) fail('readTools');
       if (result?.connectionState === 'offline') fail('offline');
       if (managed && result?.connectionState === 'needs_auth' && result.requiresNewConnection === true)
         fail('new_connection');

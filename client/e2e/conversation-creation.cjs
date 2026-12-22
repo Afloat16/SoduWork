@@ -696,6 +696,12 @@ if (typeof electron === 'string') {
     await until('document.querySelector("' + card + '")');
     assert.deepEqual(await calls(), []);
     await publish(true);
+    const review = card + ' [data-install-plugin-draft]';
+    await until('document.querySelector("' + review + '")?.checkVisibility() && !document.querySelector("' + review + '").disabled');
+    assert.equal(await js('document.querySelector("' + review + '").textContent.trim()'), '检查并安装');
+    assert.deepEqual(await calls(), [], 'a ready package does not start a review until clicked');
+    await capture(kind + '-ready');
+    await click(review);
     if (skill) {
       await until(dialog + '?.innerText.includes("完整技能包")');
       assert.deepEqual(await calls(), ['skill-read'], 'upload needs consent');

@@ -104,6 +104,7 @@
 <link rel="stylesheet" href="components/panels/panels-aidesk-office.css">
 <link rel="stylesheet" href="components/panels/panel-forms.css">
 <link rel="stylesheet" href="components/panels/panels.css">
+<link rel="stylesheet" href="components/panels/empty-state.css">
 <link rel="stylesheet" href="components/panels/panels-forward-plugin.css">
 <!-- Native chat connects directly to local Pi, replacing the former embedded pi-web-ui iframe. -->
 <link rel="stylesheet" href="components/panels/panels-chat.css">
@@ -304,9 +305,9 @@
   <div class="set-group set-access-default"><div class="k">默认授权模式</div>
     <div class="set-note">仅保存在此设备，用于支持统一授权的新建对话；已有会话、需求和自动化保持原有权限。</div>
     <div id="defaultAccessModes" class="set-access-options" role="radiogroup" aria-label="默认授权模式" aria-busy="true">
-      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6z M8 12l3 3 5-6"/></svg>默认权限</b><small>工作区内处理文件，其他操作按需确认</small></button>
-      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>只读</b><small>查看与分析，不修改文件或运行命令</small></button>
-      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>减少确认，允许操作工作区外的资源</small></button>
+      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6z M8 12l3 3 5-6"/></svg>默认权限</b><small>工作区内处理文件，其他操作先询问</small></button>
+      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>只读</b><small>仅查看和分析，不修改文件</small></button>
+      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>可读写文件、运行命令、访问网络</small></button>
     </div>
     <div id="defaultAccessStatus" class="set-note" role="status">正在读取默认授权模式…</div>
   </div>
@@ -332,7 +333,6 @@
       <button type="button" role="tab" id="companionAppearanceTab" data-companion-tab="appearance" aria-selected="true" aria-controls="companionAppearance">伙伴形象</button>
       <button type="button" role="tab" id="companionBehaviorTab" data-companion-tab="behavior" aria-selected="false" aria-controls="companionBehavior" tabindex="-1">互动行为</button>
     </div>
-    <label class="pref-switch"><input type="checkbox" role="switch" id="companionVisibleChk">在桌面显示</label>
   </header>
   <div class="companions-body">
     <div class="companions-catalog" role="tabpanel" id="companionAppearance" aria-labelledby="companionAppearanceTab"></div>

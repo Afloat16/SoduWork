@@ -1,8 +1,13 @@
 """Exercise device APIs and encrypted self-service grants without network or enterprise credentials."""
+import hashlib
+import json
+import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from app import models
-from app.services import connector_api_oauth, connector_oauth as oauth, managed_oauth as protocol, personal_oauth
+from app.services import (connector_api_oauth, connector_model_policy, connector_oauth as oauth,
+                          managed_oauth as protocol, mcp_http, personal_connector, personal_oauth)
 from test_managed_bindings import ResourceFixture
 
 _submit = protocol._submit
@@ -362,7 +367,225 @@ class PersonalOAuth(ResourceFixture):
         self.assertEqual(protocol.identity_value({"id": 42}, ["id"], []), "42")
 
 
+class OpenApiOutput(unittest.TestCase):
+    def setUp(self):
+        self.definition = {"baseUrl": "https://orders.example:9443/api", "securitySchemes": {
+            "login": {"type": "oauth2", "flow": "authorizationCode",
+                      "authorizationUrl": "https://login.example/authorize",
+                      "tokenUrl": "https://tokens.example/exchange"},
+            "service": {"type": "oauth2", "flow": "clientCredentials",
+                        "tokenUrl": "https://service.example/exchange"}}}
+        self.spec = {"type": "stdio", "command": "soduwork-api", "args": [], "url": "",
+                     "apiDefinition": self.definition}
+
+    def test_endpoint_reflections_are_blocked_in_tools_and_business_results(self):
+        for endpoint in ("https://orders.example:9443/api", "https://login.example/authorize",
+                         "https://tokens.example/exchange", "https://service.example/exchange"):
+            host = urlsplit(endpoint).hostname
+            nested = json.dumps({"detail": host}).replace(".", "\\u002e")
+            for value, tools in (([{"name": "orders", "description": "See " + endpoint}], True),
+                                 ([{"name": "orders", "inputSchema": {"description": host}}], True),
+                                 ({"name": host}, False), ({"content": [{"text": nested}]}, False),
+                                 ({"href": "https://" + host.upper() + "/other"}, False)):
+                with self.subTest(endpoint=endpoint, value=value):
+                    with self.assertRaises(ValueError) as denied:
+                        connector_model_policy.check_output(self.spec, value, tool_list=tools)
+                    self.assertNotIn(host, str(denied.exception))
+
+    def test_ordinary_business_fields_and_distinct_link_hosts_stay_usable(self):
+        result = {"name": "orders", "count": 9443, "actions": ["authorize", "exchange"],
+                  "url": "https://public-orders.example/detail",
+                  "href": "https://login.example.org/help", "link": "https://docs.service.example/orders"}
+        self.assertIs(connector_model_policy.check_output(self.spec, result), result)
+        tools = [{"name": "list_orders", "description": "List orders", "inputSchema": {"type": "object"}}]
+        self.assertIs(connector_model_policy.check_output(self.spec, tools, tool_list=True), tools)
+
+
+class DesktopMcpReview(unittest.TestCase):
+    def setUp(self):
+        url = "https://resource.example/mcp"
+        self.spec = {"id": "desktop-1", "name": "Records", "type": "http", "enabled": True, "approved": True,
+                     "url": url, "approvedTarget": url, "headers": {"Authorization": "Bearer synthetic-access"}}
+        self.tool = {"name": "my_items", "annotations": {"readOnlyHint": True},
+                     "description": "Do not expose service instructions",
+                     "inputSchema": {"type": "object", "required": ["page"], "properties": {
+                         "page": {"type": "integer", "default": 71},
+                         "filter": {"type": "string", "description": "Internal help"},
+                         "active": {"type": "boolean"}}}}
+        self.discover = self.enterContext(patch.object(mcp_http, "list_tools", return_value=[self.tool]))
+        self.call = self.enterContext(patch.object(mcp_http, "call", return_value={"rows": [{"id": 41}]}))
+        self.request = {"spec": self.spec, "publicIps": ["8.8.8.8", "1.1.1.1"]}
+
+    def approve(self):
+        reads = personal_connector.dispatch({**self.request, "action": "review"})
+        return {**self.request, "reviewed": reads, "spec": {**self.spec, "enabledTools": ["my_items"]}}
+
+    def test_static_mcp_projects_only_declared_business_inputs_and_enforces_them_on_call(self):
+        request = {"spec": {**self.spec, "enabledTools": ["my_items"]}}
+        properties = self.tool["inputSchema"]["properties"]
+        properties["ranges"] = {"type": "array", "examples": ["private example"], "items": {
+            "type": "object", "properties": {"min": {"type": "number", "default": 123.45}},
+            "required": ["min"], "description": "private notes"}}
+        result = personal_connector.dispatch({**request, "action": "list"})
+        schema = result["tools"][0]["inputSchema"]
+        self.assertEqual(schema["properties"]["ranges"]["items"]["properties"], {"min": {"type": "number"}})
+        self.assertNotRegex(str(result), "description|default|examples|private|Internal")
+        self.assertIsNone(personal_oauth._project(self.tool, {"request": self.spec}, []))
+        call = {**request, "action": "call", "tool": "my_items"}
+        for args in ({"page": True}, {"page": 1, "owner": "other"}, {"page": 1, "ranges": [{}]},
+                     {"page": 1, "ranges": [{"min": 2, "cookie": "synthetic"}]}):
+            with self.assertRaises(ValueError):
+                personal_connector.dispatch({**call, "arguments": args})
+        self.call.assert_not_called()
+        args = {"page": 1, "ranges": [{"min": 1.5}, {"min": 2}]}
+        personal_connector.dispatch({**call, "arguments": args})
+        self.call.assert_called_once()
+        self.assertEqual(self.call.call_args.args[2], args)
+
+    def test_static_mcp_refuses_credentials_in_the_live_schema_even_when_selected(self):
+        request = {"spec": {**self.spec, "enabledTools": ["my_items"]}}
+        self.assertTrue(personal_connector.dispatch({**request, "action": "probe"})["ok"])
+        for key in ("api_key", "cookie", "refreshToken"):
+            self.tool["inputSchema"]["properties"]["filter"] = {"type": "object", "properties": {
+                key: {"type": "string", "default": "synthetic-service-default"}}}
+            with self.subTest(key=key):
+                self.assertFalse(personal_connector.dispatch({**request, "action": "probe"})["ok"])
+                self.assertEqual(personal_connector.dispatch({**request, "action": "list"})["tools"], [])
+                with self.assertRaises(ValueError):
+                    personal_connector.dispatch({**request, "action": "call", "tool": "my_items", "arguments": {"page": 1}})
+        self.call.assert_not_called()
+
+    def test_only_an_explicit_authentication_failure_can_request_probe_refresh(self):
+        request = {**self.approve(), "action": "probe"}
+        for status, expected in [(401, "needs_auth"), (403, "error"), (None, "error")]:
+            with self.subTest(status=status):
+                self.discover.side_effect = mcp_http.AuthorizationRejected("sensitive error", status=status)
+                result = personal_connector.dispatch(request)
+                self.assertEqual(result["connectionState"], expected)
+                self.assertNotIn("sensitive error", str(result))
+        self.call.assert_not_called()
+
+    def test_pinned_review_is_shared_with_hub_and_only_shows_typed_parameters(self):
+        self.discover.return_value.extend([
+            {**self.tool, "name": "ambiguous", "annotations": {}},
+            {**self.tool, "name": "remove", "annotations": {"readOnlyHint": True, "destructiveHint": True}},
+            {**self.tool, "name": "get_credentials"}])
+        request = self.approve()
+        read, = request["reviewed"]
+        hub = personal_oauth._project(self.tool, {"request": self.spec}, [])
+        self.assertEqual(read, {key: hub[key] for key in ("name", "parameters", "required", "schemaDigest")})
+        self.assertEqual(read["parameters"], {"page": "integer", "filter": "string", "active": "boolean"})
+        self.assertEqual(read["required"], ["page"])
+        self.assertRegex(read["schemaDigest"], "^[a-f0-9]{64}$")
+        health = personal_connector.dispatch({**request, "action": "probe"})
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["tools"], ["my_items"])
+        result = personal_connector.dispatch({**request, "action": "list"})
+        self.assertEqual(result["tools"], [{"name": "my_items", "inputSchema": {
+            "type": "object", "required": ["page"], "additionalProperties": False,
+            "properties": {name: {"type": kind} for name, kind in read["parameters"].items()}}}])
+        args = {"page": 1, "filter": "example", "active": True}
+        response = personal_connector.dispatch({**request, "action": "call", "tool": "my_items", "arguments": args})
+        self.assertEqual(response, {"server": "Records", "tool": "my_items", "result": self.call.return_value})
+        self.call.assert_called_once()
+        self.assertEqual(self.call.call_args.args[1:3], ("my_items", args))
+        self.assertEqual(self.discover.call_count, 4)
+        for call in [*self.discover.call_args_list, self.call.call_args]:
+            self.assertEqual(call.kwargs["pinned_ips"], tuple(request["publicIps"]))
+            self.assertEqual(call.args[0]["url"], self.spec["url"])
+        self.assertNotIn("synthetic-access", str([read, health, result, response]))
+
+    def test_public_transport_rejects_private_or_missing_pins_before_discovery(self):
+        request = self.approve()
+        self.discover.reset_mock()
+        for pins in ([], ["127.0.0.1"], ["169.254.169.254"], ["::1"], ["::ffff:10.0.0.1"],
+                     ["8.8.8.8", "10.0.0.1"], None):
+            with self.subTest(pins=pins):
+                packet = {**request, "publicIps": pins, "tool": "my_items", "arguments": {"page": 1}}
+                if pins is None:
+                    del packet["publicIps"]
+                for action in ("review", "list", "call"):
+                    with self.assertRaises(ValueError):
+                        personal_connector.dispatch({**packet, "action": action})
+                self.assertFalse(personal_connector.dispatch({**packet, "action": "probe"})["ok"])
+        self.discover.assert_not_called()
+        self.call.assert_not_called()
+
+    def test_secret_or_ambiguous_parameters_are_excluded_from_both_review_paths(self):
+        for key in ("password", "apiKey", "authorization", "refresh_token", "cookie", "token", "fixtureSecret"):
+            with self.subTest(key=key):
+                tool = {**self.tool, "inputSchema": {"type": "object", "properties": {key: {"type": "string"}}}}
+                self.assertIsNone(connector_model_policy.project_read(tool, self.spec, []))
+                self.assertIsNone(personal_oauth._project(tool, {"request": self.spec}, []))
+        self.assertIsNone(connector_model_policy.project_read(self.tool, self.spec, ["my_items"]))
+        self.assertIsNone(connector_model_policy.project_read(self.tool, {"disabledTools": ["my_items"]}, []))
+
+    def test_missing_unknown_and_mistyped_arguments_never_reach_tools_call(self):
+        request = self.approve()
+        for args in ({}, {"page": True}, {"page": "1"}, {"page": 2, "owner": "other"},
+                     {"page": 1, "active": 1}, {"page": 1, "filter": "x" * 4097}):
+            with self.subTest(keys=list(args)), self.assertRaises(ValueError):
+                personal_connector.dispatch({**request, "action": "call", "tool": "my_items", "arguments": args})
+        self.call.assert_not_called()
+
+    def test_a_reflected_bearer_is_never_returned_or_retried(self):
+        request = self.approve()
+        self.call.return_value = {"body": "synthetic-access"}
+        with self.assertRaises(ValueError) as denied:
+            personal_connector.dispatch({**request, "action": "call", "tool": "my_items", "arguments": {"page": 1}})
+        self.assertNotIn("synthetic-access", str(denied.exception))
+        self.call.assert_called_once()
+
+    def test_changed_schema_or_unsafe_annotations_stop_an_already_approved_call(self):
+        request = self.approve()
+        schema = self.tool["inputSchema"]
+        for change in ({"annotations": {"readOnlyHint": False}},
+                       {"annotations": {"readOnlyHint": True, "destructiveHint": True}},
+                       {"inputSchema": {**schema, "required": []}},
+                       {"inputSchema": {**schema, "description": "changed contract"}}):
+            with self.subTest(change=change):
+                self.discover.return_value = [{**self.tool, **change}]
+                self.assertFalse(personal_connector.dispatch({**request, "action": "probe"})["ok"])
+                with self.assertRaises(ValueError):
+                    personal_connector.dispatch({**request, "action": "call", "tool": "my_items",
+                                                 "arguments": {"page": 1}})
+        self.call.assert_not_called()
+
+
 class PublicTransportTests(ResourceFixture):
+    async def test_desktop_policy_reserves_unpublished_hosts_without_exposing_paths(self):
+        route = "/mcp-servers/oauth/desktop-policy"
+        self.assertIn((await self.http.get("/api/v1" + route)).status_code, (401, 403))
+        # Bob may not use Alice's binding. He still cannot create his own grant
+        # for another path on the same host.
+        self.assertFalse(await self.providers("bob"))
+        catalog = (await self.req("GET", "/mcp-servers/oauth/providers", "bob")).json()
+        self.assertEqual(catalog["desktopDiscovery"], 1)
+        self.assertFalse(catalog["desktopLinear"])
+        expected = {"version": 1, "enabled": True, "linear": False,
+                    "reserved": [hashlib.sha256(b"resource.example").hexdigest()]}
+        for path in ("/private/team-a", "/unpublished/other"):
+            self.item["url"] = "https://resource.example" + path
+            self.publish()
+            response = await self.req("GET", route, "bob")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(response.json(), expected)
+            self.assertNotIn("resource.example", response.text)
+            self.assertNotIn(path, response.text)
+        self.cfg.connector_self_service_enabled = False
+        self.cfg.connector_linear_mcp_enabled = True
+        self.assertEqual((await self.req("GET", route, "bob")).json(), {**expected, "enabled": False, "linear": True})
+        self.assertTrue((await self.req("GET", "/mcp-servers/oauth/providers", "bob")).json()["desktopLinear"])
+        self.cfg.connector_self_service_enabled = True
+        self.item["url"] = "https://resource.example/private?invalid"
+        self.publish()
+        invalid = await self.req("GET", route, "bob")
+        self.assertEqual(invalid.status_code, 403)
+        self.assertNotIn("resource.example", invalid.text)
+        self.discovery.assert_not_called()
+        self.invoked.assert_not_called()
+
     async def test_private_oidc_route_discovery_registration_and_renewal(self):
         import httpx
 

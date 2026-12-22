@@ -26,6 +26,7 @@
   const short = value => global.SoduWorkConnectorConfig?.summary(value) || String(value||'').split('。')[0];
   function productName(item, templates) {
     if (managed(item)) return '';
+    if (item.storage === 'hub') return tSegment('历史 Hub 连接');
     const label = item.label || item.templateName || templates.get(item.templateKey);
     if (label) return label;
     // An installed account can outlive its catalog entry, for example while the Hub is offline.
@@ -53,8 +54,9 @@
       }),
       ...(mcp.personal||[]).filter(x=>!nativeFeishu.some(owner=>platform()?.ownsRegistration?.(owner,x) ?? String(x.id).startsWith('soduwork-feishu-'))).map(item=>{
         const binding = (mcp.managedBindings || []).find(entry => entry.id === item.templateKey);
-        const source = managed(item) ? [tSegment('企业提供'), binding?.environment,
-          binding?.actor === 'service' && tSegment('团队账号')].filter(Boolean).join(' · ') : item.builtIn ? '系统提供 · 本机' : '本机';
+        const source = managed(item) && item.storage === 'local' ? tSegment('本机') : managed(item) ? [tSegment('企业提供'), binding?.environment,
+          binding?.actor === 'service' && tSegment('团队账号')].filter(Boolean).join(' · ') :
+          item.storage === 'hub' ? tSegment('历史 Hub 连接') : item.builtIn ? '系统提供 · 本机' : '本机';
         return {kind:'personal',key:'personal:'+item.id,item,name:item.displayName||item.name,description:item.description,source};
       }),
       ...(mcp.company||[]).filter(x=>(mcp.enabledCompany||[]).includes(x.name)).map(item=>({kind:'company',key:'company:'+item.id,item,name:item.displayName||item.name,description:item.description,source:'企业提供'+(item.type==='http'?'':' · 本机')})),
@@ -397,9 +399,11 @@
     const empty = root.querySelector('[data-connections-empty]');
     empty.hidden = !!shown.length;
     const filtered = view.filter!=='all';
-    empty.querySelector('b').textContent = needle || filtered ? '没有找到匹配的连接' : '连接工作中使用的工具';
+    const canClear = Boolean(needle || filtered);
+    empty.querySelector('b').textContent = canClear ? '没有找到匹配的连接' : '连接工作中使用的工具';
     empty.querySelector('p').textContent = needle ? '可以换个关键词，或添加新的连接。' : filtered ? '' : '添加后，可在对话、插件和自动化中使用。';
-    empty.querySelector('button').textContent = filtered ? '清除筛选' : '添加连接';
+    empty.querySelector('button').textContent = '清除筛选';
+    empty.querySelector('button').hidden = !canClear;
     root.querySelector('[data-my-connection-count]').textContent = String(all.length);
   }
   function render(content,ctx) {
@@ -418,14 +422,14 @@
         '<div class="cap-connector-save" role="status" hidden><span></span><button class="btn-mini" data-connector-retry>重试保存</button></div>'+
         (ctx.data && !ctx.data.summary?.mcpReady?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
         '<div class="connector-table-head"><span>连接</span><span>标签</span><span>状态</span><span class="connector-checked">上次检查</span></div>'+
-        '<div class="connector-connections" data-my-connections></div><div class="connector-empty" data-connections-empty><b></b><p></p><button class="btn-mini" data-connection-empty-add>添加连接</button></div></section>'+
+        '<div class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
         '<b id="commonConnectorsHeading" tabindex="-1">常用连接器</b><span data-connector-results hidden></span>'+
         '<button class="connector-link" data-library-expand></button></header>'+
         '<div class="connector-library-grid" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
-      if (directory.filter!=='all') {
+      if (directory.filter!=='all' || ctx.query) {
         directory.filter='all';
         ctx.clearSearch();
       } else if (guided()) ctx.createConnection();

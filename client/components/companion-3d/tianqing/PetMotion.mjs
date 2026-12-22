@@ -3,6 +3,12 @@ import { MathUtils } from '../vendor/three.module.min.mjs'
 
 const { clamp, damp, smoothstep } = MathUtils
 
+// Give the neck up to 0.05 radians more upward travel without moving the pupils
+// farther or changing the downward reach. Each rig fades follow for its own poses.
+export function pointerPitch(lookY, follow, range) {
+  return (range + (lookY > 0 ? 0.05 : 0)) * follow * lookY
+}
+
 // The host alone schedules rest and wake. Only the renderer owns interpolation.
 // A completion wave has its own clock so input resets cannot cancel or replay it.
 export class PetMotion {

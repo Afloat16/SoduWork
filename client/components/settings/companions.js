@@ -1,7 +1,7 @@
 /* Workspace-only picker. Preview actions never touch the live overlay or work state. */
 (function (host) {
   'use strict';
-  const groups = { still: '桌角小星球', animal: '萌宠事务所', assistant: '搭子工作室' };
+  const groups = { still: '桌角小星球', pixel: '像素小队', animal: '萌宠事务所', assistant: '搭子工作室' };
   const states = {
     ready: ['待命', '待命'], working: ['工作中', '工作中'],
     resting: ['companion.resting', '休息'], complete: ['companion.done', '完成']
@@ -150,6 +150,7 @@
     for (const img of flow.querySelectorAll('img')) {
       if (img.getAttribute('src') !== item.poses) img.src = item.poses;
     }
+    flow.dataset.renderer = item.renderer;
     flow.style.setProperty('--pose-ratio', String(item.width / item.height));
     document.getElementById('companionUntilRest').textContent =
       SoduWorkI18n.t('companion.afterMinutes', '{count} 分钟后', { count: prefs.idleMinutes });
@@ -209,7 +210,6 @@
     const initial = !cards.size;
     if (initial) renderCatalog();
     const item = CompanionRegistry.current(cfg);
-    document.getElementById('companionVisibleChk').checked = cfg.petVisible === true;
     syncBehavior(item);
     if (selectedId !== item.id) {
       releasePreview();

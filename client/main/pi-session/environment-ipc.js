@@ -206,6 +206,13 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
     }
     catch (e) { return { ok: false, reason: String((e && e.message) || e), runtimes: [] }; }
   });
+  const desktopHistory = sharedHistory?.store?.localHistoryWindow &&
+    require('../conversation/desktop-history-reader.cjs').create({ app, session, store: sharedHistory.store });
+  if (desktopHistory) {
+    ipcMain.handle('pi-session-read-local', desktopHistory.request);
+    ipcMain.handle('pi-session-prefetch-local', desktopHistory.prefetch);
+  }
+
   /* Conversation history for sidebar navigation. */
   ipcMain.handle('pi-session-history', async (event, options) => {
     try {
@@ -215,6 +222,7 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
       const { isTrusted } = require('../access-control/preferences');
       const desktop = isTrusted(event);
       if (local && !desktop) throw Error('本机历史只能从 SoduWork 桌面窗口读取');
+      if (local && desktopHistory && options.deviceHistory === true) return await desktopHistory.list(event, options);
       const profile = app.getPath('userData');
       const captured = access.actor(app);
       const checkIdentity = desktop && local ? () => access.assertLocalCurrent(app, captured) :

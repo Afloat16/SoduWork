@@ -28,7 +28,7 @@ function fixture() {
   };
   const sandbox = { window, Event, URLSearchParams, setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
   for (const file of ['../../core/creator-registry', '../../core/connector-setup', 'connector-config', '../../core/connector-database-input',
-    'connector-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
+    'connector-chat-guide', 'package-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/' + file + '.js'), 'utf8'), sandbox);
   window.SoduWorkConnectorChat = { ...window.SoduWorkConnectorChat, start(local, data) {
     requests.push(data);
@@ -173,6 +173,52 @@ test('cancellation, expiry, account switch and navigation invalidate every conti
     assert.equal(f.disposed, 1);
     assert.equal(f.callbacks.size, 0);
     assert.equal(f.dialogue.active(f.ctx), false);
+  }
+});
+
+test('package deliveries wait for a click even after the current turn settles and repaints', async () => {
+  for (const template of ['method', 'app', 'skill']) {
+    const f = fixture(), calls = [];
+    const skill = template === 'skill', kind = skill ? 'skill' : 'plugin';
+    const entry = f.window.SoduWorkCreatorRegistry.get(kind);
+    f.window.SoduWorkCreation.current = () => ({ kind });
+    f.user.plugins = [entry.pluginId];
+    f.window.soduWorkAPI = {
+      conversationSession: { async pluginDraft(ref, target, revision) {
+        calls.push([ref, target, revision]);
+        return skill ? { ok: true, kind, skillPackage: { name: 'test.skill', base64: 'YQ==' } } :
+          { ok: true, body: { key: 'sample', name: 'Sample', version: '1.0.0', template } };
+      } },
+      personalPlugins: { list: async () => ({ items: [] }) },
+    };
+    f.window.SoduWorkAPI.preflightPluginDraft = async manifest => {
+      calls.push(manifest.template);
+      return { ok: true, manifest };
+    };
+    f.window.SoduWorkAPI.preflightMySkill = async () => calls.push('upload');
+    const card = { dataset: { pluginDraftRevision: 'v1', skillPackage: String(skill) }, style: {} };
+    const button = { dataset: { installPluginDraft: 'version:package', pluginDraftRef: 'local' },
+      closest: selector => selector === '#nchatList' ? f.list : selector === entry.artifact.selector ? button :
+        selector === '.nplugin-draft' ? card : null };
+    f.list.querySelectorAll = selector => selector.endsWith(entry.artifact.selector) ? [button] : [];
+    f.sync(false); f.sync(); f.sync();
+    assert.deepEqual(calls, [], template);
+    assert.equal(f.root, undefined);
+    assert.notEqual(card.style.display, 'none');
+    assert.equal(f.dialogue.openTarget(f.ctx, button), true);
+    f.dialogue.openTarget(f.ctx, button);
+    f.sync();
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = [['local', 'version:package', 'v1']];
+    if (!skill) expected.push(template);
+    assert.deepEqual(calls, expected);
+    const choice = f.root.children.at(-1).children.at(-1).children[0];
+    assert.equal(choice.dataset.creationChoice, skill ? 'preflight' : 'install');
+    assert.equal(card.style.display, 'none');
+    f.send('取消');
+    f.sync();
+    assert.equal(card.style.display, '');
+    assert.deepEqual(calls, expected);
   }
 });
 

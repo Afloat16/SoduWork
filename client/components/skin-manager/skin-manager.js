@@ -10,7 +10,7 @@ function _getSections() {
   const builtin = [{ key: '__builtin__', title: '精选皮肤', hint: '点击切换', builtin: true }];
   /* Create separate groups for new remote characters. */
   if (typeof SkinRegistry !== 'undefined') {
-    const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote);
+    const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote && s.id !== 'soduwork-signature');
     const remoteChars = Array.from(new Set(remoteSkins.map(s => s.character)));
     const known = new Set(builtin.map(b => b.key));
     remoteChars.forEach(ch => {
@@ -33,11 +33,34 @@ function _getSections() {
   return builtin;
 }
 
+/* Desktop companions have their own picker. The branded companion palette remains
+   available as a theme preview, while companion selection stays on its own page. */
+function _appearanceSkins(skins) {
+  const local = skins.filter(s => !s._remote);
+  /* The branded palette can be shadowed by the companion manifest under the same ID.
+     Keep a theme-only copy in this page so its artwork and palette remain available. */
+  if (!local.some(s => s.id === 'soduwork-signature')) {
+    const branded = skins.find(s => s.id === 'soduwork-signature');
+    if (branded) local.push(Object.assign({}, branded, {
+      _remote: false,
+      _owner: undefined,
+      shot: false,
+      shotFile: undefined,
+      previewType: 'soduwork'
+    }));
+  }
+  return local;
+}
+
+function _appearanceCurrentId() {
+  return currentSkinId();
+}
+
 /* Render the skin grid. */
 function renderSkinGrid() {
   const body = document.getElementById('skinCatalog') || document.getElementById('skinBody');
   if (!body) return;
-  const curId = currentSkinId();
+  const curId = _appearanceCurrentId();
   const sections = _getSections();
   const current = SkinRegistry.getSkin(curId);
   const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
@@ -56,7 +79,7 @@ function renderSkinGrid() {
     } else if (sec.remote) {
       list = _getSkins().filter(s => s.character === sec.key && s._remote);
     } else if (sec.builtin) {
-      list = SkinRegistry.getSelectableSkins().filter(s => !s._remote);
+      list = _appearanceSkins(SkinRegistry.getSelectableSkins());
     } else {
       list = _getSkins().filter(s => s.character === sec.key && !s._remote);
     }
@@ -83,11 +106,12 @@ function renderSkinGrid() {
   });
 }
 
-/* Theme samples show interface colors only. The old flattened banners contain
-   a pet that no longer changes when a different theme is selected. */
-function skinScene() {
-  return '<span class="skin-scene" aria-hidden="true"><span class="skin-sample">' +
-    '<i></i><i></i><i></i></span></span>';
+/* Featured themes use the same text-free artwork in the large preview and cards.
+   Companion artwork stays in the separate desktop-companion picker. */
+function skinScene(s, kind = 'card') {
+  const src = typeof SkinArt !== 'undefined' && typeof SkinArt.source === 'function'
+    ? SkinArt.source(s.id, kind) : '';
+  return src ? '<img class="skin-scene" src="' + esc(src) + '" alt="" draggable="false">' : '';
 }
 
 function skinSwatches() {
@@ -95,8 +119,8 @@ function skinSwatches() {
 }
 
 function skinHero(s) {
-  const featured = !s._remote && !s.legacy;
-  const scene = featured ? skinScene() : !s._remote && s.shotFile
+  const featured = !s.legacy && (!s._remote || s.id === 'soduwork-signature');
+  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
     ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
     : '';
   const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
@@ -112,9 +136,9 @@ const _PALETTE_LABEL = { vivid: '活力', steady: '稳重', warm: '暖调', mini
 /* Render one skin card. */
 function renderSkinCard(s, curId) {
   const active = s.id === curId;
-  if (!s._remote && !s.legacy) {
+  if (!s.legacy && (!s._remote || s.id === 'soduwork-signature')) {
     return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
-      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene() +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
       '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
   }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;

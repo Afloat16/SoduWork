@@ -274,55 +274,54 @@
 #skinBody .skin-count:lang(zh)::after{content:" 款"}
 
 /* theme-allow: SoduWork illustration swatches */
-.skin-hero,.skin-choice{--a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b}
+.skin-hero,.skin-choice{
+  --a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b;
+  --scene-bg:#edf4ff;
+  --scene-fill:
+    radial-gradient(ellipse at 12% 76%,color-mix(in srgb,var(--a) 14%,transparent),transparent 64%),
+    linear-gradient(145deg,color-mix(in srgb,var(--scene-bg) 74%,var(--a) 26%),var(--scene-bg));
+}
 /* theme-allow: Glass illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff}
+:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff;--scene-bg:#eaf6ff}
 /* theme-allow: Multicolor illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6}
+:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6;--scene-bg:#fff3e6}
 /* theme-allow: Ice illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff}
+:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff;--scene-bg:#f1ecff}
 /* theme-allow: Cinnabar illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9}
+:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9;--scene-bg:#fff0eb}
 /* theme-allow: Jade illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce}
+:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce;--scene-bg:#eef2ed}
 /* theme-allow: Companion illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9}
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9;--scene-bg:#eaf5ff}
 
 .skin-hero{
   position:relative;display:flex;align-items:center;box-sizing:border-box;
-  min-height:max(142px,23.48cqi);padding:14px 4.8%;
-  overflow:hidden;background:var(--accent-soft);border-radius:18px;
+  aspect-ratio:1303 / 306;min-height:0;padding:14px 4.8%;
+  overflow:hidden;background:linear-gradient(90deg,var(--accent-soft),var(--scene-bg));border-radius:clamp(16px,2.3cqi,36px);
+  margin-bottom:clamp(14px,1.4cqi,24px);
 }
-.skin-scene{
-  display:grid;place-items:center;width:100%;pointer-events:none;container-type:inline-size;
-  background:radial-gradient(ellipse at 15% 100%,color-mix(in srgb,var(--b) 26%,transparent),transparent 66%),
-    linear-gradient(145deg,color-mix(in srgb,var(--a) 20%,var(--bg-0)),color-mix(in srgb,var(--c) 16%,var(--bg-0)));
+.skin-scene{display:block;width:100%;height:100%;object-fit:contain;object-position:center;pointer-events:none;position:relative;z-index:0}
+/* Featured PNGs share one illustration canvas. Keep the source aspect ratio so
+   spheres, cubes and boxes stay physically proportioned at every window size. */
+.skin-hero .skin-scene{
+  position:absolute;inset:0;object-fit:cover;object-position:right center;
 }
-.skin-hero .skin-scene{position:absolute;inset:0;justify-items:end}
-.skin-sample{
-  position:relative;display:grid;align-content:space-evenly;
-  box-sizing:border-box;width:67%;aspect-ratio:1.68;padding:5% 6% 2% 22%;
-  border-radius:4cqw;border:1px solid var(--bg-0);
-  background:linear-gradient(90deg,color-mix(in srgb,var(--a) 13%,var(--bg-0)) 26%,var(--bg-0) 26%);
-  box-shadow:0 2cqw 4cqw color-mix(in srgb,var(--a) 22%,transparent);
+/* The glass sphere has a lighter focal point in the source artwork. Give the
+   image a little breathing room while keeping the surrounding artwork filled. */
+.skin-hero[data-id="bear-vivid"] .skin-scene{
+  inset-block:6%;height:88%;object-fit:cover;object-position:right center;
 }
-.skin-hero .skin-sample{width:45%;margin-right:6%;padding:3% 4% 1% 15%;border-radius:2cqw}
-.skin-sample::before{
-  content:"";position:absolute;inset:7% auto auto 5%;width:3.2%;aspect-ratio:1;border-radius:50%;
-  background:var(--a);box-shadow:3.3em 0 var(--c),1.65em 0 var(--b);font-size:2cqw;
+/* Keep the remaining material focal points slightly farther to the right in
+   the split layout. The branded companion artwork keeps its original framing. */
+.skin-hero:not([data-id="bear-vivid"]):not([data-id="soduwork-signature"]) .skin-scene{
+  object-position:80% center;
 }
-.skin-sample i{display:block;position:relative;height:2.2cqw;border-radius:2cqw;background:var(--a);opacity:.86}
-.skin-sample i:nth-child(2){width:70%;background:var(--b)}
-.skin-sample i:nth-child(3){width:86%;background:var(--c)}
-.skin-sample i::before{
-  position:absolute;top:-22%;left:-16%;content:"";height:144%;aspect-ratio:1;
-  border-radius:28%;background:inherit;box-shadow:-11cqw 0 0 -.3cqw color-mix(in srgb,var(--a) 65%,transparent);
+.skin-hero::after,.skin-choice::before{
+  display:none;
 }
-.skin-hero .skin-sample i{height:1.45cqw}
-.skin-hero .skin-sample i::before{box-shadow:-7cqw 0 0 -.25cqw color-mix(in srgb,var(--a) 65%,transparent)}
 
 .skin-legacy{position:absolute;right:5%;width:40%;height:76%;border-radius:12px;object-fit:cover;object-position:center top}
-.skin-copy{position:relative;max-width:43%;display:grid;justify-items:start;gap:clamp(9px,1.6cqi,16px);color:var(--ink)}
+.skin-copy{position:relative;z-index:2;max-width:49%;display:grid;justify-items:start;gap:clamp(9px,1.35cqi,22px);color:var(--ink)}
 .skin-in-use{
   display:flex;align-items:center;white-space:nowrap;gap:.8em;padding:.42em 1em;border-radius:999px;
   background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
@@ -331,9 +330,10 @@
 }
 .skin-in-use::before{content:"";flex:none;width:.82em;height:.45em;border:solid currentColor;border-width:0 0 .16em .16em;transform:translateY(-14%) rotate(-45deg)}
 .skin-copy strong{
-  font:750 max(18px,min(54px,calc(5cqi * var(--font-scale,1))))/1.17 var(--font-ui);
+  font:750 max(17px,calc(clamp(21px,3.95cqi,64px) * var(--font-scale,1)))/1.17 var(--font-ui);
   letter-spacing:0;overflow-wrap:anywhere;
 }
+.skin-hero[data-id="soduwork-logo"] strong{font-size:max(18px,calc(clamp(21px,4.25cqi,68px) * var(--font-scale,1)))}
 .skin-colors{display:flex;gap:clamp(4px,.45cqi,7px);flex:none}
 .skin-colors i{width:clamp(8px,1.05cqi,15px);aspect-ratio:1;border-radius:50%;background:var(--a)}
 .skin-colors i:nth-child(2){background:var(--b)}
@@ -348,9 +348,12 @@
 
 .skin-choice{
   display:flex;flex-direction:column;text-align:left;padding:0;color:var(--ink);
-  cursor:pointer;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+  cursor:pointer;overflow:hidden;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+  background:var(--scene-bg);
 }
-.skin-choice .skin-scene{aspect-ratio:1.94;object-position:center bottom}
+.skin-choice .skin-scene{
+    height:auto;aspect-ratio:1.94;object-fit:cover;object-position:center bottom;
+}
 .skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
 .skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
@@ -366,6 +369,7 @@
 }
 .skin-caption{
   display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;
+  position:relative;z-index:2;background:color-mix(in srgb,var(--bg-0) 92%,transparent);
   padding:6px clamp(10px,1.65cqi,24px);gap:6px;font:650 max(12px,calc(clamp(14px,1.45cqi,19px) * var(--font-scale,1)))/1.28 var(--font-ui);
 }
 .skin-label{overflow-wrap:anywhere}
@@ -377,6 +381,9 @@
   .skin-caption .skin-colors,.skin-brand{display:none}
   .skin-in-use{padding:5px 10px;gap:6px}
   .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
+  .skin-hero .skin-scene{
+    left:0;width:100%;object-position:right center;mask-image:none;
+  }
 }
 @container skin-picker (max-width:415px){
   .skin-hero{min-height:116px;padding:12px 4%}

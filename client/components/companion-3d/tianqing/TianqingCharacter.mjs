@@ -4,6 +4,7 @@ import { createBody, joint } from './Body.mjs'
 import { createHair } from './Hair.mjs'
 import { createFace } from './Face.mjs'
 import { createOffice, swipeProgress } from './Office.mjs'
+import { pointerPitch } from './PetMotion.mjs'
 
 const { damp, lerp } = THREE.MathUtils
 const { sin, cos } = Math
@@ -69,7 +70,7 @@ export class TianqingCharacter {
     const head = this.head.rotation
     // Let the neck take the wider turn while pupils and tablet focus stay in range.
     const follow = (1 - think) * (1 - sleep)
-    head.x = damp(head.x, 0.019 * breath - 0.21 * gazeY - 0.055 * follow * lookY + 0.16 * think + 0.08 * listen +
+    head.x = damp(head.x, 0.019 * breath - 0.21 * gazeY - pointerPitch(lookY, follow, 0.055) + 0.16 * think + 0.08 * listen +
       0.04 * sin(t * 4.1) * speak + 0.28 * sleep - 0.14 * startle, 7, dt)
     head.y = damp(head.y, 0.29 * gazeX + 0.09 * follow * lookX + 0.042 * sway, 7, dt)
     head.z = damp(head.z, -0.08 * hello + 0.12 * listen - 0.035 * think +

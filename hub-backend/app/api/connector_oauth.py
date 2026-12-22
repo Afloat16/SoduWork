@@ -23,8 +23,30 @@ async def providers(client: Client = Depends(current_client), session: AsyncSess
     from ..services import managed_bindings, personal_oauth
     data = registry.catalog()
     data["selfService"] = personal_oauth.enabled()
+    data["desktopDiscovery"] = 1
+    data["desktopLinear"] = getattr(registry.get_settings(), "connector_linear_mcp_enabled", False)
     data["providers"].extend(await managed_bindings.catalog(session, client))
     return data
+
+
+@router.get("/desktop-policy")
+async def desktop_policy(client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
+    """Do not upload personal resource URLs or publish private managed endpoint paths."""
+    import hashlib
+
+    from ..services import managed_bindings, personal_oauth
+    try:
+        await managed_bindings.member(session, client)
+        origins = set()
+        for binding in managed_bindings.deployment().bindings:
+            host, port = personal_oauth._origin(binding.url)
+            # Public desktop discovery permits only canonical HTTPS on port 443.
+            if port == 443:
+                origins.add(hashlib.sha256(host.rstrip(".").lower().encode()).hexdigest())
+        return {"version": 1, "enabled": personal_oauth.enabled(), "reserved": sorted(origins),
+                "linear": getattr(registry.get_settings(), "connector_linear_mcp_enabled", False)}
+    except ValueError:
+        raise HTTPException(403, "个人连接策略不可用") from None
 
 
 @router.get("/client/{route}.json", response_class=JSONResponse)

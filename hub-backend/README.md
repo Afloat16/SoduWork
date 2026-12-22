@@ -277,7 +277,15 @@ Gmail's `send_message` keeps `from`, `to`, `subject` and `body` mandatory. A rep
 
 Bundled providers can declare `conversationResult`. Set `list` and `get` to reviewed read-only list and detail tools. Set `items`, `id` and `argument` to the result array field, item identifier field and detail input parameter respectively. An optional `page` object names the list cursor parameter in `argument` and the response field for the next cursor in `next`. Use one top-level field name or an array of two to four field names, such as `["paging", "next", "after"]` for HubSpot contacts. The Hub and desktop both validate the mapping against the tool schemas. The mapping helps verify references to results and grants no additional access.
 
+## Standalone Runner connector checks
+
+Run `python3 e2e_runner_connectors.py` from `hub-backend` in the Hub test environment. This check creates an isolated loopback Hub, an ephemeral Runner identity and a temporary SQLite database. It verifies authentication, read permissions, denial of unconfirmed writes and clean shutdown.
+
+For Windows acceptance, build the executable on Windows with `build-runner.ps1` in an isolated checkout using `requirements-runner-build.txt`. Then use the Hub test environment to run `python e2e_runner_connectors.py --require-windows --runner-exe ..\client\runner\soduwork-runner.exe`. The check also stops the test Hub and verifies a private probe and read through the executable. The Windows flag rejects other platforms and source-only runs.
+
 ## Runner database adapters
+
+MySQL accounts can update a row with `SELECT` on the complete primary key and `UPDATE` on the changed columns. If the database denies readback of those columns, the committed update reports `readback: unavailable`. Inserts need no table-wide read grant. The optional table probe still requires read access. When MySQL rejects an implicit `SELECT *`, the Runner requests only readable, non-invisible columns and keeps all filters and ordering. Use an explicit projection for more than 64 readable columns. The Runner checks the [primary index](https://dev.mysql.com/doc/refman/8.4/en/show-index.html) against [column privileges](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html) before using a row identity. A partial key or a unique index alone cannot authorize a change.
 
 For updates and deletes by primary key, MySQL, PostgreSQL and SQLite keep the original equality predicates and check string arguments for exact matches in the same statement. Each component of a composite key is checked separately. Authorized readback reuses those predicates. MongoDB uses `simple` collation to update, delete or verify a string `_id`. If a compatible service rejects this option, never retry with its default collation. Ordinary queries retain the database's comparison rules.
 

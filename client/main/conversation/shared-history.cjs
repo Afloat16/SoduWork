@@ -1728,4 +1728,4 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
 function isLocalIdentity(row, id) {
   return !!row && (row.id === id || Array.isArray(row.historyAliasIds) && row.historyAliasIds.includes(id));
 }
-module.exports = { create, isLocalIdentity, canFollowSavedExecution };
+module.exports = { create, isLocalIdentity, canFollowSavedExecution, cloudCacheSourceId };
