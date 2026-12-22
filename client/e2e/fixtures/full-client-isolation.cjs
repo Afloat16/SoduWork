@@ -94,7 +94,24 @@ function installProcesses(report = {}, context = {}) {
   const clientRoot = context.client || path.resolve(__dirname, '../..');
   const gitRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)
     .map(directory => path.join(directory, 'Git')).concat(path.join(clientRoot, '.runtime/git'));
-  function readonlyProbe(file, args, options) {
+  function checkoutProbe(cwd, args) {
+    if (process.env.SODUWORK_FORK_E2E !== '1' || process.env.SODUWORK_FORK_WORKTREE !== '1' || !context.workspace) return false;
+    const repo = path.resolve(context.workspace, 'qa-repo');
+    const base = path.resolve(context.workspace, 'chat-worktrees');
+    const id = /^[0-9a-f-]{36}$/;
+    const prefix = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false'];
+    const same = command => JSON.stringify(command) === JSON.stringify(args);
+    if (cwd !== repo) return path.dirname(cwd) === base && id.test(path.basename(cwd)) &&
+      same([...prefix, 'rev-parse', 'HEAD']);
+    if ([['init', '--quiet'], ['add', 'file.txt'],
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-s', '-m', 'Test shared base'],
+      [...prefix, 'config', '--local', '--no-includes', '--name-only', '--list'],
+      [...prefix, 'rev-parse', '--verify', 'HEAD']].some(same)) return true;
+    const target = args.at(-2), commit = args.at(-1);
+    return typeof target === 'string' && path.dirname(target) === base && id.test(path.basename(target)) &&
+      /^[a-f0-9]{40}$/.test(commit) && same([...prefix, 'worktree', 'add', '--detach', '--', target, commit]);
+  }
+  function scopedProbe(file, args, options) {
     if (!context.root || options?.shell || !Array.isArray(args) || typeof file !== 'string') return null;
     let cwd;
     try { cwd = fs.realpathSync(options?.cwd || process.cwd()); } catch (_) { return null; }
@@ -108,7 +125,8 @@ function installProcesses(report = {}, context = {}) {
       ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--show-prefix'],
       ['status', '--porcelain'], ['status', '--porcelain=v1'], ['status', '--short'],
     ];
-    if (!commands.some(command => JSON.stringify(command) === key)) return null;
+    const checkout = name === 'git' && checkoutProbe(cwd, args);
+    if (!checkout && !commands.some(command => JSON.stringify(command) === key)) return null;
     for (const directory of gitRoots) {
       for (const subdir of name === 'bash' ? ['bin', 'usr/bin'] : ['cmd', 'bin']) {
         const candidate = path.join(directory, subdir, name + '.exe');
@@ -123,6 +141,7 @@ function installProcesses(report = {}, context = {}) {
           path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')].join(path.delimiter);
         env.GIT_CONFIG_NOSYSTEM = '1'; env.GIT_CONFIG_GLOBAL = path.join(context.root, 'home', '.gitconfig');
         env.GIT_OPTIONAL_LOCKS = '0';
+        if (checkout) Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' });
         return { file: candidate, options: { ...options, cwd, env, windowsHide: true, shell: false } };
       }
     }
@@ -131,6 +150,14 @@ function installProcesses(report = {}, context = {}) {
   function allowed(file, args, options) {
     if (options?.shell || process.platform !== 'win32' || typeof file !== 'string' || !Array.isArray(args)) return false;
     if (path.resolve(file).toLowerCase() !== expectedPowerShell) return false;
+    // Permit the unmodified production protection script only for a worker owned by this test.
+    if (process.env.SODUWORK_FORK_WORKER === '1' && options?.windowsHide === true &&
+        report.ownedProcesses?.some(worker => String(worker.pid) === options.env?.SODUWORK_JOB_PID) &&
+        /^[1-9]\d+$/.test(options.env?.SODUWORK_JOB_CREATED || '')) {
+      const script = fs.readFileSync(path.join(clientRoot, 'main/agent-runtime/windows-process-job.ps1'), 'utf8');
+      const encoded = Buffer.from(script, 'utf16le').toString('base64');
+      if (JSON.stringify(args) === JSON.stringify(['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])) return true;
+    }
     if (args.length !== 4 || args[0] !== '-NoProfile' || args[1] !== '-NonInteractive' || args[2] !== '-Command') return false;
     const command = String(args[3]);
     if (!command.endsWith(suffix)) return false;
@@ -140,7 +167,7 @@ function installProcesses(report = {}, context = {}) {
     const original = cp[name];
     cp[name] = function (file, args, options, ...rest) {
       const executableCall = ['execFile', 'execFileSync', 'spawn', 'spawnSync'].includes(name);
-      const probe = executableCall && readonlyProbe(file, args, options);
+      const probe = executableCall && scopedProbe(file, args, options);
       if (probe) {
         report.allowedProbes ||= [];
         report.allowedProbes.push({ executable: path.basename(probe.file), args: args.slice() });

@@ -230,11 +230,11 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
   if (!root) return history;
   const copies = new Map(), files = [];
   for (const row of [...history.items, ...(history.resources || [])]) {
-    guard();
     const file = receipts.get(row.metadata.relative);
     if (row.source?.sessionId !== id || !file || !same(row.stamp, file.sourceStamp)) continue;
     let refs = file.dependencies;
     if (!refs && row.metadata.size <= 4 * 1024 * 1024 && /\.(?:html?|css|m?js|svg|md|markdown)$/i.test(file.relative)) {
+      guard();
       let bytes;
       try { bytes = await storage().readVersion(root, file.relative, file.stamp); }
       catch (_) { /* A missing, unreadable or relinked backup cannot supply a preview. */ }
@@ -270,7 +270,6 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
   let current = [...archive.versions], changed = false;
   const milliseconds = value => Number(value?.[3]) / 1e6;
   for (const native of journal.piCompletedWrites) {
-    guard();
     if (!native.turnId || !Number.isSafeInteger(native.userMessageIndex) || native.userMessageIndex < 0 ||
         !(native.startedAt > 0 && native.writeAt >= native.startedAt && native.completedAt >= native.writeAt &&
           native.completedAt <= Date.now())) continue;
@@ -287,6 +286,7 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
         !(milliseconds(old.stamp) >= native.writeAt && milliseconds(old.stamp) < native.completedAt &&
           milliseconds(file.stamp) >= native.completedAt && milliseconds(file.sourceStamp) >= native.startedAt &&
           milliseconds(file.sourceStamp) <= native.completedAt)) continue;
+    guard();
     let oldBytes, finalBytes;
     try {
       const original = await proof(profile, id, old);
@@ -699,7 +699,7 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
     return [...selected];
   }
   async function build(rows, verified) {
-    const result = await readers(profile, id, { versions: rows, files: archive.files }, guard, authorize, verified);
+    const result = await readers(profile, id, { versions: rows, files: archive?.files }, guard, authorize, verified);
     if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
     return result;
   }

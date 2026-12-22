@@ -20,6 +20,72 @@ test('fresh and partial configurations hide desktop widgets without rewriting ex
   }
 });
 
+test('config retries only notify when the merge replaces a choice made in this window', async () => {
+  for (const overlap of [false, true]) {
+    const messages = [], writes = [];
+    const f = fixture({ syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' },
+        conflictingKeys: ['theme'], accept() {} };
+    } });
+    f.context.petSay = message => messages.push(message);
+    Object.assign(f.Store.cfg, { theme: 'blue', fontScale: 'large' });
+    if (overlap) f.Store.saveCfg('theme');
+    f.Store.saveCfg('fontScale');
+    f.timers.filter(timer => timer.ms === 400).at(-1).fn();
+    await settle();
+    assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+    assert.deepEqual(messages, overlap ? ['设置已在其他窗口更新，请核对后重新保存。'] : []);
+  }
+});
+
+test('a conflicting companion choice retries the merged draft with only one review notice', async () => {
+  for (const field of ['petStyleId', 'petBehavior']) {
+    const writes = [], messages = [];
+    const remote = field === 'petStyleId' ? 'silver-girl' : { idleMinutes: 30 };
+    const f = fixture({ syncConfig: async cfg => {
+      writes.push(field === 'petStyleId' ? cfg.petStyleId : cfg.petBehavior.idleMinutes);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { [field]: remote }, conflictingKeys: [field], accept() {} };
+    } });
+    f.context.petSay = message => messages.push(message);
+    for (const file of ['pet/companion-registry.js', 'pet/companion-behavior.js', 'skin-manager/skin-model.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'components', file), 'utf8'), f.context);
+    }
+    if (field === 'petStyleId') f.context.applyPetStyle('red-panda');
+    else f.context.applyCompanionBehavior({ idleMinutes: 10 });
+    f.timers.filter(timer => timer.ms === 400).at(-1).fn();
+    await settle();
+    assert.deepEqual(writes, field === 'petStyleId' ? ['red-panda', 'silver-girl'] : [10, 30]);
+    assert.deepEqual(messages, ['设置已在其他窗口更新，请核对后重新保存。']);
+    assert.equal(f.values.has('soduwork_work_cfg_v5_sync_pending'), false);
+  }
+});
+
+test('opening preferences silently reconciles a stale pending theme and retries the merged settings', async () => {
+  const writes = [], messages = [];
+  const f = fixture({
+    online: true, getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' }, conflictingKeys: ['theme'], accept() {} };
+    }
+  }, {
+    soduwork_work_cfg_v5: JSON.stringify({ theme: 'blue', fontScale: 'large' }),
+    soduwork_work_cfg_v5_sync_pending: '1'
+  });
+  f.context.__deskPanel = 'preferences';
+  f.context.petSay = message => messages.push(message);
+  await f.Store.init();
+  await settle();
+  assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+  assert.equal(f.values.has('soduwork_work_cfg_v5_sync_pending'), false);
+  assert.deepEqual(messages, []);
+});
+
 test('a remote skin patch wins over an older config fetch and refreshes the originating window', async () => {
   const config = deferred(), calls = [];
   const f = fixture({ online: true, getConfig: () => config.promise,
@@ -27,8 +93,11 @@ test('a remote skin patch wins over an older config fetch and refreshes the orig
   f.context.refreshSkinAppearance = previous => calls.push(previous);
   const previous = f.Store.cfg._lastSkinId;
   await f.Store.init();
+  const messages = [];
+  f.context.petSay = message => messages.push(message);
   f.Store.applyServerEvent({ type: 'config.patch', patch: { character: 'diamond', theme: 'vivid',
     tube: 'glass', _lastSkinId: 'diamond-ice', _defaultLogoVersion: 1 } });
+  assert.deepEqual(messages, ['管理员更新了设置～']);
   config.resolve({ character: 'box', _lastSkinId: 'box-biz' }); await settle();
   assert.equal(f.Store.cfg.character, 'diamond');
   assert.deepEqual(calls, [previous]);
@@ -231,6 +300,88 @@ test('saveCfg 发起即置待同步标记，后台确认送达后才摘除', asy
   await new Promise(r => setImmediate(r));
   assert.equal(putCount >= 1, true, '防抖结束后应向后台推送');
   assert.equal(f.values.get('soduwork_work_cfg_v5_sync_pending'), undefined, '送达后摘除标记');
+});
+
+test('legacy fullscreen values cannot override visibility or undo a concurrent style selection', () => {
+  const key = 'soduwork_work_cfg_v5';
+  const values = new Map([[key, JSON.stringify({petVisible: true, petAboveFullscreen: false})]]);
+  const pet = fixture({}, values), settings = fixture({}, values);
+  assert.equal(pet.Store.cfg.petVisible, true);
+  assert.equal('petAboveFullscreen' in pet.Store.cfg, false);
+  pet.Store.cfg.petStyleId = 'tianqing';
+  pet.Store.saveCfg('petStyleId');
+  settings.Store.saveCfg('hubX');
+  assert.equal(settings.Store.cfg.petStyleId, 'tianqing');
+  const patch = { petAboveFullscreen: false };
+  pet.Store._applyConfigPatch(patch);
+  assert.equal(pet.Store.cfg.petVisible, true);
+  assert.equal('petAboveFullscreen' in JSON.parse(values.get(key)), false);
+  assert.equal(patch.petAboveFullscreen, false, 'preserve the caller’s input');
+  pet.Store._applyConfigPatch({petVisible: false, petAboveFullscreen: true});
+  assert.equal(pet.Store.cfg.petVisible, false);
+  assert.equal('petAboveFullscreen' in pet.Store.cfg, false);
+});
+
+test('a pending draft from an older client syncs its visible pet without the retired fullscreen opt-out', async () => {
+  const pending = 'soduwork_work_cfg_v5_sync_pending', draft = pending + '@alice:ops';
+  const sent = [];
+  const f = fixture({
+    taskStorageKey: kind => 'alice:' + kind,
+    getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => { sent.push(cfg); return true; },
+  });
+  f.values.set(draft, JSON.stringify({ ...f.Store.cfg, petVisible: true, petAboveFullscreen: false, petStyleId: 'red-panda' }));
+  f.values.set(pending, '1');
+  f.values.set(pending + '_scope', 'alice:ops');
+  await f.Store.init();
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].petVisible, true);
+  assert.equal(sent[0].petStyleId, 'red-panda');
+  assert.equal('petAboveFullscreen' in sent[0], false);
+  assert.equal(f.values.has(draft), false);
+  assert.equal(f.values.has(pending), false);
+});
+
+test('companion saves wait for the prior Hub revision and keep the last selection', async () => {
+  const first = deferred(), last = deferred(), writes = [];
+  const key = 'soduwork_work_cfg_v5', pending = key + '_sync_pending';
+  let revision = 'initial';
+  const f = fixture({
+    taskStorageKey: kind => 'alice:' + kind,
+    async syncConfig(cfg) {
+      writes.push([cfg.petStyleId, revision]);
+      if (writes.length === 1) {
+        await first.promise;
+        revision = 'acknowledged';
+      } else await last.promise;
+      return true;
+    },
+  }, { [key]: JSON.stringify({petStyleId: 'office-hamster'}) });
+  for (const file of ['components/pet/companion-registry.js', 'components/skin-manager/skin-model.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), f.context);
+  }
+  const flushTimers = async () => {
+    for (const timer of f.timers.splice(0)) if (!timer.interval) timer.fn();
+    await settle();
+  };
+  f.context.applyPetStyle('tianqing');
+  await flushTimers();
+  f.context.applyPetStyle('red-panda');
+  await flushTimers(); // The second debounce expires before the first PUT acknowledges.
+  assert.deepEqual(writes, [['tianqing', 'initial']], 'do not reuse an in-flight revision');
+  assert.equal(JSON.parse(f.values.get(key)).petStyleId, 'red-panda');
+  first.resolve();
+  await settle();
+  await flushTimers();
+  assert.deepEqual(writes, [['tianqing', 'initial'], ['red-panda', 'acknowledged']]);
+  assert.equal(f.values.get(pending), '1', 'the first acknowledgment cannot clear the second edit');
+  last.resolve();
+  await settle();
+  assert.equal(f.values.get(pending), undefined);
+  assert.equal(f.Store.cfg.petStyleId, 'red-panda');
+  assert.equal(JSON.parse(f.values.get(key)).petStyleId, 'red-panda');
 });
 
 test('a pending preferences save belongs to the account that edited it', async () => {

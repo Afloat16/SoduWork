@@ -67,13 +67,15 @@ try{
           .map(e=>({class:e.className,font:getComputedStyle(e).fontSize}));
         const actions=head.querySelector('.sch-h-acts,.hb-head-actions,.br-head-actions,.dk-acts');
         return {view,title:title.textContent,titleSize:getComputedStyle(title).fontSize,kickerDisplay:kicker?getComputedStyle(kicker).display:'none',
-          padding:s.paddingLeft,height:r.height,background:s.backgroundColor,accent,kickerColor:kicker?getComputedStyle(kicker).color:null,
+          viewport:innerWidth,padding:s.paddingLeft,height:r.height,background:s.backgroundColor,accent,kickerColor:kicker?getComputedStyle(kicker).color:null,
           control:control?getComputedStyle(control).color:null,
           overflow:head.scrollWidth>head.clientWidth+1,actionsFit:!actions||rect(actions).right<=r.right+1,small,
           icons:[...head.querySelectorAll('.sch-h-ico,.br-title-mark')].map(e=>getComputedStyle(e).display)};
       },view);
       assert.equal(result.titleSize,'18px',JSON.stringify(result));assert.equal(result.kickerDisplay,'none');
-      assert.equal(result.padding,'28px');assert.equal(result.height,60,JSON.stringify(result));assert.equal(result.overflow,false);
+      // The catalog header follows the same responsive gutter as its tabs.
+      const expectedPadding=view==='skills'?Math.min(34,Math.max(18,result.viewport*.02)):28;
+      assert.equal(result.padding,expectedPadding+'px',view);assert.equal(result.height,60,JSON.stringify(result));assert.equal(result.overflow,false);
       assert.equal(result.actionsFit,true);assert.deepEqual(result.small,[]);assert.ok(result.icons.every(x=>x==='none'));
 
       if(result.control)assert.equal(result.control,result.accent,skin.id+' '+view+' follows accent');

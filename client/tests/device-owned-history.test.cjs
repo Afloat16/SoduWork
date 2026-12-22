@@ -39,7 +39,67 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
-test('binding an ordinary chat hides its entire requirement from other accounts, preserving earlier independently continued chat branches', async t => {
+test('Pi retries a torn final record from a fresh verified snapshot only', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const original = fs.readFileSync(f.file, 'utf8');
+  const read = () => readPiArchive(f.app, f.session, 'one', () => {});
+  const lookup = f.session.historyEntry;
+  let calls = 0;
+  t.mock.method(f.session, 'historyEntry', async (...args) => {
+    if (++calls === 2) fs.writeFileSync(f.file, original);
+    return lookup(...args);
+  });
+  fs.writeFileSync(f.file, original.slice(0, -5));
+  const complete = await read();
+  assert.equal(calls, 2);
+  assert.equal(complete.entries.at(-1).message.role, 'toolResult');
+  fs.writeFileSync(f.file, original + '{"type":');
+  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(calls, 5);
+  fs.writeFileSync(f.file, original + '{"type":\n{}\n');
+  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE' });
+  assert.equal(calls, 6, 'Malformed interior records are never retried');
+});
+
+test('a torn Pi archive without a backup offers a separate device chat without replaying a prefix', async t => {
+  const f = fixture(t);
+  f.write(2);
+  await f.history.register([f.row]);
+  fs.appendFileSync(f.file, '{"type":');
+  const bytes = fs.readFileSync(f.file);
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  const snapshot = view.snapshot();
+  assert.equal(snapshot.execution.canForkOnDevice, true);
+  assert.equal(snapshot.execution.canContinueOnDevice, false);
+  assert.equal(snapshot.messages.length, 0);
+  await view.close();
+  assert.deepEqual(fs.readFileSync(f.file), bytes);
+});
+
+test('a verified Pi backup stays visible until the native writer finishes and the same chat can reopen', async t => {
+  const f = fixture(t);
+  f.write(2);
+  await f.history.register([f.row]);
+  await f.history.backfill('one');
+  const complete = fs.readFileSync(f.file);
+  fs.appendFileSync(f.file, '{"type":');
+  const open = () => f.history.open('one', { historyPreview: true, allowContinuation: true });
+  const preview = await open();
+  assert.equal(preview.snapshot().messages[0].text, 'Message 0');
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+  assert.equal(preview.snapshot().execution.canForkOnDevice, true);
+  assert.equal(preview.snapshot().historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+  await preview.close();
+  fs.writeFileSync(f.file, complete);
+  const reopened = await open();
+  assert.equal(reopened.sessionId, 'one');
+  assert.equal(reopened.snapshot().execution.canContinueOnDevice, true);
+  await reopened.close();
+});
+
+test('local requirements remain visible across accounts alongside independently continued chat branches', async t => {
   const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
   const access = require('../main/conversation/history-access');
   f.write(2);
@@ -54,16 +114,16 @@ test('binding an ordinary chat hides its entire requirement from other accounts,
   const pageIds = async () => (await f.history.page({})).chats.map(row => row.id);
   assert.deepEqual(await pageIds(), [f.row.id]);
   f.setIdentity(identity('two'));
-  assert.deepEqual(await pageIds(), []);
+  assert.deepEqual(await pageIds(), [part.logicalId]);
   const other = access.actor(f.app, f.identity());
-  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  partitions.assertVisible(f.app, part.logicalId, other);
   assert.throws(() => partitions.assertVisible(f.app, part.ordinaryId, other));
   // Older releases marked the ordinary branch active only after accepting a new message.
   const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
   fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive:true }));
-  assert.deepEqual(await pageIds(), [part.ordinaryId]);
+  assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
   partitions.assertVisible(f.app, part.ordinaryId, other);
-  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  partitions.assertVisible(f.app, part.logicalId, other);
   f.setIdentity(owner);
   assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
 });
@@ -86,15 +146,63 @@ test('pure requirements never create empty sidebar conversations and old empty s
     { ...base, id: 'normal', count: 1, title: 'Normal', at: 10 }]);
   f.setIdentity(identity('two'));
   const result = await f.history.page({ limit: 1 });
-  assert.deepEqual(result.chats.map(row => row.id), ['normal']);
-  assert.deepEqual(result.localCatalog.items.map(row => row.id), ['normal']);
-  assert.equal(result.next, null);
+  const expected = [f.row.id, 'normal'].sort();
+  assert.deepEqual(result.localCatalog.items.map(row => row.id).sort(), expected);
+  const second = await f.history.page({ limit: 1, after: result.next });
+  assert.deepEqual([...result.chats, ...second.chats].map(row => row.id).sort(), expected);
+  assert.equal(second.next, null);
   const actor = require('../main/conversation/history-access').actor(f.app, f.identity());
   assert.deepEqual(partitions.visibleRows(f.app, [{ id: part.ordinaryId, messageCount: 0 }], actor), []);
   f.setIdentity(owner);
   const own = await f.history.page({ limit: 3 });
   assert.ok(partitions.visibleRows(f.app, own.chats, require('../main/conversation/history-access').actor(f.app, owner))
     .some(row => row.id === f.row.id && row.taskId === 'requirement'));
+});
+
+test('desktop history fills pages past retired requirement branches and exposes only independent branches', async t => {
+  const f = fixture(t), { app, store } = f;
+  const partitions = require('../main/conversation/requirement-partitions.cjs');
+  await partitions.ensure({ app, identity: f.identity(), handle: { sessionId: f.row.id, historyRow: () => f.row }, assertCurrent() {} });
+  const part = partitions.read(app, f.row.id), branch = part.ordinaryId;
+  const retired = 'rq-view-' + 'a'.repeat(64);
+  const [seed] = store.register([
+    { id: branch, historyAliasIds: ['branch-alias'], title: 'Chat branch', at: 50 },
+    { id: retired, title: 'Chat projection', at: 40 },
+    { id: f.row.id, taskId: 'requirement', title: 'Chat requirement', at: 30 },
+    { id: 'next', title: 'Chat next', at: 20 },
+    { id: 'last', title: 'Chat last', at: 10 },
+  ]);
+  assert.ok(store.saveConversationTranscript(branch, [{ role: 'user', text: 'Earlier message' }], {
+    expectedRevision: seed.replicaRevision, expectedCatalogRevision: seed.revision, expectedTransferId: '',
+  }).ok);
+  const reader = require('../main/conversation/desktop-history-reader.cjs').create({ app, store, session: {}, trusted: () => true });
+  const handlers = {}, event = { sender: { id: 312, once() {} } };
+  t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
+  t.mock.method(require('../main/agent-runtime/pi-session-bridge'), 'desktopHistoryStore', () => store);
+  t.mock.method(require('../main/conversation/history-access'), 'actor', () => ({ readScope: '' }));
+  require('../main/conversation/search.cjs').install({ app, ipcMain: { handle(name, fn) { handlers[name] = fn; }, on() {} } });
+  const ids = rows => rows.map(row => row.id);
+  const list = options => reader.list(event, { viewer: { user: '' }, limit: 2, ...options });
+  const results = async () => ids((await handlers['conversation-search'](event, 'Chat')).chats);
+  const first = await list();
+  assert.deepEqual(ids(first.chats), [f.row.id, 'next']);
+  assert.deepEqual(ids(first.localCatalog.items).sort(), ['last', 'next', f.row.id]);
+  const second = await list({ after: first.next, catalogRevision: first.localCatalog.revision, workspace: first.localCatalog.workspace });
+  assert.deepEqual(ids(second.chats), ['last']);
+  assert.equal(second.next, null);
+  assert.deepEqual(await results(), [f.row.id, 'next', 'last']);
+  assert.deepEqual(ids((await handlers['conversation-search-history'](event)).items), [f.row.id, 'next', 'last']);
+  for (const id of [branch, 'branch-alias', retired]) assert.equal((await reader.request(event, id)).notFound, true);
+  // Legacy clients set this flag after a separate first turn without changing the SQLite catalog.
+  const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
+  fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive: true }));
+  const fresh = await list({ refresh: true, catalogRevision: first.localCatalog.revision });
+  assert.deepEqual(ids(fresh.chats), [branch, f.row.id]);
+  assert.ok(ids(fresh.localCatalog.items).includes(branch));
+  assert.deepEqual(await results(), [branch, f.row.id, 'next', 'last']);
+  const opened = await reader.request(event, 'branch-alias');
+  assert.equal(opened.snapshot.messages[0].text, 'Earlier message');
+  await reader.request(event, opened.ref, { release: true });
 });
 
 test('native backfill retains the full transcript and tools independently of native archives', async t => {
@@ -417,7 +525,7 @@ test('a legacy Pi digest accepts genuine appends with or without a final line en
   });
 });
 
-test('Pi history conflicts retain newly discovered account restrictions after the native archive disappears', async t => {
+test('Pi history conflicts retain a local copy without granting cross-account export after the archive disappears', async t => {
   const f = fixture(t);
   fs.writeFileSync(f.file, piArchive(['first', 'reply', 'second', 'final']));
   await f.history.register([f.row]);
@@ -430,8 +538,10 @@ test('Pi history conflicts retain newly discovered account restrictions after th
   fs.unlinkSync(f.file);
   await f.restart();
   f.setIdentity(identity('two'));
-  await assert.rejects(f.history.open(f.row.id, { historyPreview: true }));
-  await assert.rejects(f.history.prepareContinuation(f.row.id));
+  const shared = await f.history.open(f.row.id, { historyPreview: true });
+  assert.equal(shared.snapshot().messages.length, before.snapshot.messages.length);
+  await shared.close();
+  await assert.rejects(f.history.exportPortable(f.row.id));
 });
 
 test('a slower Pi reader cannot replace a newer complete snapshot committed by another writer', async t => {

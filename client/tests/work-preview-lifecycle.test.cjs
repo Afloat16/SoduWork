@@ -4,7 +4,7 @@ const fs = require('node:fs'), vm = require('node:vm'), path = require('node:pat
 const source = fs.readFileSync(path.join(__dirname, '../main/work-preview.js'), 'utf8');
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function fixture({ artifact, input, cleanup, location, app } = {}) {
+function fixture({ artifact, recoverPreview, input, cleanup, location, app } = {}) {
   let onViewMessage = () => {};
   const handlers = {}, views = [], states = [], immediates = [], windows = [], external = [], sender = new EventEmitter();
   sender.id = 11; sender.isDestroyed = () => !!sender.dead; sender.send = (...args) => states.push(args);
@@ -12,10 +12,13 @@ function fixture({ artifact, input, cleanup, location, app } = {}) {
     contentView: { addChildView() {}, removeChildView() {} },
     focus: () => { host.hostFocused = true; host.focusOrder.push('host'); } };
   class View {
-    constructor() {
+    constructor(options) {
+      this.preferences = options.webPreferences;
       const wc = new EventEmitter(); this.originalContents = this.webContents = wc; views.push(this);
       Object.assign(wc, { navigationHistory: { canGoBack: () => false, canGoForward: () => false },
-        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+          webRequest: { onBeforeRequest(handler) { wc.request = handler; } },
+          async closeAllConnections() {}, async clearAuthCache() {}, async clearData() { wc.cleaned = true; } },
         isDestroyed: () => !!wc.dead, getURL: () => wc.url || '', getTitle: () => 'Fixture', isLoading: () => false,
         focus: () => { host.webViewFocused = true; host.focusOrder.push('child'); },
         close: () => { wc.dead = true; this.webContents = undefined; wc.emit('destroyed'); },
@@ -54,7 +57,7 @@ function fixture({ artifact, input, cleanup, location, app } = {}) {
   const requireModule = require('node:module').createRequire(path.join(__dirname, '../main/work-preview.js'));
   vm.runInNewContext(source, { module, exports: module.exports, URL, setTimeout, clearTimeout, setImmediate: fn => immediates.push(fn),
     require: name => name === './agent-runtime/pi-session-bridge' ? { get: () => session }
-      : name === './conversation/artifact-runtime' ? { preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
+      : name === './conversation/artifact-runtime' ? { recoverPreview, preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
       : requireModule(name) });
   module.exports.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; },
     on: (name, fn) => { handlers[name] = (event, payload) => { fn(event, payload); return event.returnValue; }; } }, WebContentsView: View,
@@ -236,6 +239,89 @@ test('a closed item cannot publish state into a replacement with the same tab id
   await flush(); assert.equal(f.states.length, 0);
   f.views[1].originalContents.emit('page-title-updated'); assert.equal(f.states.length, 1);
 });
+test('restored website tabs own separate readers and discard stale recovery results', async () => {
+  const artifactId = 'version:' + 'a'.repeat(64);
+  for (const event of ['reload', 'reopen', 'close', 'replace', 'switch', 'denied', 'ordinary']) {
+    const pending = deferred();
+    let reads = 0, closes = 0;
+    const f = fixture({
+      artifact: async () => {
+        if (event === 'denied') throw Error('Denied');
+        if (event === 'reopen') throw Object.assign(Error('Expired'), { code: 'HISTORY_SCOPE_CHANGED' });
+        return { ok: true, url: 'https://fixture.test/expired' };
+      },
+      recoverPreview: async (_source, ref, version) => {
+        assert.equal(ref, 'session-a');
+        assert.equal(version, artifactId);
+        reads++;
+        return pending.promise;
+      },
+    });
+    const opening = f.show({ kind: 'artifact', artifactId, url: undefined });
+    const reopen = ['reopen', 'denied'].includes(event);
+    if (!reopen) assert.equal((await opening).ok, true);
+    const wc = f.views[0].originalContents;
+    let reloads = 0;
+    wc.reload = () => { reloads++; };
+    if (event === 'ordinary') wc.url = 'https://fixture.test/other';
+    const result = reopen ? opening : f.call('command', { tabId: 'tab', action: 'reload' });
+    await flush();
+    if (event === 'close') f.call('destroy', 'tab');
+    if (event === 'replace') f.replaceSession({});
+    if (event === 'switch') await f.show({ tabId: 'other' });
+    pending.resolve({ url: 'https://fixture.test/restored', close: () => { closes++; } });
+    const ok = ['reload', 'reopen', 'ordinary'].includes(event);
+    assert.equal((await result).ok, ok, event);
+    assert.equal(reads, ['ordinary', 'denied'].includes(event) ? 0 : 1);
+    assert.equal(reloads, event === 'ordinary' ? 1 : 0);
+    assert.equal(wc.url === 'https://fixture.test/restored', ['reload', 'reopen'].includes(event));
+    assert.equal(closes, ok ? 0 : reads);
+    f.call('destroy', '');
+    assert.equal(closes, reads);
+  }
+});
+
+test('restoring a pinned page preserves page state across layout updates, but never follows another URL', async () => {
+  const artifactId = 'version:' + 'b'.repeat(64);
+  const original = 'http://127.0.0.1:8001/old/index.html';
+  const restored = 'http://127.0.0.1:8002/fresh/index.html';
+  for (const suffix of ['', '#section', '?page=2', '?next=https%3A%2F%2Fexample.test#part']) {
+    const pending = deferred();
+    let closes = 0;
+    const f = fixture({ artifact: async () => ({ ok: true, url: original }), recoverPreview: () => pending.promise });
+    await f.show({ kind: 'artifact', artifactId, url: undefined });
+    const wc = f.views[0].originalContents;
+    wc.url += suffix;
+    wc.emit('did-navigate-in-page');
+    wc.reload = () => assert.fail('must not reload the expired URL');
+    const reload = f.call('command', { tabId: 'tab', action: 'reload' });
+    await flush();
+    for (const width of [510, 520]) {
+      const resized = await f.show({ url: undefined, bounds: { width, height: 300 } });
+      assert.equal(resized.bounds.width, width);
+    }
+    pending.resolve({ url: restored, close: () => { closes++; } });
+    assert.equal((await reload).ok, true);
+    assert.equal(wc.url, restored + suffix);
+    assert.equal(closes, 0);
+    f.call('destroy', '');
+    assert.equal(closes, 1);
+  }
+  const f = fixture({ artifact: async () => ({ ok: true, url: original }),
+    recoverPreview: () => assert.fail('another origin or path must not reopen the archive') });
+  await f.show({ kind: 'artifact', artifactId, url: undefined });
+  const wc = f.views[0].originalContents;
+  let reloads = 0;
+  wc.reload = () => { reloads++; };
+  for (const url of ['http://127.0.0.1:8003/old/index.html#x', 'http://127.0.0.1:8001/old/other.html?x']) {
+    wc.url = url;
+    assert.equal((await f.call('command', { tabId: 'tab', action: 'reload' })).ok, true);
+    assert.equal(wc.url, url);
+  }
+  assert.equal(reloads, 2);
+  f.call('destroy', '');
+});
+
 test('a changing artifact source retries one read in the original session while its tab is still selected', async () => {
   const changed = () => Object.assign(Error('Source changed'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   for (const interrupt of ['none', 'hide', 'replace', 'replace-before-success', 'denied']) {
@@ -645,4 +731,40 @@ test('explicitly opening an upgraded app replaces old UI; reopening the same ver
  assert.equal((await f.detached('versioned',{appVersion:'1.0.0'})).ok,true);const first=f.windows.at(-1);
  assert.equal((await f.detached('versioned',{appVersion:'1.0.0'})).reused,true);assert.equal(f.windows.at(-1),first);
  assert.equal((await f.detached('versioned',{appVersion:'1.0.1'})).reused,undefined);assert.equal(first.dead,true);assert.notEqual(f.windows.at(-1),first);
+});
+
+test('a website preview stops at the issuer and never publishes navigation parameters or website state', async t => {
+  const f = fixture();
+  t.after(() => f.call('destroy', ''));
+  const url = 'https://fixture.test/login';
+  assert.equal((await f.show({ connectorPreview: true, url: url + '?code=private' })).ok, false);
+  const result = await f.show({ connectorPreview: true, url });
+  assert.equal(result.ok, true);
+  const { webContents: wc, preferences } = f.views.at(-1);
+  assert.match(preferences.partition, /^connector-preview-/);
+  assert.equal(preferences.sandbox, true);
+  assert.equal(preferences.preload, undefined);
+  assert.equal(preferences.nodeIntegration, false);
+  const cancel = (url, method = 'GET', resourceType = 'mainFrame') => {
+    let result;
+    wc.request({ url, method, resourceType }, decision => { result = decision.cancel; });
+    return result;
+  };
+  assert.equal(cancel(url), false);
+  assert.equal(cancel(url, 'POST'), true);
+  assert.equal(cancel('https://third.test/'), true);
+  const target = 'https://login.fixture.test/realms/staff/protocol/openid-connect/auth?client_id=private-client&state=private';
+  assert.equal(cancel(target, 'GET', 'subFrame'), true);
+  assert.equal(f.states.some(([, state]) => state.loginIssuer), false);
+  assert.equal(cancel(target), true);
+  assert.equal(f.states.at(-1)[1].loginIssuer, 'https://login.fixture.test/realms/staff');
+  wc.url = target;
+  wc.emit('did-stop-loading');
+  assert.doesNotMatch(JSON.stringify(f.states), /private|protocol\/openid-connect|client_id/);
+  for (const action of ['inspect', 'external', 'load']) {
+    assert.equal((await f.call('command', { tabId: 'tab', action, url })).ok, false);
+  }
+  f.call('destroy', 'tab');
+  assert.equal(wc.cleaned, true);
+  assert.equal(wc.request, null);
 });

@@ -80,6 +80,7 @@ app.whenReady().then(async () => {
   openShared();
   const localHistory = Object.fromEntries(['resolve', 'lifecycle'].map(method => [method, (...args) => shared[method](...args)]));
   ipcMain.handle('recent-workspace-get', () => ({ ok: true, items: [] }));
+  ipcMain.handle('device-direct-sidebar-order', () => true);
   ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').create(async (_event, options) => ({ ok: true, chats: [
     ...(online ? (await sync.history({ force: true, source: options?.source })).chats : []), requirement,
     ...(options?.source === 'account' ? [] : await shared.indexedRows(false, 100))] }),

@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const durableFiles = require('../verified-file-replace.cjs');
+const remoteHistory = require('./remote-history.cjs');
 const { connectionScope: scope } = require('../platform-connections/runtime.cjs');
 const attachmentContract = require('../pi-session/attachment-contract');
 const secretFile = require('../../core/connector-secret-file');
@@ -94,7 +95,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       canAbort: reply.canAbort === true,
       ...(reply.deliveryMode === 'git' ? { deliveryPresentation: 'summary', codeDelivery: reply.codeDelivery || { kind: 'git' } } : {}),
       target: reply.target || null, error: reply.error || '', at: Date.now(),
-      remoteState: ['running', 'queued', 'done', 'completed', 'failed', 'stopped'].includes(reply.status) ? reply.status : 'queued' };
+      remoteState: remoteHistory.directoryState(reply.status) };
     await save(next);
     return { ok: reply.phase === 'committed', sessionId: record.sessionId, handoff: publicRecord(next),
       reason: reply.phase === 'committed' ? '' : reply.error || '正在确认云端是否已接收，请重试核对，消息不会重复派发' };
@@ -145,7 +146,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     })().finally(() => pending.delete(key));
     pending.set(key, job); return job;
   }
-  async function history(hiddenTasks) {
+  async function history(hiddenTasks, executions) {
     const current = await identity(), owner = scope(current);
     const syncOwner = require('./cloud-execution-sync').scope(current);
     const entries = await fs.readdir(root).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -159,14 +160,17 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
         if (record.taskId) hiddenTasks?.add(record.taskId);
         continue;
       }
+      if (record.phase === 'committed' && record.ref && record.taskId) {
+        executions?.set(record.sessionId, { ref: record.ref, runnerId: record.target?.runnerId,
+          stateAt: Math.max(Number(record.at) || 0, Number(record.remoteStateAt) || 0) });
+      }
       // The receipt's `cwd` is a private cache on this computer.  It is only
       // used to replay remote artifacts and must never be exposed as a local
       // working directory or inherited by the next local conversation.
       rows.push({ id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
-        at: record.at, cwd: '',
-        workspaceName: '云端环境', workspaceLabel: '云端环境', locationMode: 'remote',
-        location: 'cloud', adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
-        cloud: true, needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
+        at: record.at, ...remoteHistory.locationFields(record.target),
+        adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
+        needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
         outputPending: Boolean(record.syncArtifactsPending), outputError: record.syncArtifactError || '',
         historyGap: record.syncSnapshot?.historyGap || (record.syncRecovery?.historyGap ? { reason: 'local-cache-recovery' } : null), cloudApprovals: record.cloudApprovals || [] });
     }

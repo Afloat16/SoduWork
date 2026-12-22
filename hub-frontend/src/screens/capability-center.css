@@ -245,10 +245,6 @@
   .mcp-toolbar-actions .btn{flex:1}.cap-admin .mcp-item{align-items:flex-start;flex-direction:column}
   .mcp-i-ops{width:100%;justify-content:flex-end}
 }
-.mcp-sharing{margin-bottom:8px}
-.mcp-sharing{font-size:max(var(--font-min-readable, 14.5px), 14px)}
-.mcp-sharing .mcp-toolbar small{font-size:max(var(--font-min-readable, 14.5px), 12px)}
-
 /* Personal submissions retain their device identity even when names match. */
 .cap-admin-submit-copy b{overflow-wrap:anywhere}
 .cap-admin-submit-list .cap-admin-submit-origin{overflow:visible;white-space:normal;overflow-wrap:anywhere;color:var(--ink-2);line-height:1.5;margin-top:3px}

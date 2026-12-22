@@ -86,6 +86,54 @@
     });
     return root.innerHTML;
   }
+  // Input attachments and output galleries use independent slots so a backlog
+  // of thumbnails cannot delay the visible reply. Recheck visibility until a
+  // slot is available, including during scroll jumps across a long history.
+  function createImageQueue(host = global) {
+    const waiting = new Map(), nearby = new Set();
+    let active = 0;
+    const observer = host.IntersectionObserver && new host.IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!waiting.has(target)) continue;
+        if (!target.isConnected) remove(target).resolve('');
+        else if (isIntersecting) nearby.add(target);
+        else nearby.delete(target);
+      }
+      drain();
+    }, { rootMargin: '320px' });
+    function remove(node) {
+      const task = waiting.get(node);
+      waiting.delete(node); nearby.delete(node);
+      observer?.unobserve(node);
+      return task;
+    }
+    function drain() {
+      for (const node of nearby) {
+        if (active >= 4) break;
+        const { read, resolve } = remove(node);
+        active++;
+        resolve(read().finally(() => { active--; drain(); }));
+      }
+    }
+    return {
+      enqueue(node, read) {
+        return new Promise(resolve => {
+          if (waiting.has(node)) remove(node).resolve('');
+          waiting.set(node, { read, resolve });
+          if (observer) observer.observe(node);
+          else { nearby.add(node); drain(); }
+        });
+      },
+      sweep() {
+        for (const node of waiting.keys()) if (!node.isConnected) remove(node).resolve('');
+      },
+      reset() {
+        observer?.disconnect();
+        for (const task of waiting.values()) task.resolve('');
+        waiting.clear(); nearby.clear();
+      },
+    };
+  }
   const bindings = new WeakMap();
   const videos = new Set();
   let observer, monitor;
@@ -184,7 +232,7 @@
   function same(current, next) {
     return current?.dataset?.chatMedia && current.dataset.chatMedia === next?.dataset?.chatMedia;
   }
-  const api = { url, spec, declaration, localDeclaration, card, remoteGroup, prepare, hydrate, load, same };
+  const api = { url, spec, declaration, localDeclaration, card, remoteGroup, prepare, hydrate, load, same, createImageQueue };
   global.ChatMedia = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

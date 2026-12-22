@@ -13,7 +13,10 @@
   }
 
   function canSendHistoryDraft(snapshot) {
-    if (!snapshot || snapshot.openBlocked || snapshot.historyRecovery?.bodyMissing) return false;
+    if (!snapshot || snapshot.openBlocked) return false;
+    if (snapshot.localReplica && !snapshot.cloudHandoff && snapshot.execution?.canForkOnDevice === true &&
+        !snapshot.execution.canContinueOnDevice) return true;
+    if (snapshot.historyRecovery?.bodyMissing) return false;
     const reason = snapshot.historyRecovery?.reasonCode;
     if (snapshot.cloudHandoff) return reason === 'HISTORY_CACHED_TASK_COPY' && snapshot.cloudHandoff.workflow === true &&
       snapshot.cloudHandoff.workflowRecovery?.canRetry !== true;
@@ -23,8 +26,9 @@
 
   function canReopenHistory(snapshot) {
     return snapshot?.localReplica === true && !snapshot.openBlocked && !snapshot.cloudHandoff &&
-      snapshot.historyRecovery?.reasonCode === 'HISTORY_INCOMPLETE' && !snapshot.historyRecovery.bodyMissing &&
-      snapshot.execution?.readOnly === true && snapshot.execution.canContinueOnDevice === false;
+      snapshot.execution?.readOnly === true && snapshot.execution.canContinueOnDevice === false &&
+      (snapshot.historyRecovery?.bodyMissing ? snapshot.execution.canForkOnDevice === true
+        : snapshot.historyRecovery?.reasonCode === 'HISTORY_INCOMPLETE');
   }
 
   function modelDiagnostic(value, inline = false) {
@@ -539,6 +543,15 @@
       const notices = [];
       const reasonCode = current.snap?.historyRecovery?.reasonCode;
       const reopen = current.ref && current.sessionId && canReopenHistory(current.snap);
+      const fork = canSendHistoryDraft(current.snap) && current.snap.execution?.canForkOnDevice && !current.snap.cloudHandoff;
+      if (fork) {
+        if (reasonCode === 'HISTORY_TOO_LARGE' && current.snap.historyRecovery.reason) notices.push(current.snap.historyRecovery.reason);
+        if (reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL')
+          notices.push('暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。');
+        notices.push(current.snap.historyRecovery?.bodyMissing
+          ? '暂时无法读取历史正文。发送后将在新对话中继续，仅使用当前输入。'
+          : '原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。');
+      }
       const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
         reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
       // After a failed open the error panel already provides the reason and retry.
@@ -552,11 +565,12 @@
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
       if (notices.length) {
         let action = '';
-        if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + escape(tx(newChatLabel)) + '</button>';
-        else if (reopen) action = '<button type="button" data-session-retry>' + escape(tx('重新打开会话')) + '</button>';
+        const label = text => global.SoduWorkI18n?.html?.(text, text) || escape(tx(text));
+        if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + label(newChatLabel) + '</button>';
+        else if (reopen) action = '<button type="button" data-session-retry>' + label('重新打开会话') + '</button>';
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
           (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
-          notices.map(note => escape(tx(note))).join('<br>') + '</span>' + action + '</div>';
+          notices.map(label).join('<br>') + '</span>' + action + '</div>';
       }
       if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';

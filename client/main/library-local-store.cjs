@@ -33,7 +33,7 @@ async function copyLegacyTree(source, target, guard) {
     const from = path.join(source, entry.name), to = path.join(target, entry.name);
     if (entry.isDirectory()) await copyLegacyTree(from, to, guard);
     else if (entry.isFile()) {
-      try { await io.copyFile(from, to, require('node:fs').constants.COPYFILE_EXCL); }
+      try { await io.copyFile(from, to, fs.constants.COPYFILE_EXCL); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
     } else throw error('LOCAL_LIBRARY_UNSAFE_PATH', '旧资料库包含不支持的文件类型');
   }
@@ -187,7 +187,7 @@ function create(app, owner, guard, configuredWorkRoot = '') {
       try { await checkedFile(alias); return alias; }
       catch (e) { if (e.code !== 'ENOENT') throw e; }
       guard();
-      try { await awaited(io.copyFile(target, alias, require('node:fs').constants.COPYFILE_EXCL)); }
+      try { await awaited(io.copyFile(target, alias, fs.constants.COPYFILE_EXCL)); }
       catch (e) { if (e.code !== 'EEXIST') throw e; }
       guard(); await checkedFile(alias); return alias;
     });

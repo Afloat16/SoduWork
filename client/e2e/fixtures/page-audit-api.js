@@ -47,15 +47,16 @@
     return {ok: true, items: [], skills: [], enabled: [], schedules: [], runs: [], agents: [], desks: []};
   };
   global.fixtureInstallApi = () => {
+    const clientAuthSnapshot = () => ({state: 'active', user: {id: 'fixture-user'}});
     global.SoduWorkAPI = new Proxy({
       online: true, clientId: 'fixture-device',
       taskStorageKey: () => fixtureOwner,
-      clientAuthSnapshot: () => ({state: 'active'}),
+      clientAuthSnapshot,
     }, {get: (target, key) => key in target ? target[key] : (...args) => fixtureApiCall(key, ...args)});
     global.initData = async () => {
       tasks = fixtureTasks; Store._tasks = fixtureTasks; Store._taskState = 'ready';
       Store._startupPromise = Promise.resolve();
-      dispatchEvent(new CustomEvent('soduwork-device-auth', {detail: {state: 'active', user: {id: 'fixture-user'}}}));
+      dispatchEvent(new CustomEvent('soduwork-device-auth', {detail: clientAuthSnapshot()}));
     };
     global.__teamCap = plain(rows.getTeamCapability);
     addEventListener('soduwork-workspace-ready', () => {global.fixtureReady = true;});

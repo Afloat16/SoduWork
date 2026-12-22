@@ -1,6 +1,9 @@
 /* Quiet folder hierarchy; all color/type choices follow the active SoduWork theme. */
 .ws-projects-heading,.ws-project-heading{display:flex;align-items:center;gap:2px;min-width:0}
 .ws-projects-heading>.ws-section-toggle{flex:1;width:auto;justify-content:flex-start}
+.ws-projects{margin:0 0 10px;padding:0;border:0;border-radius:0;background:transparent}
+.ws-projects-heading>.ws-section-toggle span{font-size:var(--ui-font-14-5,14.5px);font-weight:600;letter-spacing:.02em;color:var(--ink-2)}
+.ws-projects-heading>.ws-section-toggle::before{content:"";width:.32em;height:1.25em;flex:none;border-radius:4px;background:var(--section-marker,var(--accent))}
 .ws-project-icon-button{appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;
   width:26px;height:26px;flex:none;padding:5px;display:grid;place-items:center;border-radius:7px;cursor:pointer}
 .ws-project-icon-button svg,.ws-project-toggle svg,.ws-project-dialog svg{width:17px;height:17px;fill:none;
@@ -8,18 +11,19 @@
 .ws-project-icon-button:hover{background:var(--bg-3);color:var(--ink-2)}
 .ws-project-icon-button:focus-visible,.ws-project-toggle:focus-visible,.ws-project-empty:focus-visible{
   outline:2px solid var(--accent);outline-offset:-2px}
-.ws-projects-heading>.ws-project-icon-button{margin-right:6px}
+.ws-projects-heading>.ws-project-icon-button{margin-right:1px;background:transparent;color:var(--ink-3)}
+.ws-projects-heading>.ws-project-icon-button:hover{background:var(--action-subtle,var(--accent-soft));color:var(--accent)}
 .ws-project-toggle{appearance:none;width:100%;min-width:0;height:36px;display:flex;align-items:center;gap:10px;
   border:0;border-radius:8px;padding:0 10px;background:transparent;color:var(--ws-list-ink,var(--ink-2));
-  font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));font-weight:400;text-align:left}
+  font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));font-weight:400;text-align:left}
 .ws-project-toggle span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.ws-project-toggle[aria-expanded="true"]{font-weight:550;color:var(--ink)}
+.ws-project-toggle[aria-expanded="true"]{font-weight:450;color:var(--ink-2)}
 .ws-project-toggle[aria-expanded="true"] svg{color:var(--accent);fill:var(--accent-soft)}
 .ws-project-toggle[aria-expanded="false"] svg{color:var(--ink-3)}
 .ws-project-toggle>img{width:18px;height:18px;object-fit:contain;flex:none;border-radius:4px}
 .ws-project-toggle:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent))}
 .ws-project-edit{opacity:0;margin-right:6px}
-.ws-project-create{opacity:0;margin-right:6px}
+.ws-project-create{opacity:.58;margin-right:6px}
 .ws-project-heading:hover .ws-project-edit,.ws-project-heading:hover .ws-project-create,
 .ws-project-heading:focus-within .ws-project-edit,.ws-project-heading:focus-within .ws-project-create{opacity:1}
 .ws-project-create:disabled{opacity:.35;cursor:default}

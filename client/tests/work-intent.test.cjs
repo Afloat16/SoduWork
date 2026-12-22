@@ -410,7 +410,7 @@ test('资料库与插件共用工作区边界，打开后保留可点击的左�
   assert.ok(hostedRule, '资料库必须像插件页一样由工作区托管，不能用全窗浮层覆盖导航');
   assert.match(hostedRule[2], /left:var\(--ws-main-left,[^)]+\)!important/,
     '资料库左边界必须跟随工作区导航宽度');
-  assert.match(shellCss, /\[data-workspace-layout="utility"\]\{--ws-main-left:var\(--ws-rail-w,52px\)!important\}/,
+  assert.match(shellCss, /\[data-workspace-layout="utility"\]\{--ws-main-left:var\(--ws-rail-w,48px\)!important\}/,
     '功能页面仍需为快捷导航留出空间');
   assert.match(shellCss, /#libraryPanel\{overflow:auto!important\}/,
     '资料多于一屏时页面内容可滚动，不能借用覆盖侧栏的全屏滚动层');

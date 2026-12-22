@@ -1,7 +1,7 @@
 /* Assignment belongs to the requirement. Selection alone never starts work. */
 (function (global) {
   'use strict';
-  let root = null, current = null, generation = 0, identityEpoch = 0, returnFocus = null;
+  let root = null, generation = 0, identityEpoch = 0, returnFocus = null;
   function eligible(task) {
     // A failed Issue workflow resumes at its own gate, including when status has reset to todo.
     if (task?.issueDeliveryBlock) return false;
@@ -13,7 +13,7 @@
     if (root) _fwdClosePluginInputs();
     if (root) global.ForwardSelect?.destroy(root);
     if (root) root.remove();
-    root = null; current = null;
+    root = null;
     if (returnFocus?.isConnected) returnFocus.focus({preventScroll: true});
     returnFocus = null;
   }
@@ -91,7 +91,6 @@
         if (!task || task.readOnly || !eligible(task)) throw new Error('接手未完成，请刷新需求后重试');
         void global.RequirementsBoard?.refresh?.();
       }
-      current = task;
       const description = global.Requirements?.displayNote?.(task) || task.description || task.note || '';
       const previous = tasks.find(row => row.id === task.id);
       if (previous) Object.assign(previous, task); else tasks.push(task);

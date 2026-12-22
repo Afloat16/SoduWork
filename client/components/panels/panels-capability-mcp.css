@@ -230,6 +230,7 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
 .connector-row-menu.drop-up .connector-menu-body{top:auto;bottom:calc(100% + 5px)}
 .connector-menu-body>button,.cap-connections-view .connector-menu-body>button.btn-mini{display:block;width:100%;border:0;background:none;border-radius:6px;padding:9px 10px;color:var(--ink-2);text-align:left;white-space:nowrap;font:var(--ui-font-13, 13px)/1.5 var(--font-ui)}
 .connector-menu-body>button:hover{background:var(--bg-1);color:var(--accent)}.connector-menu-body>button.danger{color:var(--crit)}
+.connector-menu-body>button[hidden]{display:none}
 .connector-empty{padding:24px 18px;text-align:center;border-top:1px solid var(--line-2)}
 .connector-empty[hidden]{display:none}.connector-empty b{font-size:var(--ui-font-14, 14px);font-weight:500}.connector-empty p{color:var(--ink-3);font-size:var(--ui-font-13, 13px);margin:6px 0 16px}.connector-empty .btn-mini{font-size:var(--ui-font-13, 13px);min-height:34px;padding:7px 14px}
 .connector-access-note{padding:10px 12px;margin:0 0 14px;font-size:var(--ui-font-13, 13px);line-height:1.6;background:var(--bg-1);border-radius:8px;color:var(--ink-3)}

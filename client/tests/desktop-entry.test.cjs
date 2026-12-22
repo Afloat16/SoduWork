@@ -156,6 +156,15 @@ for (const action of ['click', 'double-click', 'show-menu']) {
   });
 }
 
+test('the tray and desktop settings use the same name for the companion switch', () => {
+  const { tray, preferences } = trayRecoveryFixture('empty');
+  const display = tray.menu.find(entry => entry.label === '桌面显示');
+  const companion = display.submenu.find(entry => entry.label === '桌面伙伴');
+  assert.equal(companion.type, 'checkbox');
+  assert.equal(companion.checked, preferences.pet);
+  assert.ok(read('desk.html').includes('id="petVisibleChk">' + companion.label + '</label>'));
+});
+
 test('tray hide delegates explicit hiding to the overlay controller', () => {
   const f = trayRecoveryFixture('empty');
   f.menu('隐藏 SoduWork');

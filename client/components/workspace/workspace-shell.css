@@ -58,12 +58,6 @@
 /* Attached files. */
 .cp-atts{display:none;flex-wrap:wrap;gap:6px;padding:0 14px 6px}
 .cp-atts.show{display:flex}
-.cp-att{display:inline-flex;align-items:center;gap:6px;max-width:230px;padding:3px 6px 3px 9px;border-radius:8px;
-  background:color-mix(in srgb,var(--bg-3) 60%,transparent);font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-3)}
-.cp-att b{font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cp-att i{font-style:normal;color:var(--ink-5);flex:none}
-.cp-att button{appearance:none;border:0;background:transparent;color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1;padding:0 2px}
-.cp-att button:hover{color:var(--ink-2)}
 .cp-tip{font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-5)}
 .cp-go{appearance:none;border:0;background:#f1f2f4;color:#3b3d42;width:30px;height:30px;
   border-radius:9px;display:grid;place-items:center;transition:opacity .14s ease}
@@ -89,9 +83,6 @@
 .cp-card-head{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--accent);margin-bottom:10px}
 .cp-card-head svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 
-
-
-
 .cp-title,.cp-note{width:100%;box-sizing:border-box;background:color-mix(in srgb,var(--bg-3) 34%,transparent);
   border:1px solid color-mix(in srgb,var(--line) 55%,transparent);border-radius:9px;outline:none;
   font:inherit;color:var(--ink);transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
@@ -112,7 +103,6 @@
 .cp-row{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px))}
 .cp-k{color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px);flex:none;width:44px;text-align:right}
 .cp-k2{width:auto;margin-left:12px}
-.cp-none{color:var(--ink-4)}
 /* Fix date-field width to avoid consuming the remaining row. */
 .cp-row input[type="date"]{flex:none;width:148px;box-sizing:border-box;
   border:1px solid color-mix(in srgb,var(--line) 85%,transparent);
@@ -145,8 +135,6 @@
 .cp-add svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 /* Deemphasize explanations relative to selectable options. */
 .cp-why{font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-5);line-height:1.6;padding:3px 0 3px 53px}
-.cp-why-ai{display:flex;align-items:flex-start;gap:5px;color:var(--ink-4);padding-top:7px}
-.cp-why-ai svg{width:13px;height:13px;flex:none;margin-top:2px;fill:none;stroke:var(--accent);stroke-width:1.5;stroke-linejoin:round}
 /* Use themed popup lists instead of native selects for consistent Windows styling. */
 .cp-sel{position:relative;min-width:0;flex:0 1 auto}
 .cp-selbtn{appearance:none;border:1px solid transparent;background:transparent;font:inherit;
@@ -236,7 +224,6 @@
 .cp-parse-retry:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
 .cp-parse-retry:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
-
 /*
  * Use a shared workspace header with a 68px title band, compact section label, clear
  * status, and right-aligned actions.
@@ -297,7 +284,6 @@ html[data-desk-panel="workspace"] #settingsPanel>h3{display:none!important}
 html[data-desk-panel="workspace"] #settingsPanel>.set-page-head{position:sticky;top:0;z-index:3}
 html[data-desk-panel="workspace"] #settingsPanel>.set-group{width:calc(100% - 48px);max-width:720px;margin-left:auto;margin-right:auto}
 html[data-desk-panel="workspace"] #settingsPanel>.set-page-head+h3+.set-group{margin-top:24px}
-.detail-page-head{display:none}
 
 /* Present task creation as a primary page. */
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal{padding:0!important;overflow-y:auto!important}
@@ -354,13 +340,6 @@ html[data-desk-panel="workspace"] :is(#skPanel,#capPanel) .sch-body>*{width:100%
 html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:1480px;margin-left:auto;margin-right:auto}
 
 @media(min-width:1500px){
-  html[data-desk-panel="workspace"] #aiDeskPanel .dk-work-grid{
-    grid-template-columns:repeat(3,minmax(0,1fr))
-  }
-  html[data-desk-panel="workspace"] #aiDeskPanel .dk-work-grid>.dk-work:only-child{
-    grid-column:auto;max-width:760px
-  }
-  html[data-desk-panel="workspace"] #agPanel .ag-rows,
   html[data-desk-panel="workspace"] #mdPanel .md-rows{
     grid-template-columns:repeat(auto-fill,minmax(390px,1fr))
   }
@@ -379,8 +358,6 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
   .ws-brand small{display:none}
 }
 @media(prefers-reduced-motion:reduce){.ws-nav-item{transition:none}}
-
-
 
 .ws-update{flex:0 0 auto;position:relative;width:30px;height:30px;display:grid;place-items:center;
   border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line-2));border-radius:9px;

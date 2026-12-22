@@ -175,6 +175,20 @@ if (typeof electron === 'string') {
                   await click('#firstRunEdit');
                   await until('document.querySelector("#soduworkFirstRun[open]")');
                   await shot('personalization-settings');
+                  await click('.sw-intro-editor-title button');
+                  await until('document.querySelector(".sw-intro-steps [aria-current=step]")');
+                  await shot('onboarding-profile');
+                  await click('.sw-intro-actions .sw-btn-primary');
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-sample")');
+                  await js('document.querySelector(".sw-intro-uses button").focus()');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+                  await until('document.activeElement.matches(".sw-intro-uses button:nth-child(2):focus-visible")');
+                  assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+                  await shot('onboarding-purposes');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
+                  await until('document.querySelector(".sw-intro.is-editing .sw-intro-editor-title")');
+                  assert.equal(await js('document.querySelectorAll(".sw-intro-preview details").length'), 0);
                   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
                   await until('!document.querySelector("#soduworkFirstRun")');
                   await js("applySkin('box-biz')");
@@ -188,10 +202,11 @@ if (typeof electron === 'string') {
                   await click('#firstRunEdit');
                   await until('document.querySelector("#soduworkFirstRun[open]")');
                   assert.match(await js('getComputedStyle(document.querySelector(".sw-intro .sw-btn-primary")).backgroundImage'), /linear-gradient/);
-                  await click('.sw-intro-actions .sw-btn-primary');
-                  await click('.sw-intro-options button');
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-preview details")');
                   await shot('personalization-gradient');
-                  await click('.sw-intro-top .sw-intro-quiet');
+                  await click('.sw-intro-actions .sw-intro-quiet');
+                  await click('.sw-intro-top button:last-child');
                   await until('!document.querySelector("#soduworkFirstRun")');
                 } finally {
                   win.webContents.debugger.detach();
@@ -354,7 +369,8 @@ if (typeof electron === 'string') {
         assert.equal(await js('!!document.querySelector("#deskToast.show")'), false);
         report.checks.push('delayed login restores the account overview; a background sync failure stays silent');
         const keys = await js('[...document.querySelectorAll("#wsSettingsDialog [data-view]")].map(item=>item.dataset.view)');
-        assert.equal(keys.length, 11);
+        assert.equal(keys.length, 12);
+        assert.deepEqual(keys.slice(-4), ['settings', 'skin', 'companions', 'shortcuts']);
         for (const width of [960,800,620]) {
           win.setContentSize(width, 700);
           for (const key of keys) {
@@ -587,7 +603,7 @@ if (typeof electron === 'string') {
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
         library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',
-        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
+        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',companions:'companionsPanel',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
       for (const [view, id] of Object.entries(views)) {
         try {
           await navigate(view);

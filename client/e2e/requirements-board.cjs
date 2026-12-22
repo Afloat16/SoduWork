@@ -34,6 +34,131 @@ function contrast(a,b) {
  return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
 }
 
+async function checkBotActivity({js, click, key, switchMode}) {
+ const footer='.rbot-feedback';
+ const details=footer+' [data-rbot-details]';
+ // Keep the real queue, retry timer, status projections and task drawer. Only
+ // the Hub response and clock are fixtures: failed preflight, then a live run.
+ await js(`window.botIssue={...tasks.find(t=>t.id==='ready-1'),id:'fixture-run',ownerClientId:'fixture',
+   origin:'github_issue',assigneeUserId:'alice',claimedByMe:true,hasExecutionHistory:false,
+   repoId:'repo',repositoryIssue:{catalogId:'catalog'},requirementStage:'ready'};
+   tasks.push(botIssue);
+   SoduWorkAPI.dispatchClaimedIssue=async (task,agent,options)=>{
+    fixtureCalls.push(['bot-issue',task.id,agent,options.requireClaim]);
+    return fixtureCalls.filter(c=>c[0]==='bot-issue').length===1
+      ?{state:'pending',reason:'DEVICE_UNAVAILABLE',preflightCode:'DEVICE_STARTING',retryable:true}
+      :{state:'started'};
+   };RequirementBots.schedule()`);
+ for(let i=0;i<50&&!await js("RequirementBots.activity('execute').state==='waiting'");i++)await wait(50);
+ assert.match(await js("document.querySelector('.rbot-state').innerText"),/等待恢复.*下次尝试.*\d+:\d+/s);
+ assert.equal(await js("Date.parse(document.querySelector('.rbot-state time').dateTime)===RequirementBots.activity('execute').retryAt"),true);
+ assert.equal(await js(`document.querySelector('${details}').dataset.taskId`),'fixture-run');
+ await switchMode('review');
+ assert.equal(await js("document.querySelector('.rbot-recheck').hidden"),true);
+ await switchMode('execute');
+ await click(footer+' .rbot-recheck');
+ for(let i=0;i<50&&!await js("RequirementBots.read().jobs.some(j=>j.id==='fixture-run'&&j.status==='started')");i++)await wait(50);
+ const dispatched=['bot-issue','fixture-run','codex-harness',true];
+ assert.deepEqual(await js("fixtureCalls.filter(c=>c[0]==='bot-issue')"),[dispatched,dispatched]);
+ assert.equal(await js("document.querySelector('.rbot-state strong').textContent"),'运行中');
+ await js(`Object.assign(botIssue,{status:'doing',claimedByMe:false,requirementStage:'delivering',ai:{state:'running'}});
+   const now=Date.now;
+   try{Date.now=()=>now()+31*60000;RequirementBotPanel.sync()}finally{Date.now=now}`);
+ assert.match(await js("document.querySelector('.rbot-feedback').innerText"),/需处理.*30 分钟/s);
+ assert.equal(await js("document.querySelector('.rbot-recheck').hidden"),true);
+ await js(`botIssue.ai.state='failed';botIssue.projectId='project-a';RequirementBotPanel.sync()`);
+ assert.equal(await js(`document.querySelector('${details}').hidden`),true,'other project stays private');
+ await js(`botIssue.projectId='project-b';RequirementBotPanel.sync();document.querySelector('${details}').focus()`);
+ assert.equal(await js("document.querySelector('.rbot-state strong').textContent"),'执行失败');
+ await key('Return');
+ assert.equal(await js("document.querySelector('.rq-detail-content').dataset.taskId"),'fixture-run');
+ await click('[data-rq-dismiss]');
+ assert.equal(await js("document.activeElement.matches('[data-rq-bot]')"),true,'closing the issue returns focus to its robot');
+ await js("tasks.splice(tasks.indexOf(botIssue),1);delete SoduWorkAPI.dispatchClaimedIssue;delete window.botIssue;RequirementsBoard.render(true)");
+ await key('Return');
+ report.checks.push('robot activity shows timed recovery, retries, progress timeout and keyboard access to the matching issue');
+}
+
+async function checkAutomationPlan({js, click, key, switchMode}) {
+ const full='[data-rbot-plan=full]', semi='[data-rbot-plan=semi]', apply='[data-rbot-apply]';
+ const picker=label=>'.rbot-editor select[aria-label="'+label+'"] + .fwd-select button';
+ const select=async(label,value)=>{
+  await click(picker(label));
+  await click('.rq-bot-pop [role=option][data-value="'+value+'"]');
+ };
+ const snapshot=()=>js('RequirementBots.read()');
+ const before=await snapshot();
+ await js(`soduWorkAPI.conversationSession.probe=async id=>
+   (await soduWorkAPI.conversationSession.runtimes()).availableRuntimes.find(r=>r.id===id)?.availability;
+  SoduWorkAPI.claimNextRequirement=async plan=>{fixtureCalls.push(['pickup',plan]);return {ok:true,state:'empty'}};void 0`);
+ assert.equal(before.plan,null);
+ await click(full);
+ assert.deepEqual(await js("[...document.querySelectorAll('.rbot-editor select')].map(n=>n.value)"),['','mine']);
+ assert.equal(await js("document.querySelector('[data-rbot-rework]').checked"),false,'automatic revision is opt-in');
+ assert.equal(await js("document.querySelector('[data-rbot-apply]').disabled"),true,'a project must be selected');
+ assert.match(await js("document.querySelector('.rbot-summary').textContent"),/Codex Harness标准权限.*OpenCode完全访问/);
+ await select('项目','project-b');
+ assert.deepEqual(await snapshot(),before,'preview only, no changes before explicit consent');
+ assert.equal(await js("fixtureCalls.some(row=>row[0]==='pickup')"),false);
+ await click('[data-rbot-cancel]');
+ assert.deepEqual(await snapshot(),before);
+ await click(full);await select('项目','project-b');await click(apply);
+ const active=await snapshot();
+ assert.deepEqual(active.plan,{projectId:'project-b',includePool:false});
+ for(let i=0;i<30&&!await js("RequirementBots.planStatus()");i++)await wait(50);
+ assert.deepEqual(await js("fixtureCalls.filter(row=>row[0]==='pickup')"),
+   [['pickup',{...active.plan,agentId:active.execute.agentId,accessMode:active.execute.accessMode}]]);
+ assert.equal(await js("document.querySelector('.rbot-feedback [role=status]').textContent"),'等待项目需求');
+ for(const stage of ['execute','review'])assert.deepEqual(active[stage],{...before[stage],enabled:true});
+ assert.equal(await js("document.querySelector('.rbot-top [role=switch]').disabled"),true);
+ await switchMode('review');
+ assert.match(await js("document.querySelector('.rbot-feedback [role=status]').textContent"),/暂无分配给我的验收单/,
+   'an incomplete review from a different project does not affect this plan');
+ await click('.rbot-access [role=switch]');
+ assert.equal((await snapshot()).review.accessMode,'standard');
+ await click('.rbot-access [role=switch]');
+ await click('[data-rbot-edit]');
+ assert.equal(await js("document.querySelector('[data-rbot-apply]').disabled"),true,'same scope cannot reset the queue');
+ assert.equal(await js("document.activeElement.matches('.rbot-editor .fwd-select-trigger')"),true);
+ await select('接单范围','pool');
+ await click('[data-rbot-rework]');
+ assert.equal((await snapshot()).plan.includePool,false);
+ assert.equal((await snapshot()).plan.rework,undefined);
+ assert.match(await js("document.querySelector('.rbot-editor').innerText"),/无人负责.*只验收.*人工审批/);
+ for(const id of ['soduwork-logo','bear-vivid','diamond-ice','bear-ruby','jade-orb','soduwork-signature','box-biz','soduwork-logo']){
+  const rect=await js(`(async()=>{const skin=SkinRegistry.getSkin(${JSON.stringify(id)});
+   Object.assign(document.documentElement.dataset,{theme:skin.palette,skin:skin.material,character:skin.character,tube:skin.tube});
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const panel=document.querySelector('.rq-bot-pop'), b=panel.getBoundingClientRect();
+   if(b.left<0||b.top<0||b.right>innerWidth||b.bottom>innerHeight||panel.scrollWidth>panel.clientWidth)return null;
+   return {x:Math.floor(b.x)-8,y:0,width:Math.ceil(b.width)+16,height:Math.ceil(b.bottom)+8}})()`);
+  assert.ok(rect,'the plan preview fits the narrow viewport on '+id);
+  if(['soduwork-logo','box-biz'].includes(id))
+   fs.writeFileSync(path.join(output,'robot-plan-'+id+'.png'),(await win.webContents.capturePage(rect)).toPNG());
+ }
+ await click(apply);
+ assert.deepEqual((await snapshot()).plan,{projectId:'project-b',includePool:true,rework:true});
+ await key('Escape');
+ await click('.hb-head-actions [data-rq-bot=automation]');
+ assert.match(await js("document.querySelector('.rbot-active').innerText"),/产品迭代.*公共池/s);
+ await click('[data-rbot-edit]');
+ assert.equal(await js("document.querySelector('[data-rbot-rework]').checked"),true,'the original choice survives editing');
+ await click('[data-rbot-cancel]');
+ await checkBotActivity({js,click,key,switchMode});
+ await click(semi);
+ assert.match(await js("document.querySelector('.rbot-editor').innerText"),/关闭自动接单和自动验收/);
+ assert.equal((await snapshot()).execute.enabled,true);
+ await click(apply);
+ const stopped=await snapshot();
+ assert.deepEqual(stopped.jobs.map(j=>[j.id,j.status]),[['fixture-run','started']],'stopping never replays or erases an accepted run');
+ assert.deepEqual({...stopped,jobs:[]},before,'switching back closes both stages but keeps their separate preferences');
+ assert.equal(await js("document.querySelector('.rbot-state strong').textContent"),'已暂停');
+ assert.equal(await js('document.activeElement.matches("[data-rbot-plan=semi]")'),true);
+ await key('Escape');
+ await js('document.documentElement.dataset.theme="vivid";for(const key of ["skin","character","tube"])delete document.documentElement.dataset[key]');
+ report.checks.push('full auto requires scope confirmation, preserves separate runtime settings and can switch back to semi-auto');
+}
+
 async function checkSkins({js,click,key,filter}) {
  const sample=selectors=>js(`(${sampleColors})(${JSON.stringify(selectors)})`);
  const capture=async name=>fs.writeFileSync(path.join(output,'skin-'+name+'.png'),(await win.webContents.capturePage()).toPNG());
@@ -57,6 +182,7 @@ async function checkSkins({js,click,key,filter}) {
   });
   await capture(id);
   await click('[data-rq-view=list]');
+  assert.equal(await js("document.querySelectorAll('[data-rq-bot]').length"),1,'one automation entry in list view');
   Object.assign(palette,await sample({list:'[data-rq-view=list].on'}));
   await click('[data-rq-view=kanban]');
   await click('#hbAddMenuToggle');
@@ -164,15 +290,33 @@ app.whenReady().then(async()=>{
       {pluginId:'hidden',name:'停用插件',personal:true,enabled:false}
     ]});
     void 0`);
-  assert.equal(await js("document.querySelectorAll('.hb-head-actions [data-rq-bot]').length"),0);
+  const robot='.hb-head-actions [data-rq-bot=automation]',pop='.rq-bot-pop';
+  const switchMode=mode=>click(pop+' [data-rbot-mode="'+mode+'"]');
+  const openRobot=async mode=>{
+   await click(robot);
+   if(mode==='review')await switchMode(mode);
+  };
+  assert.equal(await js("document.querySelectorAll('[data-rq-bot]').length"),1,'one shared automation entry on the board');
+  assert.equal(await js(`document.querySelector('${robot}').getAttribute('aria-label')`),'研发自动化');
+  assert.ok(await js(`document.querySelector('${robot} img').naturalWidth >= 68`),'high-density mascot loaded');
+  await js(`document.querySelector('${robot}').focus()`);
+  await key('Return');
+  assert.equal(await js(`document.querySelector('${robot}').getAttribute('aria-expanded')`),'true');
+  assert.equal(await js("document.querySelector('.rq-bot-pop select').getAttribute('aria-label')"),'执行底座');
+  await key('Right');
+  assert.equal(await js("document.activeElement.matches('[data-rbot-mode=review][aria-selected=true]')"),true);
+  await key('Left');
+  assert.equal(await js("document.activeElement.matches('[data-rbot-mode=execute][aria-selected=true]')"),true);
+  await key('Escape');
+  assert.equal(await js(`document.activeElement.matches('${robot}[aria-expanded=false]')`),true,'Escape returns focus to automation');
   for(const mode of ['execute','review']){
-   const lane=mode==='execute'?'ready':'reviewing',agentId=mode==='execute'?'codex-harness':'opencode';
-   await click('[data-rq-lane="'+lane+'"] .rq-lane-head [data-rq-bot="'+mode+'"]');
-   const pop='.rq-bot-pop';
+   const agentId=mode==='execute'?'codex-harness':'opencode';
+   await openRobot(mode);
    const result=await js(`(()=>{const n=document.querySelector('.rq-bot-pop:popover-open');
-     const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
-       off:n.querySelector('[role=switch]').getAttribute('aria-checked'), label:n.getAttribute('aria-label')}})()`);
-   assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动接单'});
+     const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+       off:n.querySelector('.rbot-top [role=switch]').getAttribute('aria-checked'),label:n.getAttribute('aria-label'),
+       runtime:n.querySelector('select').getAttribute('aria-label'),plugin:n.querySelector('select[aria-label=插件]').selectedOptions[0].text}})()`);
+   assert.deepEqual(result,{visible:true,off:'false',label:'研发自动化',runtime:mode==='review'?'验收底座':'执行底座',plugin:'不使用插件'});
    assert.equal(await js("document.querySelectorAll('.rq-bot-pop :is(select, [role=switch])').length"),4);
    assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),'true');
    const pluginId=mode==='execute'?'docs':'check',accessMode=mode==='execute'?'standard':'full';
@@ -200,6 +344,16 @@ app.whenReady().then(async()=>{
    assert.match(await js("document.querySelector('.rq-bot-pop [role=status]:not([hidden])').textContent"),
      mode==='review'?/验收单信息不完整/:/暂无.*认领/);
    fs.writeFileSync(path.join(output,'robot-'+mode+'.png'),(await win.webContents.capturePage()).toPNG());
+   if(mode==='execute'){
+    await switchMode('review');
+    assert.equal(await js("document.querySelector('.rbot-top [role=switch]').getAttribute('aria-checked')"),'false');
+    assert.equal(await js("document.querySelector('.rq-bot-pop select[aria-label=插件]').value"),'');
+    assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),'true');
+    await switchMode('execute');
+    assert.equal(await js("document.querySelector('.rbot-top [role=switch]').getAttribute('aria-checked')"),'true');
+    assert.equal(await js("document.querySelector('.rq-bot-pop select[aria-label=插件]').value"),pluginId);
+    assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),'false');
+   }
    if(mode==='review'){
     // Override only this fixture's theme tokens to exercise a dark panel and its nested menu.
     await js(`document.querySelector('.rq-bot-pop').style.cssText +=
@@ -219,7 +373,7 @@ app.whenReady().then(async()=>{
     win.setContentSize(420,560);await wait(100);
     await js('SoduWorkAPI.pluginCatalog=async()=>({items:[]});void 0');
    }
-   await click('[data-rq-bot="'+mode+'"]');
+   await openRobot(mode);
    assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),agentId);
    assert.equal(await js("document.querySelector('.rq-bot-pop select[aria-label=插件]').value"),pluginId);
    assert.equal(await js("document.querySelector('.rbot-access [role=switch]').getAttribute('aria-checked')"),String(accessMode==='full'));
@@ -236,10 +390,21 @@ app.whenReady().then(async()=>{
    await click(pop+' [role=option][data-value=""]');
    assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:false,agentId,pluginId:'',accessMode});
    assert.equal(await js("document.querySelector('.rq-bot-pop .rbot-top [role=switch]').disabled"),false);
+   await click(pop+' .rbot-top [role=switch]');
+   assert.deepEqual(await js("RequirementBots.read()."+mode),{enabled:true,agentId,pluginId:'',accessMode});
+   await click(pop+' .rbot-top [role=switch]');
    await key('Escape');
   }
+  await openRobot('execute');
+  await checkAutomationPlan({js,click,key,switchMode});
   win.setContentSize(1400,1000);await wait(100);
   assert.equal(await js("RequirementBots.read().execute.agentId"),'codex-harness');
+  await js('SoduWorkAPI.pluginCatalog=async()=>{throw Error("offline")};void 0');
+  await openRobot('execute');
+  assert.equal(await js("document.querySelector('.rq-bot-pop select[aria-label=插件]').selectedOptions[0].text"),'不使用插件');
+  assert.equal(await js("document.querySelector('.rbot-top [role=switch]').disabled"),false,'plugin lookup failure cannot prevent a plugin-free run');
+  await key('Escape');
+  await js('SoduWorkAPI.pluginCatalog=async()=>({items:[]});void 0');
   await click('[data-rq-actions="ready-2"]');
   assert.match(await js("document.querySelector('[data-rq-bot-task=\"ready-2\"]').textContent"),/仅交成果.*Codex Harness/);
   await js(`RequirementBotExecute.run=async (task,opt)=>{
@@ -249,11 +414,11 @@ app.whenReady().then(async()=>{
   for(let i=0;i<30&&!await js("fixtureCalls.some(c=>c[0]==='file')");i++)await wait(50);
   assert.deepEqual(await js("fixtureCalls.filter(c=>c[0]==='file')"),[['file','ready-2','codex-harness',true]]);
   await js("soduWorkAPI.conversationSession.runtimes=async()=>({ok:true,availableRuntimes:[]});void 0");
-  await click('[data-rq-bot="execute"]');
-  assert.equal(await js("document.querySelector('.rq-bot-pop [role=switch]').disabled"),true);
+  await openRobot('execute');
+  assert.equal(await js("document.querySelector('.rq-bot-pop .rbot-top [role=switch]').disabled"),true);
   assert.equal(await js("document.querySelector('.rq-bot-pop select').value"),'codex-harness');
   await key('Escape');
-  report.checks.push('stage robots independently persist access and plugin choices, filter agents by permissions and support clearing a plugin');
+  report.checks.push('one keyboard-accessible robot keeps independent agent, access and optional plugin choices for execution and review');
   await js(`(()=>{
     const source=tasks.find(t=>t.id==='github-claim');
     for(const id of ['first','conflict','changed','excluded','assigned','private']){
@@ -533,6 +698,7 @@ app.whenReady().then(async()=>{
   report.checks.push('six widths keep five aligned columns and vertically stacked cards; narrow canvas scroll and refresh positions persist');
   win.setContentSize(1366,900);await wait(100);
   await archive('archived');
+  assert.equal(await js('document.querySelectorAll("[data-rq-bot]").length'),0,'archive has no automation entry');
   assert.equal(await js('document.querySelectorAll(".rq-lane").length'),1);
   assert.equal(await js('!!document.querySelector(".rq-archive [data-rq-open=closed-0]")'),true);
   assert.equal(await js('!!document.querySelector("[data-rq-open=delivered-0]")'),false);
@@ -542,6 +708,7 @@ app.whenReady().then(async()=>{
   await clear();
   assert.equal(await js('document.querySelector("#rqArchive").value'),'archived','clearing a query keeps the chosen archive location');
   await archive('active');
+  assert.equal(await js(`document.querySelectorAll('${robot}').length`),1);
   assert.equal(await js('document.querySelectorAll(".rq-lane").length'),5);
   assert.equal(await js('document.querySelector("#rqArchive").value'),'active');
   report.checks.push('archive is a separate filter with searchable historical detail; clearing search retains archive and switching returns to active board');

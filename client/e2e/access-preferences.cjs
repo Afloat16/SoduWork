@@ -90,6 +90,9 @@ if (typeof electron === 'string') {
     assert.equal(fs.existsSync(path.join(app.getPath('userData'), 'access-preferences.json')), false);
     await js(owner, 'SoduWorkI18n.setLocale("zh-CN")'); await delay(100);
     assert.match(await js(owner, 'document.querySelector("#defaultAccessStatus").textContent'), /此设备的新对话使用此模式/);
+    assert.deepEqual(await js(owner, '([...document.querySelectorAll("[data-default-access] small")].map(node => node.textContent))'), [
+      '工作区内处理文件，其他操作先询问', '仅查看和分析，不修改文件', '可读写文件、运行命令、访问网络',
+    ]);
     await owner.webContents.capturePage(); await delay(120);
     fs.writeFileSync(path.join(out, 'new-user-default-standard-zh.png'), (await owner.webContents.capturePage()).toPNG());
     report.cases.push('Fresh profile settings select standard access and supported new chats inherit it without altering an existing saved choice.');
@@ -98,6 +101,7 @@ if (typeof electron === 'string') {
     report.cases.push('Real mouse setting change persists through trusted IPC and synchronizes a second desktop window; all supported new-chat adapters inherit readonly.');
     await click(owner, '[data-default-access=full]'); let consent = await modal();
     assert.equal(await js(consent, 'document.querySelector("#consentAllow").disabled'), true);
+    assert.equal(await js(consent, 'document.querySelector("#consentAcknowledged").checked'), false);
     assert.match(await js(consent, 'document.body.innerText'), /此设备的新建对话/);
     await click(consent, '#consentCancel'); await selected(owner, 'readonly');
     assert.equal(preferences.snapshot(app).mode, 'readonly');

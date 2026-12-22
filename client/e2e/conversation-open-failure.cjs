@@ -84,7 +84,9 @@ app.whenReady().then(async () => {
   await js(`cardMode='throws';void 0;`);
   assert.equal(await js(`NativeChat.enter('', 'unreachable-chat')`), false);
   assert.equal(await js('Boolean(document.querySelector(".nchat-opening"))'), false);
-  assert.match(await js('document.querySelector(".nbad.show").textContent'), /连接中断/);
+  const cardError = await js('document.querySelector(".nbad.show").textContent');
+  assert.match(cardError, /工作卡片暂时无法读取，请重新打开这条会话/);
+  assert.doesNotMatch(cardError, /连接中断/, 'Internal IPC errors stay out of the conversation');
   report.cases.push('Rejected work-card IPC also ends loading with a persistent error.');
   await js(`cardMode='held';window.oldOpen=NativeChat.enter('', 'old-chat');void 0;`);
   await js(`cardMode='allowed';void 0;`);

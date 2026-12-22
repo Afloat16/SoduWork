@@ -504,13 +504,13 @@
 @media(prefers-reduced-motion:reduce){.cap-plugin-next,.cap-plugin-lifecycle{transition:none}}
 
 /* Unified plugin brand geometry and catalog type rhythm. */
-:is(.cap-plugin-brand,.cap-directory-icon):has(> .cap-plugin-custom-icon:not([hidden])) {
+.cap-plugin-brand:has(> .cap-plugin-custom-icon:not([hidden])) {
   position: relative;
   background: var(--bg-0) !important;
   border-color: var(--line-2);
   color: var(--ink-3);
 }
-:is(.cap-plugin-brand,.cap-directory-icon) > .cap-plugin-custom-icon {
+.cap-plugin-brand > .cap-plugin-custom-icon {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -521,8 +521,8 @@
   border-radius: inherit;
   background: var(--bg-0);
 }
-:is(.cap-plugin-brand,.cap-directory-icon) > .cap-plugin-custom-icon[hidden] { display: none; }
-:is(.cap-plugin-brand,.cap-directory-icon):has(> .cap-plugin-custom-icon:not([hidden])) > svg { visibility: hidden; }
+.cap-plugin-brand > .cap-plugin-custom-icon[hidden] { display: none; }
+.cap-plugin-brand:has(> .cap-plugin-custom-icon:not([hidden])) > svg { visibility: hidden; }
 .cap-plugin-brand {
   width: 42px;
   height: 42px;

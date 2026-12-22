@@ -43,7 +43,9 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
+let _conversationWarmup;
 function _pauseRunnerForIdentityChange() {
+  _conversationWarmup?.reset();
   _piSessions.invalidateRuntimes();
   _runnerRuntime.pauseForHubChange();
 }
@@ -52,6 +54,7 @@ const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').crea
   invalidateModels: () => {
     require('./main/pi-session/model-config').invalidate();
     require('./main/agent-runtime/process-session').invalidateModels();
+    _conversationWarmup?.refresh();
   },
 });
 require('./main/agent-runtime/process-session').installLifecycle(app, powerMonitor);
@@ -168,6 +171,7 @@ const _authorizeAI = require('./main/conversation/quota-admission.cjs').create({
     }
   } });
 const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWindow, identityOf: _sessionIdentity,
+  getOverlayWindow: () => _desktopOverlay.window,
   sendIdentityOf: _deviceAuth.authenticatedIdentity,
   capabilityGrantsOf: _runnerRuntime.capabilityGrants,
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
@@ -215,9 +219,11 @@ require('./main/file-type-icons.cjs').install({ app, ipcMain });
 _personalPlugins.install({ app, ipcMain, dialog: require('electron').dialog, safeStorage, identityOf: _sessionIdentity });
 _runnerRuntime.setMobileCapabilities(require('./main/mobile-capabilities.cjs').create({
   app, identityOf: _deviceAuth.authenticatedIdentity, conversation: _ordinaryConversations }));
-const _platformConnections = require('./main/platform-connections/index.cjs').install({ app, ipcMain, identityOf: _sessionIdentity, safeStorage, shell });
-require('./main/connector-secrets.cjs').install({ app, ipcMain, identityOf: _deviceAuth.authenticatedIdentity,
-  isAppComposer: sender => _workPreview.isAppComposer?.(sender) });
+require('./main/personal-connectors/index.cjs').install({
+  app, ipcMain, identityOf: _sessionIdentity, safeStorage: _modelSafeStorage, shell });
+const _platformConnections = require('./main/platform-connections/index.cjs').install({
+  app, ipcMain, identityOf: _sessionIdentity, onSessionIssued: _deviceAuth.onSessionIssued, safeStorage, shell });
+require('./main/connector-secrets.cjs').cleanupLegacy(app);
 require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
@@ -405,6 +411,7 @@ function openDeskWindow(payload, sourceWin) {
       const thermal = process.platform === 'darwin' && powerMonitor.getCurrentThermalState?.();
       win.webContents.send('workspace-motion-state', {
         previewFlow: !app.isPackaged && process.argv.includes('--preview-flow'),
+        previewOnboarding: !app.isPackaged && process.argv.includes('--preview-onboarding'),
         active: !suspended && win.isVisible() && !win.isMinimized() && win.isFocused(),
         limited: /disabled|software|unavailable/.test(gpu) || ['serious', 'critical'].includes(thermal)
       });
@@ -440,7 +447,9 @@ function openDeskWindow(payload, sourceWin) {
   if (panel === 'workspace') {
     const syncOverlayToWorkspaceState = () => {
       if (win.isDestroyed()) return;
-      try { _desktopOverlay.setWorkspaceMaximized(win.isMaximized() || win.isFullScreen()); }
+      try {
+        _desktopOverlay.setWorkspaceMaximized(!win.isMinimized() && (win.isMaximized() || win.isFullScreen()));
+      }
       catch (e) { console.error('[desk] 同步桌宠显隐失败', e); }
     };
     for (const evt of ['maximize', 'unmaximize', 'minimize', 'restore', 'enter-full-screen', 'leave-full-screen']) {
@@ -499,7 +508,7 @@ function openDeskWindow(payload, sourceWin) {
   win.on('closed', () => {
     if (revealTimer) clearTimeout(revealTimer);
     if (_workWindows.get(windowKey) === win) _workWindows.delete(windowKey);
-    /* Restore the pet and dock when closing a workspace that hid them while maximized. */
+    /* Release workspace-only dock suppression when the workspace closes. */
     if (panel === 'workspace') {
       try { _desktopOverlay.setWorkspaceMaximized(false); } catch (_e) { /* Application shutdown is in progress. */ }
     }
@@ -571,7 +580,7 @@ function _trayMenu() {
       label: _nativeText('桌面显示'),
       submenu: [
         { label: _nativeText('快捷竖条'), type: 'checkbox', checked: f.dock, click: flip('dock') },
-        { label: _nativeText('桌面小球'), type: 'checkbox', checked: f.pet, click: flip('pet') },
+        { label: _nativeText('桌面伙伴'), type: 'checkbox', checked: f.pet, click: flip('pet') },
         { type: 'separator' },
         { label: _nativeText('托盘图标（这一个）'), type: 'checkbox', checked: f.tray, click: flip('tray') },
         { label: _nativeText('　└ 关掉后从主窗口的「我的 → 设置」里找回来'), enabled: false },
@@ -727,46 +736,21 @@ if (!gotTheLock) {
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
-      canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued });
+      canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued,
+      onStarted: () => _conversationWarmup?.runnerStarted() });
     /*
      * Adopt the Runner-managed office engine so client probes and child processes use the same
      * installation. Missing engines must not block startup.
      */
     try { _officeEngine.syncManagedOfficeCliEnv(); }
     catch (e) { console.warn('[office] managed engine adoption skipped:', e && e.message); }
-    // Warm the device session, Pi SDK, and default model before the first
-    // composer interaction.  The renderer can appear immediately, but a cold
-    // install must never make the first Send wait for enrollment plus a large
-    // ESM import.  All calls are coalesced with the normal renderer bootstrap
-    // and failures remain observable through the regular send path.
-    void (async () => {
-      try {
-        const pi = require('./main/agent-runtime/process-session');
-        const skillRoots = require('./main/conversation/skill-roots');
-        const skillDirs = await skillRoots.discoverAsync(app);
-        // Start the expensive package/extension cache before device enrollment;
-        // enrollment may take several seconds on a freshly installed client.
-        const resourceWarmup = typeof pi.prewarmResources === 'function'
-          ? pi.prewarmResources(app, { skillDirs,
-            cwd: typeof _piSessionIpc._defaultCwd === 'function'
-              ? _piSessionIpc._defaultCwd(app) : undefined }) : Promise.resolve();
-        const stored = _deviceAuth.identity(app);
-        if (!stored) { await resourceWarmup; return; }
-        const session = await _deviceAuth.ensureSession(app, stored);
-        const identity = { ...stored, session };
-        // Share discovery with both pickers without delaying the desktop or Pi.
-        void _piSessions.availableRuntimes(app).catch(() => {});
-        await Promise.all([
-          resourceWarmup,
-          typeof pi.loadSdk === 'function' ? pi.loadSdk(app) : Promise.resolve(),
-          typeof pi.prewarm === 'function' ? pi.prewarm(app, identity, '') : Promise.resolve(),
-        ]);
-      } catch (error) {
-        // Offline starts and pending device activation must still open the UI;
-        // the authoritative conversation open reports the actionable reason.
-        console.warn('[startup] conversation warmup deferred:', error && error.message || error);
-      }
-    })();
+    _conversationWarmup = require('./main/agent-runtime/conversation-warmup.cjs').install({
+      app, auth: _deviceAuth, pi: require('./main/agent-runtime/process-session'), session: _piSessions,
+      resources: async () => ({
+        skillDirs: await require('./main/conversation/skill-roots').discoverAsync(app),
+        cwd: _piSessionIpc._defaultCwd(app),
+      }),
+    });
     _workspaceTitlebar.installMenu();
     _desktopOverlay.start();
     ensureAutostartDefault();

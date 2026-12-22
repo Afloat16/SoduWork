@@ -6,6 +6,10 @@ function answerHandler(session) {
     if (!event?.sender || handle.attachedWindow?.webContents !== event.sender) {
       return { ok: false, reason: '请在当前会话窗口确认权限' };
     }
+    if (value?.method === 'connector') {
+      if (handle.detached || !require('./preferences').isTrusted(event)) return { ok: false };
+      return require('../conversation/connector-checkpoint.cjs').answer(handle, value);
+    }
     if (typeof handle.answerUi !== 'function') return { ok: false, reason: '当前执行底座没有待处理的交互确认' };
     return (await handle.answerUi(value || {})) || { ok: true };
   };

@@ -5,7 +5,7 @@ claims, returns, and escalation support recovery from incorrect routing.
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
@@ -68,30 +68,25 @@ async def _me_scope(session: AsyncSession, client: models.Client):
 
 
 def _pool_clauses(org_ids: set[str], client=None):
-    from . import repository_issue_access
     clauses = []
     if org_ids:
         clauses.append(and_(
             models.Task.owner_client_id.is_(None),
+            or_(models.Task.assignee_user_id.is_(None),
+                models.Task.assignee_user_id == client.user_ref) if client else true(),
             models.Task.pool_org_id.in_(org_ids),
             models.Task.status.in_(("todo", "doing")),
             ~repository_issue_access.linked_clause(),
         ))
     if client is not None and getattr(client, "user_ref", None):
         clauses.append(and_(repository_issue_access.visible_clause(client),
-                            repository_issue_access.claimable_clause()))
+                            repository_issue_access.claimable_clause(client.user_ref)))
     return clauses
 
 
 def _inbox_clause(scope: set[str], client):
     """Repository membership never inherits the broader organization inbox scope."""
-    team = and_(models.Task.owner_client_id.is_(None),
-                models.Task.pool_org_id.in_(scope),
-                models.Task.status.in_(("todo", "doing")),
-                ~repository_issue_access.linked_clause())
-    repository = and_(repository_issue_access.claimable_clause(),
-                      repository_issue_access.visible_clause(client))
-    return or_(team, repository)
+    return or_(False, *_pool_clauses(scope, client))
 
 
 async def inbox_count(session: AsyncSession, client: models.Client) -> int:
@@ -244,20 +239,21 @@ async def _notify_user(session: AsyncSession, user_id: str | None, text: str) ->
         await hub.publish(box.id, {"type": "notice", "text": text}, user_id=user_id)
 
 
+async def _lock_pool_task(session: AsyncSession, tid: str) -> models.Task | None:
+    """Claims and assignments must serialize before either checks ownership."""
+    from . import task_access
+    await task_access.reserve_task_write(session, tid, None)
+    return await session.get(models.Task, tid, with_for_update=True, populate_existing=True)
+
+
 async def _claim_to(session: AsyncSession, me: models.User, box_id: str,
                     scope: set[str], tid: str) -> dict:
-    # Lock the task row because claiming is an exclusive operation.
-    # Without a lock, concurrent users could both observe an unowned task.
-    # The second PostgreSQL claimant waits, then detects ownership and receives a conflict.
-    t = (await session.execute(
-        select(models.Task).where(models.Task.id == tid).with_for_update()
-        .execution_options(populate_existing=True)
-    )).scalar_one_or_none()
+    t = await _lock_pool_task(session, tid)
     if t is None:
         return {"ok": False, "reason": "not_found"}
     if await repository_issue_access.linked(session, tid):
         return {"ok": False, "reason": "out_of_scope"}
-    if t.owner_client_id is not None:
+    if t.owner_client_id is not None or t.assignee_user_id not in (None, me.id):
         return {"ok": False, "reason": "already_claimed"}   # Reject tasks already claimed or assigned.
     if not t.pool_org_id or t.pool_org_id not in scope:
         return {"ok": False, "reason": "out_of_scope"}
@@ -310,12 +306,12 @@ async def assign_to_user(session: AsyncSession, tid: str, target: models.User,
     """
     if not target.is_active:
         return {"ok": False, "reason": "inactive"}
+    t = await _lock_pool_task(session, tid)
     if await repository_issue_access.linked(session, tid):
         return {"ok": False, "reason": "out_of_scope"}
-    t = await session.get(models.Task, tid)
     if t is None:
         return {"ok": False, "reason": "not_found"}
-    if t.owner_client_id is not None:
+    if t.owner_client_id is not None or t.assignee_user_id not in (None, target.id):
         return {"ok": False, "reason": "already_claimed"}
     if not t.pool_org_id:
         return {"ok": False, "reason": "not_in_inbox"}

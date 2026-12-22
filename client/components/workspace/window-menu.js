@@ -51,7 +51,8 @@
     // The sign-in gate covers the themed workspace bar, including during session recovery.
     const signingIn = document.documentElement.classList.contains('soduwork-auth-pending');
     return { backgroundColor: composite(signingIn ? '#ffffff' : style.backgroundColor),
-      symbolColor: composite(signingIn ? '#242427' : style.color) };
+      symbolColor: composite(signingIn ? '#242427' : style.color),
+      flow: !signingIn && document.documentElement.hasAttribute('data-flow-skin') };
   }
   function syncTheme() {
     if (themeFrame || chrome.mode !== 'overlay') return;
@@ -302,7 +303,7 @@
       if (relevant) syncTheme();
     });
     themeObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme', 'data-skin', 'data-character', 'open', 'hidden', 'data-workspace-view', 'data-desk-panel'] });
+      attributeFilter: ['class', 'style', 'data-theme', 'data-skin', 'data-character', 'data-flow-skin', 'open', 'hidden', 'data-workspace-view', 'data-desk-panel'] });
     new MutationObserver(syncSidebar).observe(document.documentElement, { attributes: true, attributeFilter: ['data-workspace-view', 'data-workspace-layout', 'data-desk-panel'] });
     void initTitlebar();
     void appInfo().then(() => { if (opened) renderPopup(); }).catch(() => {});

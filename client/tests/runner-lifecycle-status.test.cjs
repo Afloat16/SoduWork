@@ -72,7 +72,7 @@ async function fixture(t, options = {}) {
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
   context.module.exports.install({ app, ipcMain: { handle: (id, fn) => handlers.set(id, fn) },
     identityOf: () => ({ ...secureIdentity }),
-    localOwnerOf: options.localOwnerOf, onSessionIssued: options.onSessionIssued,
+    localOwnerOf: options.localOwnerOf, onSessionIssued: options.onSessionIssued, onStarted: options.onStarted,
     sessionOf: (_app, hub, clientId) => {
       assert.equal(hub, secureIdentity.hub);
       assert.equal(clientId, secureIdentity.clientId);
@@ -90,17 +90,98 @@ async function fixture(t, options = {}) {
     report: data => children.at(-1).stdout.emit('data', '@@SODUWORK_RUNNER_STATUS@@' + JSON.stringify(data) + '\n') };
 }
 
-test('local enterprise credentials are sent only to a Runner with the selected provider adapter', async t => {
-  const f = await fixture(t), child = f.children[0], messages = [];
+function mockRunnerRpc(t, child, reply) {
+  const messages = [];
   const prefix = '@@SODUWORK_LOCAL_RPC@@';
-  let advertised = '';
   t.mock.method(child.stdin, 'write', line => {
     const { id, message } = JSON.parse(line.slice(prefix.length));
     messages.push(message);
-    const data = message.op === 'runtime.detect' ? { managedProvider: advertised } : { jobId: 'synthetic' };
-    queueMicrotask(() => child.stdout.emit('data', prefix + JSON.stringify({ id, ok: true, result: { ok: true, data } }) + '\n'));
+    const result = reply(message);
+    queueMicrotask(() => child.stdout.emit('data', prefix + JSON.stringify({ id, ok: true, result }) + '\n'));
     return true;
   });
+  return messages;
+}
+
+test('discovery warms the first dispatch for each advertised model source without reusing permissions', async t => {
+  const f = await fixture(t);
+  const catalog = require('../main/agent-runtime/runtime-catalog');
+  let revision = 0;
+  const messages = mockRunnerRpc(t, f.children[0], ({ op, key, accessControlOnly }) => {
+    if (op !== 'runtime.detect') return { ok: true, data: { jobId: 'synthetic' } };
+    const { managedProvider, vendorModels, managedReasoning } = catalog.runtime(key);
+    return { ok: true, data: { ...(!accessControlOnly && { key }), managedProvider, vendorModels,
+      managedReasoning, accessControl: { revision: ++revision } } };
+  });
+  for (const { id: key, managedProvider, vendorModels, managedReasoning } of catalog.runnerRuntimes()) {
+    if (!managedProvider && !vendorModels) continue;
+    const detected = await f.rpc('runtime.detect', { key });
+    detected.data.managedProvider = 'changed-after-delivery';
+    detected.data.vendorModels = false;
+    detected.data.managedReasoning?.splice(0);
+    const start = messages.length;
+    if (managedProvider) {
+      const llm = { key: 'synthetic', thinkingLevel: managedReasoning?.[0] };
+      assert.ok((await f.rpc('job.dispatch', { cfg: { local_cli: key, llm } })).ok, key);
+    }
+    if (vendorModels) {
+      assert.ok((await f.rpc('job.dispatch', { cfg: { local_cli: key, agentModelSource: 'vendor' } })).ok, key);
+    }
+    const expected = managedProvider && vendorModels ? ['job.dispatch', 'job.dispatch'] : ['job.dispatch'];
+    assert.deepEqual(messages.slice(start).map(row => row.op), expected, key);
+    const admission = await f.rpc('runtime.detect', { key, accessControlOnly: true });
+    assert.equal(admission.data.accessControl.revision, detected.data.accessControl.revision + 1, key);
+  }
+});
+
+test('admission can warm the model contract after failed discovery but malformed effort levels are rejected', async t => {
+  const f = await fixture(t);
+  const key = 'copilot', { managedProvider, managedReasoning } = require('../main/agent-runtime/runtime-catalog').runtime(key);
+  const cfg = { local_cli: key, llm: { key: 'synthetic', thinkingLevel: 'high' } };
+  const data = { managedProvider, managedReasoning, vendorModels: true };
+  let response = { ok: false, data };
+  const messages = mockRunnerRpc(t, f.children[0], () => response);
+  await f.rpc('runtime.detect', { key });
+  response = { ok: true, data: { ...data, managedReasoning: 'xhigh' } };
+  assert.equal((await f.rpc('job.dispatch', { cfg })).ok, false);
+  assert.equal(messages.at(-1).accessControlOnly, true);
+  response = { ok: true, data };
+  await f.rpc('runtime.detect', { key, accessControlOnly: true });
+  assert.equal((await f.rpc('job.dispatch', { cfg })).ok, true);
+  assert.deepEqual(messages.map(row => row.op), ['runtime.detect', 'runtime.detect', 'runtime.detect', 'job.dispatch']);
+});
+
+test('incompatible discovery and a new Runner pipe require fresh model verification before credentials', async t => {
+  const f = await fixture(t), child = f.children[0];
+  const key = 'omp', managedProvider = require('../main/agent-runtime/runtime-catalog').runtime(key).managedProvider;
+  const cfg = { local_cli: key, llm: { key: 'synthetic' } };
+  let response;
+  const respond = message => message.accessControlOnly ? { ok: true, data: {} } : response;
+  const messages = mockRunnerRpc(t, child, respond);
+  for (const invalid of [{ ok: true, data: { key: 'other', managedProvider } },
+    { ok: true, data: { key, managedProvider: 'wrong' } }, { ok: true, data: { key } }]) {
+    response = { ok: true, data: { key, managedProvider } };
+    await f.rpc('runtime.detect', { key });
+    response = invalid;
+    await f.rpc('runtime.detect', { key });
+    assert.equal((await f.rpc('job.dispatch', { cfg })).code, 'MANAGED_PROVIDER_UNAVAILABLE');
+    assert.equal(messages.at(-1).accessControlOnly, true);
+  }
+  response = { ok: true, data: { key, managedProvider } };
+  await f.rpc('runtime.detect', { key });
+  child.emit('exit', 0);
+  await f.configure();
+  const restarted = mockRunnerRpc(t, f.children.at(-1), respond);
+  assert.equal((await f.rpc('job.dispatch', { cfg })).code, 'MANAGED_PROVIDER_UNAVAILABLE');
+  assert.deepEqual(restarted, [{ key, accessControlOnly: true, op: 'runtime.detect' }]);
+  assert.equal(JSON.stringify(messages).includes(cfg.llm.key), false);
+});
+
+test('local enterprise credentials are sent only to a Runner with the selected provider adapter', async t => {
+  const f = await fixture(t);
+  let advertised = '';
+  const messages = mockRunnerRpc(t, f.children[0], message => ({ ok: true,
+    data: message.op === 'runtime.detect' ? { managedProvider: advertised } : { jobId: 'synthetic' } }));
   const probe = { key: 'copilot', llm: { key: 'synthetic-test-credential' } };
   assert.equal((await f.rpc('agent.probe', probe)).code, 'MANAGED_PROVIDER_UNAVAILABLE');
   assert.deepEqual(messages.map(m => m.op), ['runtime.detect']);
@@ -111,15 +192,8 @@ test('local enterprise credentials are sent only to a Runner with the selected p
 });
 
 test('a legacy Runner cannot accept vendor model requests or discard an explicit enterprise effort', async t => {
-  const f = await fixture(t), child = f.children[0], messages = [];
-  const prefix = '@@SODUWORK_LOCAL_RPC@@';
-  t.mock.method(child.stdin, 'write', line => {
-    const { id, message } = JSON.parse(line.slice(prefix.length));
-    messages.push(message);
-    const data = { managedProvider: 'copilot-openai-completions' };
-    queueMicrotask(() => child.stdout.emit('data', prefix + JSON.stringify({ id, ok: true, result: { ok: true, data } }) + '\n'));
-    return true;
-  });
+  const f = await fixture(t);
+  const messages = mockRunnerRpc(t, f.children[0], () => ({ ok: true, data: { managedProvider: 'copilot-openai-completions' } }));
   const cfg = { local_cli: 'copilot', agentModelSource: 'vendor', agentExecution: { model: 'demo' } };
   assert.equal((await f.rpc('job.dispatch', { cfg })).ok, false);
   assert.equal((await f.rpc('job.dispatch', { cfg: { ...cfg, llm: { key: 'fixture-value' } } })).ok, false);
@@ -224,6 +298,19 @@ test('a saved activation cannot start a different Hub or device before login', a
     await f.configure();
     assert.equal(f.children.length, 0);
   }
+});
+
+test('only the current Runner signals warmup, after its startup frame', async t => {
+  let starts = 0;
+  const f = await fixture(t, { onStarted: () => { starts++; } });
+  const first = f.children.at(-1);
+  assert.match(first.writes[0], /^@@SODUWORK_RUNNER_CONFIG@@/);
+  f.setSecret('fixture-replacement');
+  await f.configure();
+  first.emit('spawn');
+  assert.equal(starts, 0);
+  f.children.at(-1).emit('spawn');
+  assert.equal(starts, 1);
 });
 
 test('unchanged secure identity and configuration keep the current Runner', async t => {

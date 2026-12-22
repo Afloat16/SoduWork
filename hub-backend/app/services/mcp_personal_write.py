@@ -4,7 +4,21 @@ stale editor snapshot.
 from __future__ import annotations
 
 from fastapi import HTTPException
+from sqlalchemy import update
+
+from ..models import Client
 from . import mcp_servers
+
+
+async def lock_client(session, client):
+    # Match the authenticated binding before refresh can replace it with another
+    # owner's profile. A no-op update also acquires the write lock on SQLite.
+    lock = await session.execute(update(Client).where(
+        Client.id == client.id, Client.user_ref == client.user_ref, Client.auth_version == client.auth_version,
+        Client.auth_state == "active").values(id=Client.id).execution_options(synchronize_session=False))
+    if lock.rowcount != 1:
+        raise HTTPException(401, "设备授权已变化，请重新登录")
+    await session.refresh(client)
 
 
 def _view(raw):
@@ -21,7 +35,7 @@ async def save_one(session, client, body):
     server_id = raw.get("id")
     if not isinstance(server_id, str) or not server_id or len(server_id) > 36:
         raise HTTPException(400, "连接标识无效，请重新打开编辑窗口")
-    await session.refresh(client, with_for_update=True)
+    await lock_client(session, client)
     rows = list(client.mcp_servers or [])
     matches = [(i, row) for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == server_id]
     if len(matches) > 1:
@@ -43,7 +57,10 @@ async def save_one(session, client, body):
         if mcp_servers.is_builtin(old):
             raise HTTPException(403, "SoduWork 内置连接器只能启用或停用")
     try:
-        clean = mcp_servers.personal_spec(mcp_servers.restore(raw, old or {}))
+        # Compare against the same normalized target the editor received.
+        # Legacy catalogs may omit default ports and fixed template arguments.
+        previous = mcp_servers.personal_spec(old) if old else {}
+        clean = mcp_servers.personal_spec(mcp_servers.restore(raw, previous))
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     from . import connector_oauth

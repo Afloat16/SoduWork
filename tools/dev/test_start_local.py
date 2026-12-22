@@ -247,6 +247,12 @@ class LocalStartupTests(unittest.TestCase):
             start.launch_desktop(self.state, client, {}, 'http://127.0.0.1:18989', io.BytesIO(), preview_flow=True)
             self.assertEqual(popen.call_args.args[0][1:], [str(client / 'scripts/start-client.cjs'), '--preview-flow'])
 
+    def test_preview_onboarding_forwards_only_the_desktop_flag(self):
+        client = self.state / 'application/client'
+        with patch.object(start.subprocess, 'Popen') as popen:
+            start.launch_desktop(self.state, client, {}, 'http://127.0.0.1:18989', io.BytesIO(), preview_onboarding=True)
+            self.assertEqual(popen.call_args.args[0][1:], [str(client / 'scripts/start-client.cjs'), '--preview-onboarding'])
+
     def test_desktop_fixture_refuses_an_ordinary_profile(self):
         self.state.mkdir(parents=True)
         with patch.object(sys, 'platform', 'darwin'), patch.object(start, 'main') as main, \
@@ -900,6 +906,36 @@ class LocalStartupTests(unittest.TestCase):
         self.assertEqual(private.read_text(), "DATABASE_URL=do-not-touch")
         self.assertFalse((self.state / "local-service.json").exists())
 
+    def test_source_keys_live_outside_data_and_are_not_regenerated_on_loss(self):
+        config = start.initialize(self.state, "owner")
+        self.assertNotEqual(config["authSecret"], config["connectorSecret"])
+        stored = json.loads((self.state / "local-service.json").read_text())
+        self.assertNotIn("authSecret", stored)
+        self.assertNotIn("connectorSecret", stored)
+        file = start._key_file(self.state, stored["keyRef"])
+        self.assertFalse(file.is_relative_to(self.state))
+        if os.name != "nt":
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(config, start.initialize(self.state, "other"))
+        file.rename(file.with_suffix(".offline"))
+        with self.assertRaisesRegex(start.StartupError, "backup"):
+            start.initialize(self.state, "other")
+        self.assertFalse(file.exists())
+
+    def test_upgrading_preserves_the_exact_catalog_and_oauth_keys(self):
+        original = {"schema": start.STATE_VERSION, "adminUser": "owner", "authSecret": "a" * 48}
+        self.state.mkdir()
+        file = self.state / "local-service.json"
+        file.write_text(json.dumps(original))
+        upgraded = start.initialize(self.state, "other")
+        self.assertEqual(upgraded, start.initialize(self.state, "other"))
+        self.assertNotIn(original["authSecret"], file.read_text())
+        env = start.runtime_environment(self.state, upgraded, "", "127.0.0.1", 18989)
+        self.assertEqual(env["CONNECTOR_CONFIG_KEY"], original["authSecret"])
+        self.assertEqual(start.connector_environment({}, env, None, None)["CONNECTOR_OAUTH_KEY"],
+                         start.connector_environment({}, {"AUTH_SECRET": original["authSecret"]},
+                                                     None, None)["CONNECTOR_OAUTH_KEY"])
+
     def test_first_setup_failure_can_resume_without_password_in_config(self):
         config = start.initialize(self.state, "owner")
         with patch("sys.stdin", io.StringIO("short\n")):
@@ -961,6 +997,147 @@ class LocalStartupTests(unittest.TestCase):
         self.assertEqual(env["AUTH_SECRET"], config["authSecret"])
         self.assertEqual(env["HOME"], str(self.state / "home"))
         self.assertEqual(env["DEVICE_AUTH_COMPAT"], "false")
+
+    def test_managed_connectors_require_explicit_private_paths_and_loopback(self):
+        policy = self.state.parent / "bindings.json"
+        policy.write_text("{}", encoding="utf-8")
+        with patch.dict(os.environ, {"CONNECTOR_BINDINGS_FILE": str(policy), "CONNECTOR_OAUTH_KEY": "ignored",
+                                     "CONNECTOR_BINDING_SECRETS_DIR": "ignored", "HUB_PUBLIC_URL": "https://ignored.invalid"}):
+            env = start.runtime_environment(self.state, {"adminUser": "demo", "authSecret": "x" * 48},
+                                            "", "127.0.0.1", 18989)
+            self.assertEqual(env["HUB_PUBLIC_URL"], "http://127.0.0.1:18989")
+            for child in (env, build.prepare_environment(self.state)):
+                self.assertFalse(any(key.upper().startswith("CONNECTOR_") for key in child))
+        option = ["--connector-bindings", str(policy)]
+        for flags in (["--connector-secrets-dir", str(policy.parent)],
+                      [*option, "--host", "0.0.0.0"],
+                      [*option, "--connector-secrets-dir", str(policy)],
+                      [*option, "--connector-secrets-dir", str(self.state / "home")],
+                      ["--connector-bindings", str(start.ROOT / "start.py")],
+                      ["--connector-bindings", str(self.state / "missing")]):
+            with self.subTest(flags=flags), patch.object(start, "check_dependencies") as check, \
+                    redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(start.main(["--data-dir", str(self.state), *flags]), 1)
+                check.assert_not_called()
+                self.assertNotIn(str(policy), errors.getvalue())
+
+    def test_source_connector_key_is_stable_private_and_validated_before_startup(self):
+        policy = self.state.parent / "bindings.json"
+        private = self.state.parent / "secret files"
+        policy.write_text("{}", encoding="utf-8")
+        private.mkdir()
+        args = Namespace(connector_bindings=policy, connector_secrets_dir=private, host="::1")
+        paths = start.connector_paths(args, self.state.resolve())
+        self.assertEqual(paths, {"CONNECTOR_BINDINGS_FILE": str(policy.resolve()),
+                                 "CONNECTOR_BINDING_SECRETS_DIR": str(private.resolve())})
+        keys = []
+        for state in [self.state, self.state, self.state.parent / "other"]:
+            env = start.runtime_environment(state, start.initialize(state, "admin"), "", args.host, 18989)
+            with patch.object(start.subprocess, "run", return_value=Namespace(returncode=0)) as run:
+                hub = start.connector_environment(paths, env, Path(sys.executable), self.state)
+            self.assertEqual(run.call_args.args[0][-2:], ["-m", "app.services.managed_bindings"])
+            self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+            self.assertFalse(set(paths) & set(env))
+            self.assertEqual(hub["HUB_PUBLIC_URL"], "http://[::1]:18989")
+            self.assertEqual(hub["CONNECTOR_BINDINGS_FILE"], str(policy.resolve()))
+            with patch.object(start.subprocess, "run") as check:
+                standalone = start.connector_environment({}, env, Path(sys.executable), self.state)
+                check.assert_not_called()
+            self.assertEqual(standalone["CONNECTOR_OAUTH_KEY"], hub["CONNECTOR_OAUTH_KEY"])
+            self.assertNotIn("CONNECTOR_OAUTH_KEY", env)
+            keys.append(hub["CONNECTOR_OAUTH_KEY"])
+            self.assertNotEqual(keys[-1], env["AUTH_SECRET"])
+            self.assertEqual(len(start.base64.urlsafe_b64decode(keys[-1])), 32)
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+        with patch.object(start.subprocess, "run", return_value=Namespace(returncode=1)), \
+                self.assertRaisesRegex(start.StartupError, "connector validation"):
+            start.connector_environment(paths, env, Path(sys.executable), self.state)
+
+    def test_private_routes_are_explicit_and_loopback_only(self):
+        route = ["https://work.example/mcp", "https://login.example/realms/staff"]
+        flags = ["--data-dir", str(self.state), "--connector-route", *route]
+        with patch.object(start, "check_dependencies"), patch.object(start, "serve") as serve, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(start.main(flags), 0)
+            paths = serve.call_args.args[2].connector_paths
+            self.assertEqual(paths, {"CONNECTOR_SELF_SERVICE_ROUTES": json.dumps([route])})
+            self.assertEqual(start.main([*flags, "--host", "0.0.0.0"]), 1)
+            serve.assert_called_once()
+
+    def test_source_instance_routes_survive_normal_desktop_startup(self):
+        start.initialize(self.state, "demo")
+        saved = self.state / "connector-routes.json"
+        pair = ["https://work.example/mcp", "https://login.example/realms/staff"]
+        override = ["https://other.example/mcp", "https://login.example/realms/other"]
+        saved.write_text(json.dumps([pair]), encoding="utf-8")
+        flags = ["--desktop", "--data-dir", str(self.state)]
+        with patch.object(start, "check_dependencies"), patch.object(start, "check_desktop_session"), \
+                patch.object(start, "serve") as serve, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for extra, expected in [([], pair), (["--connector-route", *override], override), ([], pair)]:
+                self.assertEqual(start.main(flags + extra), 0)
+                self.assertEqual(serve.call_args.args[2].connector_paths,
+                                 {"CONNECTOR_SELF_SERVICE_ROUTES": json.dumps([expected])})
+            self.assertEqual(start.main([*flags, "--host", "0.0.0.0"]), 1)
+            self.assertEqual(serve.call_count, 3)
+            self.assertEqual(start.main(["--data-dir", str(self.state.parent / "other")]), 0)
+            self.assertEqual(serve.call_args.args[2].connector_paths, {})
+            saved.write_text("[]", encoding="utf-8")
+            self.assertEqual(start.main(flags), 0)
+            self.assertEqual(serve.call_args.args[2].connector_paths, {})
+
+    def test_source_routes_reject_invalid_or_untrusted_files_without_logging_contents(self):
+        start.initialize(self.state, "demo")
+        saved = self.state / "connector-routes.json"
+        for value in ("{", "{}", '["sensitive-fixture"]', '[["one", 2]]', " " * 16385 + "[]"):
+            saved.write_text(value, encoding="utf-8")
+            with self.assertRaises(start.StartupError) as error:
+                start.saved_connector_routes(self.state)
+            self.assertNotIn("sensitive-fixture", str(error.exception))
+        if os.name != "nt":
+            saved.write_text("[]", encoding="utf-8")
+            saved.chmod(0o666)
+            with self.assertRaises(start.StartupError):
+                start.saved_connector_routes(self.state)
+            saved.unlink()
+            saved.symlink_to(self.state / "missing")
+            with self.assertRaises(start.StartupError):
+                start.saved_connector_routes(self.state)
+
+    def test_connector_settings_are_cached_before_the_source_hub_spawns_children(self):
+        from tools.dev import local_server
+
+        secrets = {"CONNECTOR_CONFIG_KEY": "demo-config", "CONNECTOR_OAUTH_KEY": "demo-key",
+                   "AUTH_SECRET": "demo-auth", "ADMIN_PASS": "demo-password"}
+        for options in ({}, {"CONNECTOR_SELF_SERVICE_ROUTES": "[]"},
+                        {"CONNECTOR_BINDINGS_FILE": "demo-file", "CONNECTOR_BINDING_SECRETS_DIR": "demo-dir"}):
+            private = {**secrets, **options}
+            config, server = MagicMock(), MagicMock()
+            config.get_settings.side_effect = lambda: {key: os.environ[key] for key in private}
+            server.Server.side_effect = RuntimeError("stop before serving")
+            with self.subTest(options=options), patch.dict(sys.modules, {"uvicorn": server, "app.config": config}), \
+                    patch.dict(os.environ, {**private, "PATH": "demo-bin"}, clear=True), \
+                    patch.object(sys, "argv", ["server", "--port", "18989"]):
+                with self.assertRaisesRegex(RuntimeError, "stop before serving"):
+                    local_server.main()
+                config.get_settings.assert_called_once_with()
+                self.assertFalse(private.keys() & os.environ.keys())
+                self.assertEqual(os.environ["PATH"], "demo-bin")
+
+    def test_connector_options_apply_only_to_a_new_hub(self):
+        policy = self.state.parent / "bindings.json"
+        policy.write_text("{}", encoding="utf-8")
+        flags = ["--data-dir", str(self.state), "--desktop", "--connector-bindings", str(policy)]
+        with patch.object(start, "check_dependencies"), patch.object(start, "check_desktop_session"), \
+                patch.object(start, "serve") as serve, redirect_stdout(io.StringIO()):
+            self.assertEqual(start.main(flags), 0)
+            self.assertEqual(serve.call_args.args[2].connector_paths, {"CONNECTOR_BINDINGS_FILE": str(policy.resolve())})
+            with patch.object(start, "exclusive", side_effect=start.DataDirectoryInUse), \
+                    patch.object(start, "attach_to_browser_session") as attach, redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(start.main(flags), 1)
+                self.assertIn("Stop the running Hub", errors.getvalue())
+                attach.assert_not_called()
 
     def test_source_sync_filters_secrets_and_removes_only_generated_stale_files(self):
         source = Path(self.temp.name) / "source"
@@ -1467,14 +1644,32 @@ class LocalStartupTests(unittest.TestCase):
         with patch.object(start, 'check_dependencies'), patch.object(start, 'prepare_desktop', side_effect=KeyboardInterrupt):
             self.assertEqual(start.main(['--prepare-runtime', 'electron', '--data-dir', str(self.state)]), 130)
 
+    def test_local_fork_flags_are_opt_in_and_desktop_only(self):
+        start.initialize(self.state, 'owner')
+        flags = dict.fromkeys(('SODUWORK_LOCAL_FORK', 'SODUWORK_FORK_SHARED', 'SODUWORK_FORK_WORKTREE',
+                               'SODUWORK_FORK_MEMORY', 'SODUWORK_FORK_RECALL'), '1')
+        for enabled in ('0', '1'):
+            with patch.dict(os.environ, {**flags, 'SODUWORK_LOCAL_FORK': enabled, 'SODUWORK_FORK_TEST': '1'}), \
+                    patch.object(start.subprocess, 'Popen') as popen:
+                service = start.runtime_environment(self.state, {'adminUser': 'owner', 'authSecret': 'x' * 48},
+                                                    'fixture-only-password', '127.0.0.1', 18990)
+                start.launch_desktop(self.state, self.state / 'application/client', service,
+                                     'http://127.0.0.1:18990', io.BytesIO())
+                desktop = popen.call_args.kwargs['env']
+                self.assertFalse(flags.keys() & service.keys())
+                self.assertNotIn('SODUWORK_FORK_TEST', desktop)
+                self.assertEqual({key: desktop[key] for key in flags if key in desktop}, flags if enabled == '1' else {})
+
     def test_desktop_profile_targets_the_started_service_without_inherited_credentials(self):
         start.initialize(self.state, 'owner')
         env = start.runtime_environment(self.state, {'adminUser': 'owner', 'authSecret': 'x' * 48},
                                         'fixture-only-password', '127.0.0.1', 18990)
+        env.update(CONNECTOR_OAUTH_KEY='fixture', CONNECTOR_BINDINGS_FILE='fixture', CONNECTOR_BINDING_SECRETS_DIR='fixture')
         client = self.state / 'application/client'
         with patch.object(start.subprocess, 'Popen') as popen:
             start.launch_desktop(self.state, client, env, 'http://127.0.0.1:18990', io.BytesIO())
         child_env = popen.call_args.kwargs['env']
+        self.assertFalse(any(key.upper().startswith('CONNECTOR_') for key in child_env))
         self.assertEqual(child_env['SODUWORK_USER_DATA'], str(self.state / 'desktop-profile'))
         self.assertNotIn('SODUWORK_TEST_HUB_URL', child_env)
         self.assertEqual(child_env['SODUWORK_SOURCE_SESSION'], '1')
@@ -2505,7 +2700,7 @@ class LocalStartupTests(unittest.TestCase):
         for name in build.BACKEND_FILES:
             put("hub-backend/" + name)
         for name in ("hub-backend/app/api.py", "tools/dev/local_server.py", "skills/example/SKILL.md",
-                     "client/core/connector-brand.js", "client/core/locales/builtin-skills.js", "client/components/panels/connector-config.js",
+                     "client/core/connector-brand.js", "client/core/connector-setup.js", "client/core/locales/builtin-skills.js", "client/components/panels/connector-config.js",
                      "client/components/client-auth/legal-html.js", "client/components/client-auth/legal-html.css",
                      "client/assets/connector-brands/fixture.svg", "third-party/manifest.json", "LICENSE",
                      "hub-frontend/src/index.jsx", "hub-frontend/package.json", "hub-frontend/package-lock.json",
@@ -2552,6 +2747,7 @@ class LocalStartupTests(unittest.TestCase):
             for file in generated:
                 self.assertEqual(file.read_bytes(), b'generated runtime fixture')
             for relative in ('client/core/locales/builtin-skills.js',
+                             'client/core/connector-setup.js',
                              'client/components/client-auth/legal-html.js',
                              'client/components/client-auth/legal-html.css'):
                 with self.subTest(shared_frontend_source=relative):

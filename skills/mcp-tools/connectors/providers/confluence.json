@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "confluence",
+  "conversationWriteTool": "create_page",
   "name": "Confluence Cloud",
   "category": "知识库",
   "description": "Confluence Cloud 通用连接器：当前用户、空间列表、CQL 内容搜索、创建页面。仅 {TENANT}.atlassian.net，Basic 鉴权，不绑定任何汇报场景。",

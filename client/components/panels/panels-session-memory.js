@@ -119,13 +119,8 @@
       if (items.length > 1) message('检测到旧版多条个人记忆，已按一份 personal.md 处理。', false);
       const form = panel.querySelector('[data-personal-form]');
       const dirty = form?.dataset.dirty === '1' && personalDraft?.key === memoryKey();
-      if (item) {
-        current = dirty && personalDraft?.base ? personalDraft.base : item;
-        if (!dirty) renderDimensionDetail();
-      } else {
-        current = dirty && personalDraft?.base ? personalDraft.base : null;
-        if (!dirty) renderDimensionDetail();
-      }
+      current = dirty && personalDraft?.base ? personalDraft.base : item;
+      if (!dirty) renderDimensionDetail();
     } catch (error) { if (epoch === sequence) message(error.message, true); }
   }
 
@@ -171,19 +166,6 @@
       if (pendingPreview) api()?.cancel(pendingPreview).catch(() => {});
       busy = false; panel.querySelector('[data-import]').disabled = false;
     }
-  }
-  async function select(id, modern = false) {
-    const epoch = ++sequence;
-    clearPreview(); wizardStep = 'idle';
-    message('');
-    try {
-      const detail = await (modern ? api().dimensions.get({ id, ...memoryContext() }) : api().get(id));
-      const options = modern ? { projects: [], repos: [], tasks: [] } : await api().options();
-      if (epoch !== sequence) return;
-      current = requireOk(detail).item; current.__dimension = modern; choices = requireOk(options);
-      renderDetail();
-      loadList(false);
-    } catch (error) { if (epoch === sequence) message(error.message, true); }
   }
   function optionRows(rows, value, label, emptyLabel) {
     const missing = value && !rows.some(row => row.id === value);
@@ -437,7 +419,7 @@
       busy = true;
       try {
         const result = requireOk(await api()[current.archived ? 'restore' : 'archive'](current.id));
-        current = result.item; renderDetail(); await loadList(false);
+        current = result.item; renderDetail(); await loadList();
         message(current.archived ? UI.archive : UI.restore);
       } catch (error) { message(error.message, true); }
       finally { busy = false; }
@@ -449,7 +431,7 @@
       try {
         requireOk(await api().delete(current.id));
         if (epoch !== sequence) return;
-        current = null; empty(); await loadList(false); message('记忆已删除');
+        current = null; empty(); await loadList(); message('记忆已删除');
       } catch (error) { if (epoch === sequence) message(error.message, true); }
       finally { busy = false; }
     });

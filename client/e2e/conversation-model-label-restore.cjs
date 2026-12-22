@@ -70,7 +70,9 @@ app.whenReady().then(async () => {
     fs.writeFileSync(archive, [
       { type: 'session', id },
       { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Request ' + id } },
-      { type: 'custom', id: 'model', parentId: 'request', customType: 'soduwork.model.selection', data: { name } },
+      { type: 'custom', id: 'permission', parentId: 'request', customType: 'soduwork.access.policy',
+        data: require('../main/access-control/policy').create(id === 'chat-a' ? 'full' : 'readonly', profile) },
+      { type: 'custom', id: 'model', parentId: 'permission', customType: 'soduwork.model.selection', data: { name } },
       { type: 'message', id: 'done', parentId: 'model', message: { role: 'assistant', model: name, content: [{ type: 'text', text: 'Finished ' + id }] } },
     ].map(item => JSON.stringify(item)).join('\n'));
     return { id, path: archive, adapterId: 'pi', title: id, count: 2, at: 123456, cwd: profile, workOwner: owner,
@@ -143,6 +145,7 @@ app.whenReady().then(async () => {
     }; void 0;`);
   assert.equal(await enter('chat-a'), true);
   assert.equal(replies.get('chat-a').snapshot.modelSelection.name, reference);
+  assert.equal(replies.get('chat-a').snapshot.execution.continuationAccess.mode, 'full');
   await verifyLabel('GLM 本地', 'The first completed archive must show its local label before opening the picker');
   const local = { name: reference, label: 'GLM 本地', localOnly: true };
   const hub = name => ({ name: 'deepseek-chat', label: name });
@@ -164,6 +167,8 @@ app.whenReady().then(async () => {
   const reopening = hold('chat-b'), offlineReturn = enter('chat-b');
   await reopening.arrived.promise;
   await verifyLabel(hubLabel, 'The cached first paint preserves the known Hub label when returning offline');
+  assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '只读');
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), true);
   assert.equal(await js("document.querySelector('#nchatList').textContent.includes('Finished chat-b')"), false);
   assert.equal(await js("document.querySelector('.nmodel-button').disabled"), true);
   reopening.release.resolve(); assert.equal(await offlineReturn, true);
@@ -179,7 +184,11 @@ app.whenReady().then(async () => {
   const older = enter('chat-a'); await delayed.arrived.promise;
   const oldRef = replies.get('chat-a').ref;
   await verifyLabel('GLM 本地', 'The cached archive paints the original label while its next IPC result is pending');
+  assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '完全访问');
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), true);
   assert.equal(await enter('chat-b'), true); await waitLabel(hubLabel, 'The active archive resolves its own label');
+  assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '只读');
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), false);
   delayed.release.resolve(); await older;
   await until(() => releases.includes(oldRef), 'Dispose the obsolete preview after switching');
   await verifyLabel(hubLabel, 'An older preview cannot replace the current model');

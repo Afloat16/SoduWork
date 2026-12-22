@@ -174,7 +174,7 @@
       '<nav class="library-tabs" role="tablist" aria-label="资料分类">' + TABS.map(([key, label]) => '<button role="tab" data-library-scope="' + key + '">' + label + '</button>').join('') + '</nav>' +
       '<div class="library-trash-nav" hidden><button data-library-root>' + icon('back') + '返回资料库</button><button data-library-empty-trash class="library-danger">清空回收站</button></div>' +
       '<div class="library-breadcrumb" data-library-breadcrumb hidden></div><div class="library-list-head" data-library-list-head hidden><label class="library-row-select library-list-select"><input type="checkbox" data-library-select-all aria-label="选择全部资料"></label><span>名称</span><span class="library-source-heading">&#26469;&#28304;</span><span data-library-date-heading>修改日期</span><span>大小</span><span></span></div>' +
-      '<div class="library-state" data-library-state aria-live="polite" hidden></div><div class="library-content" data-library-content></div><input type="file" data-library-upload hidden multiple></div>';
+      '<div class="library-state sw-empty-state" data-library-state aria-live="polite" hidden></div><div class="library-content" data-library-content></div><input type="file" data-library-upload hidden multiple></div>';
     const batchToolbar = document.createElement('div');
     batchToolbar.className = 'library-batch-toolbar';
     batchToolbar.dataset.libraryBatchToolbar = '';
@@ -895,24 +895,21 @@
     const trashed = state.scope === 'trash';
     const name = displayName(item);
     const image = isImageItem(item);
-    const delivery = item.extra?.soduWorkDelivery;
     const sourceType = String(item.sourceType || '');
     const sessionId = String(item.sessionId || '');
     const conversationTitle = String(item.conversationTitle || '').trim();
     const conversation = sourceType === 'conversation' || sourceType === 'cloud_conversation';
-    const cloud = sourceType === 'cloud_conversation';
     const sourceText = conversation && sessionId
       ? tx('来自会话：{title}', { title: conversationTitle || String(sessionId).slice(0, 12) })
       : tx('上传');
     const sourceChip = !trashed && conversation && sessionId
       ? '<button type="button" class="library-source-chip" data-library-open-session="' + esc(sessionId) + '" title="' + esc(conversationTitle || sessionId) + '">' + esc(sourceText) + '</button>'
       : '<span class="library-source-chip is-static">' + esc(sourceText) + '</span>';
-    const deliveryLabel = '';
     const action = trashed ? ' disabled' : ' data-library-file-preview="' + esc(item.id) + '"';
     const iconKind = image ? 'image' : ['document', 'note'].includes(String(item.kind || '').toLowerCase()) ? 'document' : item.kind;
     const preview = (image && !trashed ? '<img class="library-card-image" data-library-image="' + esc(item.id) + '" alt="" hidden>' : '') + '<span class="library-file-glyph" data-library-image-fallback>' + global.SoduWorkLibraryFileIcons.markup(item) + '</span>';
     return '<article class="library-card library-file-card kind-' + esc(iconKind || 'document') + '"><label class="library-row-select"><input type="checkbox" data-library-select="' + esc(item.id) + '" data-user-attributes="aria-label" aria-label="' + esc(tx('选择资料：{name}', { name })) + '"' + (state.selected.has(item.id) ? ' checked' : '') + '></label><button class="library-card-main"' + action + '>' +
-      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size) + deliveryLabel) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small><span class="library-download-status" data-library-download-status="' + esc(item.id) + '" role="status" aria-live="polite" hidden></span></span></span>' +
+      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size)) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small><span class="library-download-status" data-library-download-status="' + esc(item.id) + '" role="status" aria-live="polite" hidden></span></span></span>' +
       '<span class="library-card-date">' + esc(formatDate(trashed ? item.deletedAt : item.updatedAt)) + '</span><span class="library-card-size">' + esc(formatSize(item.size)) + '</span><span class="library-card-grid-date">' + tx('已修改') + ' · ' + esc(formatGridDate(trashed ? item.deletedAt : item.updatedAt)) + '</span></button>' + '<div class="library-source-cell">' + sourceChip + '</div>' + itemActions(item) + '</article>';
   }
   function folderRow(folder) {
@@ -924,18 +921,19 @@
     return '<article class="library-card library-folder-card"><label class="library-row-select"><input type="checkbox" data-library-select-folder="' + id + '" data-user-attributes="aria-label" aria-label="' + esc(tx('选择文件夹：{name}', { name: folder.name })) + '"' + (state.selectedFolders.has(String(folder.id)) ? ' checked' : '') + '></label><button class="library-card-main" data-library-folder="' + id + '"><span class="library-card-name"><span class="library-card-preview">' + icon('folder') + '</span><span class="library-card-copy"><b data-user-content>' + esc(folder.name) + '</b><small>' + tx('文件夹') + (folder.favorite ? ' · ' + tx('已收藏') : '') + '</small></span></span><span class="library-card-date">' + esc(formatDate(folder.updatedAt)) + '</span><span class="library-card-size">—</span><span class="library-card-grid-date">' + tx('已修改') + ' · ' + esc(formatGridDate(folder.updatedAt)) + '</span></button>' + (folder.storageOrigin === 'server-history' ? '' : '<div class="library-menu-wrap library-card-actions"><button class="library-icon-button" data-library-menu-toggle="folder-' + id + '" aria-label="' + esc(tx('文件夹操作')) + '" aria-expanded="false">' + icon('more') + '</button><div class="library-menu library-item-menu" data-library-menu="folder-' + id + '" hidden><button data-library-share-folder="' + id + '">' + icon('share') + tx('分享文件夹') + '</button><button data-library-favorite-folder="' + id + '" data-value="' + !!folder.favorite + '">' + icon('star') + (folder.favorite ? tx('取消收藏') : tx('添加到收藏夹')) + '</button><button data-library-rename-folder="' + id + '">' + icon('edit') + tx('重命名') + '</button>' + deleteAction + '</div></div>') + '</article>';
   }
   function emptyMarkup() {
+    const emptyIcon = value => '<span class="sw-empty-state-icon">' + value + '</span>';
     if (state.busy) return '<span class="library-spinner" aria-hidden="true"></span><b>正在加载资料库</b>';
-    if (state.error) return icon('error') + '<b>资料库加载失败</b><span>' + esc(state.error) + '</span><button data-library-retry>重试</button>';
-    if (state.query || state.filterKind !== 'all') return icon('search') + '<b>没有找到相关资料</b><span>试试其他关键词或文件类型。</span>';
-    if (state.scope === 'trash') return icon('trash') + '<b>回收站是空的</b><span>删除的资料会显示在这里，你可以恢复或彻底删除。</span>';
-    if (isServerHistory()) return icon('folder') + '<b>没有找到历史资料</b><span>新资料请保存在远程存储根目录。</span>';
-    if (state.scope === 'folders') return icon('folder') + '<b>创建你的第一个文件夹</b><span>创建文件夹来整理资料库中的项目。</span><button data-library-create-kind="folder">创建文件夹</button>';
-    if (state.scope === 'favorites') return '<b>暂无收藏</b>';
+    if (state.error) return emptyIcon(icon('error')) + '<b>资料库加载失败</b><span>' + esc(state.error) + '</span><button class="sw-empty-state-action" data-library-retry>重试</button>';
+    if (state.query || state.filterKind !== 'all') return emptyIcon(icon('search')) + '<b>没有找到相关资料</b><span>请输入其他关键词或文件类型。</span>';
+    if (state.scope === 'trash') return emptyIcon(icon('trash')) + '<b>回收站是空的</b><span>已删除的资料将在此处展示，可进行恢复或彻底删除。</span>';
+    if (isServerHistory()) return emptyIcon(icon('folder')) + '<b>没有找到历史资料</b><span>新资料请保存在远程存储根目录。</span>';
+    if (state.scope === 'folders') return emptyIcon(icon('folder')) + '<b>创建你的第一个文件夹</b><span>创建文件夹来整理资料库中的项目。</span>';
+    if (state.scope === 'favorites') return emptyIcon(icon('star')) + '<b>暂无收藏</b><span>收藏的资料将在此处展示。</span>';
     // Folders browse and manage existing materials; creation remains at the library root
     // rather than exposing misleading restricted actions inside subfolders.
-    if (state.folderId) return icon('folder') + '<b>文件夹为空</b><span>返回资料库根目录后可新建内容，再移动到其他文件夹。</span>';
-    if (state.scope === 'images') return icon('image') + '<b>创建你的第一张图像</b><span>你使用 SoduWork 创建的图像会显示在这里。</span><button data-library-create-kind="image">创建图像</button>';
-    return icon('images') + '<b>创建新内容</b><span>你使用 SoduWork 创建的内容（如图像和文档）会显示在这里。</span><span class="library-menu-wrap library-state-create-wrap"><button data-library-menu-toggle="empty-create" aria-expanded="false">开始创建 ' + icon('chevron') + '</button>' + createMenuMarkup('empty-create') + '</span>';
+    if (state.folderId) return emptyIcon(icon('folder')) + '<b>文件夹为空</b><span>请返回资料库根目录创建内容，再移动至其他文件夹。</span>';
+    if (state.scope === 'images') return emptyIcon(icon('image')) + '<b>创建你的第一张图像</b><span>SoduWork 创建的图像将在此处展示。</span>';
+    return emptyIcon(icon('folder')) + '<b>创建新内容</b><span>SoduWork 创建的图像与文档将在此处展示。</span>';
   }
   function updateCreateAvailability() {
     if (!root) return;
@@ -945,12 +943,6 @@
       createButton.disabled = disabled;
       createButton.setAttribute('aria-disabled', String(disabled));
       createButton.removeAttribute('title');
-    }
-    const emptyCreateButton = root.querySelector('[data-library-menu-toggle="empty-create"]');
-    if (emptyCreateButton) {
-      emptyCreateButton.disabled = disabled;
-      emptyCreateButton.setAttribute('aria-disabled', String(disabled));
-      emptyCreateButton.removeAttribute('title');
     }
     root.querySelectorAll('.library-create-menu button[data-library-create-kind]').forEach(button => {
       button.disabled = disabled;

@@ -1,8 +1,4 @@
-"""MCP server registry with administrator settings stored in app_setting and enabled runtime
-configuration outside the repository. Pass its path through SODUWORK_MCP_SERVERS so credentials
-cannot enter Git. Keep repository configuration as an empty example and expose immediate
-connection probes.
-"""
+"""MCP server registry and dispatch plans. Only trusted hosts receive configuration."""
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +12,8 @@ import uuid
 from collections import Counter
 from urllib.parse import parse_qsl, urlsplit
 
+from .connector_probes import probe_managed
+from .connector_probes import probe_sync as probe_sync
 from .local_base import _data_root
 from .mcp_arguments import parse_arguments
 
@@ -201,6 +199,19 @@ def mask(r: dict) -> dict:
     }
 
 
+def _credential_target(row):
+    # A write-only marker is permission to keep a binding, never to forward
+    # a stored credential to a new service, program or identity provider.
+    env = row.get("env") or {}
+    destination = {k: str(v) for k, v in env.items() if v and re.search(
+        r"(?:^|_)(?:HOST|PORT|URL|URI|ENDPOINT|SERVER|DOMAIN|SUBDOMAIN|TENANT|SHOP|DC|PROXY|BASE|PATH|REGION)$",
+        str(k), re.I)}
+    kc = row.get("keycloak") or {}
+    return (row.get("type") or "stdio", row.get("templateKey") or "", row.get("url") or "",
+            row.get("command") or "", parse_arguments(row.get("args")), row.get("apiDefinition") or {},
+            destination, kc.get("tokenUrl") or "", kc.get("clientId") or "")
+
+
 def restore(r: dict, previous: dict) -> dict:
     """Keep old write-only values when a masked form is saved unchanged."""
     def merge(current: dict, old: dict) -> dict:
@@ -212,6 +223,12 @@ def restore(r: dict, previous: dict) -> dict:
         out["tags"] = previous["tags"]
     out["env"] = merge(r.get("env") if isinstance(r.get("env"), dict) else {},
                        previous.get("env") or {})
+    if (r.get("id") and r["id"] == previous.get("id") and r.get("templateKey")
+            and r["templateKey"] == previous.get("templateKey") and r.get("type", "stdio") == "stdio"):
+        from . import capability_catalog, connector_catalog
+        template = capability_catalog.mcp_template(r["templateKey"])
+        if template and connector_catalog.configurable(template):
+            connector_catalog.restore_database_options(template, out["env"], previous.get("env") or {})
     out["headers"] = merge(r.get("headers") if isinstance(r.get("headers"), dict) else {},
                            previous.get("headers") or {})
     keycloak = dict(r.get("keycloak") or {})
@@ -220,6 +237,11 @@ def restore(r: dict, previous: dict) -> dict:
         if str(keycloak.get(key) or "") == _MASK:
             keycloak[key] = old_keycloak.get(key, "")
     out["keycloak"] = keycloak
+    reused = any(isinstance(r.get(field), dict) and any(
+        value == _MASK and (previous.get(field) or {}).get(key) not in (None, "", _MASK)
+        for key, value in r[field].items()) for field in ("headers", "env", "keycloak"))
+    if reused and _credential_target(out) != _credential_target(previous):
+        raise ValueError("连接目标已更改，请重新填写凭据")
     return out
 
 
@@ -259,6 +281,13 @@ def _safe_http_url(value: str) -> str:
     return url
 
 
+def is_managed(row: dict) -> bool:
+    # Keep the standalone connector validator free of Hub dependencies.
+    grant = row.get("oauth")
+    return (str(row.get("templateKey", "")).startswith("managed:") or
+            isinstance(grant, dict) and str(grant.get("provider", "")).startswith("managed:"))
+
+
 def personal_spec(raw: dict) -> dict:
     """Validate a personal MCP without creating an arbitrary-command boundary."""
     validate_controls(raw)
@@ -266,6 +295,9 @@ def personal_spec(raw: dict) -> dict:
     item = _clean_one(raw)
     from . import connector_api, mcp_tags
     item["tags"] = mcp_tags.normalize(raw.get("tags", []))
+    if is_managed(item):
+        from . import managed_bindings
+        return managed_bindings.shape(item)
     if connector_api.handles(item):
         item = connector_api.spec(item, approved=True)
         if item.get("oauth"):
@@ -362,12 +394,28 @@ async def personal_save(session, client, rows: list[dict]) -> list[dict]:
     clean = [personal_spec(item) for item in (rows or [])
              if str(item.get("name") or "").strip()]
     from . import connector_oauth
+    prior_rows = personal_load(client)
+    previous = {row["id"]: row for row in prior_rows}
+    # A client can only replace rows it could see. Keep unavailable providers and their
+    # encrypted grant references intact through old-client bulk saves and imports.
+    hidden = [r for r in (client.mcp_servers or []) if isinstance(r, dict)
+              and isinstance(r.get("id"), str) and r["id"] not in previous]
+    if len(clean) + len(hidden) > _PERSONAL_MAX:
+        raise ValueError("个人连接最多 20 个，不会截断已有配置")
+    hidden_names = {str(r.get("name") or "").casefold() for r in hidden}
+    hidden_ids = {r["id"] for r in hidden}
+    if any(r["id"] in hidden_ids or r["name"].casefold() in hidden_names for r in clean):
+        raise ValueError("连接标识或名称与暂不可用的连接重复，请刷新后重试")
     for item in clean:
+        old = previous.get(item["id"])
+        # Withdrawn policies must not prevent unrelated edits or disabling a saved grant.
+        if old and is_managed(old) and (item == old or item == {**old, "enabled": False}):
+            continue
         await connector_oauth.validate_binding(session, client, item)
-    protect_builtin(personal_load(client), clean)
+    protect_builtin(prior_rows, clean)
     names = [item["name"].casefold() for item in clean]
     duplicate = next((name for name in names if names.count(name) > 1), "")
-    existing = {r["id"]: r["name"] for r in personal_load(client)}
+    existing = {key: row["name"] for key, row in previous.items()}
     collision = next((r["name"] for r in clean if r["name"].casefold() in org_names
                       and existing.get(r["id"]) != r["name"]), "")
     if len({r["id"] for r in clean}) != len(clean):
@@ -376,22 +424,32 @@ async def personal_save(session, client, rows: list[dict]) -> list[dict]:
         raise ValueError("个人 MCP 名称不能重复：" + duplicate)
     if collision:
         raise ValueError("公司能力库已经有同名 MCP，请直接使用公司发布的「%s」" % collision)
-    await connector_oauth.release_removed(session, list(client.mcp_servers or []), clean)
-    client.mcp_servers = clean
+    stored = [*clean, *hidden]
+    await connector_oauth.release_removed(session, list(client.mcp_servers or []), stored)
+    client.mcp_servers = stored
     return clean
 
 
-async def client_view(session, client) -> dict:
-    from . import mcp_tags
+async def client_view(session, client, *, conversation=False) -> dict:
+    from . import conversation_reads, managed_bindings, mcp_tags
+    published = await managed_bindings.catalog(session, client, summary=True)
     org = mcp_tags.company_view(client, [item for item in await load(session) if item.get("enabled") and _usable(item)])
     selected = {str(name) for name in (getattr(client, "mcp_enabled", None) or [])}
     personal = personal_load(client)
     deletable = deletable_personal_ids(personal)
+
+    def project(item, own):
+        return conversation_reads.summary(client, item, own) if conversation else mask(item)
+
     return {
-        "company": [{**mask(item), "selected": item["name"] in selected,
+        **({"conversationReads": 1} if conversation else {}),
+        **({"managedBindings": published} if published else {}),
+        "company": [{**project(item, False),
+                     "selected": item["name"] in selected,
                      "builtIn": is_builtin(item), "canDelete": False, "canEdit": False}
                     for item in org],
-        "personal": [{**mask(item), "builtIn": is_builtin(item),
+        "personal": [{**project(item, True),
+                      "builtIn": is_builtin(item),
                       "canDelete": item["id"] in deletable, "canEdit": not is_builtin(item)} for item in personal],
         "enabledCompany": sorted(selected & {item["name"] for item in org}),
     }
@@ -427,8 +485,10 @@ async def load(session) -> list[dict]:
     row = await session.get(models.AppSetting, SETTING_KEY)
     if row is None or not (row.value or "").strip():
         return []
+    from . import connector_storage
+    rows = connector_storage.published(row.value)
     try:
-        return [_clean_one(x) for x in json.loads(row.value) if isinstance(x, dict)]
+        return [_clean_one(x) for x in rows if isinstance(x, dict)]
     except Exception:                       # noqa: BLE001 - Invalid stored configuration must not fail dispatch.
         return []
 
@@ -457,7 +517,11 @@ async def save(session, rows: list[dict]) -> list[dict]:
     from sqlalchemy import update
     from sqlalchemy.exc import IntegrityError
     row = await session.get(models.AppSetting, SETTING_KEY)
-    encoded = json.dumps(clean, ensure_ascii=False)
+    from . import connector_storage
+    if row is not None:
+        # A bad key or damaged envelope must never look like an empty catalog.
+        connector_storage.published(row.value)
+    encoded = connector_storage.company(clean)
     if row is None:
         session.add(models.AppSetting(key=SETTING_KEY, value=encoded))
         try:
@@ -472,23 +536,7 @@ async def save(session, rows: list[dict]) -> list[dict]:
         if changed.rowcount != 1:
             raise ValueError("连接目录刚被更新，请刷新后重试")
         session.expire(row)
-    # Dispatch materializes committed policy; never write credentials before commit.
     return clean
-
-
-def _write_runtime(rows: list[dict], path: str = "") -> str:
-    """Write only enabled servers to runtime configuration outside the repository so disabled
-    connections cannot still be invoked.
-    """
-    p = path or runtime_path()
-    try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        data = runtime_payload(rows)
-        with open(p, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-    except Exception as e:                  # noqa: BLE001 - Record runtime-file failures without failing configuration persistence.
-        log.warning("MCP 运行时配置写不出去（%s）：%s", p, type(e).__name__)
-    return p
 
 
 def runtime_payload(rows: list[dict]) -> dict:
@@ -498,6 +546,8 @@ def runtime_payload(rows: list[dict]) -> dict:
     """
     servers: dict = {}
     for r in rows:
+        if is_managed(r):
+            raise ValueError("不能导出受管连接的运行凭据")
         if not (r.get("enabled") and _usable(r)):
             continue
         controls = {
@@ -637,7 +687,7 @@ async def readiness(session, names: list[str] | None = None, *, client=None) -> 
     from .plugin_builtin import is_virtual_mcp
     rows = await _dispatch_rows(session, client)
     enabled = {str(item.get("name") or "") for item in rows
-               if item.get("enabled") and _usable(item)}
+               if item.get("enabled") and _usable(item) and not is_managed(item)}
     # SoduWork-owned capabilities are available through the signed plugin gateway
     # and intentionally do not appear in the administrator connector registry.
     virtual = {name for name in wanted if is_virtual_mcp(name)}
@@ -655,54 +705,80 @@ async def runtime_for_dispatch(session, names: list[str] | None = None,
                                variables: dict | None = None,
                                materialize: bool = True, *, connector_user_text: str = "",
                                connector_selection: dict | None = None) -> tuple[str, dict]:
-    """Return only MCP servers declared by the plugin's names allowlist in both local files and
-    remote payloads. Organization configuration does not grant every plugin every credential.
+    """Return an in-memory plan, preserving the legacy empty path slot.
+
+    The materialize flag still distinguishes task plans from pinned conversation
+    grants. Neither mode writes credential-bearing server or scope files.
     """
     # Explicit plugin allowlists use exact names and never follow user tags.
-    rows = await _dispatch_rows(session, client, connector_user_text=connector_user_text if names is None else "")
+    # A versioned personal selection can disambiguate an older connection that
+    # now shares its name with a company entry. Preserve precedence for all
+    # name-only grants and for existing plugin bindings.
+    if (client is not None and connector_selection and connector_selection.get("mode") in ("read", "confirm")
+            and connector_selection.get("revision") and (connector_selection.get("kind") == "personal"
+                                                         or connector_selection.get("personal") is True)):
+        rows = [{**row, "_personal": True} for row in personal_load(client)
+                if row.get("approved") and row["id"] == connector_selection.get("id")]
+        if len(rows) != 1:
+            raise ValueError("所选个人连接已变更，请重新确认")
+    else:
+        rows = await _dispatch_rows(session, client, connector_user_text=connector_user_text if names is None else "")
+    # Unpinned legacy grants, background exports and plugins cannot borrow a personal grant.
+    if not (client is not None and connector_selection and connector_selection.get("mode") == "read"
+            and connector_selection.get("revision") and not materialize):
+        rows = [row for row in rows if not is_managed(row)]
     rows = expand_rows(rows, variables)
     enabled = {x["name"]: x for x in rows if x.get("enabled") and _usable(x)}
     if names is None:
         selected = list(enabled.values())
-        if client is None and materialize:
-            path = runtime_path()
-        else:
-            # Personal credentials stay in the per-dispatch JSON environment;
-            # do not create another plaintext credential file on the Hub.
-            path = ""
     else:
         wanted = {str(x) for x in names if str(x)}
         missing = wanted - set(enabled)
         if missing:
             raise ValueError("插件需要但组织尚未启用的 MCP：" + "、".join(sorted(missing)))
         selected = [enabled[x] for x in sorted(wanted)]
-        safe_scope = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(scope or "plugin"))[:80]
-        path = (os.path.join(_data_root(), "mcp", "scopes", safe_scope + ".json")
-                if client is None and materialize else "")
     pinned = None
     if connector_selection is not None:
         # Bind a tagged conversation to this exact configuration before resolving
         # credentials. OAuth token refresh leaves the stored binding unchanged.
-        from . import mcp_company_write
+        from . import conversation_reads
         if (client is None or materialize or names is None or len(selected) != 1
                 or selected[0]["name"] != connector_selection.get("name")
                 or selected[0]["id"] != connector_selection.get("id")
                 or ("kind" in connector_selection and connector_selection["kind"] !=
                     ("personal" if selected[0].get("_personal") else "company"))):
             raise ValueError("所选连接已变更，请重新确认")
-        revision = mcp_company_write.revision(["conversation-connector", client.id, selected[0]])
+        revision = conversation_reads.revision(client, selected[0])
         if "revision" in connector_selection and connector_selection["revision"] != revision:
             raise ValueError("所选连接已变更，请重新确认")
         pinned = {"id": selected[0]["id"], "name": selected[0]["name"], "revision": revision,
                   "personal": selected[0].get("_personal", False)}
+        mode = connector_selection.get("mode")
+        if mode in ("read", "confirm"):
+            pinned["mode"] = mode
+            source_row = selected[0]
+            if mode == "confirm":
+                write = conversation_reads.write_tool(source_row)
+                operation = connector_selection.get("operationId")
+                if (not write or not conversation_reads.valid_operation(operation)
+                        or connector_selection.get("revision") != revision):
+                    raise ValueError("此连接未授权本轮写入")
+                pinned.update(writeTool=write, operationId=operation)
+        elif mode is not None:
+            raise ValueError("所选连接授权模式无效")
     from . import connector_oauth
+    if any(is_managed(item) for item in selected):
+        if not pinned or not pinned["personal"] or pinned.get("mode") != "read" or len(selected) != 1:
+            raise ValueError("请明确选择受管连接")
+        from . import managed_execution
+        return "", await managed_execution.plan(session, client, selected[0], pinned)
     selected = [await connector_oauth.resolve(session, client, item) for item in selected]
-    if path:
-        _write_runtime(selected, path)
     payload = runtime_payload(selected)
     if pinned:
+        if pinned.get("mode"):
+            conversation_reads.restrict(payload["servers"][pinned["name"]], source_row, pinned.get("writeTool", ""))
         payload["connectorSelection"] = pinned
-    return path, payload
+    return "", payload
 
 
 def redact_diagnostic(text: str, spec: dict) -> str:
@@ -742,8 +818,10 @@ def _bridge_sync(name: str, spec: dict, action: str, tool: str = "",
     Tool arguments travel over stdin rather than argv so business data does not
     appear in the host process list.
     """
-    from . import connector_database
-    if connector_database.handles(spec):
+    from . import connector_database, connector_linear_mcp
+    if connector_linear_mcp.handles(spec):
+        return connector_linear_mcp.execute(spec, action, tool, arguments, timeout)
+    if connector_database.routes_database(spec):
         return connector_database.execute(spec, action, tool, arguments, timeout)
     import shutil
 
@@ -758,17 +836,15 @@ def _bridge_sync(name: str, spec: dict, action: str, tool: str = "",
     safe_name = str(name or "").strip()
     if not safe_name:
         raise ValueError("MCP 名称不能为空")
-    env = dict(os.environ)
-    env.pop("SODUWORK_MCP_SERVERS", None)
-    env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(
-        {"servers": {safe_name: dict(spec or {})}}, ensure_ascii=False)
-    env["SODUWORK_MCP_JSON"] = "1"
+    from .connector_model_policy import private_env
+    env = {key: value for key, value in os.environ.items() if not private_env(key)}
+    # Hand the bundled bridge an already-resolved plan through a private pipe.
+    # A mismatched older bridge must never fall through to a default server file.
+    env.update(SODUWORK_MCP_SERVERS_JSON='{"servers":{}}', SODUWORK_MCP_PLAN_STDIN="1", SODUWORK_MCP_JSON="1")
     argv = [node, bridge, action, safe_name]
-    stdin = None
     if action == "call":
         argv.append(str(tool or ""))
-        env["SODUWORK_MCP_ARGS_STDIN"] = "1"
-        stdin = json.dumps(arguments or {}, ensure_ascii=False)
+    stdin = json.dumps({"servers": {safe_name: dict(spec or {})}, "arguments": arguments or {}}, ensure_ascii=False)
     try:
         proc = subprocess.run(
             argv, input=stdin, capture_output=True, text=True,
@@ -831,6 +907,3 @@ def bridge_call_sync(name: str, spec: dict, tool: str,
         return raw
     from . import mcp_http
     return mcp_http.normalize_tool_result(payload)
-
-# Compatibility exports for existing Runners, tests, and callers; probe implementation lives separately.
-from .connector_probes import probe_sync, probe_managed

@@ -91,8 +91,16 @@ test('skill packages identify their destination as the skill library', () => {
   assert.equal(copyLabel(card), '技能已生成');
   assert.equal(card.querySelector('.nplugin-draft-copy').children[1].textContent, '将完整技能包提交至当前 Hub 预检，确认后安装并启用');
   assert.match(card.querySelector('.nplugin-draft-icon').innerHTML, /circle/);
-  assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '提交 Hub 预检');
+  assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
   assert.equal(card.querySelector('.nplugin-verification-note'), null);
+});
+
+test('plugin manifests and app packages share the same review action', () => {
+  for (const file of [manifest('name:quiz'), archive('name:app', { pluginName: 'App' })]) {
+    const [card] = cardsOf(render([file]));
+    assert.equal(card.dataset.skillPackage, 'false');
+    assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
+  }
 });
 
 test('package cards explain verification scope before installation, including failed checks and old replies', () => {

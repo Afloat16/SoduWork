@@ -4,6 +4,8 @@ const {app,BrowserWindow}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const output=process.argv[2];if(!path.isAbsolute(output||''))throw Error('Absolute evidence path required');
 fs.mkdirSync(output,{recursive:true});app.setPath('userData',path.join(output,'profile'));
+// Offscreen capture can lose its GPU surface on Windows before the first screenshot.
+if (process.platform === 'win32') app.disableHardwareAcceleration();
 const wait=ms=>new Promise(r=>setTimeout(r,ms));let win;
 const report={ok:false,scope:'real Electron input; fixture native and Hub APIs',checks:[],layouts:[]};
 app.whenReady().then(async()=>{

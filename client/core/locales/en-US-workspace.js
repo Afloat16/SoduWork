@@ -153,7 +153,7 @@
     '搜索插件、用途或来源': 'Search plugins, uses or sources', '新增个人工作方法': 'Add a personal workflow', '浏览市场': 'Browse marketplace', '添加 MCP 服务': 'Add MCP server',
     '让 SoduWork 整理工作方法并先在本机试用': 'Let SoduWork organize your workflow and try it locally', '连接业务系统或工具': 'Connect business systems or tools',
     '插件 {plugins} · 连接器 {connectors} · 技能 {skills} · MCP {mcp}': 'Plugins {plugins} · Connectors {connectors} · Skills {skills} · MCP {mcp}',
-    'Git 仓库': 'Git repository', '个人配置 · 公司共享 · 实际连接检查': 'Personal settings · Company sharing · Connection checks', '共享记录': 'Sharing history',
+    'Git 仓库': 'Git repository', '个人配置 · 连接检查': 'Personal settings · Connection checks',
     '在明确授权的目录内读取、搜索和整理文件。': 'Read, search and organize files in explicitly authorized directories.', '导入配置': 'Import configuration', '文件与目录': 'Files and folders',
     '读取仓库历史、差异与状态，并在授权时执行仓库操作。': 'Read repository history, diffs and status, and perform repository operations when authorized.',
     '连接你的工具': 'Connect your tools', '连接详情与测试': 'Connection details and tests', '{count} 项': '{count} items', '· {count} 条（含历史）': '· {count} items (including history)',

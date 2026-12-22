@@ -7,6 +7,7 @@
     "复用会将本机 Codex 登录复制到 SoduWork。也可选择独立授权，在 OpenAI 官方页面登录。": "Reusing your local Codex sign-in copies it into SoduWork. You can also choose separate authorization to sign in with OpenAI.",
     "继续检查": "Continue checking",
     "暂时无法确认登录状态。继续后会先检查，确认未登录时才请求授权。": "Sign-in status is unknown. Continue to check it; authorization is requested only if you are signed out.",
+    "读取本机 Codex 登录状态超时。请重试，或使用独立授权。": "Reading the local Codex sign-in status timed out. Retry or use separate authorization.",
     "暂时无法确认登录状态。可以重试，或使用独立授权连接 SoduWork。": "Unable to confirm sign-in status. Retry or connect SoduWork using a separate authorization.",
     "OpenAI 授权未完成，请确认账号允许设备码登录并完成官方页面授权。": "OpenAI authorization is incomplete. Check that your account allows device-code sign-in and complete authorization on the official page.",
     "授权流程已结束，但尚未确认有效登录，请重新检查。": "Authorization ended, but a valid sign-in could not be confirmed. Check again.",

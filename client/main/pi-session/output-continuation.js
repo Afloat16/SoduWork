@@ -217,6 +217,8 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     if (['semantic', 'missing-answer'].includes(previousWhy) && why === 'semantic' &&
         accumulator.state.tools.length <= turnToolFrom) loopDetected = true;
   }
+  // An empty stop offers manual recovery only. Do not repeat earlier tool work.
+  if (!why && !stopped() && accumulator.state.incompleteReason === 'missing-answer') why = 'missing-answer';
   const incomplete = Boolean(why || loopDetected);
   const incompleteReason = loopDetected
     ? (thinkingBudgetExhausted(accumulator, messageFrom) ? 'reasoning-limit' : 'output-loop')

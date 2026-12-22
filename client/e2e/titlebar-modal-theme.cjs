@@ -33,7 +33,7 @@ async function click(selector) {
   for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
   await delay(60);
 }
-async function matchesBar(label) {
+async function matchesBar(label, expectedMacColor, retries = 15) {
   await delay(80);
   const point = await js(`(() => {const r = document.querySelector('.window-menu').getBoundingClientRect();
     return {x: r.left + r.width - 20, y: r.top + 10, width: innerWidth};})()`);
@@ -44,7 +44,16 @@ async function matchesBar(label) {
   if (mac) {
     // Compare the rendered strip beside the traffic lights with the far end of the bar.
     const start = (y * size.width + Math.floor(84 * scale)) * 4;
-    assert.deepEqual([bitmap[start + 2], bitmap[start + 1], bitmap[start]], pixel);
+    const left = [bitmap[start + 2], bitmap[start + 1], bitmap[start]];
+    // The macOS compositor can still return the previous Flow frame after
+    // the DOM has switched to Minimal. Sample both edges from the same frame.
+    if (expectedMacColor && retries > 0) {
+      const target = Buffer.from(expectedMacColor.slice(1), 'hex');
+      if (left.some((v, i) => v !== pixel[i] || Math.abs(v - target[i]) > 2)) {
+        return matchesBar(label, expectedMacColor, retries - 1);
+      }
+    }
+    assert.deepEqual(left, pixel, label + ' caption edges');
     const color = '#' + Buffer.from(pixel).toString('hex');
     report.colors.push({ label, color, pixel });
     return color;
@@ -56,15 +65,21 @@ async function matchesBar(label) {
   return color;
 }
 // Captured macOS colors can differ by a channel step after color conversion.
-function assertColor(actual, expected, label) {
-  if (!mac) return assert.equal(actual, expected, label);
+function assertColor(actual, expected, label, tolerance = mac ? 2 : 0) {
+  if (!tolerance) return assert.equal(actual, expected, label);
   const rgb = hex => Buffer.from(hex.slice(1), 'hex');
-  assert.ok(rgb(expected).every((v,i) => Math.abs(rgb(actual)[i]-v) <= 2), label + ': ' + actual + ' vs ' + expected);
+  assert.ok(rgb(expected).every((v,i) => Math.abs(rgb(actual)[i]-v) <= tolerance), label + ': ' + actual + ' vs ' + expected);
 }
 function luminance(rgb) {
   const [r, g, b] = rgb.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
   return .2126 * r + .7152 * g + .0722 * b;
+}
+async function verifyMenuContrast(sample) {
+  const ink = await js("getComputedStyle(document.querySelector('#windowMenu-file')).color");
+  const fg = luminance(ink.match(/\d+/g).map(Number)), bg = luminance(sample.pixel);
+  sample.contrast = (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05);
+  assert.ok(sample.contrast >= 4.5, sample.label + ' menu contrast: ' + sample.contrast);
 }
 async function verifyPalettes() {
   const initial = await matchesBar('before selecting a palette');
@@ -76,12 +91,7 @@ async function verifyPalettes() {
     const token = theme === 'azure' ? '--accent-hover' : '--accent';
     const expected = await js(`getComputedStyle(document.querySelector('.window-menu')).getPropertyValue(${JSON.stringify(token)}).trim()`);
     assertColor(sample.color, expected.toLowerCase(), theme + ' titlebar color');
-    if (!mac) {
-      const foreground = await js(`getComputedStyle(document.querySelector('[data-window-menu="file"]')).color`);
-      const fg = luminance(foreground.match(/\d+/g).map(Number)), bg = luminance(sample.pixel);
-      sample.contrast = (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
-      assert.ok(sample.contrast >= 4.5, theme + ' menu contrast: ' + sample.contrast);
-    }
+    if (!mac) await verifyMenuContrast(sample);
   }
   await js('delete document.documentElement.dataset.theme;void 0;');
   assert.equal(await matchesBar('palette cleared'), initial);
@@ -140,16 +150,33 @@ async function verifyFlowLaunch() {
     features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
   });
   const guide = "!!document.querySelector('.skin-flow-guide:not([hidden])')";
-  const marker = "localStorage.getItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture', 'launch']))";
+  const openPlugins = async () => {
+    await js("document.querySelector('[data-rail-view=skills]').click()");
+    await until(() => js("document.documentElement.dataset.workspaceView === 'skills'"), 'open plugins');
+    assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no guide over plugins');
+    assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true);
+    assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
+  };
+  const marker = "localStorage.getItem('soduwork.skin-flow.v2:' + JSON.stringify(['fixture', 'launch']))";
   async function launch(previewFlow, limited, setup = '') {
+    // Same-URL navigation can briefly keep the previous document alive. Send
+    // the preview state only after the new document has installed its listener.
+    const prior = await js('performance.timeOrigin');
     await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace' } });
+    await until(() => js(`performance.timeOrigin !== ${prior} && document.readyState === 'complete'`), 'new workspace document');
     win.webContents.send('workspace-motion-state', { active: true, limited, previewFlow });
     await js(`SoduWorkAPI.hubBase=()=> 'fixture'; ${setup}
       dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'launch'}}}));`);
   }
-  await launch(true, false, "cfg.visualStyle='minimal';");
+  await launch(true, false, "cfg.visualStyle='minimal'; cfg._lastSkinId='jade-orb';");
   await until(() => js(guide), 'forced preview with explicit style', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
   assert.equal(await js(marker), null, 'preview does not consume the first look');
+  assert.equal(await js('cfg.visualStyle'), 'minimal');
+  await js(`const appearanceButton = document.querySelector('.skin-flow-guide button[aria-label] svg').parentElement;
+    appearanceButton.focus(); appearanceButton.click();`);
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skin'"), 'guide opens appearance');
+  assert.equal(await js(guide), false);
   assert.equal(await js('cfg.visualStyle'), 'minimal');
   await launch(false, true);
   await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'first look starts');
@@ -160,15 +187,123 @@ async function verifyFlowLaunch() {
   await until(() => js(guide), 'static first look with limited GPU', 300);
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
   assert.equal(await js(marker), '1');
-  await launch(true, false);
+  win.webContents.send('workspace-motion-state', { active:false, limited:false });
+  await until(() => js("document.documentElement.hasAttribute('data-flow-paused')"), 'workspace paused');
+  win.webContents.send('workspace-motion-state', { active:true, limited:false });
+  await until(() => js("!document.documentElement.hasAttribute('data-flow-paused')"), 'workspace resumed');
+  assert.equal(await js(guide), true, 'prompt survives focus changes');
+  await openPlugins();
+  await js('sessionStorage.removeItem("soduwork.skin-flow.previewed")'); // Fresh source launch.
+  await launch(true, false, "cfg._lastSkinId='bear-vivid'; cfg.visualStyle='minimal'; saveCfg();");
   await until(() => js(guide), 'forced preview after normal first look', 300);
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
-  await launch(false, false, "cfg._lastSkinId='jade-orb'; localStorage.removeItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']));");
-  await until(() => js(marker), 'non-default skin skips introduction');
+  await openPlugins();
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'bear-vivid');
+  await js("document.querySelector('[data-rail-view=create]').click()");
+  await delay(1200);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on return');
+  const reset = "localStorage.removeItem('soduwork.skin-flow.v2:' + JSON.stringify(['fixture','launch']));";
+  await launch(false, false, reset + "cfg.visualStyle='minimal'; saveCfg();");
+  await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'ribbon before prompt');
+  await openPlugins();
+  assert.equal(await js(marker), '1', 'leaving before the prompt completes the guide');
+  await launch(false, false, "cfg.visualStyle='minimal'; saveCfg();");
+  await js("document.querySelector('[data-rail-view=skills]').click()");
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skills'"), 'quick return to plugins');
+  await delay(1100);
+  assert.equal(await js('cfg.visualStyle'), 'minimal', 'navigation respects a previously completed choice');
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
-  assert.equal(await js('currentSkinId()'), 'jade-orb');
+  await launch(false, false, reset + `
+    localStorage.setItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']), '1');
+    cfg._lastSkinId='jade-orb'; cfg.visualStyle='minimal'; cfg.titlebarMotion=false;`);
+  await until(() => js(guide), 'existing skin gets its own guide after upgrade', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
+  assert.equal(await js('cfg.visualStyle'), 'flow');
+  await launch(false, false);
+  await delay(1500);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
+  assert.equal(await js('cfg.titlebarMotion'), false);
+  await launch(false, false, reset + "cfg._lastSkinId='removed-skin';");
+  await until(() => js(guide), 'unavailable skin gets default guide', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'soduwork-logo');
+  await js("document.querySelector('.skin-flow-guide button[aria-label]').click()");
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skin'"), 'appearance retains flow');
+  assert.equal(await js('cfg.visualStyle'), 'flow');
+  await js("document.getElementById('titlebarMotion').click()");
+  assert.equal(await js('cfg.titlebarMotion'), true, 're-enable motion for the animation checks');
   await tools.sendCommand('Emulation.setEmulatedMedia', { features: [] });
-  report.cases.push('Source preview is independent of first use, limited graphics display static art, and other skins skip the guide.');
+  report.cases.push('Navigation to plugins keeps the current glow before and after the prompt. Focus changes leave the prompt open.');
+  report.cases.push('Source preview is independent of first use, limited graphics display static art, and the guide follows the restored skin or falls back to SoduWork.');
+}
+
+async function verifyFlowRelogin() {
+  const device = { ok: true, stored: true, clientId: 'theme-device' };
+  const account = { ...device, session: 'synthetic-session', expiresIn: 600, user: { id: 'theme-user' } };
+  let signedIn = false, preview = true;
+  ipcMain.handle('hub-connection-info', () => ({ hub: 'https://theme.invalid', editable: true }));
+  ipcMain.handle('device-auth-bootstrap', () => signedIn ? account : { ...device, activationRequired: true });
+  ipcMain.handle('device-account-action', () => { signedIn = true; return account; });
+  ipcMain.handle('device-auth-logout', () => { signedIn = false; return { ok: true }; });
+  ipcMain.handle('runner-configure', () => ({ ok: true }));
+  const motion = active => win.webContents.send('workspace-motion-state', {
+    active, limited: false, previewFlow: preview, previewOnboarding: preview
+  });
+  win.webContents.on('did-finish-load', () => motion(true));
+  async function navigate(action) {
+    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    await js(action);
+    await loaded;
+  }
+  async function login() {
+    await until(() => js("SoduWorkAPI.clientAuthSnapshot().state === 'pending'"), 'sign-in form');
+    await navigate("void SoduWorkAPI.clientAccountAction('emailCode', {email:'theme@example.test'})");
+    await until(() => js("SoduWorkAPI.clientAuthSnapshot().state === 'active'"), 'authenticated workspace');
+  }
+  await js('sessionStorage.removeItem("soduwork.skin-flow.previewed")');
+  await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace' } });
+  await login();
+  const wizard = "!!document.querySelector('#soduworkFirstRun[open]')";
+  await until(() => js(wizard), 'first signed-in onboarding preview');
+  await delay(1100);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  await js("document.querySelector('#soduworkFirstRun .sw-intro-top .sw-intro-quiet').click()");
+  await until(() => js("!!document.querySelector('.skin-flow-guide')"), 'first signed-in preview');
+  await js(`WorkspaceHost.open('skin');renderSkinGrid();
+    document.querySelector('.skin-card[data-id="jade-orb"]').click();
+    document.querySelector('#visualStyleSeg [data-style=minimal]').click();`);
+  assert.deepEqual(await js('[currentSkinId(),currentVisualStyle()]'), ['jade-orb','minimal']);
+  // Observe both navigations from their first paint. A final-state check alone
+  // misses a temporary switch to Flow.
+  const tools = win.webContents.debugger;
+  await tools.sendCommand('Page.enable');
+  await tools.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: `
+    new MutationObserver(records => {
+      for (const record of records) {
+        if (record.target !== document.documentElement) continue;
+        const name = record.attributeName;
+        if (name !== 'data-theme' || (record.oldValue && record.oldValue !== 'jade') ||
+            document.documentElement.dataset.theme !== 'jade') {
+          sessionStorage.setItem('fixture.themeFlash', name);
+        }
+      }
+    }).observe(document, {subtree:true, attributes:true, attributeOldValue:true, attributeFilter:[
+      'data-theme','data-flow-intro','data-flow-visible','data-flow-skin']});` });
+  for (const enabled of [true, false]) {
+    preview = enabled;
+    await navigate("void ClientAuth.logout();document.querySelector('[data-ac-confirm]').click()");
+    await login();
+    motion(false);
+    motion(true);
+    await delay(1600);
+    assert.equal(await js(wizard), false);
+    assert.equal(await js("sessionStorage.getItem('fixture.themeFlash')"), null, 'no flash on relogin');
+    assert.deepEqual(await js(`[document.documentElement.dataset.theme, currentVisualStyle(),
+      document.documentElement.hasAttribute('data-flow-visible'), !!document.querySelector('.skin-flow-guide')]`),
+      ['jade', 'minimal', false, false]);
+  }
+  report.cases.push('Jade Minimal survives logout, login reload and focus changes with and without source preview.');
 }
 
 async function verifySkinPicker() {
@@ -179,13 +314,20 @@ async function verifySkinPicker() {
   await until(() => js(`document.querySelector('.skin-card.active')?.checkVisibility() &&
     document.documentElement.dataset.windowTitlebar === ${JSON.stringify(mac ? 'hidden-inset' : 'overlay')}`), 'appearance and titlebar ready');
   const skins = await js('SkinRegistry.getSelectableSkins().map(({id,character,palette,material}) => ({id,character,palette,material}))');
-  const captionColors = {
+  const flowColors = {
     'soduwork-logo':'#ffffff',
     'bear-vivid':'#e1edfd', 'box-biz':'#fef4f7', 'diamond-ice':'#deeefd',
     'bear-ruby':'#fbe9e4',
     'jade-orb':'#e4f2ea', 'soduwork-signature':'#e3edfd'
   };
-  assert.deepEqual(skins.map(s => s.id).sort(), Object.keys(captionColors).sort());
+  const minimalColors = {
+    ...flowColors, 'bear-vivid':'#daf1fd', 'diamond-ice':'#eee8fc', 'soduwork-signature':'#edf9f8'
+  };
+  assert.deepEqual(skins.map(s => s.id).sort(), Object.keys(flowColors).sort());
+  function selectSkin(id) {
+    const selector = '.skin-card[data-id="' + id + '"]';
+    return js('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  }
   await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
   // Native dragging intercepts input before DOM hit testing, even at opacity zero.
@@ -198,10 +340,23 @@ async function verifySkinPicker() {
     assert.deepEqual(regions, ['drag', 'none', 'none', 'none', 'none'], 'only the title bar drags above the chat button');
   }
   await checkDragRegion();
+  for (const { id } of [...skins, skins[0]]) {
+    await selectSkin(id);
+    const color = await matchesBar(id + ' minimal', minimalColors[id]);
+    assertColor(color, minimalColors[id], id + ' minimal caption');
+    if (!mac) {
+      await verifyMenuContrast(report.colors.at(-1));
+      const menu = await win.webContents.capturePage({ x:0, y:0, width:360, height:34 });
+      fs.writeFileSync(path.join(output, id + '-minimal.png'), menu.toPNG());
+      for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode:'F10' });
+      await until(() => js("!!document.querySelector('#windowMenu-file:focus-visible')"), id + ' keyboard menu focus');
+      assert.notEqual(await js("getComputedStyle(document.activeElement).outlineStyle"), 'none');
+      await js("document.activeElement.blur()");
+    }
+  }
   await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
   for (const skin of [...skins, skins[0]]) {
-    const selector = '.skin-card[data-id="' + skin.id + '"]';
-    await js('document.querySelector(' + JSON.stringify(selector) + ').click()');
+    await selectSkin(skin.id);
     const state = await js(`(() => {
       const menu = document.querySelector('.window-menu'), rect = menu.getBoundingClientRect();
       const {character,theme,skin} = document.documentElement.dataset;
@@ -216,21 +371,25 @@ async function verifySkinPicker() {
     await delay(180);
     const image = await win.webContents.capturePage(), size = image.getSize(), bitmap = image.toBitmap();
     const scale = size.width / state.width;
-    const pixel = (fraction, y) => {
-      const offset = (Math.floor(y * scale) * size.width + Math.floor((state.left + state.barWidth * fraction) * scale)) * 4;
+    const viewportPixel = (x, y) => {
+      const offset = (Math.floor(y * scale) * size.width + Math.floor(x * scale)) * 4;
       return '#' + Buffer.from([bitmap[offset+2], bitmap[offset+1], bitmap[offset]]).toString('hex');
     };
+    const pixel = (fraction, y) => viewportPixel(state.left + state.barWidth * fraction, y);
     const samples = [.24,.4,.52,.87].map(fraction => pixel(fraction, 24));
-    const edge = pixel(.998, 24);
-    assertColor(edge, captionColors[skin.id], skin.id + ' native edge');
+    const edge = viewportPixel(state.width - 2, 24);
+    // Compositing the artwork fade can round color channels by 1–2 levels.
+    assertColor(edge, flowColors[skin.id], skin.id + ' native edge', 2);
     const wave = await js(`(() => {
       const layer = document.querySelector('.wm-flow');
       const art = getComputedStyle(layer,'::before'), detail = getComputedStyle(layer,'::after');
-      return { background:art.backgroundImage, animation:art.animationName,
+      const {left,right} = layer.getBoundingClientRect();
+      return { left,right,background:art.backgroundImage, animation:art.animationName,
         pointerEvents:getComputedStyle(layer).pointerEvents, detail:detail.backgroundImage,
         reduced:matchMedia('(prefers-reduced-motion:reduce)').matches };
     })() `);
     assert.equal(wave.pointerEvents, 'none');
+    assert.deepEqual([wave.left,wave.right], [0,state.width], skin.id + ' spans the viewport');
     await checkDragRegion();
     assert.equal(wave.detail.includes('bear-vivid-pet.png'), skin.id === 'bear-vivid');
     assert.ok(wave.background.includes(skin.id + '.webp'), skin.id + ' artwork');
@@ -246,17 +405,16 @@ async function verifySkinPicker() {
       assert.ok(fullSurface, skin.id + ' material covers the menu without a separate ornament');
     }
     if (!mac) {
-      assert.equal(themes.at(-1).color, edge, skin.id + ' native caption');
-      const topRight = (size.width + size.width - 12) * 4;
-      assert.equal('#' + Buffer.from([bitmap[topRight+2], bitmap[topRight+1], bitmap[topRight]]).toString('hex'),
-        edge, skin.id + ' background behind the native controls');
+      assert.equal(themes.at(-1).color, '#00000000', skin.id + ' native caption reveals artwork');
+      assertColor(viewportPixel(state.width - 2, 1),
+        flowColors[skin.id], skin.id + ' background behind the native controls', 2);
     }
     const ink = luminance(state.ink.match(/\d+/g).map(Number));
     for (const hex of samples) {
       const bg = luminance([...Buffer.from(hex.slice(1),'hex')]);
       assert.ok((Math.max(bg,ink)+.05)/(Math.min(bg,ink)+.05) >= 4.5, skin.id + ' contrast');
     }
-    fs.writeFileSync(path.join(output, skin.id + '.png'), image.crop({x:0,y:0,width:size.width,height:Math.round(34*scale)}).toPNG());
+    fs.writeFileSync(path.join(output, skin.id + '.png'), image.crop({x:0,y:0,width:size.width,height:Math.round(74*scale)}).toPNG());
     report.colors.push({label:skin.id,samples,edge});
     if (skin.id === 'bear-vivid') await verifyGlassMotion();
   }
@@ -265,14 +423,23 @@ async function verifySkinPicker() {
       SoduWorkI18n.setLocale('ja-JP');void 0`);
     win.setContentSize(360, 760);
     await until(() => js('innerWidth <= 361'), 'compact window');
+    assert.equal(await js("document.querySelector('.wm-flow').getBoundingClientRect().width === innerWidth"), true);
+    await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
+    await until(() => Promise.resolve(themes.at(-1).color === minimalColors[skins[0].id]), 'minimal restores opaque caption');
     assert.ok(await js(`document.querySelector('[data-window-menu="help"]').getBoundingClientRect().right <=
       document.querySelector('.window-menu').getBoundingClientRect().right`), 'enlarged menus fit before caption buttons');
   }
+  await verifyFlowRelogin();
+  assert.deepEqual(report.errors, []);
 }
-const deadline = setTimeout(() => { console.error('Titlebar modal verification timed out'); app.exit(1); }, 60000);
+// Allow for the real guide timers and the sign-in and sign-out reloads.
+const deadline = setTimeout(() => { console.error('Titlebar modal verification timed out'); app.exit(1); }, 90000);
 app.whenReady().then(async () => {
   ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').create(() => ({ ok: true, chats: [] })));
   ipcMain.handle('recent-workspace-get', () => ({ ok: true, dir: '' }));
+  ipcMain.handle('work-preview-reset-embedded', () => ({ ok: true }));
+  ipcMain.handle('work-preview-hide', () => ({ ok: true }));
+  ipcMain.handle('work-preview-destroy', () => ({ ok: true }));
   ipcMain.handle('app-info', () => ({ version: 'fixture', website: '', releaseHistory: [] }));
   const fixture = path.join(__dirname, 'fixtures/sidebar-projects.html');
   const html = fs.readFileSync(fixture, 'utf8').replace('<head>', '<head><base href="' + pathToFileURL(path.dirname(fixture) + path.sep).href + '">')
@@ -292,7 +459,7 @@ app.whenReady().then(async () => {
     const nativeTheme = win.setTitleBarOverlay.bind(win);
     win.setTitleBarOverlay = value => { themes.push(value); return nativeTheme(value); };
   }
-  win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }));
+  win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (_request, callback) => callback({ cancel: true }));
   win.webContents.on('console-message', event => { if (event.level === 'error') report.errors.push(event.message); });
   await win.loadFile(path.join(temp, 'desk.html'));
   if (mac) {

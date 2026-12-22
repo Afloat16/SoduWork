@@ -1786,7 +1786,7 @@ class Runner:
                     except ValueError as exc:
                         return {"ok": False, "error": str(exc)}
                 if isinstance(ctx.get("mcpConfig"), dict):
-                    # Server filesystem paths are not portable; keep actual dispatch configuration in memory and subprocess environment.
+                    # Server filesystem paths are not portable; the launch worker brokers the in-memory plan.
                     ctx["mcpServers"] = ""
                 workspace = dict(ctx.pop("workspace", {}) or {})
                 if workspace and not ctx.get("workspaceHandoff"):
@@ -2087,7 +2087,7 @@ class Runner:
 
     async def _mcp(self, m: dict) -> dict:
         """Run trusted personal/local MCP beside the employee, never on Hub."""
-        from app.services import mcp_http, mcp_servers
+        from app.services import connector_broker, mcp_servers
         op = str(m.get("op") or "")
         spec = dict(m.get("spec") or {})
         timeout = max(3, min(120, int(m.get("timeout") or 25)))
@@ -2111,32 +2111,11 @@ class Runner:
                     "at": int(time.time()),
                 }}
             if op == "mcp.list":
-                if spec.get("type") == "http":
-                    tools = await asyncio.to_thread(
-                        mcp_http.list_tools, spec, timeout)
-                else:
-                    tools = await asyncio.to_thread(
-                        mcp_servers.bridge_list_sync, name, spec,
-                        timeout=timeout)
-                tools = [item for item in tools if mcp_servers.tool_allowed(
-                    spec, str(item.get("name") or ""))]
+                tools = await asyncio.to_thread(connector_broker.discover, name, spec, timeout)
                 return {"ok": True, "data": {"tools": tools}}
             if op == "mcp.call":
-                tool = str(m.get("tool") or "").strip()[:200]
-                if not tool:
-                    raise ValueError("MCP 工具名不能为空")
-                if not mcp_servers.tool_allowed(spec, tool):
-                    raise ValueError("这个工具不在当前 MCP 连接的授权范围内")
-                arguments = m.get("arguments") or {}
-                if not isinstance(arguments, dict):
-                    raise ValueError("MCP 工具参数必须是对象")
-                if spec.get("type") == "http":
-                    result = await asyncio.to_thread(
-                        mcp_http.call, spec, tool, arguments, timeout)
-                else:
-                    result = await asyncio.to_thread(
-                        mcp_servers.bridge_call_sync, name, spec, tool,
-                        arguments, timeout=timeout)
+                result = await asyncio.to_thread(connector_broker.invoke, name, spec, m.get("tool"),
+                                                 m.get("arguments", {}), timeout)
                 return {"ok": True, "data": {"result": result}}
         except Exception as exc:  # noqa: BLE001 - RPC boundary must redact
             return {"ok": False, "error": mcp_servers.redact_diagnostic(
@@ -2546,6 +2525,12 @@ def _release(handle) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--personal-connector"]:
+        from app.services import personal_connector
+        os.environ["PATH"] = _ensure_node_shim(
+            os.environ.get("PATH", ""), os.environ.get("SODUWORK_BUNDLED_NODE", ""),
+            os.environ.get("SODUWORK_DATA_ROOT", ""))
+        raise SystemExit(personal_connector.main())
     if sys.argv[1:2] == ["--museapp-acp"]:
         from app.services import museapp_acp
         raise SystemExit(museapp_acp.main())

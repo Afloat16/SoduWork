@@ -1,10 +1,19 @@
 {
   "schemaVersion": 1,
   "id": "sqlite",
+  "conversationWriteTool": "insert_row",
   "name": "SQLite",
   "category": "数据库",
-  "description": "查看 SQLite 表、字段和数据，向已授权的普通表新增单条记录。",
+  "description": "SQLite · 查询表和记录，按授权增删改记录、建表、增删列和删表。",
   "runtimeKind": "sqlite",
+  "setup": {
+    "kind": "database",
+    "database": "SQLITE_PATH",
+    "auth": {
+      "mode": "file"
+    },
+    "writeHint": "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。"
+  },
   "officialDocs": [
     "https://www.sqlite.org/uri.html",
     "https://www.sqlite.org/fileformat2.html",
@@ -26,11 +35,43 @@
     },
     {
       "key": "SQLITE_INSERT_TABLES",
-      "label": "允许新增的表（多个表名用英文逗号分隔）",
+      "label": "仅新增的表（可选）",
       "secret": false,
       "required": false,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62})*$",
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62})*)$",
       "example": "city, product"
+    },
+    {
+      "key": "READ_TABLES",
+      "label": "可读表和视图（逗号分隔，留空不额外限制）",
+      "secret": false,
+      "required": false,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "example": "orders, summary"
+    },
+    {
+      "key": "VERIFY_TABLE",
+      "label": "只读测试表（可选）",
+      "secret": false,
+      "required": false,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "example": "orders"
+    },
+    {
+      "key": "DATA_WRITE_SCOPE",
+      "label": "允许增删改记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "SCHEMA_WRITE_SCOPE",
+      "label": "允许创建、修改和删除的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
     }
   ],
   "auth": {
@@ -40,7 +81,7 @@
   "tools": [
     {
       "name": "list_tables",
-      "description": "按表名列出普通表，跳过系统表，每页最多 100 张，可用 offset 翻页。",
+      "description": "按表名列出普通表，限定可读范围时包含获准视图。跳过系统表，每页最多 100 张，可用 offset 翻页。",
       "method": "GET",
       "path": "/tables",
       "inputSchema": {
@@ -92,7 +133,7 @@
     },
     {
       "name": "read_rows",
-      "description": "按行读取表数据（宿主固定 SELECT * FROM \"table\" LIMIT n，双引号包裹标识符 + 白名单校验；连接以只读 URI 模式打开）。分页：limit（1-100）与 offset（0-10000）；分页必须指定唯一的 order_by 字段。出处：https://www.sqlite.org/lang_select.html",
+      "description": "按 where 对象等值筛选，columns 数组选择业务字段。最多 100 行，翻页请指定唯一 order_by。",
       "method": "GET",
       "path": "/tables/{table}/rows",
       "inputSchema": {
@@ -124,6 +165,17 @@
             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
             "maxLength": 63,
             "description": "用于升序排列的唯一字段，例如主键；offset 大于 0 时必填。"
+          },
+          "where": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
           }
         },
         "required": [
@@ -159,10 +211,66 @@
           "values"
         ]
       }
+    },
+    {
+      "name": "database_change",
+      "description": "一次确认一项操作，不接受脚本。insert 提供 values；update 提供 where 和 values；delete 提供 where。where 必须是完整主键等值对象。create_table 提供 columns（列名到 integer、text、real、date 的映射）和 primary_key 列名。add_column 提供单列 columns，drop_column 提供 column，drop_table 仅指定目标表。",
+      "method": "POST",
+      "path": "/change",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "insert",
+              "update",
+              "delete",
+              "create_table",
+              "add_column",
+              "drop_column",
+              "drop_table"
+            ]
+          },
+          "table": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "where": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "columns": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "primary_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "operation",
+          "table"
+        ]
+      }
     }
   ],
   "limitations": [
-    "默认只读。单行新增需要开启写入并明确列出目标表；支持文本、整数、定点小数、日期等常用字段。不能修改或删除记录，不接受任意 SQL。",
+    "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。",
+    "可读范围最多填写 64 个名称，同时限制列表、结构和读取。只读测试表用于验证，不能代替范围设置。",
     "查询以只读模式打开现有文件；新增需要执行机对文件及目录的写权限，不会创建缺失的数据库。",
     "最多 100 行、结果不超过 2 MB；行数上限不代表已读取整张表。",
     "数据库文件位于执行机本地，路径必须有执行机文件系统访问权限；连接器不做任何账号鉴权（SQLite 无账号体系）。",

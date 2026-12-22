@@ -675,7 +675,9 @@
         // A manually selected creator may be targeting a different host. Do
         // not replace its prior instructions with catalog defaults on resume.
         if (values === null) return { pluginId, name: item.name, version: item.version, scopeLabel: scope(item) };
-        const prepared = prepareConversationInputs(item.inputs, text, values, { attachmentNames });
+        // Keep explicit plugin parameters when the picker joins an in-chat creator.
+        const saved = selected.some(row => row.builtIn && row.pluginId === pluginId) && inputDrafts.get(pluginId);
+        const prepared = prepareConversationInputs(item.inputs, text, { ...saved, ...values }, { attachmentNames });
         if (prepared.missing.length) return null;
         return { pluginId, name: item.name, version: item.version, scopeLabel: scope(item),
           inputValues: { ...prepared.values, ...values } };

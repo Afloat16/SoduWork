@@ -2,6 +2,12 @@
 
 const { randomBytes } = require('node:crypto');
 const RPC_NAMESPACE = 'soduwork.agent-runtime.rpc/v1';
+// A callback returned by a remote method can outlive that call. Its consumer
+// can release the proxy without exposing the transport or a callback id.
+const callbackOwners = new WeakMap();
+function releaseCallback(fn) {
+  return callbackOwners.get(fn)?.(fn) || 0;
+}
 const DEFAULT_LIMITS = Object.freeze({ depth: 48, nodes: 20000, bytes: 16 * 1024 * 1024,
   pending: 256, incoming: 256, refs: 4096 });
 const TYPES = Object.freeze({ Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
@@ -234,6 +240,7 @@ function createRpcPeer(options) {
               ? request({ callback: data }, args, { timeoutMs: callbackTimeoutMs })
               : Promise.reject(closed || fail('RPC_REFERENCE_RELEASED', 'Runtime callback was released'));
             functions.set(data, fn); importedIds.set(fn, { kind, id: data }); created.push({ kind, id: data });
+            callbackOwners.set(fn, release);
           }
           return functions.get(data);
         }
@@ -446,4 +453,4 @@ function createRpcPeer(options) {
       exported: exported.size, functions: functions.size, promises: promises.size }) };
 }
 
-module.exports = { RPC_NAMESPACE, RpcError, createRpcPeer };
+module.exports = { RPC_NAMESPACE, RpcError, createRpcPeer, releaseCallback };

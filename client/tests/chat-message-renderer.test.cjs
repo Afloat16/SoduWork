@@ -1303,6 +1303,29 @@ test('quota guidance never renders a red conversation error while genuine failur
   assert.match(list.innerHTML, /Provider authentication failed/);
 });
 
+test('interruption guidance follows the usable recovery record on each render', () => {
+  const { renderer, ctx, list } = setupRender();
+  const statusText = '模型服务在回答过程中中断了这一轮（ECONNRESET）。已自动重试 1 次。已有内容和工具结果已保留，可恢复这一轮继续。';
+  const execution = { running: false };
+  const valid = { id: 'turn-1', available: true };
+  ctx._snap = { status: 'unreachable', statusText, messages: [], tools: [], execution };
+  for (const entry of [null, valid, null, { ...valid, available: false }, { ...valid, id: '' }, valid]) {
+    execution.modelRecovery = entry;
+    renderer._render();
+    assert.match(list.innerHTML, /ECONNRESET.*已自动重试 1 次/);
+    assert.equal(list.innerHTML.includes('data-model-retry="turn-1"'), entry === valid);
+    assert.equal(list.innerHTML.includes('可恢复这一轮继续'), entry === valid);
+    assert.equal(list.innerHTML.includes('请检查模型服务或配置后再继续'), entry !== valid);
+    assert.equal(ctx._snap.statusText, statusText);
+  }
+  execution.readOnly = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-model-retry|可恢复这一轮继续/);
+  ctx._snap.statusText = 'Provider message: 可恢复这一轮继续。';
+  renderer._render();
+  assert.match(list.innerHTML, /Provider message: 可恢复这一轮继续。/);
+});
+
 test('historical open failures offer session reopen instead of a dead model retry', () => {
   const { renderer, ctx, list } = setupRender();
   ctx._ref = '';

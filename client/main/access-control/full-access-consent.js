@@ -14,6 +14,7 @@ const THEME = 'soduwork-full-access-consent:theme';
 function content(scope, bot) {
   const t = locale.translate;
   const value = {
+    scopeId: scope,
     lang: locale.getLocale(), title: t('允许完全访问？'),
     description: t('仅对此会话生效，可随时调整'),
     category: t('权限调整'), scope: t('访问范围'), scopeValue: t('仅此会话'), full: t('完全访问'),
@@ -26,6 +27,7 @@ function content(scope, bot) {
     acknowledge: t('我已了解这些权限的影响'), allow: t('允许完全访问'),
     cancel: t('取消'), close: t('关闭'),
   };
+  if (scope === 'fork') value.scopeValue = t('新建对话') + ' · ' + t('仅此会话');
   if (scope === 'default') Object.assign(value, {
     title: t('默认使用完全访问？'), description: t('此设备上新建的对话将默认拥有完全访问权限'),
     category: t('默认授权模式'), scopeValue: t('此设备的新建对话'),
@@ -109,7 +111,7 @@ function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, pl
       const disposers = [];
       let window, view, backdrop, timer, done = false;
       const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent,
-        scope: ['default', 'requirement-bot'].includes(options.scope) ? options.scope : 'session',
+        scope: ['default', 'requirement-bot', 'fork'].includes(options.scope) ? options.scope : 'session',
         bot: options.scope === 'requirement-bot' ? options : null,
         ownerValid: () => validOwner(parent) && parent.webContents === ownerContents && ownerContents.getURL() === ownerURL &&
           (!view || parent.contentView.children.at(-1) === view) &&

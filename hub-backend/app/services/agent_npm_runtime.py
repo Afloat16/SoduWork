@@ -388,10 +388,11 @@ def node_env(key: str = "", *, engine: str = "", executable: str = "") -> dict:
     # older package's engines field cannot lower the host API requirement.
     if key in {"qwen", "dsh", "kimi"}:
         required = max(required, NODE_MINIMUMS[key])
-    # Preserve the resolver's modern-pair preference (also used for native
-    # dependency architecture), while allowing a package to require a newer pair.
-    scoped = bool(key and agent_environments.recipe(key)[0] == "node" and (agent_environments.installing_key() == key or
-                           agent_environments.under(executable, agent_environments.prefix(key))))
+    # During installation, only npm itself and commands in the staged prefix
+    # use its Node. External overrides must work with their post-install runtime.
+    scoped = bool(key and agent_environments.recipe(key)[0] == "node" and (
+        agent_environments.under(executable, agent_environments.prefix(key)) if executable
+        else agent_environments.installing_key() == key))
     if scoped:
         node, npm = agent_environments.interpreter(key, installed=True)
         version = agent_environments.version_for(key, installed=True)
@@ -399,6 +400,7 @@ def node_env(key: str = "", *, engine: str = "", executable: str = "") -> dict:
                 "platform": sys.platform, "arch": agent_environments.target().split("-")[-1],
                 "npm": _probe((str(node), str(npm), "--version"), (_stamp(str(node)), _stamp(str(npm)))) if node.is_file() and npm.is_file() else ""}
     else:
+        # Prefer a modern pair while allowing packages to require a newer one.
         pair = resolve(minimum=max(required, (22, 19, 0)), fallback_minimum=required)
     actual = version_tuple(pair.get("node", ""))
     has_runtime = bool(pair.get("nodePath") and pair.get("npm"))

@@ -1,6 +1,7 @@
 <!doctype html><html lang="zh-CN" data-theme="vivid" data-desk-panel="workspace" data-workspace-view="history" data-workspace-layout="utility">
 <head><meta charset="utf-8"><title>统一需求池 · 隔离交互验证</title><base href="../../">
 <link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="theme/buttons.css">
 <link rel="stylesheet" href="components/panels/panels-base.css">
 <link rel="stylesheet" href="components/panels/panels-desk.css">
 <link rel="stylesheet" href="components/panels/agent-brand.css">
@@ -49,7 +50,7 @@ tasks.push({...tasks[0],id:'shared-only',title:'团队共享的需求',myRoles:[
 tasks.push({...tasks[0],id:'github-claim',title:'Imported GitHub issue',origin:'github_issue',assigneeName:'',
   assigneeUserId:null,myRoles:[],canClaim:true,canEditRequirement:false,canViewExecution:false,readOnly:true});
 let fixtureApprovals=[{taskId:'approval-only',id:'review-1',action:'review'}];
-const Store={taskState:'ready',refreshTasks:async()=>{fixtureCalls.push(['refresh']);RequirementsBoard.render()}};
+const Store={cfg:{},saveCfg(){fixtureCalls.push(['config',{...this.cfg}])},taskState:'ready',refreshTasks:async()=>{fixtureCalls.push(['refresh']);RequirementsBoard.render()}};
 const SoduWorkAPI={taskStorageKey:()=>fixtureIdentity,getProjects:async()=>[{id:'project-a',name:'业务协作'},{id:'project-b',name:'产品迭代'}],
  getTask:async id=>structuredClone(tasks.find(row=>row.id===id)),listAttachments:async()=>[],
  claimInboxTask:async id=>{fixtureCalls.push(['claim',id]);const task=tasks.find(row=>row.id===id);

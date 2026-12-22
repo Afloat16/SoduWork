@@ -59,8 +59,6 @@ const actions = [
   ["mcp.delete", "删除连接器", "Delete connector", "コネクターを削除", "커넥터 삭제"],
   ["mcp.update", "更新连接器配置", "Update connector settings", "コネクター設定を更新", "커넥터 설정 변경"],
   ["mcp.upsert", "保存连接器", "Save connector", "コネクターを保存", "커넥터 저장"],
-  ["mcp.share.publish", "发布共享连接器", "Publish shared connector", "共有コネクターを公開", "공유 커넥터 게시"],
-  ["mcp.share.reject", "驳回连接器共享申请", "Reject connector submission", "コネクターの共有申請を却下", "커넥터 공유 신청 반려"],
   ["model.capability_check", "检查模型能力", "Check model capabilities", "モデルの機能を確認", "모델 기능 확인"],
   ["model.capacity", "更新模型并发设置", "Update model concurrency settings", "モデルの同時実行設定を更新", "모델 동시 실행 설정 변경"],
   ["model.def", "保存模型", "Save model", "モデルを保存", "모델 저장"],

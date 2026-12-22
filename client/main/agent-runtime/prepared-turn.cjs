@@ -22,9 +22,9 @@ async function send(context) {
   state.preparingPlugins = false;
   let imageGrant;
   try {
-    if (cancelled()) {
+    if (cancelled() || prepared.cancelled) {
       state.status = 'aborted'; state.statusText = '已停止';
-      return { ok: true, cancelled: true };
+      return prepared.cancelled ? { ok: true, cancelled: true, notSent: true, reason: prepared.reason } : { ok: true, cancelled: true };
     }
     if (!prepared.ok) {
       if (prepared.failureKind === 'skill-selection') context.onSkillFailure(prepared);

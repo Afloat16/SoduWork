@@ -1528,20 +1528,8 @@ def _mcp_mask(r: dict) -> dict:
 
 def _mcp_restore(r: dict, prev: dict) -> dict:
     """Preserve stored values for masked fields so unrelated edits cannot erase credentials."""
-    def merge(cur: dict, old: dict) -> dict:
-        return {k: (old.get(k, "") if str(v) == "••••" else v) for k, v in (cur or {}).items()}
-    out = dict(r)
-    out["env"] = merge(r.get("env") if isinstance(r.get("env"), dict) else {},
-                       prev.get("env") or {})
-    out["headers"] = merge(r.get("headers") if isinstance(r.get("headers"), dict) else {},
-                           prev.get("headers") or {})
-    kc = dict(r.get("keycloak") or {})
-    old_kc = dict(prev.get("keycloak") or {})
-    for k in ("clientSecret", "password"):
-        if str(kc.get(k) or "") == "••••":
-            kc[k] = old_kc.get(k, "")
-    out["keycloak"] = kc
-    return out
+    from ..services import mcp_company_write
+    return mcp_company_write.restore(r, prev)
 
 
 @router.get("/mcp-servers")

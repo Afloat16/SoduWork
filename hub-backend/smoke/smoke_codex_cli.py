@@ -106,12 +106,8 @@ chk("★附图用 --image= 等号形式，避免空格形式吞掉位置参数",
 chk("不存在的图不带(别让 codex 因坏路径整轮退出)",
     not any("不存在的截图" in x for x in argv_e))
 _joined = " ".join(argv_e)
-chk("★MCP 翻成 -c mcp_servers.<名>.command/args=<TOML>(codex 无 --mcp-config)",
-    'mcp_servers.playwright.command="npx"' in _joined
-    and 'mcp_servers.playwright.args=["-y", "playwright-mcp", "--headless"]' in _joined,
-    _joined[-200:])
-chk("server 名清洗(空格/标点剔除)、没 command 的跳过、env 不翻",
-    "坏" not in _joined and "no-cmd" not in _joined and '"X"' not in _joined)
+chk("MCP 原始命令、参数和环境不能出现在模型进程命令行",
+    "mcp_servers." not in _joined and "playwright-mcp" not in _joined and '"X"' not in _joined)
 argv_p = prof["start"]("sid-x", "work", r"C:\ws\demo")
 chk("不带 cfg 时 argv 与此前完全一致(向后兼容)",
     "--image" not in " ".join(argv_p) and "mcp_servers" not in " ".join(argv_p))

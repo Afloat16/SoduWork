@@ -91,6 +91,31 @@ function bootClientUpdateCard(initialCfg = { uiScale: 'medium', fontScale: 'medi
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('resizing desktop widgets never initializes or changes Gantt density or font scale', () => {
+  for (const initial of [{}, {uiScale:'small'}, {uiScale:'large'}, {uiScale:'large', ganttDensity:'medium'}]) {
+    const sandbox = bootClientUpdateCard({...initial, fontScale:'medium'});
+    const group = sandbox.document.getElementById('scaleSeg');
+    let click, saved;
+    group.querySelectorAll = () => [{...stubElement(), getAttribute:() => 'small',
+      addEventListener(type, listener) { if (type === 'click') click = listener; }}];
+    sandbox.saveCfg = () => { saved = {...sandbox.cfg}; };
+    sandbox._bindSettingsEvents();
+    click();
+    assert.equal(saved.ganttDensity, initial.ganttDensity);
+    assert.equal(saved.uiScale, 'small');
+    assert.equal(saved.fontScale, 'medium');
+    assert.equal(sandbox.document.documentElement.style['--ui-scale'], '0.85');
+  }
+});
+
+test('the standard density label uses its display context in each locale', () => {
+  const {SoduWorkI18n: i18n} = bootClientUpdateCard();
+  for (const [locale, label] of Object.entries({'zh-CN':'标准', 'en-US':'Standard', 'ko-KR':'표준', 'ja-JP':'標準'})) {
+    i18n.setLocale(locale, {persist:false, broadcast:false});
+    assert.equal(i18n.t('gantt.density.standard', '标准'), label);
+  }
+});
+
 test('settings defaults leave desktop widgets unchecked and late saved preferences remain effective', () => {
   const sandbox = bootClientUpdateCard({});
   const checkbox = id => sandbox.document.getElementById(id);
@@ -112,6 +137,63 @@ test('settings defaults leave desktop widgets unchecked and late saved preferenc
   assert.equal(checkbox('petVisibleChk').checked, false);
   assert.equal(checkbox('dockVisibleChk').checked, false);
   assert.equal(checkbox('pet').style.display, 'none');
+});
+
+test('General settings toggles the desktop companion without changing its appearance', () => {
+  const sandbox = bootClientUpdateCard({petVisible: false, petStyleId:'red-panda', _lastSkinId:'box-biz'});
+  const checkbox = sandbox.document.getElementById('petVisibleChk');
+  const pet = sandbox.document.getElementById('pet');
+  const before = { ...sandbox.cfg };
+  const saves = [];
+  sandbox.saveCfg = (...keys) => saves.push(keys);
+  let toggle;
+  checkbox.addEventListener = (type, fn) => { if (type === 'change') toggle = fn; };
+  sandbox._bindSettingsEvents();
+  checkbox.checked = true;
+  toggle();
+  assert.deepEqual(sandbox.cfg, { ...before, petVisible: true });
+  assert.equal(pet.style.display, '');
+  checkbox.checked = false;
+  toggle();
+  assert.equal(pet.style.display, 'none');
+  assert.deepEqual(sandbox.cfg, before);
+  assert.deepEqual(saves, [['petVisible'], ['petVisible']]);
+});
+
+test('desktop companion navigation, badges and new artwork localize in the installed catalogs', () => {
+  const { SoduWorkI18n: i18n } = bootClientUpdateCard();
+  for (const [locale, title] of Object.entries({
+    'zh-CN':'桌面伙伴', 'en-US':'Desktop companion', 'ja-JP':'デスクトップの仲間', 'ko-KR':'데스크톱 친구'
+  })) {
+    i18n.setLocale(locale, {persist:false, broadcast:false});
+    assert.equal(i18n.t('nav.companions'), title);
+    assert.equal(i18n.translateText('桌面伙伴'), title);
+    assert.equal(i18n.t('companion.size', '{width} × {height} px', {width:72, height:72}), '72 × 72 px');
+    assert.match(i18n.t('companion.count', '{count} 款', {count:4}), /^4/);
+    if (locale === 'zh-CN') continue;
+    for (const label of ['选择悬浮球或动态助手', '动作预览', '待命', '工作中',
+      '伙伴形象', '互动行为', '设置伙伴的互动方式', '开启互动', '伙伴朝向', '跟随鼠标', '固定朝向', '点击回应', '空闲打盹',
+      '鼠标靠近时，伙伴会看向它，移远后视线回正。',
+      '等待时长', '试试打盹', '唤醒', '1 分钟', '5 分钟', '10 分钟', '30 分钟', '在伙伴身上移动鼠标，试试单击和连点。',
+      '坐下休息', '打盹', '没有工作或待办时，电脑持续空闲才会开始休息。', '伙伴会保持待命，不会自动坐下或打盹。',
+      '移动鼠标、按键或开始工作即可唤醒，之后重新计时。',
+      '查看通知', '右键点击桌面伙伴，或点击未读角标。', '移动伙伴', '按住伙伴拖动，松开后保存位置。',
+      '点一下，伙伴会打招呼。连点两下，它会更开心。', '试试单击和连点，看看伙伴的反应。',
+      '双击桌面上的静态悬浮球可查看通知。换成动态伙伴后即可互动。',
+      '桌角小星球', '萌宠事务所', '搭子工作室', '像素小队',
+      '橘子邮差', '薄荷极客', '星屏小瓦', '团尾小狐']) assert.notEqual(i18n.translateText(label), label, locale + ': ' + label);
+    assert.match(i18n.t('companion.afterMinutes', '', { count: 5 }), /5/);
+    assert.match(i18n.t('companion.afterSeconds', '', { count: 10 }), /10/);
+    assert.match(i18n.t('companion.previewState', '', { state: 'test' }), /test/);
+    assert.equal(i18n.translateText('背包海獭'), {'en-US':'Backpack otter', 'ja-JP':'リュックのラッコ', 'ko-KR':'배낭 멘 해달'}[locale]);
+    assert.equal(i18n.translateText('围巾小熊猫'), {'en-US':'Red panda in a scarf', 'ja-JP':'マフラーのレッサーパンダ', 'ko-KR':'목도리 레서판다'}[locale]);
+    assert.equal(i18n.translateText('灌篮仔'), {'en-US':'Dunk Buddy', 'ja-JP':'ダンクくん', 'ko-KR':'꼬마 덩커'}[locale]);
+    assert.equal(i18n.translateText('加班仓鼠'), {'en-US':'Overtime hamster', 'ja-JP':'残業ハムスター', 'ko-KR':'야근 햄스터'}[locale]);
+    assert.equal(i18n.translateText('天青'), {'en-US':'Tianqing', 'ja-JP':'天青', 'ko-KR':'톈칭'}[locale]);
+    assert.equal(i18n.translateText('曜川'), {'en-US':'Yaochuan', 'ja-JP':'曜川', 'ko-KR':'야오촨'}[locale]);
+    assert.equal(i18n.translateText('银蓝少年'), {'en-US':'Silver-blue boy', 'ja-JP':'銀青の少年', 'ko-KR':'실버 블루 소년'}[locale]);
+    assert.equal(i18n.translateText('银蓝少女'), {'en-US':'Silver-blue girl', 'ja-JP':'銀青の少女', 'ko-KR':'실버 블루 소녀'}[locale]);
+  }
 });
 
 const EXPECT_TITLE = {

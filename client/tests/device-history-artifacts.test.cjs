@@ -96,6 +96,37 @@ function fixture(t, close) {
   return { workRoot, row, write, cwd, taskId };
 }
 
+test('large artifact archives bound ownership scans and recheck access before publishing', async t => {
+  const { workRoot, row, cwd, write } = fixture(t);
+  const storage = require('../main/conversation/device-artifact-archive.cjs');
+  const { stamp } = require('../main/conversation/runtime-artifacts.cjs');
+  const items = Array.from({ length: 64 }, (_, i) => {
+    const relative = 'report-' + i + '.txt', file = write(relative, 'delivered');
+    return { metadata: { relative, size: 9 }, stamp: stamp(fs.lstatSync(file, { bigint: true })) };
+  });
+  const history = { root: cwd, items };
+  let checks = 0;
+  const guard = () => { checks++; };
+  const first = await storage.preserve(workRoot, row.id, history, null, guard);
+  assert.equal(first.archive.files.length, items.length);
+  assert.ok(checks > 2 && checks < items.length, 'archive in bounded batches, got ' + checks + ' scans');
+  const initialChecks = checks;
+  checks = 0;
+  const second = await storage.preserve(workRoot, row.id, history, first, guard);
+  assert.equal(second.archive.generation, first.archive.generation);
+  assert.ok(checks > 1 && checks < items.length, 'reuse without repeated full scans, got ' + checks);
+  const generation = storage.location(workRoot, row.id, first.archive);
+  checks = 0;
+  await assert.rejects(storage.preserve(workRoot, row.id, history, null, () => {
+    if (++checks === initialChecks) throw Error('access revoked');
+  }), /access revoked/);
+  assert.deepEqual(fs.readdirSync(path.dirname(generation)), [first.archive.generation]);
+  write('report-50.txt', 'replacement');
+  const stale = await storage.preserve(workRoot, row.id, history, null, guard);
+  assert.equal(stale.archive.omitted, 1);
+  assert.ok(!stale.archive.files.some(file => file.relative === 'report-50.txt'));
+});
+
 async function legacyPartialPi(t, close, withDependencies = false) {
   const f = fixture(t, close), journal = require('../main/conversation/file-change-journal');
   const storage = require('../main/conversation/device-artifact-archive.cjs');

@@ -1,18 +1,9 @@
-/* Application and market views over the real plugin and MCP catalogs. */
+/* Plugin market and shared catalog categories. */
 (function (global) {
   'use strict';
 
-  const ICON = {
-    app: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
-    git: '<svg viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="6" r="2"/><path d="M7 7v10m10-9v3a4 4 0 0 1-4 4H7"/></svg>',
-    files: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/></svg>',
-    web: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6.5h14M5 17.5h14"/></svg>',
-    time: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>',
-    memory: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></svg>',
-    reasoning: '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="5" rx="1.5"/><rect x="2" y="17" width="6" height="5" rx="1.5"/><rect x="16" y="17" width="6" height="5" rx="1.5"/><path d="M12 7v5m-7 5v-5h14v5"/></svg>',
-    market: '<svg viewBox="0 0 24 24"><path d="M4 9h16l-1-5H5z"/><path d="M5 9v11h14V9M9 20v-6h6v6"/><path d="M4 9c0 2 3 3 4 0 0 2 3 3 4 0 0 2 3 3 4 0 0 2 3 3 4 0"/></svg>',
-    shield: '<svg viewBox="0 0 24 24"><path d="M12 3 20 6v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
-  };
+  const APP_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>';
+  const MARKET_EMPTY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6V5a2.75 2.75 0 1 1 5.5 0v1H16a2.25 2.25 0 0 1 2.25 2.25v2.5h1a2.75 2.75 0 0 1 0 5.5h-1v2.5A2.25 2.25 0 0 1 16 21H5.75a2.25 2.25 0 0 1-2.25-2.25v-2.5H4.75a2.75 2.75 0 0 0 0-5.5H3.5v-2.5A2.25 2.25 0 0 1 5.75 6Z"/></svg>';
 
   function h(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -25,110 +16,6 @@
     if (!needle) return true;
     return [row.name, row.description, row.source, row.status, row.category]
       .some(value => String(value || '').toLowerCase().includes(needle));
-  }
-
-  function appRows(data, mcp, companyMcp) {
-    const enabledCompany = companyMcp instanceof Set ? companyMcp : new Set(mcp.enabledCompany || []);
-    const company = (mcp.company || []).map(function (item) {
-      const enabled = enabledCompany.has(item.name);
-      return {
-        id: item.name, kind: 'company', name: item.name, enabled,
-        templateKey: item.templateKey || '', icon: item.icon,
-        description: item.description || '企业发布的业务连接',
-        source: '企业连接器', status: enabled ? '已连接' : '可连接',
-      };
-    });
-    const personal = (mcp.personal || []).map(function (item) {
-      return {
-        id: item.id, kind: 'personal', name: item.name, enabled: Boolean(item.enabled),
-        templateKey: item.templateKey || '', icon: item.icon,
-        canEdit: item.canEdit === true && !item.builtIn,
-        description: item.description || item.url || item.templateKey || '个人业务连接',
-        source: '我的连接器', status: item.enabled ? '已连接' : '已停用',
-      };
-    });
-    const installed = new Set((mcp.personal || []).map(item => item.templateKey).filter(Boolean));
-    const templates = (data.mcpTemplates || []).filter(item => !installed.has(item.key)).map(function (item) {
-      return {
-        id: item.key, kind: 'template', name: item.name, enabled: false,
-        templateKey: item.key, icon: item.icon,
-        description: item.description || '可信连接器模板',
-        source: '可信模板', status: '可连接',
-      };
-    });
-    return company.concat(personal, templates);
-  }
-
-  function appBrand(item) {
-    const identity = [item.templateKey, item.name].join(' ').toLowerCase();
-    const rules = [
-      [/\bgit\b|gitlab|github|仓库/, 'git', 'code'],
-      [/filesystem|文件|目录/, 'files', 'slides'],
-      [/fetch|网页|web|browser/, 'web', 'research'],
-      [/time|时间|时区/, 'time', 'creative'],
-      [/memory|记忆/, 'memory', 'writing'],
-      [/sequential|reason|推理/, 'reasoning', 'report'],
-    ];
-    const match = rules.find(rule => rule[0].test(identity));
-    const glyph = match ? match[1] : 'app', tone = match ? match[2] : 'plugin';
-    return '<span class="cap-plugin-brand cap-app-brand icon-' + tone + '" aria-hidden="true">' +
-      ICON[glyph] + (global.SoduWorkPluginIcon ? global.SoduWorkPluginIcon.image(item.icon) : '') + '</span>';
-  }
-
-  function appRow(item) {
-    const control = item.kind === 'template'
-      ? '<button class="cap-dir-connect" data-cap-app-template="' + h(item.id) + '">连接</button>'
-      : '<button class="cap-dir-switch' + (item.enabled ? ' on' : '') +
-        '" data-cap-app-toggle="' + h(item.kind + ':' + item.id) +
-        '" aria-pressed="' + Boolean(item.enabled) + '" aria-label="' +
-        h((item.enabled ? '停用' : '启用') + item.name) + '"><i></i></button>';
-    return '<div class="cap-directory-row' + (item.enabled ? ' is-on' : '') + '">' +
-      appBrand(item) +
-      "<span class=\"cap-directory-copy\"><b data-user-content>" + h(item.name) + "</b><span data-user-content>" +
-        h(item.description) + '</span>' +
-      '<span class="cap-directory-meta"><em>' + h(item.source) + '</em><small>' +
-        h(item.status) + '</small></span></span><span class="cap-directory-actions">' +
-      (item.kind === 'personal' && item.canEdit ? '<button class="cap-dir-more" data-cap-app-edit="' +
-        h(item.id) + '" aria-label="编辑 ' + h(item.name) + '">•••</button>' : '') +
-      control + '</span></div>';
-  }
-
-  function section(title, hint, rows, emptyText) {
-    return '<section class="cap-directory-section"><div class="cap-section-head"><b>' +
-      h(title) + '</b><span>' + h(hint) + '</span><em>' + rows.length + ' 项</em></div>' +
-      (rows.length ? '<div class="cap-directory-list">' + rows.map(appRow).join('') + '</div>' :
-        '<div class="cap-empty"><b>' + h(emptyText) +
-        '</b>可以从可信模板连接，或由管理员发布企业连接器。</div>') + '</section>';
-  }
-
-  function renderApps(content, query, ctx) {
-    const rows = appRows(ctx.data || {}, ctx.mcp || {}, ctx.companyMcp)
-      .filter(item => includes(item, query));
-    const connected = rows.filter(item => item.enabled);
-    const available = rows.filter(item => !item.enabled);
-    content.innerHTML = '<p class="cap-catalog-hint">连接常用应用与业务系统，按需开启使用。</p>' +
-      section('已连接', '下一次对话、需求或自动化可按权限调用', connected, '还没有已连接的连接器') +
-      section('可连接', '企业连接、个人连接和可信连接器模板', available, '没有匹配的连接器');
-    content.querySelectorAll('[data-cap-app-toggle]').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const value = button.dataset.capAppToggle || '';
-        const split = value.indexOf(':');
-        const kind = value.slice(0, split); const id = value.slice(split + 1);
-        if (kind === 'company') ctx.onToggleCompany(id); else ctx.onTogglePersonal(id);
-      });
-    });
-    content.querySelectorAll('[data-cap-app-template]').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const item = (ctx.data.mcpTemplates || []).find(x => x.key === button.dataset.capAppTemplate);
-        if (item) ctx.onTemplate(item);
-      });
-    });
-    content.querySelectorAll('[data-cap-app-edit]').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const item = (ctx.mcp.personal || []).find(x => x.id === button.dataset.capAppEdit);
-        if (item) ctx.onEditPersonal(item);
-      });
-    });
   }
 
   function marketSource(item) {
@@ -242,11 +129,15 @@
     return byKey;
   }
 
-  function marketRows(catalog) {
+  function marketItems(catalog) {
     const isWorkspaceApp = global.SoduWorkPluginPresentation && global.SoduWorkPluginPresentation.isWorkspaceApp;
-    const builtIns = bundledBuiltIns(catalog);
     return (catalog.items || []).filter(item =>
-      !item.personal && item.listed !== false && !(isWorkspaceApp && isWorkspaceApp(item))).map(function (item) {
+      !item.personal && item.listed !== false && !(isWorkspaceApp && isWorkspaceApp(item)));
+  }
+
+  function marketRows(catalog) {
+    const builtIns = bundledBuiltIns(catalog);
+    return marketItems(catalog).map(function (item) {
       const policy = item.marketPolicy || {};
       const taskOnly = policy.installation === 'not_available';
       const defaultInstall = policy.installation === 'installed_by_default';
@@ -278,7 +169,7 @@
     const kind = presentation ? presentation.iconKind(plugin, hasWorkflow) : 'plugin';
     const tone = presentation ? presentation.toneClass(plugin, hasWorkflow) : 'tone-5';
     const image = presentation ? presentation.brandIcon(plugin, hasWorkflow) :
-      ICON.app + (global.SoduWorkPluginIcon ? global.SoduWorkPluginIcon.image(plugin.icon) : '');
+      APP_ICON + (global.SoduWorkPluginIcon ? global.SoduWorkPluginIcon.image(plugin.icon) : '');
     return '<span class="cap-plugin-brand ' + tone + ' icon-' + kind +
       '" aria-hidden="true">' + image + '</span>';
   }
@@ -328,6 +219,11 @@
       '<template>' + items.slice(1).map(item => marketRow(item, true)).join('') + '</template>' +
       '<span class="cap-market-announcement" aria-live="polite" data-user-content></span>' +
       '<div class="cap-market-controls">' + dots + '</div></div>';
+  }
+
+  function marketEmpty(title, detail) {
+    return '<div class="cap-empty sw-empty-state"><span class="sw-empty-state-icon">' + MARKET_EMPTY_ICON +
+      '</span><b class="sw-empty-state-title">' + h(title) + '</b><p class="sw-empty-state-description">' + h(detail) + '</p></div>';
   }
 
   function bindMarketActions(root, ctx) {
@@ -426,9 +322,9 @@
         '<button type="button" class="cap-market-toggle" data-market-available aria-pressed="' +
         onlyUninstalled + '"><i aria-hidden="true"></i>仅看未安装</button></div>' +
         (rows.length ? '<div class="cap-market-list">' + rows.map(item => marketRow(item)).join('') + '</div>' :
-          fallback ? '' : '<div class="cap-empty"><b>' + (query ? '没有匹配的企业插件' :
-            onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' :
-              '企业市场还没有可用插件') + '</b></div>');
+          fallback ? '' : marketEmpty(
+            query ? '没有匹配的企业插件' : onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' : '企业市场还没有可用插件',
+            query ? '换个关键词搜索能力、来源或分类。' : onlyUninstalled ? '取消筛选后可以查看市场中的全部插件。' : view.selected ? '管理员将已上架的插件分配到此分类后，你可以在这里查看。' : '发布的插件会在这里展示，稍后可以刷新市场。'));
       target.innerHTML = target === content
         ? '<section class="cap-market" aria-label="发现企业已发布的插件，查看详情后按需安装。">' +
           marketBanner(highlights) + '<div class="cap-market-results">' + results + '</div></section>'
@@ -446,16 +342,6 @@
     if (carousel) bindCarousel(carousel, highlights, ctx);
   }
 
-  function appCount(data, mcp, companyMcp) {
-    return appRows(data || {}, mcp || {}, companyMcp).filter(item => item.enabled).length;
-  }
-
-  function marketCount(catalog) {
-    const isWorkspaceApp = global.SoduWorkPluginPresentation && global.SoduWorkPluginPresentation.isWorkspaceApp;
-    return ((catalog || {}).items || []).filter(item =>
-      !item.personal && item.listed !== false && !(isWorkspaceApp && isWorkspaceApp(item))).length;
-  }
-
-  global.SoduWorkCapabilityDirectory = { appCount, marketCount, renderApps, renderMarket,
-    categoryFor, categoryView, bindCategoryFilters };
+  global.SoduWorkCapabilityDirectory = { marketCount: catalog => marketItems(catalog || {}).length,
+    renderMarket, categoryFor, categoryView };
 })(window);

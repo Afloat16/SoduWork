@@ -2,11 +2,13 @@
 // Real BrowserWindow destruction/recreation, production preload, complete desk
 // graph and main.js window routing. Auth/Hub/Agent responses are isolated fixtures.
 const fs = require('node:fs'), path = require('node:path'), electron = require('electron');
+const profileBase = process.platform === 'win32' ? 'D:/SoduWorkTests' : require('node:os').tmpdir();
+const profilePrefix = path.resolve(profileBase, 'workspace-reopen-');
 const output = path.resolve(__dirname, '../../outputs/workspace-reopen-20261014');
 fs.mkdirSync(output, { recursive: true });
 if (typeof electron === 'string') {
-  const base = 'D:/SoduWorkTests'; fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, 'workspace-reopen-'));
+  fs.mkdirSync(profileBase, { recursive: true });
+  const root = fs.mkdtempSync(profilePrefix);
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
@@ -23,7 +25,8 @@ if (typeof electron === 'string') {
   (async () => {
     if (process.argv.includes('--model-layout-only')) { await run('model-layout'); return; }
     if (process.argv.includes('--code-account-layout-only')) { await run('code-account-layout'); return; }
-    if (process.argv.includes('--font-only')) { await run('font'); return; }
+    if (process.argv.includes('--density-only')) { await run('density'); return; }
+    if (process.argv.includes('--font-only')) { await run('density'); await run('font'); return; }
     await run('reopen'); await run('cold');
     const reports = ['reopen', 'cold'].map(phase => JSON.parse(fs.readFileSync(path.join(output, phase + '.json'), 'utf8')));
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ ok: true, profile: root, reports }, null, 2));
@@ -35,7 +38,7 @@ if (typeof electron === 'string') {
   const { limitSnapshot } = require('../main/pi-session/snapshot-window');
   const phase = process.argv.find(arg => arg.startsWith('--phase='))?.slice(8);
   const profile = process.argv.find(arg => arg.startsWith('--profile='))?.slice(10);
-  if (!profile || !path.resolve(profile).startsWith(path.resolve('D:/SoduWorkTests/workspace-reopen-'))) throw Error('Isolated profile required');
+  if (!profile || !path.resolve(profile).startsWith(profilePrefix)) throw Error('Isolated profile required');
   fs.mkdirSync(profile, { recursive: true }); app.setPath('userData', profile);
   app.on('window-all-closed', () => {});
   const report = { ok: false, scope: 'Production window route/preload/renderer; synthetic auth, Hub and Agent; no external model or user data', checks: [], timings: [] };
@@ -92,9 +95,11 @@ if (typeof electron === 'string') {
     'work-preview-occlusion', 'access-preferences-get', 'file-open-list', 'platform-connection-status',
     'personal-plugin-list', 'personal-plugin-debug', 'pi-session-mode', 'work-preview-destroy', 'recent-workspace-get',
     'work-preview-reset-embedded', 'work-preview-app-data-changed', 'pi-session-conversation-runtimes',
-    'window-shortcuts-state', 'release-notes-release', 'cloud-computer-status']) {
+    'window-shortcuts-state', 'release-notes-release', 'cloud-computer-status',
+    'requirement-diagnostics-enabled', 'device-direct-sidebar-order']) {
     handle(channel, () => ({ ok: true, items: [], files: [], runtimes: [], capabilities: [] }));
   }
+  handle('release-notes-claim', () => null);
   handle('work-root-default', () => profile);
   handle('pi-session-workdir', () => ({ dir: profile, name: 'Fixture workspace' }));
   let win, route, holdBoot = false;
@@ -167,6 +172,7 @@ if (typeof electron === 'string') {
             ? { minWidth: spec.minW, minHeight: spec.minH } : { minWidth: 800, minHeight: 540 }, remember() {} },
         rendererRoot: () => client, _workspaceTitlebar: { windowOptions: () => ({}), attach() {} },
         BrowserWindow: FixtureWindow, _appIcon: () => undefined, __dirname: client, path,
+        app, powerMonitor: electron.powerMonitor, process: { platform: process.platform, argv: [] },
         attachWorkWindowRecovery() {}, revealWorkWindow() {}, setTimeout, clearTimeout };
       vm.runInNewContext(main.slice(start, end), route);
       // Existing windows queue navigation until the renderer reports readiness.
@@ -186,6 +192,7 @@ if (typeof electron === 'string') {
           window.fixtureUser='unbound';
           const fixtureProjectTask=${JSON.stringify(projectTask)};
           window.SoduWorkAPI=new Proxy({online:true,taskStorageKey:kind=>fixtureUser+':'+kind,
+            hubBase:()=>'fixture-hub',clientAccountRequest:async()=>({ok:true,items:[],documents:[]}),
             clientAuthSnapshot:()=>({state:fixtureUser==='unbound'?'pending':'active',clientId:'fixture-device',
               user:fixtureUser==='unbound'?null:{id:fixtureUser,displayName:'示例用户',username:'demo.user'}}),
             myModels:async()=>({usable:[]}),pluginCatalog:async()=>({items:[]}),listTeammates:async()=>[],
@@ -200,6 +207,10 @@ if (typeof electron === 'string') {
         return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       });
       await open(phase === 'reopen' ? { panel: 'workspace', view: 'account' } : undefined);
+      if (phase === 'font' || phase === 'density') {
+        const bus = main.slice(main.indexOf("ipcMain.on('soduwork-work-broadcast'"));
+        vm.runInNewContext(bus.slice(0, bus.indexOf('\n});') + 4), {ipcMain, BrowserWindow});
+      }
       if (phase === 'model-layout' || phase === 'code-account-layout') {
         const workspace = win;
         workspace.setBounds({ x: 0, y: 0, width: 1440, height: 900 });
@@ -208,8 +219,6 @@ if (typeof electron === 'string') {
       } else if (phase === 'font') {
         const workspace = win;
         await js('openTaskConversation(fixtureProjectTask.id, fixtureProjectTask.title, {source:"task-list", chatId:"project-chat"})');
-        const bus = main.slice(main.indexOf("ipcMain.on('soduwork-work-broadcast'"));
-        vm.runInNewContext(bus.slice(0, bus.indexOf('\n});') + 4), {ipcMain, BrowserWindow});
         await openPreferences();
         await click('#wsSettingsDialog [data-view="skin"]');
         const bounds = [workspace.getBounds(), win.getBounds()];
@@ -224,6 +233,7 @@ if (typeof electron === 'string') {
           assert.equal(cfg, scale);
           const settings = await measure(win, ['.ws-settings-sidebar .ws-nav-item','.sm-title','#fontSeg button']);
           await click('#wsSettingsDialog [data-view="account"]');
+          await until('document.querySelector("#personalAccountContent [data-email-change]")');
           await click('[data-email-change]');
           const dialog = await measure(win, ['.ac-email-change .ac-muted', '.ac-email-change button[type=submit]']);
           await click('.ac-email-change [data-ac-close]');
@@ -265,10 +275,17 @@ if (typeof electron === 'string') {
           await until('!document.querySelector(".ce-dialog[open]")');
         }
         assert.notEqual(report.cloudIconColors['soduwork-logo'], report.cloudIconColors['bear-ruby']);
-        const prefs = win;
-        await click('#wsSettingsDialog [data-view="skin"]');
-        win = workspace;
         report.checks.push('Compared cloud icons and verified setup dialog accent colors under two built-in skins');
+        report.fontSizes = rows;
+        report.checks.push('Default desktop, sidebar, preferences and account dialog scale together; reopening restores large text');
+        console.log(JSON.stringify(report.fontSizes));
+      } else if (phase === 'density') {
+        const workspace = win, prefs = await openPreferences();
+        await click('#wsSettingsDialog [data-view="skin"]');
+        await click('#fontSeg [data-font="large"]');
+        const bounds = [workspace.getBounds(), prefs.getBounds()];
+        win = workspace;
+        await until('Store.cfg.fontScale === "large"');
         await js(`{const now = Date.now();
           const item = {id:'density',title:'示例需求',kind:'requirement',status:'doing',createdAt:now,start:now,due:now,
             myRoles:['creator','executor'],assigneeName:'示例用户'};
@@ -280,24 +297,55 @@ if (typeof electron === 'string') {
         await click('.rq-menu-toggle'); await click('[data-rq-view="gantt"]');
         await click('[data-rq-scope="all"]');
         await until('document.querySelector(".gv-bar")');
-        const density = [];
-        report.ganttSizes = density;
+        const chartGeometry = () => js(`['.gv-daynum','.gv-row:not(.gv-headrow) .gv-lane','.gv-bar'].map((s,i) => {
+          const r=document.querySelector(s).getBoundingClientRect(); return i===0 ? r.width : r.height;
+        })`);
+        const initialGeometry = await chartGeometry();
         for (const choice of ['small','medium','large']) {
           win = prefs; await click(`#scaleSeg [data-scale="${choice}"]`);
           win = workspace;
           await until(`Store._cfg.uiScale === '${choice}'`);
-          density.push(await js(`['.gv-daynum','.gv-row:not(.gv-headrow) .gv-lane','.gv-bar'].map((s,i) => {
-            const r=document.querySelector(s).getBoundingClientRect(); return i===0 ? r.width : r.height;
-          })`));
+          assert.equal(await js('Store.cfg.ganttDensity'), undefined, 'desktop size must not save a density preference');
+          assert.deepEqual(await chartGeometry(), initialGeometry, 'desktop size leaves the chart alone');
+        }
+        win = prefs;
+        await click('.skin-card[data-id="box-biz"]');
+        win = workspace;
+        await until('currentSkinId() === "box-biz"');
+        await click('.rq-menu-toggle');
+        const density = [];
+        report.ganttSizes = density;
+        for (const choice of ['small','medium','large']) {
+          await click(`[data-rq-density="${choice}"]`);
+          density.push(await chartGeometry());
+          assert.equal(await js('Store.cfg.uiScale'), 'large');
+          assert.equal(await js('Store.cfg.fontScale'), 'large');
         }
         for (let i = 0; i < 3; i++) assert.ok(density[0][i] < density[1][i] && density[1][i] < density[2][i], JSON.stringify(density));
+        win.webContents.debugger.attach('1.3');
+        try {
+          await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled:true});
+          await js('document.querySelector("[data-rq-density=small]").focus()');
+          for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
+          await until('document.activeElement.matches("[data-rq-density=medium]:focus-visible")');
+          assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+          for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Space'});
+          await until('Store.cfg.ganttDensity === "medium" && document.activeElement.ariaPressed === "true"');
+          assert.deepEqual(await chartGeometry(), density[1]);
+        } finally {
+          win.webContents.debugger.detach();
+        }
+        report.checks.push('Keyboard focus and live Gantt density changes in the multicolor theme');
+        await click('[data-rq-density="small"]');
+        win = prefs;
+        await until('Store.cfg.ganttDensity === "small"');
+        assert.equal(await js('document.querySelector("#scaleSeg .active").dataset.scale'), 'large');
+        win = workspace;
         assert.deepEqual([workspace.getBounds(), prefs.getBounds()], bounds);
-        report.checks.push('Changed the requirement Gantt density in both open windows');
+        report.checks.push('Desktop size, requirement Gantt density and font size are independent across windows');
         await close(); await open();
+        assert.equal(await js('Store.cfg.ganttDensity'), 'small');
         assert.equal(await js('document.documentElement.style.getPropertyValue("--ui-scale")'), '1.22');
-        report.fontSizes = rows;
-        report.checks.push('Default desktop, sidebar, preferences and account dialog scale together; reopening restores large text');
-        console.log(JSON.stringify(report.fontSizes));
       } else if (phase === 'cold') {
         assert.equal(await js('WorkspaceHost.view'), 'create');
         assert.equal(await js('NativeChat.hasSession()'), false);

@@ -1,5 +1,5 @@
 /* Per-account, per-device opt-in. Only Hub-confirmed claims can start work
- * automatically. A task.created notification or an assignment is not a claim. */
+ * automatically. Project pickup converts eligible work into a Hub claim. */
 (function (global) {
   'use strict';
   const refreshMs = 60000;
@@ -45,8 +45,25 @@
     if (!(await plugins()).some(item => item.id === pluginId)) throw Error('所选插件不可用，请重新选择');
     return [{pluginId}];
   }
-  const keyFor = (mode, t) => JSON.stringify([mode, t.id, project(t), mode === 'review'
-    ? review().key(t) : [t.requirementVersion, t.repoId || '', t.repositoryIssue?.catalogId || '', route(t)]]);
+  function keyFor(mode, t) {
+    const correction = t.workRouting?.reworkPending;
+    const target = mode === 'review' ? review().key(t) : correction?.requestId ?
+      [t.requirementVersion, 'rework', correction.requestId, correction.versionId] :
+      [t.requirementVersion, t.repoId || '', t.repositoryIssue?.catalogId || '', route(t)];
+    return JSON.stringify([mode, t.id, project(t), target]);
+  }
+  // A reviewer cannot grant access to an executor's machine. Require both
+  // the original local opt-in receipt and today's unchanged project grant.
+  function canRework(state, task, requestId) {
+    const {plan, execute:config} = state;
+    const auth = api().clientAuthSnapshot();
+    return plan?.rework === true && plan.projectId === task.projectId && route(task) === 'local' &&
+      task.ownerClientId === auth.clientId && task.assigneeUserId === auth.user?.id &&
+      execute().eligible(task, {adapterId:config.agentId, reworkRequestId:requestId}) &&
+      state.jobs.some(first => first.id === task.id && first.mode === 'execute' && first.allowRework === true &&
+        first.status === 'started' && first.projectId === plan.projectId && first.version === task.requirementVersion &&
+        sameOptions(first, config) && first.conversationId && first.conversationId === task.workRouting.conversationTurn?.conversationId);
+  }
   function eligible(mode, t, manual, adapterId, legacyClaim = false) {
     if (!t?.id || t.archivedAt || !global.Requirements.isRequirement(t)) return false;
     if (mode === 'review') return !!(review()?.eligible(t) && review().key(t));
@@ -76,12 +93,22 @@
     pluginId: validPlugin(value?.pluginId) ? value.pluginId : '',
   });
   const sameOptions = (a, b) => a.agentId === b.agentId && a.accessMode === b.accessMode && a.pluginId === b.pluginId;
+  const validPlan = plan => typeof plan?.projectId === 'string' && !!plan.projectId &&
+    plan.projectId.length <= 36 && plan.projectId.trim() === plan.projectId && typeof plan.includePool === 'boolean' &&
+    (plan.rework === undefined || typeof plan.rework === 'boolean');
+  const inScope = (state, task) => !state.plan || state.plan.projectId === project(task);
+  let nextPickup = 0, pickupStatus = '', pickupState = 'running', planRevision = 0;
   function read(scope = storage()) {
     let data;
     try {
       data = scope && JSON.parse(global.localStorage.getItem(scope));
     } catch (_) {}
-    const execute = setting(data?.execute), review = setting(data?.review);
+    const stageSetting = value => setting(value?.enabled === 'project'
+      ? {...value, enabled: validPlan(data?.plan)} : value);
+    const execute = stageSetting(data?.execute), review = stageSetting(data?.review);
+    const plan = validPlan(data?.plan) && execute.enabled && review.enabled ? data.plan : null;
+    // A damaged project opt-in must never become an account-wide opt-in.
+    if (data?.plan != null && !plan) execute.enabled = review.enabled = false;
     // Prior opt-ins covered one project. Keep deduplication receipts, never
     // turn that narrower consent into a device-wide opt-in or replay old jobs.
     const jobs = Array.isArray(data?.jobs) ? data.jobs.filter(j => {
@@ -91,13 +118,18 @@
       // Never elevate pending work authorized under the old standard-only policy.
       if (j.accessMode === undefined) { j.accessMode = 'standard'; j.pluginId = ''; }
       return validAgent(j.agentId) && ['standard','full'].includes(j.accessMode) && validPlugin(j.pluginId) &&
-        (j.manual === true || config.enabled && sameOptions(config, j));
+        (j.manual === true || config.enabled && sameOptions(config, j) &&
+          (!plan || j.projectId === plan.projectId));
     }) : [];
-    return {execute, review, jobs};
+    return {execute, review, jobs, plan};
   }
   function save(data, scope) {
     if (!scope || storage() !== scope) return false;
-    try { global.localStorage.setItem(scope, JSON.stringify(data)); }
+    // Older desktops only understand enabled === true (account wide).
+    // A project grant must remain off when that client reads this key.
+    const stored = data.plan ? {...data, execute:{...data.execute, enabled:'project'},
+      review:{...data.review, enabled:'project'}} : data;
+    try { global.localStorage.setItem(scope, JSON.stringify(stored)); }
     catch (_) { global.petSay?.('无法保存机器人设置，已暂停本次操作'); return false; }
     global.RequirementBotPanel?.sync();
     return true;
@@ -108,18 +140,36 @@
     const {enabled, agentId, accessMode, pluginId} = {...state[mode], ...options};
     if (typeof enabled !== 'boolean' || !validAgent(agentId) || !['standard','full'].includes(accessMode) ||
         !validPlugin(pluginId)) return false;
-    if (enabled && !ready()) return false;
+    if ((enabled && !ready()) || (state.plan && !enabled)) return false;
     const next = {enabled, agentId, accessMode, pluginId};
     if (state[mode].enabled === enabled && sameOptions(state[mode], next)) return true;
     state[mode] = next;
     state.jobs = state.jobs.filter(j => j.mode !== mode || j.manual || j.status !== 'waiting');
     if (!save(state, scope)) return false;
+    nextPickup = 0; pickupStatus = ''; pickupState = 'running';
     schedule();
     return true;
   }
-  function job(mode, task, manual, {agentId, accessMode, pluginId}) {
+  function configurePlan(plan) {
+    const scope = storage(), state = read(scope);
+    if (!scope || (plan !== null && (!validPlan(plan) || !ready()))) return false;
+    if (!plan && !state.plan) return true;
+    state.plan = plan && {projectId:plan.projectId, includePool:plan.includePool, ...(plan.rework ? {rework:true} : {})};
+    // Do not carry project-scoped consent back to all projects.
+    state.execute.enabled = state.review.enabled = !!plan;
+    state.jobs = state.jobs.filter(j => j.manual || j.status !== 'waiting');
+    if (!save(state, scope)) return false;
+    planRevision++; nextPickup = 0; pickupStatus = ''; pickupState = 'running';
+    global.RequirementBotPanel?.sync();
+    schedule();
+    return true;
+  }
+  function job(mode, task, manual, {agentId, accessMode, pluginId}, plan) {
+    const revise = !manual && mode === 'execute' && plan?.rework && route(task) === 'local';
+    const requestId = task.workRouting?.reworkPending?.requestId;
     return {key:keyFor(mode, task), mode, id:task.id, agentId, accessMode, pluginId,
-      version:task.requirementVersion, status:'waiting', manual, at:Date.now(), retries:0};
+      ...(revise ? requestId ? {reworkRequestId:requestId} : {allowRework:true} : {}),
+      projectId:project(task), version:task.requirementVersion, status:'waiting', manual, at:Date.now(), retries:0};
   }
   // Older project-scoped jobs had no selected runtime. A blocked receipt can be
   // superseded only by a new opt-in and a Hub-confirmed, never-started Issue.
@@ -146,9 +196,9 @@
   function addJob(task, manual, mode, legacyClaim) {
     const scope = storage(), state = read(scope);
     const config = state[mode];
-    if (!scope || !ready() || (!manual && !config.enabled) ||
+    if (!scope || !ready() || (!manual && (!config.enabled || !inScope(state, task))) ||
         !eligible(mode, task, manual, config.agentId, legacyClaim)) return false;
-    const next = job(mode, task, manual, config);
+    const next = job(mode, task, manual, config, state.plan);
     if (legacyClaim) next.legacyClaim = true;
     const old = state.jobs.find(j => j.key === next.key);
     if (old && !(manual && (['blocked','canceled'].includes(old.status) || previousReview(old)))) return false;
@@ -161,12 +211,13 @@
   async function claimed(task) {
     // A team-inbox response has no role projection. Fetch it from Hub, never
     // infer the right to run from a local notification or a stale cache.
-    const scope = storage(), generation = epoch;
-    const config = read(scope).execute;
-    if (!scope || !config.enabled || task.ownerClientId !== api()?.clientId) return;
+    const scope = storage(), generation = epoch, revision = planRevision;
+    const state = read(scope), config = state.execute;
+    if (!scope || !config.enabled || !inScope(state, task) || task.ownerClientId !== api()?.clientId) return;
     try {
       const fresh = await api().getTask(task.id);
-      if (scope !== storage() || generation !== epoch || !sameOptions(config, read(scope).execute) || fresh.id !== task.id ||
+      if (scope !== storage() || generation !== epoch || revision !== planRevision ||
+          !sameOptions(config, read(scope).execute) || fresh.id !== task.id ||
           project(task) !== project(fresh) || task.requirementVersion !== fresh.requirementVersion ||
           (task.repoId || '') !== (fresh.repoId || '')) return;
       // Only the direct response to a successful claim supports older Hub
@@ -192,10 +243,11 @@
     if (epoch !== generation || !ready() || scope !== storage()) return false;
     const state = read(scope);
     const config = state[item.mode];
-    return (item.manual || config.enabled) && sameOptions(config, item) &&
-      state.jobs.some(j => j.key === item.key && j.status === 'starting' && j.at === item.at);
+    return (item.manual || config.enabled && inScope(state, item)) && sameOptions(config, item) &&
+      (!(item.allowRework || item.reworkRequestId) || state.plan?.rework === true) &&
+      state.jobs.some(j => j.key === item.key && j.status === item.status && j.at === item.at);
   }
-  const retryRead = {ok:false, reason:'未能核对需求，请检查连接'};
+  const retryRead = {ok:false, code:'DETAIL_UNAVAILABLE', reason:'未能核对需求，请检查连接'};
   const retryPreflight = {ok:false, reason:'执行机或仓库暂未就绪，请检查后重试'};
   // Only the Hub can confirm that no workflow was started. Never trust
   // retry hints from an agent, a failed POST or a local execution session.
@@ -204,6 +256,7 @@
     ['ISSUE_UNAVAILABLE','暂时无法查询来源 Issue'], ['BRANCH_UNAVAILABLE','暂时无法读取远端分支'],
   ]);
   const preflightReasons = new Map([...transient,
+    ['START_UNCONFIRMED','启动结果不明，请先核对执行记录再手动重试'],
     ['DETAIL_UNAVAILABLE','暂时无法读取需求详情'],
     ['ISSUE_FORBIDDEN','无权读取来源 Issue'], ['ISSUE_NOT_FOUND','找不到来源 Issue'],
     ['BRANCH_FORBIDDEN','请检查仓库访问权限'], ['BRANCH_INVALID','请检查仓库地址和目标分支'],
@@ -236,12 +289,20 @@
     return ['AbortError','TimeoutError','TypeError'].includes(error?.name) ||
       ['ETIMEDOUT','ECONNRESET'].includes(error?.code);
   }
-  async function launch(item, isCurrent) {
+  // Only read-only preparation may return this private retry marker. Never
+  // derive retry permission from a session or from an untrusted error message.
+  function readFailure(error) {
+    if (temporaryReadError(error)) return retryRead;
+    throw error;
+  }
+  async function launch(item, isCurrent, begin) {
     const adapterId = item.agentId;
+    const authorizedTask = task => item.reworkRequestId ? canRework(read(), task, item.reworkRequestId) :
+      eligible(item.mode, task, item.manual, adapterId, item.legacyClaim);
     // A long queue can outlive a one-off confirmation. Automatic jobs have
     // ongoing consent only if the current projection still matches the job.
     if (Date.now() - item.at > 15 * 60 * 1000 && (item.manual || !tasksNow().some(t =>
-      t.id === item.id && eligible(item.mode, t, false, adapterId) && item.key === keyFor(item.mode, t))))
+      t.id === item.id && authorizedTask(t) && item.key === keyFor(item.mode, t))))
       return {ok:false, reason:'排队已超时，请重新确认'};
     let task;
     try { task = await api().getTask(item.id); }
@@ -257,16 +318,18 @@
       }
       return {ok:false, reason:'未能核对需求，请检查连接或权限'};
     }
-    if (!isCurrent() || !eligible(item.mode, task, item.manual, adapterId, item.legacyClaim) ||
+    if (!isCurrent() || !task || !authorizedTask(task) ||
         (item.recheckIdleClaim && !idleClaim(task)) || item.key !== keyFor(item.mode, task) ||
         item.version !== task.requirementVersion)
       return {ok:false, reason:'需求或权限已变更，请重新确认'};
-    const options = {isCurrent, adapterId, accessMode:item.accessMode, pluginId:item.pluginId};
+    const options = {isCurrent, beforeOpen:begin, adapterId, accessMode:item.accessMode, pluginId:item.pluginId};
     if (item.mode === 'review') return review().run(task, options);
     if (route(task) === 'issue') {
-      const health = await global.soduWorkAPI?.conversationSession?.probe(adapterId);
+      let health;
+      try { health = await global.soduWorkAPI?.conversationSession?.probe(adapterId); }
+      catch (error) { return readFailure(error); }
       if (!available(adapterId, health, item.accessMode)) return {ok:false, reason:'执行底座不可用，请重新选择'};
-      if (!isCurrent()) return {ok:false, reason:'接单设置已变化'};
+      if (!begin()) return {ok:false, reason:'接单设置已变化'};
       const requireClaim = !item.manual && task.claimedByMe === true;
       // The project workflow owns permissions on unclaimed manual assignments.
       const result = await api().dispatchClaimedIssue(task, adapterId, {requireClaim,
@@ -281,22 +344,100 @@
       }
       return {ok:false, code, reason:result?.detail || preflightReasons.get(code) || '尚未启动项目流程'};
     }
-    return execute().run(task, {...options, artifactOnly:route(task) === 'artifact'});
+    return execute().run(task, {...options, artifactOnly:route(task) === 'artifact',
+      allowRework:item.allowRework === true, reworkRequestId:item.reworkRequestId});
   }
-  async function step(scope, generation) {
+  const pickupProblems = new Map([
+    [403, '当前账号或设备无法接单，请检查项目权限'],
+    [404, '项目不可用，请检查项目或服务端版本'],
+    [422, '请检查接单设置中的底座和权限'],
+  ]);
+  async function pickup(scope, generation, state) {
+    const plan = state.plan, config = state.execute, revision = planRevision;
+    if (!plan || Date.now() < nextPickup) return;
+    const currentPlan = () => {
+      const latest = read(scope);
+      return generation === epoch && revision === planRevision && ready() && storage() === scope &&
+        latest.plan?.projectId === plan.projectId && latest.plan.includePool === plan.includePool &&
+        sameOptions(latest.execute, config);
+    };
+    // Multiple websocket events (including our own claim) must not drain the pool.
+    nextPickup = Date.now() + refreshMs / 2;
+    let message = '项目接单暂不可用，将自动重试', phase = 'waiting';
+    try {
+      const health = await global.soduWorkAPI?.conversationSession?.probe(config.agentId);
+      if (!available(config.agentId, health, config.accessMode)) {
+        message = '执行底座暂不可用，将自动重试';
+        return;
+      }
+      if (config.pluginId) {
+        phase = 'attention';
+        message = '所选插件不可用，请重新选择';
+        await selectedPlugins(config.pluginId);
+        phase = 'waiting';
+        message = '项目接单暂不可用，将自动重试';
+      }
+      if (!currentPlan()) return;
+      let result;
+      try {
+        result = await api().claimNextRequirement({projectId:plan.projectId, includePool:plan.includePool,
+          agentId:config.agentId, accessMode:config.accessMode});
+      } catch (error) {
+        if (!currentPlan()) return;
+        if (pickupProblems.has(error?.status)) {
+          phase = 'attention';
+          message = pickupProblems.get(error.status);
+          // A changed configuration resets this delay immediately.
+          nextPickup = Date.now() + 5 * refreshMs;
+        } else if (error?.status === 401) message = '请检查登录状态，恢复后将继续接单';
+        return;
+      }
+      if (!currentPlan() || result?.ok !== true) return;
+      phase = result.state === 'blocked' ? 'attention' : 'running';
+      if (result.state === 'claimed' && result.taskId) {
+        // A claim receipt is not execution authority. Require a fresh personal
+        // projection, just like a manual claim, even when the socket is late.
+        message = '已接单，正在核对执行状态';
+        const fresh = await api().getTask(result.taskId);
+        if (!currentPlan() || fresh?.id !== result.taskId || project(fresh) !== plan.projectId) return;
+        if (fresh.claimedByMe === true) enqueue(fresh);
+        await Store.refreshTasks?.({reconnect:true});
+      } else if (result.state === 'empty') message = '等待项目需求';
+      else if (result.state === 'busy') message = '已有任务，交付后继续接单';
+      else if (result.state === 'blocked') message = '请检查需求依赖、项目流程或执行机';
+    } catch (_) {
+      // Ambiguous POSTs are reconciled from the next task snapshot, never replayed here.
+    } finally {
+      if (currentPlan()) { pickupStatus = message; pickupState = phase; global.RequirementBotPanel?.sync(); }
+    }
+  }
+  async function step(scope, generation, locked = false) {
     if (!ready() || !scope || generation !== epoch || storage() !== scope) return;
     let state = read(scope);
+    // A Web Lock covers the entire send. Only its next holder can know that
+    // no other window is still awaiting the previous acknowledgement.
+    if (locked && state.jobs.some(j => j.status === 'starting')) {
+      for (const job of state.jobs) {
+        if (job.status !== 'starting') continue;
+        job.status = 'blocked';
+        job.preflightCode = 'START_UNCONFIRMED';
+        delete job.recheckIdleClaim;
+      }
+      if (!save(state, scope)) return;
+    }
     if (state.jobs.length > 100) {
-      const live = new Set(tasksNow().filter(t => ['ready','reviewing'].includes(global.Requirements.stage(t))).map(t => t.id));
+      const live = new Set(tasksNow().filter(t => ['ready','reviewing','delivering'].includes(global.Requirements.stage(t))).map(t => t.id));
       state.jobs = state.jobs.filter(j => j.status === 'waiting' || live.has(j.id) || Date.now() - j.at < 30 * 86400000);
     }
     if (state.execute.enabled || state.review.enabled) {
       const existing = new Map(state.jobs.map(j => [j.key, j]));
       for (const t of tasksNow()) {
+        if (!inScope(state, t)) continue;
         const mode = global.Requirements.stage(t) === 'reviewing' ? 'review' : 'execute';
         const config = state[mode];
-        if (!config.enabled || !eligible(mode, t, false, config.agentId)) continue;
-        const next = job(mode, t, false, config);
+        const requestId = mode === 'execute' && t.workRouting?.reworkPending?.requestId;
+        if (!config.enabled || !(requestId ? canRework(state, t, requestId) : eligible(mode, t, false, config.agentId))) continue;
+        const next = job(mode, t, false, config, state.plan);
         const old = existing.get(next.key);
         if (old) {
           if (mode !== 'execute' || !recoverIdleClaim(old, t, config)) continue;
@@ -309,25 +450,45 @@
     }
     const waiting = j => j.status === 'waiting' && !(j.retryAt > Date.now());
     const item = state.jobs.find(j => waiting(j) && !j.retries) || state.jobs.find(waiting);
-    if (!item) return;
-    // Persist before any native call. An interrupted/ambiguous start is never replayed.
-    item.status = 'starting';
+    if (!item) return pickup(scope, generation, state);
+    // An interrupted read is repeatable under a current, verified automatic
+    // grant. One-off decisions and legacy claims never carry over on restart.
+    if (item.manual || item.legacyClaim) item.status = 'starting';
     if (!save(state, scope)) return;
     let result;
-    try { result = await launch(item, () => current(scope, generation, item)); }
-    catch (_) { result = {ok:false, reason:'未确认启动结果，请先查看需求记录'}; }
+    const revision = planRevision;
+    const isCurrent = () => (item.manual || revision === planRevision) && current(scope, generation, item);
+    const begin = () => {
+      if (!isCurrent()) return false;
+      if (item.status === 'starting') return true;
+      // Re-read to preserve concurrent cancellations and settings. Persist the
+      // uncertain boundary before touching a native session or dispatching.
+      const live = read(scope);
+      const row = live.jobs.find(j => j.key === item.key && j.at === item.at && j.status === 'waiting');
+      if (!row) return false;
+      row.status = 'starting';
+      if (!save(live, scope)) return false;
+      item.status = 'starting';
+      return true;
+    };
+    try { result = await launch(item, isCurrent, begin); }
+    catch (_) { result = {ok:false, code:'START_UNCONFIRMED', reason:preflightReasons.get('START_UNCONFIRMED')}; }
     if (generation !== epoch || storage() !== scope) return;
     state = read(scope);
-    const latest = state.jobs.find(j => j.key === item.key && j.at === item.at);
+    const latest = state.jobs.find(j => j.key === item.key && j.at === item.at && j.status === item.status);
     if (latest) {
       const config = state[item.mode];
       const preflight = result?.retry === retryPreflight;
-      const retry = config.enabled && sameOptions(config, item) &&
+      const retry = !item.manual && revision === planRevision && config.enabled && sameOptions(config, item) &&
         (preflight || (result === retryRead || result === retryPreflight) && (latest.retries || 0) < 2);
       latest.status = retry ? 'waiting' : result?.ok ? 'started' : 'blocked';
+      if (result?.ok) {
+        latest.startedAt = Date.now();
+        if (item.allowRework && result.conversationId) latest.conversationId = result.conversationId;
+      }
       delete latest.retryAt;
       delete latest.preflightCode;
-      if (item.mode === 'execute' && preflightReasons.has(result?.code)) latest.preflightCode = result.code;
+      if (preflightReasons.has(result?.code)) latest.preflightCode = result.code;
       if (retry) {
         latest.retries = (latest.retries || 0) + 1;
         // A busy Runner or a temporary outage can last longer than two scans.
@@ -347,13 +508,80 @@
     if (result?.ok) await Store.refreshTasks?.({ reconnect: true });
   }
   const reasons = new Map();
+  const reminded = new Map();
+  const stalled = '超过 30 分钟没有进展，请核对执行记录';
+  // Never use a reply's text to infer completion or failure. A stale task
+  // snapshot is only a reminder, never permission to repeat an accepted send.
+  function activity(mode, notify = false) {
+    const state = read();
+    if (!state[mode]?.enabled) return {state:'paused', reason:''};
+    if (!ready()) return {state:'waiting', reason:'等待连接'};
+    const reviewMode = mode === 'review', now = Date.now();
+    const jobs = new Map(), revisions = new Map();
+    for (const job of state.jobs) {
+      if (job.mode !== mode) continue;
+      jobs.set(job.key,job);
+      if (job.reworkRequestId) revisions.set(job.reworkRequestId, job);
+    }
+    const uid = api().clientAuthSnapshot()?.user?.id;
+    const priority = {running:0, waiting:1, attention:2, failed:3};
+    let result = {state:'running', reason:''};
+    for (const task of tasksNow()) {
+      if (!inScope(state, task) || task.archivedAt || task.reviewedAt || task.status === 'cancel') continue;
+      const stage = global.Requirements.stage(task);
+      if (reviewMode ? !review().eligible(task) :
+          !['ready','delivering'].includes(stage) || task.ownerClientId !== api().clientId ||
+          task.assigneeUserId !== uid || task.canViewExecution === false) continue;
+      const pending = !reviewMode && task.workRouting?.reworkPending;
+      // At queue admission Hub consumes the rejection and stamps the new turn.
+      const revision = !reviewMode && !pending && revisions.get(task.workRouting?.conversationTurn?.reworkRequestId);
+      const key = revision && revision.id === task.id ? revision.key : keyFor(mode, task);
+      const item = jobs.get(key);
+      const show = (phase, reason, retryAt) => {
+        if (priority[phase] > priority[result.state] || !result.taskId ||
+            (phase === 'waiting' && result.state === 'waiting' && retryAt < result.retryAt))
+          result = {state:phase, taskId:task.id, reason, ...(retryAt ? {retryAt} : {})};
+      };
+      if (pending && (!item || item.status === 'canceled')) {
+        show('attention', '验收已退回，请查看修改意见');
+        continue;
+      }
+      if (!item || item.status === 'canceled' || item.version !== task.requirementVersion) continue;
+      if (item.status === 'blocked') {
+        show('attention', reasons.get(key) || preflightReasons.get(item.preflightCode) ||
+          (pending ? '返修未启动，请查看需求详情' : '请核对执行记录'));
+      } else if (item.status === 'waiting' && item.retryAt > now) {
+        show('waiting', reviewMode ? '验收材料暂不可用' :
+          preflightReasons.get(item.preflightCode) || '等待底座恢复', item.retryAt);
+      } else if (item.status === 'started') {
+        const progress = !reviewMode && global.Requirements.deliveryProgress?.(task);
+        const last = Math.max(item.startedAt || item.at, Number(task.updatedAt) || 0);
+        if (!reviewMode && (task.ai?.state === 'failed' || task.workRouting?.conversationTurn?.state === 'failed' ||
+            task.issueDeliveryBlock === 'execution_failed')) show('failed', progress?.guidance || '请核对执行记录');
+        else if (progress?.blocked || !reviewMode && task.status === 'paused')
+          show('attention', progress?.text || '请核对执行记录');
+        else if (now - last >= 30 * refreshMs) {
+          show('attention', stalled);
+          if (notify && reminded.get(key) !== last) {
+            reminded.set(key, last);
+            global.petSay?.(stalled);
+          }
+        } else show('running', item.reworkRequestId ? '自动返修中' :
+          reviewMode ? '已启动自动验收' : '已启动执行');
+      } else show('running', pending ? '等待自动返修' : '');
+    }
+    if (!result.taskId && !reviewMode && state.plan && pickupState !== 'running')
+      return {state:pickupState, reason:pickupStatus, ...(pickupState === 'waiting' ? {retryAt:nextPickup} : {})};
+    return result;
+  }
   async function pump() {
     if (running) { again = true; return; }
     const scope = storage(), generation = epoch, state = read(scope);
-    if (!state.execute.enabled && !state.review.enabled && !state.jobs.some(j => j.status === 'waiting')) return;
+    if (!state.execute.enabled && !state.review.enabled &&
+        !state.jobs.some(j => j.status === 'waiting' || j.status === 'starting')) return;
     running = true; again = false;
     try {
-      if (global.navigator?.locks) await global.navigator.locks.request('requirement-bots:' + scope, () => step(scope, generation));
+      if (global.navigator?.locks) await global.navigator.locks.request('requirement-bots:' + scope, () => step(scope, generation, true));
       else await step(scope, generation);
     } catch (_) { global.petSay?.('机器人已暂停，请检查需求状态'); }
     finally { running = false; if (again) schedule(); }
@@ -367,6 +595,8 @@
     try {
       const snapshot = await Store.refreshTasks?.({ reconnect:true });
       if (snapshot?.online === false || generation !== epoch || scope !== storage()) return;
+      for (const mode of ['execute','review']) activity(mode, true);
+      global.RequirementBotPanel?.sync();
       schedule();
     } catch (_) { /* Store reconnects independently. Try again on the next tick. */ }
   }
@@ -376,12 +606,14 @@
     global.addEventListener(name, schedule);
   }
   global.addEventListener('soduwork-data-scope-changed', () => {
-    epoch++; reasons.clear(); global.RequirementBotPanel?.close(); schedule();
+    epoch++; nextPickup = 0; pickupStatus = ''; pickupState = 'running'; reasons.clear(); reminded.clear();
+    global.RequirementBotPanel?.close(); schedule();
   });
   global.addEventListener('storage', event => {
     if (event.key === storage()) { global.RequirementBotPanel?.sync(); schedule(); }
   });
-  global.RequirementBots = { read, configure, validAgent, available, plugins, selectedPlugins, eligible, enqueue, cancel, keyFor, route, ready, tasksNow,
+  global.RequirementBots = { read, configure, configurePlan, activity, planStatus:() => pickupStatus,
+    validAgent, available, plugins, selectedPlugins, readFailure, eligible, enqueue, cancel, keyFor, route, ready, tasksNow,
     reason: (key, item) => reasons.get(key) ||
       preflightReasons.get((item || read().jobs.find(j => j.key === key))?.preflightCode),
     delayedClaims, retryIdle, claimed, schedule, previousReview };

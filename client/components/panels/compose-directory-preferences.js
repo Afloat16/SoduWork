@@ -59,13 +59,13 @@
         return current();
       }
       // A new directory must not retain a protected missing-model choice from the previous one.
-      await global.ComposeRuntime?.resetNewDraft?.();
+      const piReady = await global.ComposeRuntime?.resetNewDraft?.();
       if (!current()) return false;
       await (newSession ? global.ComposeModelPicker?.ready?.() : global.ComposeModelPicker?.resetDirectory?.());
       if (!current() || (!saved && !requested)) return current();
       const target = requested || saved.adapterId;
       const runtimeReady = (!saved && global.ComposeRuntime?.value?.() === target) ||
-        await global.ComposeRuntime?.restoreSelection?.(target, current);
+        await global.ComposeRuntime?.restoreSelection?.(target, current, { piReady });
       if (!current()) return false;
       const modelReady = runtimeReady && (!saved || await global.ComposeModelPicker?.restoreSelection?.(saved, current));
       if (!current()) return false;

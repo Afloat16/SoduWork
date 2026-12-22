@@ -112,9 +112,9 @@ html[data-desk-panel="workspace"] #schPanel > .sch-body > :is(.sch-recipes,.sch-
 #schPanel .sch-recipes button:is(:hover,:focus-visible) em{color:var(--accent)!important}
 #schPanel .sch-recipes button em svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #schPanel .sch-recipes button:focus-visible,#schPanel summary:focus-visible{outline:2px solid var(--accent)!important;outline-offset:3px}
-#schPanel .sk-empty{box-sizing:border-box;min-height:230px;padding:36px 20px!important;gap:10px}
-#schPanel .sk-empty > b{font:600 var(--ui-font-17, 17px)/1.5 var(--font-ui)}
-#schPanel .sk-empty > span:not(.sk-empty-ico){font:400 var(--ui-font-14-5, 14.5px)/1.7 var(--font-ui);color:var(--auto-muted)}
+#schPanel .sk-empty{box-sizing:border-box;min-height:296px;padding:30px 20px!important;gap:9px}
+#schPanel .sk-empty > b{font:600 var(--ui-font-16, 16px)/1.45 var(--font-ui);color:var(--ink-2)}
+#schPanel .sk-empty > span:not(.sk-empty-ico){font:400 var(--ui-font-13, 13px)/1.7 var(--font-ui);color:var(--auto-muted)}
 #schPanel .sk-empty-eg{display:none}
 @container automation-content (min-width:860px){
   #schPanel .sch-list{grid-template-columns:repeat(2,minmax(0,1fr))}

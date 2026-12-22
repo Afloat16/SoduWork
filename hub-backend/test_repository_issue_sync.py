@@ -454,6 +454,61 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_claim_bot_opens_a_single_github_pull_before_human_review_and_never_auto_merges(self):
         await self._github_delivery(claimed=True)
 
+    async def test_project_bot_takes_shared_issue_once_and_reaches_human_merge_gate(self):
+        await self._github_delivery(claimed=True, project_pickup=True)
+
+    async def _pending_github_issue(self, *, fallback):
+        manifest = Path(__file__).parent / "plugins" / "issue-code-delivery.json"
+        runner = await self.github_delivery_project(json.loads(manifest.read_text(encoding="utf-8"))["workflow"])
+        async with self.sessions.begin() as session:
+            profile = await session.get(am.ProjectAutomationProfile, "issue-project")
+            profile.config = {"issueDelivery": {**profile.config["issueDelivery"], "fallbackToOwner": fallback,
+                                                "executionClientId": "trusted-device"}}
+            device = await session.get(models.Client, "trusted-device")
+            headers = {"Authorization": "Device " + device_auth.issue_session(device)[0]}
+
+        self.path = "/api/v1/admin/repository-catalog/github-catalog/issue-sync"
+        self.enterContext(patch.object(sync.github_remote, "scan",
+            side_effect=lambda *args: {"issues": self.issues, "members": []}))
+        runners = self.enterContext(patch.object(runner_hub, "_RUNNERS", {}))
+        self.enterContext(patch.object(worker.issue_auto_dispatch, "_probe_source", return_value=""))
+        await self.configure()
+        self.issues = [upstream(48, assignees=[], web_url="https://github.com/example/soduwork/issues/48")]
+        self.assertEqual((await self.run_once())["autoDispatch"], {"started": 0, "pending": 1})
+        runners[runner.id] = runner
+        return headers
+
+    async def test_releasing_source_assignment_prevents_redispatch_when_runner_returns(self):
+        headers = await self._pending_github_issue(fallback=True)
+        async with self.sessions() as session:
+            tid = await session.scalar(select(models.Task.id))
+        release = await self.http.post(f"/api/v1/tasks/{tid}/release", headers=headers, json={})
+        self.assertEqual(release.status_code, 200, release.text)
+        self.assertEqual((await self.run_once())["autoDispatch"], {"started": 0, "pending": 1})
+        picked = await self.http.post("/api/v1/team/inbox/claim-next", headers=headers,
+                                      json={"projectId": "issue-project", "includePool": True})
+        self.assertEqual(picked.json().get("state"), "empty", picked.text)
+        async with self.sessions() as session:
+            task = await session.get(models.Task, tid)
+            self.assertIsNone(task.assignee_user_id)
+            self.assertIsNone(task.owner_client_id)
+            self.assertIsNone(await session.scalar(select(am.WorkflowRun.id)))
+
+    async def test_released_project_pickup_does_not_block_a_new_manual_claim(self):
+        headers = await self._pending_github_issue(fallback=False)
+        picked = await self.http.post("/api/v1/team/inbox/claim-next", headers=headers,
+                                      json={"projectId": "issue-project", "includePool": True})
+        self.assertEqual(picked.json().get("state"), "claimed", picked.text)
+        tid = picked.json()["taskId"]
+        self.assertEqual((await self.run_once())["autoDispatch"], {"started": 0, "pending": 0})
+
+        # Even the same user on the same device can change how they take the work.
+        for path in (f"tasks/{tid}/release", f"team/inbox/{tid}/claim"):
+            response = await self.http.post("/api/v1/" + path, headers=headers, json={})
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await self.run_once())["autoDispatch"], {"started": 1, "pending": 0})
+        self.assertEqual((await self.run_once())["autoDispatch"], {"started": 0, "pending": 0})
+
     async def test_gitlab_claim_resolves_explicit_repository_before_and_after_import_without_auto_run(self):
         await self._claim_mapping("catalog")
 
@@ -720,7 +775,7 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["node"]["attempt"], 2)
         self.assertEqual(response.json()["node"]["type"], "human_review")
 
-    async def _github_delivery(self, *, claimed):
+    async def _github_delivery(self, *, claimed, project_pickup=False):
         from app.connectors import github_pull_requests
         from app.connectors.github import _Client
         from app.services import release_control
@@ -772,7 +827,41 @@ class RepositoryIssueSyncTests(unittest.IsolatedAsyncioTestCase):
                     peer_headers = {"Authorization": "Device " + device_auth.issue_session(peer)[0]}
                     url = f"/api/v1/team/inbox/{task.id}"
                     await session.commit()
-                    response = await self.http.post(url + "/claim", headers=headers)
+                    if project_pickup:
+                        endpoint = "/api/v1/team/inbox/claim-next"
+                        body = {"projectId": task.project_id, "includePool": True,
+                                "agentId": "codex", "accessMode": "full"}
+                        mine = await self.http.post(endpoint, headers=headers, json={**body, "includePool": False})
+                        self.assertEqual(mine.json()["state"], "empty", mine.text)
+                        offline = await self.http.post(endpoint, headers=peer_headers, json=body)
+                        self.assertEqual(offline.json()["state"], "blocked", offline.text)
+                        unsupported = await self.http.post(endpoint, headers=headers, json=body)
+                        self.assertEqual(unsupported.json()["state"], "blocked", unsupported.text)
+                        with patch.object(runner, "caps", [*runner.caps, "issueAccess1"]):
+                            missing = await self.http.post(endpoint, headers=headers, json=body)
+                            self.assertEqual(missing.json()["state"], "blocked", missing.text)
+                            with patch.object(runner, "agents", [{"key": "codex", "name": "Codex", "auth": "authed"}]):
+                                binding = await session.get(am.PluginBinding, "issue-binding")
+                                for pin in ({"agentKind": "local:pi"}, {"runnerTags": ["other-device"]}):
+                                    binding.config = {"nodeOverrides": {"implement": {"execution": pin}}}
+                                    await session.commit()
+                                    pinned = await self.http.post(endpoint, headers=headers, json=body)
+                                    self.assertEqual(pinned.json()["state"], "blocked", pinned.text)
+                                binding.config = {}
+                                version = await session.get(am.PluginVersion, binding.version_id)
+                                version.visibility = "users"
+                                await session.commit()
+                                restricted = await self.http.post(endpoint, headers=headers, json=body)
+                                self.assertEqual(restricted.json()["state"], "blocked", restricted.text)
+                                session.add(am.PluginAudience(plugin_id=binding.plugin_id, version_id=version.id,
+                                    org_id="org-a", principal_type="user", principal_id=client.user_ref, created_by="manager"))
+                                await session.commit()
+                                response = await self.http.post(endpoint, headers=headers, json=body)
+                        self.assertEqual(response.json(), {"ok": True, "state": "claimed", "taskId": task.id})
+                        duplicate = await self.http.post(endpoint, headers=peer_headers, json=body)
+                        self.assertEqual(duplicate.json()["state"], "busy", duplicate.text)
+                    else:
+                        response = await self.http.post(url + "/claim", headers=headers)
                     self.assertEqual(response.status_code, 200, response.text)
                     await session.refresh(task)
                     payload = {"projectId": task.project_id, "repoId": task.repo_id,

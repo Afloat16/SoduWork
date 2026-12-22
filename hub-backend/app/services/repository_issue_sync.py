@@ -24,6 +24,7 @@ from . import (
     repository_issue_access,
     resource_leases,
     task_assignment,
+    task_events,
 )
 
 INTERVAL = 60
@@ -485,6 +486,10 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
                 task_id=task.id, issue_url=str(issue.get("web_url") or "")[:700]))
             if route:
                 issue_auto_dispatch.enroll(session, task, catalog_id, delivery_assignees.get(iid, ""))
+            if issue.get("state") != "opened" or (issue.get("assignees") and not owner_user_id):
+                # An ambiguous or unmapped external assignee isn't an invitation
+                # for a project bot to take ownership of the shared requirement.
+                task_events.record(session, task.id, issue_auto_dispatch.MANUAL_ASSIGNMENT_EVENT)
             created.append(task)
             if len(created) % 100 == 0:
                 # Renew inside this transaction; never commit a partial import.

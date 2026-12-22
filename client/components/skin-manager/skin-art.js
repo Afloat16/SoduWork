@@ -1,5 +1,5 @@
-/* The picker uses text-free illustrations. The logo and animated companion
-   keep their native pet renderers. Only known built-ins have local artwork. */
+/* Theme previews use the original rich illustrations. The animated companion
+   keeps its native pet renderer and remains in the separate companion picker. */
 const SkinArt = (() => {
   const cutouts = new Set(['bear-vivid', 'box-biz', 'diamond-ice', 'bear-ruby', 'jade-orb']);
   const featured = new Set(['soduwork-logo', ...cutouts, 'soduwork-signature']);
@@ -10,7 +10,11 @@ const SkinArt = (() => {
     } else if (!featured.has(id) || (kind !== 'card' && kind !== 'hero')) {
       return '';
     }
-    return 'components/skin-manager/previews/featured/' + id + '-' + kind + '.png';
+    if (id === 'soduwork-signature') {
+      return 'components/skin-manager/previews/featured/' + id + '-' + kind + '.png';
+    }
+    const suffix = kind === 'pet' ? '-pet' : '-' + kind;
+    return 'components/skin-manager/previews/featured/' + id + suffix + '.png';
   }
 
   return { source };

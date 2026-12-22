@@ -8,7 +8,7 @@
 
 ## 一、软件简介与准备工作
 
-- **软件用途**：开源的企业级 AI 原生协同平台桌面客户端。
+- **软件用途**：SoduWork 企业级 AI 协同平台的桌面客户端，源码按 [MITNC-1.0](../LICENSE) 提供。
 - **支持系统**：Windows 10 / 11、Linux（如 Ubuntu）、macOS（Apple Silicon 芯片与 Intel 芯片）。
 - **硬盘空间建议**：安装与后续使用建议预留至少 20 GB 可用硬盘空间。
 - **网络与账号准备**：确认当前网络可访问 GitHub 与目标 SoduWork 服务地址；公共服务默认连接地址为 `https://service.soduwork.ai`，企业自建服务请提前向管理员获取 Hub 地址。

@@ -76,6 +76,9 @@ async def consume_grant(session, user, client, token, purpose):
 
 
 async def revoke_devices(session, user, *, device_id=None, erase_private=False):
+    if erase_private:
+        from . import connector_storage
+        await connector_storage.forget_account(session, user.id)
     query = select(Client).where(Client.user_ref == user.id)
     if device_id:
         query = query.where(Client.id == device_id)
@@ -88,7 +91,7 @@ async def revoke_devices(session, user, *, device_id=None, erase_private=False):
             revoked_at=case((Client.auth_state == "revoked", Client.revoked_at), else_=None))
         if erase_private:
             values.update(config={}, model_keys={}, models=[], agent_models={}, git_creds={},
-                          mcp_servers=[], mcp_enabled=[], skills=[], work_root="")
+                          mcp_enabled=[], skills=[], work_root="")
         changed = await session.execute(update(Client).where(
             Client.id == device.id, Client.user_ref == user.id
         ).values(**values).execution_options(synchronize_session=False))

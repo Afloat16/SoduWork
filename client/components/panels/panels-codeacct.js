@@ -14,7 +14,6 @@
 
 let _caData = null;                 /* {git:{…}, repos:[…]} */
 let _caEdit = {};                   /* Unsaved field edits. */
-let _caKind = '';                   /* Selected credential type: token or ssh. */
 let _caTest = null;                 /* {state:'ing'|'ok'|'bad', detail} */
 let _caUrl = '';                    /* Repository used for credential testing. */
 let _caCustomMode = false;          /* Keep explicit custom input even when its URL is empty or registered. */
@@ -42,7 +41,7 @@ function _caSyncOwner() {
   if (owner === _caOwner) return;
   _caOwner = owner; _caEpoch++; _caLoadSeq++;
   _caData = null; _caEdit = {}; _caTest = null; _caUrl = '';
-  _caCustomMode = false; _caOpen = ''; _caKind = '';
+  _caCustomMode = false; _caOpen = '';
   const pending = _caPendingOps.get(owner);
   _caSaving = pending?.save || null; _caTesting = pending?.test || null;
   _caEditRevision++;
@@ -112,7 +111,6 @@ async function _caLoad() {
   _caData = r;
   if (!_caTesting) _caTest = null;
   if (!['identity', 'token', 'ssh', 'test'].includes(_caOpen)) _caOpen = 'identity';
-  _caKind = r.git.keySet ? 'ssh' : 'token';
   if (!_caUrl && !_caCustomMode) _caUrl = ((r.repos || [])[0] || {}).url || '';
   // Refreshes may finish while the user is typing. Keep their field nodes,
   // caret and draft; a later deliberate section switch uses the fresh data.
@@ -295,9 +293,7 @@ function _caMark() {
 
 function _caBind(box) {
   box.querySelectorAll('[data-caopen]').forEach((el) => el.addEventListener('click', () => {
-    const key = el.getAttribute('data-caopen');
-    _caOpen = key;
-    if (key === 'token' || key === 'ssh') _caKind = key;
+    _caOpen = el.getAttribute('data-caopen');
     _caRender();
   }));
 
@@ -325,10 +321,6 @@ function _caBind(box) {
         ? '提交记录预览 <code>' + esc(n) + ' &lt;' + esc(m) + '&gt;</code>'
         : '填写姓名和邮箱后，这里会显示代码提交中的作者信息。';
     }
-  }));
-  box.querySelectorAll('[data-ck]').forEach(el => el.addEventListener('click', () => {
-    _caKind = el.getAttribute('data-ck');
-    _caRender();
   }));
   box.querySelectorAll('[data-ceye]').forEach(el => el.addEventListener('click', () => {
     const inp = box.querySelector('[data-cf="' + el.getAttribute('data-ceye') + '"]');

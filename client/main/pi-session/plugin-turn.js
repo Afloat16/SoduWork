@@ -12,21 +12,29 @@ function requestedIds(turn) {
     .map(value => String(value || '').trim()).filter(Boolean))].slice(0, context.MAX_PLUGINS);
 }
 
-async function prepare(options, turn, cancelled = () => false, turnContext = {}, text = '') {
-  const opts = options || {}, input = turn || {}, ids = requestedIds(input);
-  let grant = null, connectors = null, cleaned = false;
+// Pi checks the selection before it changes session state. Interactive connector
+// requests must wait until the turn is active so stop and UI replies reach it.
+async function authorize(opts, input, ids, turnContext = {}) {
+  let grant = null, connectors = null, cleaned = false, activated = false;
   const cleanup = () => {
-    if (cleaned) return;
+    // A connector may complete between an early release and the await in
+    // activate(). Its own cleanup is idempotent, even after cancellation.
+    const releaseGrant = !cleaned;
     cleaned = true;
-    try { connectors?.cleanup(); } finally { grant?.cleanup?.(); }
+    try { connectors?.cleanup(); } finally { if (releaseGrant) grant?.cleanup?.(); }
   };
   const redact = value => {
     const text = connectors?.redact ? connectors.redact(value) : String(value || '');
     return grant?.redact ? grant.redact(text) : text;
   };
+  const failure = error => {
+    cleanup();
+    return { ok: false, failureKind: 'plugin-grant',
+      retrySafe: error?.pluginAuthorization?.retrySafe !== false,
+      reason: '插件没能在发送前完成授权：' + redact(error?.message || error),
+      ...(error?.pluginAuthorization ? { pluginAuthorization: error.pluginAuthorization } : {}) };
+  };
   try {
-    const rejected = creation.check(ids, input);
-    if (rejected) return { ...rejected, cleanup, redact };
     let resolved = { items: [], resourceBundles: [] };
     // Explicit plugins require strict authorization; ordinary connector fallback must not hide plugin grant failures.
     if (ids.length) {
@@ -48,26 +56,40 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {},
       error.pluginAuthorization = authorization;
       throw error;
     }
-    connectors = await connectorTurn.prepare(creation.selected(ids) || resolved.applicationUnavailable
-      ? { ...opts, resolveConnectors: undefined } : opts, cancelled, grant?.servers || [],
-      { text, turn: input, plugins: resolved.items });
-    if (connectors.blocked) {
-      cleanup();
-      return { ...connectors.blocked, cleanup, redact };
+    async function activate(cancelled = () => false, text = '') {
+      if (activated || cleaned) throw Error('本轮插件授权已使用或失效');
+      activated = true;
+      try {
+        const stopped = () => cleaned || cancelled();
+        const optional = creation.selected(ids) || resolved.applicationUnavailable ? null : opts;
+        if (!stopped()) connectors = await connectorTurn.prepare(optional, stopped, grant?.servers || [],
+          { text, turn: input, plugins: resolved.items });
+        if (!connectors || stopped()) {
+          cleanup();
+          return { ok: true, cancelled: true, manualStop: true };
+        }
+        if (connectors.blocked) {
+          cleanup();
+          return connectors.blocked;
+        }
+        return { ok: true, plugins, readRoots: resolved.readRoots || [], resourceBundles: resolved.resourceBundles || [],
+          badges: plugins.map(({pluginId, name, version, scopeLabel}) => ({pluginId, name, version, scopeLabel})),
+          cleanup, redact, hasSecrets: Boolean(grant?.redact || connectors.hasSecrets),
+          augment: (value, extraGuide) => connectors.augment(context.augment(value, plugins,
+            [resolved.applicationGuide, grant?.guide].filter(Boolean).join('\n\n'), input.pluginInputs), extraGuide),
+        };
+      } catch (error) { return failure(error); }
     }
-    return { ok: true, plugins, resourceBundles: resolved.resourceBundles || [],
-      badges: plugins.map(({pluginId, name, version, scopeLabel}) => ({pluginId, name, version, scopeLabel})),
-      cleanup, redact, hasSecrets: Boolean(grant?.redact || connectors.hasSecrets),
-      augment: text => connectors.augment(context.augment(text, plugins,
-        [resolved.applicationGuide, grant?.guide].filter(Boolean).join('\n\n'), input.pluginInputs)),
-    };
-  } catch (error) {
-    cleanup();
-    return { ok: false, failureKind: 'plugin-grant',
-      retrySafe: error && error.pluginAuthorization?.retrySafe !== false,
-      reason: '插件没能在发送前完成授权：' + redact(error && error.message || error),
-      ...(error && error.pluginAuthorization ? { pluginAuthorization: error.pluginAuthorization } : {}),
-      cleanup, redact };
-  }
+    return { ok: true, cleanup, activate };
+  } catch (error) { return failure(error); }
 }
-module.exports = { prepare, requestedIds, RESOURCE_BUNDLES };
+
+async function prepare(options, turn, cancelled = () => false, turnContext = {}, text = '') {
+  const input = turn || {}, ids = requestedIds(input);
+  const selection = creation.check(ids, input, text) || await authorize(options || {}, input, ids, turnContext);
+  const result = selection.ok ? await selection.activate(cancelled, text) : selection;
+  // Keep callbacks out of Pi's plain failure receipts. Runner always releases
+  // its prepared turn, including a rejection that has already been cleaned up.
+  return result.cleanup ? result : { ...result, cleanup() {}, redact: value => String(value || '') };
+}
+module.exports = { authorize, prepare, requestedIds, RESOURCE_BUNDLES };

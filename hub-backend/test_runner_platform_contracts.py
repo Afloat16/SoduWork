@@ -73,6 +73,8 @@ class RunnerPlatformContractTests(unittest.TestCase):
             "app/services/darwin_process_tree.py", "app/services/linux_process_tree.py",
             "app/agent_catalog.json", "app/agent_toolchains.json",
             "app/services/agent_environments.py", "app/services/agent_python_packages.py",
+            "app/services/connector_database_drivers.py", "app/services/connector_broker.py",
+            "app/services/connector_database_change.py", "app/services/connector_document_change.py",
         }
         for platform in ("win32", "darwin", "linux"):
             with self.subTest(platform=platform):
@@ -102,6 +104,10 @@ class RunnerPlatformContractTests(unittest.TestCase):
                 native = {"win32": "truststore._windows", "darwin": "truststore._macos",
                           "linux": "truststore._openssl"}[platform]
                 self.assertIn(native, captured["hiddenimports"])
+                for module in ("database_drivers", "broker", "database_change", "document_change"):
+                    self.assertIn("app.services.connector_" + module, captured["hiddenimports"])
+                providers = Path("skills/mcp-tools/connectors/providers")
+                self.assertIn((str(project / providers / "postgres.json"), str(providers)), captured["datas"])
                 retired = ("harness2", "claude_runtime", "agent_native_install")
                 self.assertFalse(any(any(name in path for name in retired) for path in inputs))
                 self.assertFalse(any(any(name in module for name in retired)

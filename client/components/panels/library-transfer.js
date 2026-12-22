@@ -9,7 +9,6 @@
   const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true">' + UPLOAD_PATH + '</svg>';
   const SAVED_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true">' + CHECK_PATH + '</svg>';
   const PREVIEW_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.2 12s3.5-6.5 9.8-6.5S21.8 12 21.8 12s-3.5 6.5-9.8 6.5S2.2 12 2.2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
-  const OUTPUT_KINDS = new Set(['website', 'document', 'presentation', 'spreadsheet', 'pdf', 'image', 'video', 'archive']);
   const LIBRARY_CHANGE_CHANNEL = 'soduwork-library-changes';
   const LIBRARY_CHANGE_STORAGE_KEY = 'soduwork-library-change';
   let libraryChangeChannel = null;

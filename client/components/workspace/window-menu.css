@@ -44,8 +44,8 @@ html[data-window-titlebar] .window-menu button,html[data-window-titlebar] .windo
 html[data-window-menu] .workspace-shell{top:var(--window-menu-height)}
 html[data-window-menu]:not([data-desk-panel="workspace"]) :is(#deskRoot,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#historyBoard,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#multiPanel,#mcPanel,#aiConsolePanel,#briefPanel,#addMask){top:var(--window-menu-height)!important}
 
-html[data-window-sidebar-hidden][data-desk-panel="workspace"]{--ws-main-left:var(--ws-rail-w,52px)!important}
-html[data-window-sidebar-hidden] #workspaceShell{--ws-main-left:var(--ws-rail-w,52px);grid-template-columns:var(--ws-rail-w,52px) minmax(0,1fr)}
+html[data-window-sidebar-hidden][data-desk-panel="workspace"]{--ws-main-left:var(--ws-rail-w,48px)!important}
+html[data-window-sidebar-hidden] #workspaceShell{--ws-main-left:var(--ws-rail-w,48px);grid-template-columns:var(--ws-rail-w,48px) minmax(0,1fr)}
 html[data-window-sidebar-hidden] #workspaceShell .ws-side,html[data-window-sidebar-hidden] #wsResizer{display:none}
 /* macOS owns the application menu and exposes the same sidebar action there. */
 html[data-window-native-menu] .wm-sidebar{display:none}
@@ -59,8 +59,8 @@ html[data-desk-panel="workspace"][data-theme] .window-menu{
   color:var(--titlebar-ink,contrast-color(var(--titlebar-base,var(--accent))));
   isolation:isolate;
 }
-/* Electron paints native caption buttons with one solid color. Finish each
-   material on that same base before the rendered strip meets the controls. */
+/* Minimal mode uses opaque native buttons. Fade the static material to
+   their base color. Flow artwork is rendered separately above this layer. */
 html[data-desk-panel="workspace"][data-theme] .window-menu::before{
   content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
   bottom:var(--titlebar-rim,0px);
@@ -68,11 +68,11 @@ html[data-desk-panel="workspace"][data-theme] .window-menu::before{
   opacity:var(--titlebar-surface-opacity,1);
   mask-image:linear-gradient(to right,black var(--titlebar-fade-start,88%),transparent 99%);
 }
-/* Fractional display scales can expose a pixel above the OS caption buttons. */
+/* Back the entire strip, including left or right native buttons, below the
+   artwork. Keep the menu and its drag region inside the OS safe area. */
 html[data-desk-panel="workspace"][data-window-titlebar="overlay"] .window-menu::after{
-  content:"";position:absolute;left:100%;top:0;height:100%;
-  width:max(0px,calc(100vw - 100% - env(titlebar-area-x,0px)));
-  background-color:inherit;pointer-events:none;
+  content:"";position:fixed;inset:0 0 auto;height:var(--window-menu-height);z-index:-2;
+  background-color:inherit;pointer-events:none;-webkit-app-region:initial;
 }
 html[data-skin="box"]:is([data-theme="vivid"],[data-theme="enlarged"]) .window-menu{
   --titlebar-base:var(--bg-0);
@@ -80,10 +80,6 @@ html[data-skin="box"]:is([data-theme="vivid"],[data-theme="enlarged"]) .window-m
 }
 html[data-skin="box"][data-character="box"][data-theme="vivid"] .window-menu{
   --titlebar-base:color-mix(in srgb,var(--boxlid-4) 7%,var(--bg-0));
-}
-html:is([data-skin="glass"],[data-skin="diamond"])[data-theme="vivid"] .window-menu{
-  --titlebar-base:color-mix(in srgb,var(--box-c2-hi) 28%,white);
-  --titlebar-ink:#16334a;
 }
 /* theme-allow: Ruby window glass palette */
 html[data-character="bear"][data-skin="ruby"][data-theme="ruby"] .window-menu{
@@ -113,16 +109,12 @@ html[data-theme="jade"] .window-menu{
   --titlebar-base:#e4f2ea;
   --titlebar-ink:var(--ink);
 }
-html[data-theme="signature"] .window-menu{
-  --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,var(--accent)) 16%,white);
-  --titlebar-ink:var(--box-ink);
-}
 html[data-theme="enlarged"] .window-menu button{
   height:30px;font-size:var(--text-sm);font-weight:500;
 }
 html[data-theme="enlarged"] .wm-sidebar svg{width:20px;height:20px}
 @media(max-width:400px){
-  html[data-window-titlebar="overlay"][data-theme="enlarged"] .window-menu nav button{padding-inline:4px}
+  html[data-window-titlebar="overlay"] .window-menu nav button{padding-inline:3px}
 }
 html[data-desk-panel="workspace"][data-theme] .window-menu button:is(:hover,[aria-expanded="true"]):not(:disabled){
   background:color-mix(in srgb,currentColor 8%,transparent);

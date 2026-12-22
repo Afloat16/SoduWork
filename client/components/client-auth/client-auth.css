@@ -133,35 +133,6 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
   display: grid;
   gap: 14px;
 }
-.soduwork-auth-preferences {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 16px;
-  -webkit-app-region: no-drag;
-}
-.soduwork-auth-preferences[hidden] { display: none; }
-.soduwork-auth-gate .soduwork-auth-preferences label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-.soduwork-auth-form .soduwork-auth-preferences input[type="checkbox"] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent, var(--auth-blue));
-}
-.soduwork-auth-preferences p {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-3, var(--auth-muted));
-}
 .soduwork-auth-connection {
   padding: 12px 14px;
   border: 1px solid #e4e9f1;

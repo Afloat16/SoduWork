@@ -95,18 +95,20 @@ chk("用户选择的模型贯通到后端且无效选择不会静默换模型",
     and "if want and not any" in proxy)
 chk("Office 适配遵循标准 Skill 且要求产出后再验证",
     "name: office" in office and "python-docx" in office and "必须验证" in office)
+# Inherited files use their verified source. Ordinary files still use the current session.
+file_open = "artifactRequest(sessionApi(), global.LocalChatFork?.fileRef?.(file) || context().ref, file, 'open')"
 chk("普通文件走消息链接，只有可运行成果进入右侧承载区",
     all(name in desk for name in ("panels-chat-tools.js", "panels-chat-chrome.js",
                                   "panels-chat-workspace.js"))
     and "data-chat-open-file" in chrome
     and "ChatWorkbench.openOutput(hit.dataset.chatOpenFile)" in chrome
-    and "artifactRequest(sessionApi(), context().ref, file, 'open')" in workspace
+    and file_open in workspace
     and "function hasVisibleTabs" in workspace)
 chk("全部标签关闭后不保留空的成果承载页",
     "if (!has) { WB.open = false; WB.maximized = false; WB.active = ''; }" in workspace
     and "previewKind(file)" in workspace
     and "WB.manualClosed = true" in workspace
-    and "artifactRequest(sessionApi(), context().ref, file, 'open')" in workspace)
+    and file_open in workspace)
 chk("工具过程使用短摘要、稳定节点和可折叠详情",
     "SHORT_SUMMARY = 38" in tools and "commandSummary" in tools
     and "data-tool-node" in chat and "ntool-head" in chat

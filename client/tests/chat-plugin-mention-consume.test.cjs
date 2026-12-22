@@ -81,6 +81,22 @@ test('creation uses the built-in catalog row for display and rechecks access bef
   api.destroy();
 });
 
+test('a picker-bound creator keeps explicit input values for this turn only', async () => {
+  const pluginId = 'local:mcp-studio';
+  const item = { pluginId, name: 'Setup', personal: true, builtIn: true,
+    inputs: [{ key: 'brief', label: 'Brief', type: 'textarea' }] };
+  const api = mention.create({ input, host, catalog: async () => ({ items: [item] }) });
+  await api.select(pluginId, () => true, { keepText: true });
+  api.restore([{ pluginId, inputValues: { brief: 'Read reports', obsolete: 'ignored' } }]);
+  api.setCreator({ pluginId, exit() {} });
+  const turn = await api.resolveCreator(pluginId, {}, 'Connect', []);
+  assert.deepEqual(turn.inputValues, { brief: 'Read reports' });
+  api.consume([turn]);
+  const next = await api.resolveCreator(pluginId, {}, 'Connect', []);
+  assert.equal(next.inputValues.brief, undefined);
+  api.destroy();
+});
+
 test('a late catalog response cannot restore a creator after returning to ordinary chat', async () => {
   let finish;
   const api = mention.create({ input, host, catalog: () => new Promise(resolve => { finish = resolve; }) });

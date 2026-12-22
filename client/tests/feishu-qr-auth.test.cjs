@@ -137,12 +137,19 @@ test('Feishu background jobs deduplicate, cancel, expire links and ignore a late
   t.mock.method(feishu, 'connect', (_a, _i, _s, options) => new Promise(resolve => { attempts.push({ options, resolve }); }));
   const service = connections.create({ app, identityOf, safeStorage: safe, shell: { openExternal() { throw Error('expired must not open'); } } });
   t.after(() => service.close());
-  await Promise.all([service.connect('feishu'), service.connect('feishu')]);await tick();assert.equal(attempts.length, 1);
+  const replies = await Promise.all([service.connect('feishu', { runtime: true }), service.connect('feishu', { runtime: true })]);
+  await tick();assert.equal(attempts.length, 1);
+  const markers = replies.map(reply => reply.authAttemptId).filter(Boolean);
+  assert.equal(markers.length, 1);
+  assert.equal((await service.status('feishu')).authAttemptId, undefined);
   attempts[0].options.progress({ state: 'awaiting_user', phase: 'app_registration', authUrl: device.verification_uri_complete, expiresAt: 1, client_secret: 'private-secret' });
   assert.ok(!JSON.stringify(await service.status('feishu')).includes('private-'));
   await assert.rejects(service.openAuth('feishu'), /失效/);
-  await service.cancel('feishu');assert.equal(attempts[0].options.signal.aborted, true);
-  await service.connect('feishu');await tick();assert.equal(attempts.length, 2);
+  await service.cancel('feishu', { authAttemptId: markers[0] });assert.equal(attempts[0].options.signal.aborted, true);
+  const next = await service.connect('feishu', { runtime: true });await tick();assert.equal(attempts.length, 2);
+  assert.notEqual(next.authAttemptId, markers[0]);
+  await service.cancel('feishu', { authAttemptId: markers[0] });
+  assert.equal(attempts[1].options.signal.aborted, false);
   attempts[0].resolve({ connected: true, account: 'old' });await tick();assert.equal((await service.status('feishu')).state, 'connecting');
   attempts[1].resolve({ connected: true, account: 'new' });await tick();assert.equal((await service.status('feishu')).account, 'new');
 });
@@ -203,4 +210,70 @@ test('cancelling registration before its begin response blocks late QR progress 
   ctl.abort();await assert.rejects(pending, /取消/);
   assert.throws(() => options.onQRCodeReady({ url: device.verification_uri_complete, expireIn: 60 }), /取消/);
   done({ client_id: 'cli_fixture', client_secret: 'private-secret' });await tick();assert.equal(updates, 0);
+});
+
+test('device errors classify only known signals and reject partial or contradictory grants', async () => {
+  for (const [reply, issue] of [
+    [{ error:'access_denied', error_description:'private-admin-detail' }, 'access_denied'],
+    [{ error:'admin_consent_required' }, 'admin_consent_required'],
+    [{ error:'account_unavailable' }, 'account_unavailable'],
+    [{ error:'invalid_scope' }, 'scope'],
+    [{ error:'__proto__' }, 'unknown'],
+    [{ error:'private-failure' }, 'unknown'],
+    [{ code:20001, access_token:'private-value' }, 'unknown'],
+    [{ scope:'offline_access docx:document', access_token:'private-value' }, 'scope'],
+  ]) {
+    let calls=0;
+    await assert.rejects(auth.authorize(value(), { progress() {}, sleep:async()=>{}, fetchImpl:async () =>
+      response(++calls===1?device:reply) }), error=>error.authIssue===issue && !/private|个人账号/.test(error.message));
+    assert.equal(calls,2);
+  }
+});
+
+test('an external account or organization change cannot replace a saved Feishu grant', async t => {
+  const { app, scope, identityOf } = fixture(t);
+  t.mock.method(auth,'authorize',async()=>({...granted(),accessToken:'private-replacement'}));
+  t.mock.method(auth,'userInfo',async()=>({openId:'ou_one',tenantKey:'tenant_one'}));
+  for(const saved of [{ ...value(), registrationOpenId:'ou_other' },
+    { ...value(), ...granted(), openId:'ou_other' },{ ...value(), ...granted(), openId:'ou_one', tenantKey:'tenant_other' }]){
+    feishu.save(app,scope,saved,safe);
+    await assert.rejects(feishu.connect(app,identity(),scope,{},safe,identityOf),e=>e.authIssue==='identity_mismatch');
+    assert.deepEqual(feishu.read(app,scope,safe),saved);
+  }
+});
+
+test('cancelling during tool startup leaves only the app registration, even after a late failure', async t => {
+  const { app, scope, identityOf } = fixture(t);
+  const ctl = new AbortController();
+  t.mock.method(auth,'registerApp',async()=>value());
+  t.mock.method(auth,'authorize',async()=>granted());
+  t.mock.method(auth,'userInfo',async()=>({openId:'ou_one',tenantKey:'tenant_one'}));
+  let rejectStart;
+  t.mock.method(runtime,'adapter',()=>new Promise((_,reject)=>{rejectStart=reject;}));
+  const connecting=feishu.connect(app,identity(),scope,{signal:ctl.signal},safe,identityOf);
+  await tick();
+  assert.equal(feishu.read(app,scope,safe).accessToken,undefined);
+  ctl.abort();
+  rejectStart(Error('late failure'));
+  await assert.rejects(connecting,e=>e.code==='abort');
+  assert.equal((await feishu.restore(app,identity(),scope,safe,identityOf)).connected,false);
+  assert.equal(feishu.read(app,scope,safe).accessToken,undefined);
+});
+
+test('a denied authorization becomes actionable without retrying or leaking the challenge', async t => {
+  const { app, identityOf }=fixture(t);
+  t.mock.method(runtime,'inspect',async()=>({status:'installed'}));
+  let starts=0;
+  t.mock.method(feishu,'connect',async(_app,_identity,_scope,{ progress })=>{
+    starts++;
+    progress({state:'awaiting_user',authUrl:device.verification_uri_complete,userCode:device.user_code});
+    throw auth.failure('access_denied');
+  });
+  const service=connections.create({ app,identityOf,safeStorage:safe,shell:{} });
+  t.after(()=>service.close());
+  await service.connect('feishu');await tick();
+  const row=await service.status('feishu');
+  assert.equal(row.state,'needs_auth');assert.equal(row.authIssue,'access_denied');assert.equal(row.connected,false);
+  assert.equal(row.authUrl,'');assert.equal(row.userCode,'');assert.equal(row.expiresAt,0);
+  assert.equal(starts,1);
 });

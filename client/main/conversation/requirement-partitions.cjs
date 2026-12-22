@@ -63,15 +63,22 @@ function forOwner(part, actor) {
 }
 // Old releases created a stripped ordinary copy before binding a requirement.
 // Only a branch on which someone actually continued chatting is independent history.
-function matches(part, id, actor) {
+function matches(part, id) {
   if (id.startsWith('rq-view-')) return false;
   if (id.startsWith(prefix)) return part?.ordinaryId === id && part.ordinaryActive === true;
-  return !part || (id === part.logicalId && forOwner(part, actor));
+  return !part || id === part.logicalId;
 }
-function assertVisible(app, id, actor) {
-  if (typeof id !== 'string' || !matches(read(app, id), id, actor)) throw Error('请切回原账号打开需求会话');
+function assertVisible(app, id) {
+  if (typeof id !== 'string' || !matches(read(app, id), id)) throw Error('需求会话分段不可用，请重新打开原会话');
 }
-function filter(app, actor, entries) {
+// A device history read needs only the lifecycle of legacy backing branches.
+// Normal conversations, including requirements, need no sidecar lookup.
+function visibleDeviceBranch(app, id) {
+  if (id.startsWith('rq-view-')) return false;
+  if (!id.startsWith(prefix)) return true;
+  try { return matches(read(app, id), id); } catch { return false; }
+}
+function filter(app, entries) {
   const records = entries && new Map(entries.filter(entry => entry.name === 'requirement-chat-partitions')
     .map(entry => [entry.file.slice(0, -5), entry.bytes]));
   const keys = records || catalog(app);
@@ -79,13 +86,15 @@ function filter(app, actor, entries) {
     const id = row?.id;
     if (typeof id !== 'string') return true;
     if (id.startsWith('rq-view-')) return false;
-    const backing = id.startsWith(prefix), key = backing ? id.slice(prefix.length) : hash(id);
+    const backing = id.startsWith(prefix);
+    if (!keys.size) return !backing;
+    const key = backing ? id.slice(prefix.length) : hash(id);
     if (!keys.has(key)) return !backing;
-    try { return matches(records ? parse(records.get(key), key) : read(app, id), id, actor); }
+    try { return matches(records ? parse(records.get(key), key) : read(app, id), id); }
     catch (_) { return false; }
   };
 }
-function visibleRows(app, rows, actor) { return (rows || []).filter(filter(app, actor)); }
+function visibleRows(app, rows) { return (rows || []).filter(filter(app)); }
 
 async function ensure({ app, handle, identity, assertCurrent }) {
   const id = handle?.sessionId;
@@ -102,4 +111,4 @@ async function ensure({ app, handle, identity, assertCurrent }) {
   await assertCurrent();
   persist(app, { version: 1, logicalId: id, ordinaryId: prefix + hash(id), owner: runtime.scope(identity), hub: identity.hub });
 }
-module.exports = { read, ensure, assertVisible, filter, visibleRows, MAX_BYTES };
+module.exports = { read, ensure, assertVisible, filter, visibleRows, visibleDeviceBranch, MAX_BYTES };

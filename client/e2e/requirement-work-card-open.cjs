@@ -175,7 +175,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(bindings()[0].data.tasks.map(task => task.taskId), [taskId]);
   assert(entries().every(row => row.type !== 'message'), 'Opening must not send a model message');
   const worker = runtime.diagnostics(app);
-  assert.equal(worker.transport, 'utilityProcess'); assert.notEqual(worker.pid, process.pid);
+  assert.equal(worker.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess'); assert.notEqual(worker.pid, process.pid);
   report.firstOpen = {sessionId, taskIds: opened.taskIds, workerPid: worker.pid, binding: bindings()[0]};
   fs.copyFileSync(archive, path.join(output, 'first-open-archive.jsonl'));
   report.cases.push('Production IPC first open authorizes the saved receipt against loopback Hub, opens the real Pi archive in utilityProcess and persists exactly one task binding.');

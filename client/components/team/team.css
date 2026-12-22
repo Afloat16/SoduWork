@@ -3,12 +3,6 @@
  * avoid backdrop-filter.
  */
 
-
-
-
-
-
-
 .team-panel{
   position:fixed;z-index:65;top:50%;left:50%;
   width:720px;max-width:calc(100vw - 32px);
@@ -20,7 +14,6 @@
   display:flex;flex-direction:column;overflow:hidden;
 }
 .team-panel.show{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
-
 
 .team-panel.tp-entry-team{width:min(1180px,calc(100vw - 64px));height:min(850px,calc(100vh - 56px))}
 .team-panel.tp-entry-team .tp-body>*{max-width:1080px;margin-left:auto;margin-right:auto}
@@ -41,7 +34,6 @@
 .tp-title .ico svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .tp-sub{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));color:var(--ink-4);margin-top:3px}
 .tp-sub.is-unavailable{color:var(--s-todo)}
-.tp-empty{color:var(--ink-4);font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));text-align:center;padding:16px}
 .tp-close{width:28px;height:28px;border:none;border-radius:var(--r-sm);background:transparent;color:var(--ink-4);font-size:var(--ui-font-15, 15px);display:flex;align-items:center;justify-content:center;transition:background-color .15s,color .15s,transform .12s;flex-shrink:0}
 .tp-close:hover{background:var(--bg-2);color:var(--ink-2);transform:rotate(90deg)}
 
@@ -68,7 +60,6 @@ body.tp-max-open .edge-dock{opacity:0;pointer-events:none;transition:opacity .15
 .tp-sec{display:flex;align-items:center;justify-content:space-between;font-size:max(var(--font-min-readable, 12px), calc(var(--text-md) * var(--font-scale, 1)));font-weight:600;color:var(--ink-2);margin:16px 2px 9px}
 .tp-sec:first-child{margin-top:2px}
 .tp-sec span{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:400;color:var(--ink-4)}
-.tp-card{background:var(--bg-1);border:1px solid var(--line-2);border-radius:var(--r-md);padding:14px}
 
 /* Explain missing organization data and offer a next step without fabricated members or tasks. */
 .tp-truth-empty{min-height:220px;display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:center;gap:15px;
@@ -93,12 +84,6 @@ body.tp-max-open .edge-dock{opacity:0;pointer-events:none;transition:opacity .15
 /* Clickable risk banner. */
 .tp-risk{transition:opacity .12s}
 .tp-risk:hover{opacity:.85}
-/* Shared workload and status-distribution bars. */
-.tp-bar{height:7px;border-radius:9px;background:var(--bg-3);overflow:hidden;margin:8px 0 4px}
-.tp-bar i{display:block;height:100%;border-radius:9px}
-
-
-
 
 /* Team task board and assignment form. */
 .tt-add-btn{flex:0 0 auto;border:none;border-radius:var(--r-md);background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:700;padding:6px 14px;font-family:inherit;transition:filter .14s}
@@ -115,8 +100,6 @@ body.tp-max-open .edge-dock{opacity:0;pointer-events:none;transition:opacity .15
 .tt-foot{display:flex;align-items:center;gap:8px}
 .tt-foot .tt-err{flex:1;min-height:0;text-align:right}
 .tt-foot .tt-cancel,.tt-foot .tt-send{flex:0 0 auto}
-.tt-verify{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-2);user-select:none}
-.tt-verify input{width:15px;height:15px;flex:0 0 auto;accent-color:var(--accent);}
 /* Multiple-member assignment selector. */
 .tt-mlabel{display:flex;align-items:center;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-3);margin:2px 0 -2px}
 .tt-mall{margin-left:auto;color:var(--accent);font-weight:600}
@@ -239,7 +222,7 @@ body.tp-max-open .edge-dock{opacity:0;pointer-events:none;transition:opacity .15
 .tt-toinbox{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-2);user-select:none;margin:2px 0}
 .tt-toinbox input{width:15px;height:15px;flex:0 0 auto;accent-color:var(--accent);}
 /* Inbox mode disables member assignment and return-for-review options because they are mutually exclusive. */
-.tt-form.tt-inbox-mode .tt-mlabel,.tt-form.tt-inbox-mode #ttAssignees,.tt-form.tt-inbox-mode .tt-verify{opacity:.4;pointer-events:none}
+.tt-form.tt-inbox-mode .tt-mlabel,.tt-form.tt-inbox-mode #ttAssignees{opacity:.4;pointer-events:none}
 
 .tt-donecap{margin:10px 2px 2px;padding:7px 12px;border:1px dashed var(--line);border-radius:var(--r-sm);
   font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-4);text-align:center}

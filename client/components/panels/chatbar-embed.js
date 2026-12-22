@@ -10,7 +10,6 @@
   const api = global.soduWorkAPI || global.SoduWorkAPI;
   if (!api || !api.workPreview || typeof api.workPreview.composerHello !== 'function') return;
 
-  let currentSessionId = '';
   // Account/config hydration must finish before the first send captures its
   // draft scope. Otherwise boot can invalidate an already displayed pending turn.
   let markReady;
@@ -58,7 +57,6 @@
     await global.SoduWorkAppConversations?.ready();
     if (global.NativeChat?.sessionInfo?.().sessionId === sessionId) return true;
     if (global.NativeChat && typeof NativeChat.enter === 'function' && await NativeChat.enter('', sessionId)) {
-      currentSessionId = sessionId;
       return true;
     }
     return false;

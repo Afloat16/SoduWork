@@ -8,6 +8,19 @@ const ACCOUNT_RUNTIMES = new Set(['codex']);
 const check = (key, state, label) => ({ key, state, label });
 const outcome = (state, message, checks = []) => ({ state, message, checks });
 
+function connectorRevision(identity, plugin) {
+  if (!plugin.pluginId?.startsWith('local:')) return '';
+  const names = new Set((plugin.capabilities?.mcpServers || []).map(name => name.trim().toLowerCase()));
+  names.delete('soduwork-media');
+  if (plugin.jiyong?.mcp?.server === 'soduwork-jiyong') names.delete('soduwork-jiyong');
+  if (!names.size) return '';
+  // Include disabled rows and the empty set. A local namesake can change which
+  // source is eligible even when the plugin and platform login are unchanged.
+  return JSON.stringify(require('./personal-connectors/index.cjs').localRows(identity)
+    .filter(row => names.has(row.name.toLowerCase()))
+    .map(row => [row.id, row.readRevision]));
+}
+
 function localManagedSeat(id, mode, clientId, currentClientId) {
   const value = String(id || '').trim();
   const runtime = value.replace(/^local:/, '').replace(/^runner:[^:]+:/, '');
@@ -111,7 +124,8 @@ function create({ app, identityOf, platformConnections, catalog, resolvePlugin, 
         if (!connection) return outcome('blocked','即用宿主 MCP 声明无效');
         await connection.authorize();
       }
-      checks.push(...await probeConnections(identity, (selected.plugin.capabilities?.mcpServers || []).filter(n => !(n === 'soduwork-jiyong' && hosted === n))));
+      const names = (selected.plugin.capabilities?.mcpServers || []).filter(n => !(n === 'soduwork-jiyong' && hosted === n));
+      checks.push(...await probeConnections(identity, names, { localPlugin: selected.plugin.pluginId?.startsWith('local:') === true }));
     }
     const after = await select(spec);
     if (connectionScope(await identityOf(app)) !== scope) throw Error('账号已变化');
@@ -166,28 +180,32 @@ function create({ app, identityOf, platformConnections, catalog, resolvePlugin, 
       const revision = platformRevision();
       const key = scope + ':' + revision + ':' + selected.signature + ':' + JSON.stringify(spec) + ':' +
         String(input.localModelName || '') + ':' + String(input.assigneeId || '');
+      const connectors = connectorRevision(identity, selected.plugin);
       const remembered = cache.get(key);
-      if (!input.force && remembered && now() - remembered.at < 10000) return merge(server, remembered.value);
-      if (input.force) cache.delete(key);
-      let work = pending.get(key);
+      if (!input.force && remembered?.connectors === connectors && now() - remembered.at < 10000)
+        return merge(server, remembered.value);
+      cache.delete(key);
+      const pendingKey = JSON.stringify([key, connectors]);
+      let work = pending.get(pendingKey);
       if (input.force && work) {
         // Before saving, await any in-flight probe and then revalidate rather than trusting results from form initialization.
-        try { await work; } finally { if (pending.get(key) === work) pending.delete(key); }
+        try { await work; } finally { if (pending.get(pendingKey) === work) pending.delete(pendingKey); }
         return preflight(input);
       }
       if (!work) {
         work = inspect(spec, identity, scope, selected);
-        pending.set(key, work);
+        pending.set(pendingKey, work);
       }
       let value;
       try { value = await work; }
-      finally { if (pending.get(key) === work) pending.delete(key); }
+      finally { if (pending.get(pendingKey) === work) pending.delete(pendingKey); }
       if (connectionScope(await identityOf(app)) !== scope) throw Error('账号已变化');
-      if (platformRevision() !== revision) return merge(server, outcome('waiting', '平台连接已变化，请重新检查执行条件'));
+      if (platformRevision() !== revision || connectorRevision(identity, selected.plugin) !== connectors)
+        return merge(server, outcome('waiting', '平台连接已变化，请重新检查执行条件'));
       // Cache successful checks briefly; force validation before save and allow immediate retry after failure.
       if (value.state === 'ready') {
         if (cache.size >= 32) cache.clear();
-        cache.set(key, { value, at: now() });
+        cache.set(key, { value, at: now(), connectors });
       }
       return merge(server, value);
     } catch (_) {

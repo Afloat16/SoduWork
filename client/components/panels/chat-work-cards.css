@@ -6,4 +6,11 @@
 .nchat-work-record > strong { grid-column: 1; overflow-wrap: anywhere; }
 .nchat-work-record > span { grid-column: 1 / -1; color: var(--ink-3); font-size: var(--font-min-readable,14.5px); }
 .nchat-work-record > button { grid-column: 2; align-self: center; }
+.nchat-work-saved { grid-column: 1 / -1; min-width: 0; }
+.nchat-work-saved summary { cursor: pointer; color: var(--ink-2); width: fit-content; }
+.nchat-work-saved summary:hover { color: var(--accent); }
+.nchat-work-saved summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.nchat-work-saved dl { display: grid; grid-template-columns: minmax(4em, auto) minmax(0, 1fr); gap: 8px 16px; margin: 12px 0 0; }
+.nchat-work-saved dt { color: var(--ink-3); }
+.nchat-work-saved dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
 @media (max-width: 600px) { .nchat-work-record { grid-template-columns: 1fr; } .nchat-work-record > button { grid-column: 1; justify-self: start; } }

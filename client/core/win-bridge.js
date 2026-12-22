@@ -76,12 +76,15 @@
     /* Guard window-specific helpers so each renderer applies only its own effects. */
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyScale === 'function') applyScale(c.uiScale);
+    global.RequirementsBoard?.syncGanttDensity();
     if (typeof applyFontScale === 'function') applyFontScale(c.fontScale);
     if (typeof applyPetVisible === 'function') applyPetVisible();
     if (typeof applyDockVisible === 'function') applyDockVisible();
     if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
     if (typeof renderPetSVG === 'function') renderPetSVG(c.gender);
     if (typeof updatePet === 'function') updatePet();
+    global.CompanionHost?.sync?.();
+    global.refreshCompanionSettings?.();
     if (typeof render === 'function') render();
     if (typeof applyRemind === 'function') applyRemind();
     if (typeof applyShape === 'function') applyShape();
@@ -390,6 +393,8 @@
       if (typeof applyPetVisible === 'function') applyPetVisible();
       if (typeof applyDockVisible === 'function') applyDockVisible();
       if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
+      global.CompanionHost?.sync?.();
+      global.refreshCompanionSettings?.();
     });
   }
   /* Report authoritative preferences on startup to refresh the main-process cache. */

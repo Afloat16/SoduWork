@@ -2,6 +2,7 @@
 (function (global) {
   'use strict';
   const R = global.Requirements, V = global.RequirementsView;
+  const REQUIREMENTS_EMPTY_ICON = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="8" y="5" width="24" height="29" rx="5"/><path d="M14 13h12M14 19h9M14 25h6M11 13h.01M11 19h.01M11 25h.01"/></svg>';
   const state = { ...R.defaults, limits: {}, drag: '', movingId: '', pending: false, busy: false, signature: '', year: null, month: null, onlyOverdue: false };
   let identity = '', epoch = 0, projects = new Map(), projectRequest = 0, menuAnchor = null;
   let createMenuDismiss = null, claiming = false;
@@ -36,6 +37,26 @@
   function persist() {
     if (viewBeforeReview || !identity || identity.endsWith('@unbound') || identity !== storageKey()) return;
     try { localStorage.setItem(identity + ':requirement-view', JSON.stringify({ ...R.viewSettings(state), v: 2 })); } catch (_) {}
+  }
+  const densities = ['small', 'medium', 'large'];
+  function syncGanttDensity() {
+    const root = panel();
+    if (!root || state.view !== 'gantt') return;
+    const saved = Store.cfg?.ganttDensity;
+    const size = densities.includes(saved) ? saved : 'medium';
+    if (root.dataset.ganttDensity === size) return;
+    const scroll = root.querySelector('.gv-body');
+    const lane = scroll?.querySelector('.gv-headlane');
+    const row = scroll?.querySelector('.gv-row:not(.gv-headrow)');
+    // Keep the same date and requirement at the leading edge without rebuilding the chart.
+    const left = lane?.offsetWidth ? scroll.scrollLeft / lane.offsetWidth : 0;
+    const top = row?.offsetHeight ? scroll.scrollTop / row.offsetHeight : 0;
+    root.dataset.ganttDensity = size;
+    root.querySelectorAll('[data-rq-density]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.rqDensity === size));
+    });
+    if (left) scroll.scrollLeft = left * lane.offsetWidth;
+    if (top) scroll.scrollTop = top * row.offsetHeight;
   }
   function context() {
     const approvals = new Map(), waiting = new Map();
@@ -117,12 +138,13 @@
   }
   function emptyHtml() {
     const filtered = state.q || Object.keys(V.labels).some(key => state[key]), hasRows = rows().length > 0, archived = state.archive === 'archived';
-    return '<section class="rq-empty"><span class="rq-empty-icon">' + V.icon('board') + '</span><h2>' +
+    const action = filtered ? '<button type="button" class="sw-empty-state-action" data-rq-clear>清除筛选</button>' :
+      archived ? '<button type="button" class="sw-empty-state-action" data-rq-archive="active">返回当前需求</button>' : '';
+    return '<section class="rq-empty sw-empty-state"><span class="rq-empty-icon sw-empty-state-icon">' + REQUIREMENTS_EMPTY_ICON + '</span><h2 class="sw-empty-state-title">' +
       (filtered ? '没有匹配的需求' : archived ? '暂无已归档需求' : state.scope === 'actionable' ? '暂时没有需要你处理的需求' :
-       state.scope === 'created' ? '你还没有提出需求' : hasRows ? '暂时没有与你相关的需求' : '从一件想完成的事开始') + '</h2><p>' +
+       state.scope === 'created' ? '你还没有提出需求' : hasRows ? '暂时没有与你相关的需求' : '从一件想完成的事开始') + '</h2><p class="sw-empty-state-description">' +
       (filtered ? '调整筛选条件，或清除筛选查看此视图的全部需求。' : archived ? '归档后的需求会保留在这里，随时可以查阅和恢复。' :
-       hasRows ? '可以切换筛选查看其他需求，或提出一件新的工作。' : '先记录想法，准备好后再安排自己、同事或 AI 执行。') + '</p><button type="button" ' +
-      (filtered ? 'data-rq-clear>清除筛选' : archived ? 'data-rq-archive="active">返回当前需求' : hasRows ? 'data-rq-scope="all">查看全部需求' : 'data-rq-create>新建需求') + '</button></section>';
+       hasRows ? '可以切换筛选查看其他需求，或提出一件新的工作。' : '先记录想法，准备好后再安排自己、同事或 AI 执行。') + '</p>' + action + '</section>';
   }
   function render(force) {
     const root = panel(); if (!root?.classList.contains('show')) return;
@@ -134,6 +156,7 @@
     const batchButtons = root.querySelectorAll('[data-rq-batch]');
     batchButtons.forEach(button => { button.disabled = source !== 'ready' || claiming; });
     // Connection notices do not replace cards, focus, scroll or an open menu.
+    syncGanttDensity();
     const signature = JSON.stringify([available ? 'ready' : source, R.viewSettings(state), state.movingId, state.q, state.limits, state.year, state.month, state.onlyOverdue, [...ctx.approvals], [...projects], data]);
     if (!force && signature === state.signature) return; state.signature = signature;
     const body = root.querySelector('.hb-body'), top = body.scrollTop;
@@ -172,6 +195,8 @@
     root.querySelector('#hbSearch').value = state.q;
     root.querySelectorAll('[data-rq-view]').forEach(button => { button.classList.toggle('on', button.dataset.rqView === state.view); button.setAttribute('aria-pressed', String(button.dataset.rqView === state.view)); });
     root.querySelector('#rqGroupLabel').hidden = state.view !== 'kanban';
+    root.querySelector('[data-rq-view="gantt"]').hidden = state.view === 'gantt';
+    root.querySelector('#rqGanttDensity').hidden = state.view !== 'gantt';
     const chips = root.querySelector('#rqChips'); chips.innerHTML = V.chips(state, data, ctx); chips.hidden = !chips.childElementCount;
     const count = Object.keys(V.labels).filter(key => state[key]).length;
     root.querySelector('#rqFilterCount').textContent = count || ''; root.querySelector('#rqFilterToggle').classList.toggle('on', Boolean(count));
@@ -207,12 +232,11 @@
     const table = body.querySelector('.rq-table-wrap'); if (table) table.scrollLeft = tableLeft;
     const gantt = body.querySelector('.gv-body'); if (gantt) { gantt.scrollLeft = ganttPosition.left; gantt.scrollTop = ganttPosition.top; }
     scrolls.forEach(([id,position]) => { const lane = document.getElementById(id); if (lane) lane.scrollTop = position; });
-    // Only views without stage headers need a toolbar shortcut.
+    // Keep the same trigger across board refreshes and view changes.
     const shortcuts = root.querySelector('.rq-bot-shortcuts');
-    const showShortcuts = state.archive !== 'archived' && !body.querySelector('.rq-lane-head [data-rq-bot]');
-    if (showShortcuts !== !!shortcuts.childElementCount) {
-      shortcuts.innerHTML = showShortcuts && global.RequirementBotPanel
-        ? ['execute', 'review'].map(global.RequirementBotPanel.button).join('') : '';
+    const showBot = state.archive !== 'archived' && !!global.RequirementBotPanel;
+    if (showBot !== Boolean(shortcuts.childElementCount)) {
+      shortcuts.innerHTML = showBot ? global.RequirementBotPanel.button() : '';
     }
     if (focusAttribute) [...body.querySelectorAll('[' + focusAttribute + ']')].find(node => node.getAttribute(focusAttribute) === focusId)?.focus({preventScroll:true});
     global.RequirementBotPanel?.sync();
@@ -343,6 +367,10 @@
       '<label class="rq-archive-compact">需求范围<select id="rqArchiveMore" aria-label="归档筛选"><option value="active">当前需求</option><option value="archived">已归档</option></select></label>' +
       '<label id="rqGroupLabel">看板分组<select id="rqGroup" aria-label="看板分组">' + V.options([['stage','按阶段'],['project','按项目'],['owner','按负责人']], state.group) + '</select></label>' +
       '<label>排序<select id="rqSort" aria-label="排序">' + V.options(Object.entries(R.sorts), state.sort) + '</select></label><button type="button" data-rq-view="gantt">甘特视图</button>' +
+      '<div id="rqGanttDensity" role="group" aria-labelledby="rqDensityTitle" hidden><span id="rqDensityTitle">甘特图显示密度</span>' +
+      '<div class="rq-density-options"><button type="button" class="sw-btn" data-rq-density="small">紧凑</button>' +
+      '<button type="button" class="sw-btn" data-rq-density="medium" data-i18n="gantt.density.standard" data-i18n-source="标准">标准</button>' +
+      '<button type="button" class="sw-btn" data-rq-density="large">宽松</button></div></div>' +
       batchAction + '<button type="button" data-rq-refresh>刷新需求</button><button type="button" data-rq-clear>清除筛选</button></div></div>' +
       '<div id="rqChips" class="rq-filter-chips" aria-label="已选筛选条件" hidden></div>' +
       '<div id="rqConnection" class="rq-connection" role="status" aria-live="polite" hidden><span>连接暂时中断，正在显示上次同步的需求，恢复后自动更新。</span><button type="button" data-rq-refresh>重试</button></div><main class="hb-body"></main>' +
@@ -520,6 +548,15 @@
   }
   function onClick(event) {
     const button = event.target.closest('button,[data-rq-open]'); if (!button) return;
+    if (button.hasAttribute('data-rq-density')) {
+      const size = button.dataset.rqDensity;
+      if (state.view === 'gantt' && densities.includes(size) && size !== Store.cfg.ganttDensity) {
+        Store.cfg.ganttDensity = size;
+        syncGanttDensity();
+        Store.saveCfg();
+      }
+      return;
+    }
     if (button.hasAttribute('data-rq-batch')) {
       button.closest(':popover-open')?.hidePopover();
       void claimBatch(); return;
@@ -605,6 +642,6 @@
   global.addEventListener('soduwork-task-source',() => render());
   global.addEventListener('focus', () => { void refreshOnFocus(); });
   global.addEventListener('soduwork-data-scope-changed',() => { identity = null; syncIdentity(); render(true); if (panel()?.classList.contains('show')) void loadProjects(); });
-  global.RequirementsBoard = {open,close,refresh,render,move,maintain,context};
+  global.RequirementsBoard = {open,close,refresh,render,move,maintain,context,syncGanttDensity};
   global.openHistoryBoard = open; global.openTaskCenter = open; global.closeHistoryBoard = close; global._renderHistoryBoard = render;
 })(window);

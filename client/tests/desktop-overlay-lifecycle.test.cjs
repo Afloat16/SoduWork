@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { create } = require('../main/desktop-overlay.cjs');
 
 class Clock {
@@ -88,6 +89,8 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     }
     isDestroyed() { return this.destroyed; }
     isVisible() { return this.visible; }
+    isMinimized() { return false; }
+    isFocused() { return false; }
     getContentBounds() { return this.bounds; }
     getBounds() { return this.bounds; }
     setBounds(value) { this.bounds = { ...value }; this.calls.push(['bounds', value]); }
@@ -99,7 +102,7 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     blur() { this.calls.push(['blur']); if (synchronousBlur) this.emit('blur'); }
     setAlwaysOnTop(value, level) { this.calls.push(['top', value, level]); }
     setTitle() {}
-    hide() { this.visible = false; this.calls.push(['hide']); }
+    hide() { this.visible = false; this.calls.push(['hide']); this.emit('hide'); }
     show() { this.visible = true; this.calls.push(['show']); this.emit('show'); }
     showInactive() { this.show(); }
     focus() { this.focusCount++; }
@@ -129,6 +132,184 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
   return { controller, timers, screen, ipcMain, powerMonitor, app, shortcuts, notices, windows,
     workWindows, send, ready, query };
 }
+
+function companionFixture(t) {
+  const h = harness(t), win = h.controller.createWindow(), sender = win.webContents;
+  const url = pathToFileURL(win.file).href;
+  const frame = sender.mainFrame = { url };
+  sender.getURL = () => url;
+  const invoke = h.ipcMain.handlers.get('window-get-companion-input');
+  const read = (extra = {}) => invoke({ sender, senderFrame: frame, ...extra });
+  return { ...h, win, sender, frame, url, read };
+}
+
+test('companion samples cursor and system idle on demand in overlay coordinates without changing input', t => {
+  const h = companionFixture(t);
+  h.ready(h.win);
+  h.win.setPosition(-1280, -40);
+  h.screen.cursor = { x: -1240, y: 30 };
+  let idle = 180, reads = 0;
+  h.powerMonitor.getSystemIdleTime = () => { reads++; return idle; };
+  const pending = h.timers.pending.size;
+  h.win.calls.length = 0;
+  assert.deepEqual(h.read(), { x: 40, y: 70, idleSeconds: 180 });
+  idle = 0; // Keyboard activity resets system idle without moving the pointer.
+  assert.deepEqual(h.read(), { x: 40, y: 70, idleSeconds: 0 });
+  h.screen.cursor = { x: -1290, y: 40 };
+  h.screen.dipToScreenRect = () => ({ x: -1920, y: -60,
+    width: h.win.bounds.width * 1.5, height: h.win.bounds.height * 1.5 });
+  h.screen.dipToScreenPoint = () => ({ x: -1950, y: 90 });
+  const local = process.platform === 'win32' ? { x: -20, y: 100 } : { x: -10, y: 80 };
+  assert.deepEqual(h.read(), { ...local, idleSeconds: 0 });
+  assert.equal(reads, 3);
+  assert.equal(h.timers.pending.size, pending);
+  assert.deepEqual(h.win.calls, []);
+});
+
+test('companion rejects foreign windows, subframes, detached frames and navigated documents before sampling', t => {
+  const h = companionFixture(t);
+  h.ready(h.win);
+  let reads = 0;
+  h.powerMonitor.getSystemIdleTime = () => ++reads;
+  h.screen.getCursorScreenPoint = () => { reads++; return h.screen.cursor; };
+  assert.equal(h.read({ sender: { ...h.sender } }), null);
+  assert.equal(h.read({ senderFrame: null }), null);
+  assert.equal(h.read({ senderFrame: { url: h.url } }), null);
+  h.frame.detached = true;
+  assert.equal(h.read(), null);
+  h.frame.detached = false;
+  for (const url of [h.url.replace('index.html', 'desk.html'), 'file:///other/index.html', 'https://example.org/index.html']) {
+    h.frame.url = url;
+    assert.equal(h.read(), null);
+    h.sender.getURL = () => url;
+    assert.equal(h.read(), null);
+    h.frame.url = h.url;
+    assert.equal(h.read(), null);
+    h.sender.getURL = () => h.url;
+  }
+  h.sender.isDestroyed = () => true;
+  assert.equal(h.read(), null);
+  assert.equal(reads, 0);
+});
+
+test('companion stops sampling while unready, hidden, minimized, awaiting a new shape or closed', t => {
+  const h = companionFixture(t);
+  let reads = 0;
+  h.powerMonitor.getSystemIdleTime = () => ++reads;
+  assert.equal(h.read(), null);
+  h.ready(h.win);
+  h.controller.hide();
+  assert.equal(h.read(), null);
+  h.controller.show();
+  h.controller.setWorkspaceMaximized(true);
+  assert.equal(h.read(), null);
+  h.controller.setWorkspaceMaximized(false);
+  h.win.isMinimized = () => true;
+  assert.equal(h.read(), null);
+  h.win.isMinimized = () => false;
+  assert.equal(h.read().idleSeconds, 1);
+  h.controller.notifyBlur();
+  assert.equal(h.read(), null);
+  h.win.close();
+  assert.equal(h.read(), null);
+  assert.equal(reads, 1);
+});
+
+test('native companion visibility waits for the first shape and follows workspace and tray transitions once', t => {
+  const h = companionFixture(t), win = h.win;
+  const updates = () => win.calls.filter(call => call[1] === 'overlay-companion-visibility').map(call => call[2]);
+  h.controller.setWorkspaceMaximized(true);
+  win.emit('ready-to-show');
+  h.send('renderer-ready', win);
+  assert.deepEqual(updates(), [], 'the renderer needs to mount before it can publish the initial shape');
+  h.send('window-set-overlay-shape', win, [{ x: 40, y: 50, width: 60, height: 70 }], 0);
+  assert.deepEqual(updates(), [false], 'initially hidden windows do not emit hide');
+  h.controller.setWorkspaceMaximized(false);
+  h.controller.show();
+  h.controller.hide();
+  h.controller.hide();
+  h.controller.show();
+  h.controller.setWorkspaceMaximized(true);
+  assert.deepEqual(updates(), [false, true, false, true, false]);
+  h.controller.reload();
+  h.ready(win);
+  assert.deepEqual(updates(), [false, true, false, true, false, false], 'a fresh document gets the current state');
+  h.frame.url = 'file:///other/index.html';
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(updates().length, 6, 'foreign documents must not receive visibility updates');
+});
+
+test('companion returns null for missing, denied or invalid operating system samples', t => {
+  const h = companionFixture(t);
+  h.ready(h.win);
+  assert.equal(h.read(), null);
+  const denied = () => { throw new Error('denied'); };
+  for (const fn of [denied, () => NaN, () => -1]) {
+    h.powerMonitor.getSystemIdleTime = fn;
+    assert.equal(h.read(), null);
+  }
+  h.powerMonitor.getSystemIdleTime = () => 0;
+  for (const fn of [denied, () => undefined, () => ({ x: 0, y: Infinity })]) {
+    h.screen.getCursorScreenPoint = fn;
+    assert.equal(h.read(), null);
+  }
+  h.screen.getCursorScreenPoint = () => h.screen.cursor;
+  h.win.getContentBounds = () => ({ x: NaN, y: 0 });
+  assert.equal(h.read(), null);
+});
+
+test('preload offers the no-argument companion query only on the local overlay main frame', async t => {
+  const h = companionFixture(t), calls = [];
+  h.ready(h.win);
+  h.powerMonitor.getSystemIdleTime = () => 5;
+  const ipcRenderer = new EventEmitter();
+  ipcRenderer.invoke = (...args) => { calls.push(args); return h.read(); };
+  const preload = require('node:fs').readFileSync(path.resolve(__dirname, '../preload.js'), 'utf8');
+  function bridge(url, isMainFrame) {
+    const exposed = {};
+    require('node:vm').runInNewContext(preload, {
+      process: { isMainFrame }, location: new URL(url),
+      require: () => ({ ipcRenderer, webUtils: {},
+        contextBridge: { exposeInMainWorld(name, api) { exposed[name] = api; } } }),
+    });
+    return exposed.soduWorkAPI;
+  }
+  assert.equal(bridge(h.url, false).getCompanionInput, undefined);
+  assert.equal(bridge(h.url, false).onCompanionVisibility, undefined);
+  assert.equal(bridge(h.url, false).setCompanionLayer, undefined);
+  assert.equal(bridge(h.url.replace('index.html', 'desk.html'), true).onDockSuppression, undefined);
+  assert.equal(bridge(h.url.replace('index.html', 'desk.html'), true).setCompanionLayer, undefined);
+  assert.equal(bridge(h.url.replace('index.html', 'desk.html'), true).getCompanionInput, undefined);
+  assert.equal(bridge(h.url.replace('index.html', 'desk.html'), true).onCompanionVisibility, undefined);
+  assert.equal(bridge('https://example.org/index.html', true).getCompanionInput, undefined);
+  const api = bridge(h.url, true);
+  const sent = [], dock = [];
+  ipcRenderer.send = (...args) => sent.push(args);
+  api.setCompanionLayer(true, false);
+  api.setCompanionLayer(false);
+  assert.deepEqual(sent, [['window-companion-layer', true], ['window-companion-layer', false]]);
+  const offDock = api.onDockSuppression((...args) => dock.push(args));
+  ipcRenderer.emit('overlay-dock-suppression', {}, true, true);
+  ipcRenderer.emit('overlay-dock-suppression', {}, false);
+  offDock();
+  ipcRenderer.emit('overlay-dock-suppression', {}, true);
+  assert.deepEqual(dock, [[true], [false]]);
+  assert.equal(ipcRenderer.listenerCount('overlay-dock-suppression'), 0);
+  const updates = [];
+  const unsubscribe = api.onCompanionVisibility((...args) => updates.push(args));
+  for (const value of [false, null, 'hidden', true]) ipcRenderer.emit('overlay-companion-visibility', {}, value);
+  unsubscribe();
+  ipcRenderer.emit('overlay-companion-visibility', {}, false);
+  assert.deepEqual(updates, [[false], [true]]);
+  assert.equal(ipcRenderer.listenerCount('overlay-companion-visibility'), 0);
+  assert.deepEqual(await api.getCompanionInput('ignored'), { x: 10, y: 10, idleSeconds: 5 });
+  assert.deepEqual(calls, [['window-get-companion-input']]);
+  ipcRenderer.invoke = () => Promise.reject(new Error('gone'));
+  assert.equal(await api.getCompanionInput(), null);
+  ipcRenderer.invoke = () => { throw new Error('closed'); };
+  assert.equal(await api.getCompanionInput(), null);
+  assert.equal(api.pagePerformance.snapshot().events.length, 0);
+});
 
 test('startup timeout notifications identify the missing signal and reload action in each native locale', t => {
   const locale = require('../main/native-locale.cjs');
@@ -387,6 +568,33 @@ test('a captured press keeps fast movement outside its last region, then restore
   assert.equal(win.ignored, true);
 });
 
+test('native capture skips cursor and DPI work on region reports and guard ticks until release', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const revision = h.query('window-get-overlay-shape', win).revision;
+  let reads = 0, conversions = 0;
+  h.screen.getCursorScreenPoint = () => { reads++; return { x: 830, y: 430 }; };
+  h.screen.dipToScreenPoint = point => { conversions++; return point; };
+  h.screen.dipToScreenRect = (_, rect) => rect;
+  h.send('window-set-overlay-dragging', win, true);
+  const tile = [{ x: 700, y: 260, width: 340, height: 420 }];
+  const target = [{ x: 820, y: 420, width: 30, height: 100 }];
+  h.send('window-set-overlay-shape', win, tile, revision, tile, target);
+  h.send('window-set-ignore-mouse-events', win, false);
+  h.timers.tick(120);
+  assert.equal(reads, 0);
+  assert.equal(conversions, 0);
+  assert.equal(win.ignored, false);
+  h.send('window-set-overlay-shape', win, target, revision, target, target);
+  assert.equal(reads, 0);
+  h.send('window-set-overlay-dragging', win, false);
+  assert.equal(reads, 1, 'release immediately checks the current cursor');
+  assert.equal(win.ignored, false);
+  h.screen.getCursorScreenPoint = () => ({ x: 760, y: 400 });
+  h.timers.tick(40);
+  assert.equal(win.ignored, true, 'the old drag tile no longer captures input');
+});
+
 test('capture cannot outlive blur, reload, emergency or originate from a work window', t => {
   const h = harness(t), win = h.controller.createWindow(); h.ready(win);
   const foreign = { webContents: new EventEmitter() };
@@ -415,13 +623,115 @@ test('single component keeps its visible shape and releases input before notifyi
   assert.equal(win.focusable, true, 'interactive overlay can receive pointer focus');
   win.calls.length = 0;
   win.emit('blur');
-  assert.deepEqual(win.calls.slice(0, 4).map(call => call[0]),
-    ['ignore', 'focusable', 'blur', 'send'], '先释放输入与焦点，保留原生可见区域');
+  const expected = ['darwin', 'win32'].includes(process.platform) ? ['ignore', 'focusable', 'send']
+    : ['ignore', 'focusable', 'blur', 'send'];
+  assert.deepEqual(win.calls.slice(0, expected.length).map(call => call[0]), expected);
   assert.equal(win.calls.some(call => call[0] === 'shape'), false);
   assert.equal(win.ignored, true);
   assert.equal(win.focusable, false, 'passive overlay is removed from the keyboard focus chain');
   h.timers.tick(40);
   assert.equal(win.ignored, true, 'passive overlay waits for the current region revision');
+});
+
+test('moving between the pet and shortcut rail avoids redundant blur on macOS and Windows', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }) });
+  const targets = [{ x: 1700, y: 200, width: 72, height: 72 },
+    { x: 1860, y: 250, width: 44, height: 140 }];
+  const revision = h.query('window-get-overlay-shape', win).revision;
+  h.send('window-set-overlay-shape', win, targets, revision, targets, targets);
+  h.timers.tick(40);
+  win.calls.length = 0;
+  for (let round = 0; round < 4; round++) {
+    for (const [x, inside] of [[1730, true], [1820, false], [1880, true], [1820, false]]) {
+      h.screen.cursor = { x, y: 260 };
+      h.timers.tick(40);
+      assert.equal(win.ignored, !inside);
+      assert.equal(win.focusable, inside);
+      assert.equal(win.visible, true);
+    }
+  }
+  assert.equal(win.focusCount, 0);
+  assert.equal(win.calls.some(([op]) => ['show', 'hide', 'top'].includes(op)), false);
+  assert.equal(win.calls.filter(([op]) => op === 'blur').length, ['darwin', 'win32'].includes(process.platform) ? 0 : 8);
+  assert.equal(h.query('window-get-overlay-shape', win).revision, revision);
+});
+
+test('parking an unfocused Windows overlay only restores the work window displaced by setFocusable', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const work = new win.constructor({ show: true });
+  const other = new win.constructor({ show: true });
+  h.workWindows.push(work);
+  let focused = work, displacedBy = null;
+  win.constructor.getFocusedWindow = () => focused;
+  win.setFocusable = value => {
+    win.focusable = value;
+    if (!value) focused = displacedBy;
+  };
+  function leavePet() {
+    h.screen.cursor = { x: 110, y: 110 };
+    h.timers.tick(40);
+    assert.equal(win.focusable, true);
+    h.screen.cursor = { x: 10, y: 10 };
+    h.timers.tick(40);
+    assert.equal(win.ignored, true);
+    assert.equal(win.focusable, false);
+  }
+  leavePet();
+  const restored = process.platform === 'win32' ? 1 : 0;
+  assert.equal(work.focusCount, restored);
+  leavePet();
+  assert.equal(work.focusCount, restored, 'no cached owner when another application has focus');
+  focused = work;
+  displacedBy = other;
+  leavePet();
+  assert.equal(work.focusCount, restored, 'a new focus owner wins');
+  displacedBy = null;
+  leavePet();
+  assert.equal(other.focusCount, 0, 'only a registered work window may be restored');
+  assert.equal(win.focusCount, 0);
+});
+
+test('a work window hidden, minimized or closed during the transition stays inactive', t => {
+  for (const reason of ['hidden', 'minimized', 'closed']) {
+    const h = harness(t), win = h.controller.createWindow();
+    h.ready(win);
+    const work = new win.constructor({ show: true });
+    h.workWindows.push(work);
+    let focused = work;
+    win.constructor.getFocusedWindow = () => focused;
+    win.setFocusable = value => {
+      if (value) return;
+      focused = null;
+      if (reason === 'hidden') work.hide();
+      if (reason === 'minimized') work.isMinimized = () => true;
+      if (reason === 'closed') work.close();
+    };
+    h.screen.cursor = { x: 120, y: 120 };
+    h.timers.tick(40);
+    h.screen.cursor = { x: 10, y: 10 };
+    h.timers.tick(40);
+    assert.equal(focused, null);
+    assert.equal(work.focusCount, 0, reason);
+  }
+});
+
+test('a click that really focused the overlay still releases keyboard ownership on exit', t => {
+  const h = harness(t, { synchronousBlur: true }), win = h.controller.createWindow();
+  h.ready(win);
+  h.screen.cursor = { x: 110, y: 110 };
+  h.timers.tick(40);
+  win.isFocused = () => true;
+  win.calls.length = 0;
+  h.screen.cursor = { x: 10, y: 10 };
+  h.timers.tick(40);
+  assert.deepEqual(win.calls.map(([op]) => op), ['ignore', 'focusable', 'blur', 'send']);
+  assert.equal(win.calls.at(-1)[1], 'overlay-window-blur');
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
 });
 
 test('initial surface is revealed once after paint, readiness and geometry, without a hide/show rebuild', t => {
@@ -1021,7 +1331,7 @@ test('subframes and same-document navigation do not hide ready desktop content',
   assert.equal(h.controller.emergency, false, 'only replacing the main document requires readiness again');
 });
 
-test('workspace maximize hides overlay and restore brings it back without stealing focus', (t) => {
+test('workspace maximize hides a dock-only overlay and restores it without stealing focus', (t) => {
   const h = harness(t);
   h.controller.start();
   const win = h.controller.createWindow();
@@ -1161,7 +1471,7 @@ test('multiple widgets release mouse and keyboard focus in every gap, including 
   assert.equal(win.ignored, true, 'missing cursor information fails open for underlying windows');
 });
 
-test('recreating the overlay preserves suppression by an unchanged maximized workspace', t => {
+test('recreating a dock-only overlay preserves suppression by an unchanged maximized workspace', t => {
   const h = harness(t), original = h.controller.createWindow();
   h.ready(original);
   h.controller.setWorkspaceMaximized(true);
@@ -1188,6 +1498,68 @@ for (const maximized of [true, false]) {
     assert.equal(replacement.visible, !maximized, 'The latest workspace state governs the replacement');
   });
 }
+
+test('only the trusted overlay can keep the companion above a maximized or fullscreen workspace', t => {
+  const h = companionFixture(t);
+  const layer = (enabled, frame = h.frame) => h.ipcMain.emit('window-companion-layer',
+    { sender: h.sender, senderFrame: frame }, enabled);
+  h.controller.setWorkspaceMaximized(true);
+  h.ready(h.win);
+  layer(true, { ...h.frame });
+  assert.equal(h.win.visible, false, 'other frames cannot override visibility');
+  layer('true');
+  assert.equal(h.win.visible, false, 'malformed messages cannot override visibility');
+  layer(true);
+  assert.equal(h.win.visible, true);
+  h.powerMonitor.getSystemIdleTime = () => 2;
+  for (const focused of [true, false]) {
+    h.controller.setWorkWindowFocused(focused);
+    h.send('window-set-always-on-top', h.win, false);
+    assert.deepEqual(h.win.calls.at(-1).slice(0, 2), ['top', true]);
+    assert.equal(h.win.visible, true);
+    assert.equal(h.read().idleSeconds, 2);
+    assert.equal(h.controller.noticeAvailable, true);
+    assert.equal(h.win.focusCount, 0);
+  }
+  layer(false);
+  assert.equal(h.win.visible, false);
+  h.controller.hide();
+  layer(true);
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(h.win.visible, false, 'explicit hide takes precedence');
+});
+
+test('legacy opt-out cannot lower a visible companion, and only the dock yields to the workspace', t => {
+  const h = companionFixture(t);
+  const event = { sender: h.sender, senderFrame: h.frame };
+  const dockChanges = () => h.win.calls.filter(row => row[1] === 'overlay-dock-suppression').map(row => row.slice(2));
+  const spaceChanges = () => h.win.calls.filter(row => row[0] === 'spaces').map(row => row.slice(1));
+  h.ready(h.win);
+  h.ipcMain.emit('window-companion-layer', event, true, false);
+  h.send('window-set-always-on-top', h.win, false);
+  assert.deepEqual(h.win.calls.at(-1).slice(0, 2), ['top', true]);
+  assert.deepEqual(dockChanges(), []);
+  h.controller.setWorkWindowFocused(true);
+  h.controller.setWorkspaceMaximized(true);
+  h.controller.setWorkspaceMaximized(true);
+  h.controller.setWorkWindowFocused(false);
+  h.send('window-set-overlay-dragging', h.win, true);
+  assert.equal(h.controller.noticeAvailable, true);
+  h.send('window-set-overlay-dragging', h.win, false);
+  assert.deepEqual(dockChanges(), [[true]]);
+  assert.equal(h.win.visible, true);
+  assert.equal(h.controller.noticeAvailable, true);
+  h.controller.setWorkspaceMaximized(false);
+  assert.deepEqual(dockChanges(), [[true], [false]]);
+  assert.equal(h.win.focusCount, 0);
+  h.ipcMain.emit('window-companion-layer', event, false);
+  h.send('window-set-always-on-top', h.win, false);
+  assert.deepEqual(h.win.calls.at(-1).slice(0, 2), ['top', false], 'dock alone retains its own stacking policy');
+  assert.deepEqual(spaceChanges(), process.platform === 'darwin' ? [
+    [true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
+    [false, { visibleOnFullScreen: false, skipTransformProcessType: true }],
+  ] : []);
+});
 
 test('recreating the overlay retains explicit hiding until the user requests a reveal', t => {
   const h = harness(t), original = h.controller.createWindow();

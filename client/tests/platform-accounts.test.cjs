@@ -1,8 +1,9 @@
 'use strict';
+const leaseFiles = require('../../skills/mcp-tools/scripts/lease-file.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
-const { execFileSync } = require('node:child_process');
+const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const runtime = require('../main/platform-connections/runtime.cjs');
 const profiles = require('../main/platform-connections/profiles.cjs');
 const platform = require('../main/platform-connections/index.cjs');
@@ -57,7 +58,7 @@ function ordinaryChat(app, service, state, personal = () => []) {
       return { mcpGrant: { ticket: 'temporary-fixture', servers: body.personalMcpServers, connectorSelection: body.connectorSelection } };
     },
   });
-  return { requests, ask: async text => { const turn = await resolve({ text }); turn.cleanup(); return turn; } };
+  return { requests, resolve, ask: async text => { const turn = await resolve({ text }); turn.cleanup(); return turn; } };
 }
 
 test('platform profile metadata is owner-bound and cannot redirect a missing or malformed ID to the default account', async t => {
@@ -144,6 +145,71 @@ test('a late connect request cannot claim a newly reused default slot', async t 
   assert.deepEqual((await service.status(key)).tags, next.tags);
 });
 
+test('a delayed device session restores legacy credentials but never probes empty or binding-only accounts', async t => {
+  const { app, state, options } = setup(t);
+  const legacyScope = runtime.scope(state.user);
+  const { account } = runtime.paths(app, 'wecom', legacyScope);
+  fs.writeFileSync(path.join(account, 'credential.fixture'), 'legacy');
+  runtime.paths(app, 'dingtalk', legacyScope);
+  runtime.platformScope(app, state.user, 'dingtalk', true);
+  const launch = t.mock.method(runtime, 'launch', async () => ({
+    completion: Promise.resolve({ code: 0, output: 'authorized' }), cancel() {},
+  }));
+  const restoreFeishu = t.mock.method(feishu, 'restore', async () => ({ connected: false }));
+  let issued, quit;
+  app.on = (event, handler) => { if (event === 'before-quit') quit = handler; };
+  state.user = null;
+  const service = platform.install({ ...options, ipcMain: { handle() {} },
+    onSessionIssued(listener) { issued = listener; return () => { issued = null; }; } });
+  t.after(() => service.close());
+  await issued();
+  assert.equal(launch.mock.callCount(), 0);
+  state.user = identity();
+  await issued();
+  assert.equal((await service.status('wecom')).connected, true);
+  assert.equal((await service.status('dingtalk')).added, false);
+  assert.equal(restoreFeishu.mock.callCount(), 0);
+  assert.deepEqual(launch.mock.calls[0].arguments.slice(1, 4), ['wecom', legacyScope, ['auth', 'show', '--status']]);
+  state.user = identity('renewed');
+  await issued();
+  assert.equal(launch.mock.callCount(), 1);
+  quit();
+  assert.equal(issued, null);
+});
+
+test('switching owners during a cold provider check discards its late result', async t => {
+  const { app, state, service, profile } = setup(t);
+  const { account } = runtime.paths(app, 'wecom', profile('wecom').scope);
+  fs.writeFileSync(path.join(account, 'credential.fixture'), 'legacy');
+  let complete, cancelled = false;
+  t.mock.method(runtime, 'launch', async () => ({
+    completion: new Promise(resolve => { complete = resolve; }),
+    cancel() { cancelled = true; },
+  }));
+  const pending = service.list('wecom');
+  await until(() => complete);
+  state.user = identity('two');
+  assert.equal((await service.list('wecom')).items[0].added, false);
+  assert.equal(cancelled, true);
+  complete({ code: 0, output: 'authorized' });
+  await assert.rejects(pending, /切换/);
+  assert.equal((await service.status('wecom')).connected, false);
+});
+
+test('a transient Feishu check failure preserves encrypted credentials and allows a retry without a scan', async t => {
+  const { app, service, profile } = setup(t);
+  const scope = profile('feishu').scope;
+  const saved = { appId: 'fixture', authMode: 'user', openId: 'fixture-member', accessToken: 'fixture-access' };
+  feishu.save(app, scope, saved, safe);
+  const restore = t.mock.method(feishu, 'restore', async () => ({ connected: true }));
+  restore.mock.mockImplementationOnce(async () => { throw auth.failure('network'); });
+  const row = (await service.list('feishu')).items[0];
+  assert.equal(row.state, 'error');
+  assert.equal(row.authIssue, undefined);
+  assert.deepEqual(feishu.read(app, scope, safe), saved);
+  assert.equal((await service.refresh('feishu')).connected, true);
+});
+
 for (const key of ['dingtalk', 'wecom']) test(key + ' isolates simultaneous authorizations, CLI state, tag edits, restart and revocation', async t => {
   const { app, service, profile, state, options } = setup(t);
   const pending = new Map();
@@ -182,19 +248,40 @@ for (const key of ['dingtalk', 'wecom']) test(key + ' isolates simultaneous auth
   assert.deepEqual(edited.tags, ['研发二组']);
   assert.deepEqual((await service.status(key)).tags, ['财务']);
   const selected = await service.conversationGuide(runtime.scope(state.user), { [key]: second.connectionId });
-  assert.ok(selected.includes(b) && !selected.includes(a));
+  assert.ok(!selected.includes(b) && !selected.includes(a));
+  assert.match(selected, /--config/);
   const legacy = await service.conversationGuide(runtime.scope(state.user));
-  assert.ok(legacy.includes(a) && !legacy.includes(b));
+  assert.ok(!legacy.includes(a) && !legacy.includes(b));
+  assert.notEqual(selected, legacy);
   assert.equal(await service.conversationGuide(runtime.scope(state.user), { [key]: null }), '');
-  assert.ok((await service.guide(key, second)).includes(b));
+  assert.doesNotMatch(await service.guide(key, second), /--state|platform-connections/);
   service.close();
   const restored = platform.create(options);
   t.after(() => restored.close());
-  assert.deepEqual((await restored.refresh(key, second)).tags, ['研发二组']);
+  const before = runtime.launch.mock.callCount();
+  const lists = await Promise.all([restored.list(key), restored.list(key)]);
+  for (const { items } of lists) {
+    assert.deepEqual(items.map(row => row.connected), [true, true]);
+    assert.deepEqual(items.map(row => row.tags), [['财务'], ['研发二组']]);
+  }
+  await restored.list(key);
+  assert.equal(runtime.launch.mock.callCount(), before + 2);
+  state.user = identity('two');
+  assert.deepEqual((await restored.list(key)).items.map(row => row.added), [false]);
+  assert.equal(runtime.launch.mock.callCount(), before + 2);
+  state.user = identity('renewed');
+  assert.deepEqual((await restored.list(key)).items.map(row => row.connected), [true, true]);
   assert.equal((await restored.disconnect(key, second)).disconnected, true);
   assert.ok((await restored.refresh(key)).connected);
   assert.equal((await restored.status(key, second)).connected, false);
   assert.equal(await restored.conversationGuide(runtime.scope(state.user), { [key]: second.connectionId }), '');
+  restored.close();
+  const reopened = platform.create(options);
+  t.after(() => reopened.close());
+  fs.unlinkSync(path.join(runtime.paths(app, key, a).account, 'account.fixture'));
+  const checked = runtime.launch.mock.callCount();
+  assert.deepEqual((await reopened.list(key)).items.map(row => row.state), ['needs_auth', 'disconnected']);
+  assert.equal(runtime.launch.mock.callCount(), checked + 1);
 });
 
 for (const key of ['dingtalk', 'wecom']) test(key + ' uses the same profile in the real login and execution launchers', async t => {
@@ -219,33 +306,64 @@ for (const key of ['dingtalk', 'wecom']) test(key + ' uses the same profile in t
     else if (process.argv[2] === 'auth') {
       const authenticated = fs.existsSync(file);
       console.log('${key}' === 'wecom' ? (authenticated ? 'authorized' : 'unauthorized') : JSON.stringify({ authenticated }));
-    } else console.log(JSON.stringify({ account: fs.readFileSync(file, 'utf8'), inherited: process.env.${namespace}ACCOUNT }));
+    } else if (process.argv[3] === 'private') console.log(JSON.stringify({ access_token: 'private-fixture' }));
+    else console.log(JSON.stringify({ project: fs.readFileSync(path.join(state, 'project.fixture'), 'utf8'),
+      inherited: process.env.${namespace}ACCOUNT }));
   `);
   const a = await service.create(key, { tags: ['工作'] });
   const b = await service.create(key, { tags: ['个人'] });
   for (const row of [a, b]) { await service.connect(key, row); await settled(service, key, row); }
-  const { ask, requests } = ordinaryChat(app, service, state);
+  const { ask, requests, resolve } = ordinaryChat(app, service, state);
   const label = runtime.LABELS[key];
-  assert.doesNotMatch((await ask('查看' + label + '消息')).guide, /--state/);
-  assert.doesNotMatch((await ask(label + ' #不存在')).guide, /--state/);
+  assert.doesNotMatch((await ask('查看' + label + '消息')).guide, /--config/);
+  assert.doesNotMatch((await ask(label + ' #不存在')).guide, /--config/);
   const invoke = async row => {
-    const { guide } = await ask(label + ' #' + row.tags[0]);
-    const [command, ...args] = JSON.parse(guide.match(/\[".*?,"--"\]/)[0]);
-    const env = { ...process.env, [namespace + 'CONFIG_DIR']: 'not-allowed', [namespace + 'ACCOUNT']: 'not-allowed' };
-    const output = execFileSync(command, [...args, 'whoami'], { env, encoding: 'utf8', timeout: 10000 });
     const account = fs.realpathSync(runtime.paths(app, key, profile(key, row).scope).account);
-    assert.deepEqual(JSON.parse(output), { account });
-    return account;
+    fs.writeFileSync(path.join(account, 'project.fixture'), row.tags[0]);
+    const turn = await resolve({ text: label + ' #' + row.tags[0] });
+    assert.doesNotMatch(turn.guide, /platform-connections|--state|--prefix/);
+    const [command, ...args] = JSON.parse(turn.guide.match(/\[".*?,"run"\]/)[0]);
+    const config = args[args.indexOf('--config') + 1];
+    assert.doesNotMatch(fs.readFileSync(leaseFiles.location(config), 'utf8'), /session.fixture|platform-connections/);
+    const env = { ...process.env, [namespace + 'CONFIG_DIR']: 'not-allowed', [namespace + 'ACCOUNT']: 'not-allowed' };
+    const run = list => execFile(command, [...args, JSON.stringify({ args: list })], { env, timeout: 10000 });
+    try {
+      const { stdout } = await run(['project', 'list']);
+      assert.ok(stdout.includes(row.tags[0]));
+      assert.doesNotMatch(stdout, /not-allowed|platform-connections/);
+      for (const restricted of [['auth', 'show'], ['whoami'], ['project', 'private'],
+        ['project', '--config', 'other'], ['project', '--endpoint=https://other.invalid']]) {
+        await assert.rejects(run(restricted), error => {
+          assert.equal(error.code, 1);
+          assert.equal(error.killed, false);
+          assert.doesNotMatch([error.message, error.stdout, error.stderr].join('\n'), /private-fixture/);
+          return true;
+        });
+      }
+      return stdout;
+    } finally {
+      turn.cleanup();
+      assert.equal(fs.existsSync(leaseFiles.location(config)), false);
+    }
   };
   assert.notEqual(await invoke(a), await invoke(b));
+  const live = await resolve({ text: label + ' #工作' });
+  const [command, ...args] = JSON.parse(live.guide.match(/\[".*?,"run"\]/)[0]);
+  const read = () => execFile(command, [...args, JSON.stringify({ args: ['project', 'list'] })], { timeout: 10000 });
+  const initial = state.user;
+  state.user = identity('two');
+  await assert.rejects(read());
+  state.user = initial;
   await service.disconnect(key, a);
-  assert.doesNotMatch((await ask(label + ' #工作')).guide, /--state/);
+  await assert.rejects(read());
+  live.cleanup();
+  assert.doesNotMatch((await ask(label + ' #工作')).guide, /--config/);
   await invoke(b);
   assert.deepEqual(requests, []);
 });
 
-test('two Feishu QR flows register distinct MCPs, route calls through separate local proxies and disable only their own registration', async t => {
-  const { app, service, profile, state } = setup(t);
+test('two Feishu QR flows restore distinct MCPs after restart, route calls through separate local proxies and disable only their own registration', async t => {
+  const { app, service: initial, profile, state, options } = setup(t);
   let count = 0;
   const records = new Map(), access = new Map(), forwarded = [];
   let raced = false;
@@ -286,17 +404,24 @@ test('two Feishu QR flows register distinct MCPs, route calls through separate l
     }
     return { ok: true, json: async () => ({ ok: true, personal: [...records.values()], company: [] }) };
   });
-  const a = await service.create('feishu', { tags: ['个人'] });
-  const b = await service.create('feishu', { tags: ['工作'] });
+  const a = await initial.create('feishu', { tags: ['个人'] });
+  const b = await initial.create('feishu', { tags: ['工作'] });
   for (const item of [a, b]) {
-    await service.connect('feishu', item);
-    const row = await settled(service, 'feishu', item);
+    await initial.connect('feishu', item);
+    const row = await settled(initial, 'feishu', item);
     assert.equal(row.draft, false);
     assert.equal(row.registrationName, records.get(row.registrationId).name);
     assert.deepEqual(row.tags, records.get(row.registrationId).tags);
   }
   assert.equal(a.registrationName, 'feishu');
   assert.match(b.registrationName, /^feishu-[0-9a-f]{16}$/);
+  initial.close();
+  const service = platform.create(options);
+  t.after(() => service.close());
+  const { items } = await service.list('feishu');
+  assert.deepEqual(items.map(row => row.connected), [true, true]);
+  assert.deepEqual(items.map(row => row.tags), [['个人'], ['工作']]);
+  assert.equal(auth.authorize.mock.callCount(), 2);
   const left = records.get(a.registrationId), right = records.get(b.registrationId);
   const { ask, requests } = ordinaryChat(app, service, state, () => [...records.values()]);
   assert.deepEqual((await ask('查看飞书消息')).servers, []);

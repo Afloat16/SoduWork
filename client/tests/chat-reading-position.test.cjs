@@ -141,6 +141,37 @@ test('search expands the current transcript and locates its actual message indic
   assert.equal(view.requests[0].messageLimit, 2000);
 });
 
+test('a device search jumps to the exact clipped message even when title terms are outside the page', async () => {
+  const { ctx, reading, scroll, requests } = setup();
+  ctx._snap = { devicePage: true, localReplica: true, history: { messageStart: 180, messageEnd: 220,
+    totalMessages: 220, messageLimit: 40, pageRevision: 'rev' } };
+  const hit = { messageIndex: 192, pageRevision: 'rev' };
+  assert.equal(await reading.revealSearchMatch('Research needle', undefined, hit), true);
+  assert.equal(scroll.scrollTop, 216);
+  scroll.scrollTop = 40;
+  for (const invalid of [{ ...hit, pageRevision: 'old' }, { ...hit, messageIndex: 220 }]) {
+    assert.equal(await reading.revealSearchMatch('Research needle', undefined, invalid), false);
+    assert.equal(scroll.scrollTop, 40);
+  }
+  assert.deepEqual(requests, [], 'An indexed match in this page needs no larger snapshot');
+});
+
+test('expanding a device page preserves the selected Agent and model metadata', async () => {
+  const view = setup();
+  const base = view.ctx._snap;
+  view.ctx._snap = { ...base, devicePage: true, localReplica: true, adapterId: 'pi',
+    displayName: 'Pi', previewAccessMode: 'readonly', modelSelection: { name: 'chosen', providerId: 'provider-a' },
+    historyRecovery: { mode: 'device-history', incomplete: true } };
+  view.ctx._messageWindowSize = 80;
+  assert.equal(await view.reading.restore({ follow: false, messageStart: 0, messageLimit: 160 }), true);
+  assert.equal(view.ctx._snap.devicePage, true);
+  assert.equal(view.ctx._snap.adapterId, 'pi');
+  assert.equal(view.ctx._snap.modelSelection.name, 'chosen');
+  assert.equal(view.ctx._snap.modelSelection.providerId, 'provider-a');
+  assert.equal(view.ctx._snap.previewAccessMode, 'readonly');
+  assert.deepEqual(view.ctx._snap.historyRecovery, { mode: 'device-history', incomplete: true });
+});
+
 test('search positioning cannot scroll a replacement conversation or override user scrolling', async () => {
   for (const change of ['conversation', 'interaction']) {
     const view = setup(); view.reopen();

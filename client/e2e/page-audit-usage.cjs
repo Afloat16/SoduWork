@@ -230,10 +230,31 @@ async function checkUsage({js, click, until, win, delay, shot}) {
   assert.match(await read('#usageDialogBody'), /请求明细 · 5/);
   assert.equal(await js('document.querySelectorAll(".usage-detail-list li").length'), 5);
   await shot('usage-work-details');
-  await click('.usage-detail-list summary');
+  await js('applySkin("box-biz"); document.querySelector(".usage-parts-scroll").focus()');
+  key('Tab');
+  await until('document.querySelector(".usage-detail-list summary:focus-visible")');
+  key('Space');
+  await until('document.querySelector(".usage-detail-list details[open]")');
   assert.match(await read('.usage-detail-list details[open]'), /输入量 63/);
-  assert.match(await read('.usage-work-summary'), /输出量 400 .*其中推理 250/);
+  assert.match(await read('.usage-work-summary'), /输出量 400\s+其中推理 250/);
   assert.doesNotMatch(await read('.usage-detail-list'), /Local Beta|缓存读取|活跃时长/);
+  assert.ok(await js(`(() => {
+    const body = document.querySelector('.usage-detail-list details[open] .usage-part-body');
+    const stats = body.querySelectorAll('.usage-stats span');
+    return stats.length === 3 && [...body.querySelectorAll('dt')].every((label,i) =>
+      Math.abs(label.getBoundingClientRect().left - stats[i].getBoundingClientRect().left) < 1);
+  })()`));
+  await click('.usage-detail-list li:nth-child(2) summary');
+  assert.equal(await js('document.querySelectorAll(".usage-detail-list details[open]").length'), 2);
+  await shot('usage-request-expanded');
+  win.setContentSize(400,720);
+  await delay(150);
+  assert.ok(await js(`[...document.querySelectorAll('#usageDialog, .usage-work-summary, .usage-parts-scroll, details[open] .usage-part-body')]
+    .every(el => el.scrollWidth <= el.clientWidth)`));
+  await shot('usage-request-narrow');
+  win.setContentSize(1440,1000);
+  await delay(100);
+  await js(`applySkin(${JSON.stringify(initialSkin)})`);
   await click('.usage-work-summary summary');
   assert.match(await read('.usage-work-summary'), /应用直接调用模型/);
   win.setContentSize(820,620);

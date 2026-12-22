@@ -1,7 +1,7 @@
 'use strict';
 
-// Native history and cached copies retain their account and Hub authority.
-// Local lifecycle management does not require a Hub mutation.
+// Desktop-local lifecycle changes never grant access to the source account.
+const access = require('../conversation/history-access');
 function create({ app, session, history, BrowserWindow, shell, trash, resolveAlias, retireFirstSends,
   identityOf = () => require('../conversation/requirement-context').cachedIdentity(app) }) {
   const queues = new Map();
@@ -17,21 +17,23 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
       if (session.findBySessionId?.(id)?.inFlight?.()) throw Error('这条会话还在执行，完成或停止后再操作');
     }
   }
+  function assertMutable(row, captured, options) {
+    access.assertLocalCurrent(app, captured, row, identityOf());
+    if (!options.desktop) access.assertReadable(app, row.id, captured, row);
+    access.assertLocalMutation(app, row.id, captured, row);
+  }
   async function assertResponseCurrent(row, captured, options) {
-    await options.assertCurrent?.(true);
-    const access = require('../conversation/history-access'), current = identityOf();
-    access.assertLocalCurrent(app, captured, row, current);
-    access.assertReadable(app, row.id, access.actor(app, current), row);
+    await options.assertCurrent(true);
+    assertMutable(row, captured, options);
   }
   async function run(action, id, options, captured) {
     await options.assertCurrent?.(true);
-    const access = require('../conversation/history-access');
     const row = await history.resolve(id);
     await options.assertCurrent?.(true);
     if (!row) return null;
-    access.assertLocalCurrent(app, captured, row, identityOf());
+    assertMutable(row, captured, options);
     const identity = captured.identity;
-    access.assertLocalMutation(app, row.id, captured, row);
+    const scope = { desktop: options.desktop };
     if (options.expectedRevision !== undefined && options.expectedRevision !== row.revision) {
       const alreadyApplied = action === 'delete' ? row.deleted : !row.deleted && row.archived === (action === 'archive');
       if (alreadyApplied) return { ok: true, id: row.id, conversation: row, unchanged: true, localOnly: true };
@@ -57,9 +59,8 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
     // Stage deletion as an archive. A failed recycle leaves a visible retry
     // entry in archives; a stale directory refresh cannot reactivate it.
     await options.assertCurrent?.(true);
-    access.assertLocalCurrent(app, captured, row, identityOf());
-    access.assertLocalMutation(app, row.id, captured, row);
-    const staged = await history.lifecycle(row.id, action === 'delete' ? 'archive' : action, identity);
+    assertMutable(row, captured, options);
+    const staged = await history.lifecycle(row.id, action === 'delete' ? 'archive' : action, identity, scope);
     await assertResponseCurrent(row, captured, options);
     if (!staged?.ok) return staged;
     publish(staged.conversation);
@@ -76,8 +77,10 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
         } else {
           const found = await session.historyEntry?.(app, row.id, { strict: true });
           await options.assertCurrent?.(true);
-          if (found?.entry?.workOwner) require('../conversation/history-access').assertReadable(app, row.id,
-            require('../conversation/history-access').actor(app), { ...row, workOwner: found.entry.workOwner });
+          if (found?.entry) {
+            if (found.entry.id && found.entry.id !== row.id) throw Error('本地会话记录不匹配，请刷新后重试');
+            assertMutable(require('../conversation/history-evidence.cjs').mergeNativeEvidence(row, found.entry), captured, options);
+          }
           if (found?.ok && found.entry?.path) await trash(shell, found.entry.path);
           else if (found?.ok === false && !found.notFound) throw Error(found.reason);
           else if (row.adapterId !== 'pi' || typeof row.path !== 'string' || !require('node:path').isAbsolute(row.path) ||
@@ -92,7 +95,7 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
       }
       await options.assertCurrent?.(true);
       if (!row.cached) require('../conversation/workspace-binding.cjs').forget(app, row.id);
-      const deleted = await history.lifecycle(row.id, 'delete', identity);
+      const deleted = await history.lifecycle(row.id, 'delete', identity, scope);
       await assertResponseCurrent(row, captured, options);
       require('./skill-failure-context.cjs').remove(app, captured.readScope, [row.id, ...(row.historyAliasIds || [])]);
       publish(deleted.conversation);
@@ -102,11 +105,12 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
     if (!row.cached) session.setArchived?.(app, row.id, action === 'archive');
     return { ...staged, id: row.id, localOnly: true, archived: action === 'archive' };
   }
-  return async (action, id, options) => {
+  return async (action, id, options, desktopGuard) => {
     const input = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
     const capturedScope = history.captureScope?.();
-    const captured = require('../conversation/history-access').actor(app, identityOf());
-    const settings = { ...input, async assertCurrent(...args) {
+    const captured = access.actor(app, identityOf());
+    const settings = { ...input, desktop: Boolean(desktopGuard), async assertCurrent(...args) {
+      if (desktopGuard) desktopGuard();
       if (capturedScope) history.guardScope(capturedScope);
       await input.assertCurrent?.(...args);
       if (capturedScope) history.guardScope(capturedScope);
@@ -131,7 +135,7 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
       const result = await run(action, row.id, guarded, captured);
       if (retireFirstSends && action === 'delete' && result?.ok) {
         await guarded.assertCurrent(true);
-        require('../conversation/history-access').assertLocalCurrent(app, captured, row, identityOf());
+        access.assertLocalCurrent(app, captured, row, identityOf());
         retireFirstSends(captured, row.id);
       }
       // The directory ID is only a display alias for this response. Persisting

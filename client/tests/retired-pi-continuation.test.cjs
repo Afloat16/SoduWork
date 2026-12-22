@@ -113,7 +113,7 @@ test('a later Pi segment cannot retire a changing original archive or bypass a n
   assert.equal(await idle({ ...input, record: segments.read(app, row.id) }), false);
 });
 
-test('a previous desktop can leave only one unambiguous final Pi declaration without a receipt', async t => {
+test('a previous desktop must leave an unambiguous final batch of Pi calls without receipts', async t => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-pi-interrupted-'));
   t.after(() => fs.rm(cwd, { recursive: true, force: true }));
   const dir = path.join(cwd, 'pi-agent'), file = path.join(dir, 'origin.jsonl');

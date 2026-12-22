@@ -39,7 +39,9 @@ if (typeof electron === 'string') {
     });
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     const origin = 'http://127.0.0.1:' + server.address().port;
-    python = require('node:child_process').spawn(path.resolve(__dirname, '../../hub-backend/.venv/Scripts/python.exe'),
+    const interpreter = process.env.SODUWORK_TEST_PYTHON || path.resolve(__dirname, '../../hub-backend/.venv',
+      process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    python = require('node:child_process').spawn(interpreter,
       [path.join(__dirname, 'fixtures/market-app-hub.py'), origin], {
         cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, AUTH_SECRET: 'isolated-market-e2e-secret-000000000000000000',
@@ -100,7 +102,7 @@ if (typeof electron === 'string') {
     resolved = await require('../main/pi-session/plugin-grant').resolve({ ...deps, cwd: root,
       pluginIds: [metadata.pluginId], appContext: { pluginId: metadata.pluginId,
         requiresMcp: true, connection: connection.resolve(item, deps) } });
-    const spec = JSON.parse(fs.readFileSync(resolved.grant.configFile)).servers['fixture-business'];
+    const spec = require('../../skills/mcp-tools/scripts/lease-file.cjs').load(resolved.grant.configFile).servers['fixture-business'];
     assert.equal(spec.appLease, true);
     assert.deepEqual(resolved.grant.servers, ['fixture-business']);
     const call = () => fetch(spec.url, { method: 'POST', headers: spec.headers, body: '{}' });
@@ -121,7 +123,7 @@ if (typeof electron === 'string') {
     await historyTurn.beforeTurn();
     resolved = await require('../main/pi-session/plugin-grant').resolve({ ...deps, cwd: root,
       pluginIds: [metadata.pluginId], appContext: await ownership.forSession(handle) });
-    const restored = JSON.parse(fs.readFileSync(resolved.grant.configFile)).servers['fixture-business'];
+    const restored = require('../../skills/mcp-tools/scripts/lease-file.cjs').load(resolved.grant.configFile).servers['fixture-business'];
     assert.equal(restored.appLease, true);
     const callRestored = () => fetch(restored.url, { method: 'POST', headers: restored.headers, body: '{}' });
     assert.equal((await callRestored()).status, 200);

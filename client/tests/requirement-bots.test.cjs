@@ -47,7 +47,218 @@ function fixture(records = new Map()) {
     fire:name=>events[name].forEach(fn=>fn({}))};
 }
 
-test('the two bots persist independent permissions and plugins and pin them to new work', async()=>{
+test('project automation picks one assignment, executes it, and reviews only its assigned fixed version', async()=>{
+  const {bot,task,ctx,api,calls,drain,tick,fire,records}=fixture();
+  const picks=[];
+  api.claimNextRequirement=async plan=>{
+    picks.push({...plan});
+    task.claimedByMe=true;
+    return {ok:true,state:'claimed',taskId:task.id};
+  };
+  ctx.tasks.push({...task,id:'foreign',projectId:'another',claimedByMe:true},
+    {...task,id:'foreign-review',projectId:'another',requirementStage:'reviewing',canReview:true,
+      reviewRequestId:'other',reviewArtifactId:'unrelated'});
+  assert.equal(bot.configurePlan({projectId:'',includePool:true}),false);
+  assert.equal(bot.configurePlan({projectId:'p',includePool:'true'}),false);
+  assert.ok(bot.configure('review',{agentId:'qwen'}));
+  assert.ok(bot.configurePlan({projectId:'p',includePool:false}));
+  await drain();
+  assert.deepEqual(picks,[{projectId:'p',includePool:false,agentId:'pi',accessMode:'full'}]);
+  assert.deepEqual(calls,[['issue','one','pi']]);
+  assert.equal(bot.enqueue(ctx.tasks[1]),false);
+  await bot.claimed(ctx.tasks[1]);
+  Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:false,
+    reviewArtifactId:'fixed',reviewRequestId:'approval'});
+  fire('soduwork-work-task-change');await drain();
+  assert.equal(calls.length,1);
+  task.canReview=true;
+  fire('soduwork-approvals-changed');await drain();
+  assert.deepEqual(calls,[['issue','one','pi'],['review','fixed','qwen']]);
+  assert.deepEqual({...fixture(records).bot.read().plan},{projectId:'p',includePool:false});
+  assert.equal(bot.configure('execute',{enabled:false}),false);
+  assert.ok(bot.configurePlan(null));
+  assert.equal(bot.read().plan,null);
+  assert.equal(bot.read().execute.enabled,false);
+  assert.equal(bot.read().review.enabled,false);
+  await tick();
+  assert.equal(picks.length,1);
+  assert.equal(calls.length,2);
+});
+
+function fileJob() {
+  const f = fixture();
+  delete f.task.repoId;
+  delete f.task.repositoryIssue;
+  Object.assign(f.task, {claimedByMe:true, origin:'local', triageStage:'ready', updatedAt:f.ctx.Date.now(),
+    readOnly:false, canViewExecution:true, myRoles:['assignee','executor']});
+  f.api.claimNextRequirement=async()=>({ok:true,state:'busy'});
+  f.ctx.crypto=require('node:crypto');
+  const sessions=f.ctx.soduWorkAPI.conversationSession;
+  sessions.open=async options=>({ok:true,ref:'s',sessionId:options.requirementBotReworkId?'revision':'original',
+    adapterId:'pi',accessControl:health.accessControl,snapshot:{accessPolicy:{mode:'full'}}});
+  sessions.bindTask=async()=>({ok:true});
+  sessions.release=async()=>{};
+  sessions.send=async(ref,text,files,opts)=>{ f.calls.push(opts.taskExecution);return {ok:true,accepted:true}; };
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/requirements/requirement-bot-execute.js'),'utf8'),f.ctx);
+  f.reject=()=>{
+    Object.assign(f.task,{status:'doing',requirementStage:'delivering',canContinueExecution:true,claimedByMe:false,
+      hasExecutionHistory:true,workRouting:{
+        conversationTurn:{executor:'native',conversationId:'original',state:'completed',botAgentId:'local:pi',
+          requirementBot:{...f.calls[0].requirementBot}},
+        reworkPending:{state:'awaiting_executor',requestId:'first',versionId:'v1',ref:'conversation:original',
+          feedback:'Private review feedback',botFileIds:['original-file']}}});
+    f.fire('soduwork-work-task-change');
+  };
+  return f;
+}
+
+test('an opted-in local bot revises the rejected version once and waits for a person after a second rejection',async()=>{
+  const f=fileJob();
+  const plan={projectId:'p',includePool:false,rework:true};
+  assert.equal(f.bot.configurePlan({...plan,rework:'true'}),false);
+  f.bot.configurePlan(plan); await f.drain();
+  assert.equal(f.calls[0].requirementBot.allowRework,true);
+  f.reject(); await f.drain(); await f.tick();
+  assert.equal(f.calls.length,2);
+  const revision=f.calls[1];
+  assert.equal(revision.reworkSession,true);
+  assert.equal(revision.expectedReworkRequestId,'first');
+  assert.equal(revision.requirementBot.reworkRequestId,'first');
+  assert.equal(revision.requirementBot.allowRework,undefined);
+  const routing=f.task.workRouting;
+  Object.assign(routing.conversationTurn,{conversationId:'revision',requirementBot:revision.requirementBot,reworkRequestId:'first'});
+  const first=routing.reworkPending;
+  delete routing.reworkPending;
+  assert.equal(f.bot.activity('execute').reason,'自动返修中');
+  routing.reworkPending={...first,requestId:'second',versionId:'v2',ref:'conversation:revision'};
+  await f.tick();
+  assert.equal(f.calls.length,2);
+  assert.equal(f.bot.activity('execute').state,'attention');
+  assert.doesNotMatch([...f.records.values()].join(''),/Private review feedback|original-file/);
+});
+
+test('a review cannot start a correction without the original executor grant and live project settings',async()=>{
+  for (const scenario of ['default','disabled','changed','stale','unknown','manual','unrelated','missing','transferred']) {
+    const f=fileJob(), plan={projectId:'p',includePool:false,rework:true};
+    if(scenario==='default') delete plan.rework;
+    f.bot.configurePlan(plan); await f.drain();
+    if(scenario==='default') assert.equal(f.calls[0].requirementBot.allowRework,undefined);
+    f.reject();
+    const {conversationTurn:turn,reworkPending:pending}=f.task.workRouting;
+    if(scenario==='default') turn.requirementBot.allowRework=true;
+    if(scenario==='disabled') f.bot.configurePlan(null);
+    if(scenario==='changed') f.bot.configure('execute',{accessMode:'standard'});
+    if(scenario==='stale') f.api.getTask=async()=>({...f.task,requirementVersion:2});
+    if(scenario==='unknown') pending.ref='conversation:different';
+    if(scenario==='manual') delete pending.botFileIds;
+    if(scenario==='unrelated') { turn.conversationId='new'; pending.ref='conversation:new'; }
+    if(scenario==='missing') pending.botFileIds=[];
+    if(scenario==='transferred') f.task.assigneeUserId='other';
+    await f.drain(); await f.tick();
+    assert.equal(f.calls.length,1,scenario);
+  }
+});
+
+test('panel tracks safe retries, stalled activity and failure without handing off or resending',async()=>{
+  const f=fixture(), notices=[];
+  f.ctx.petSay=text=>notices.push(text);
+  f.task.claimedByMe=true;
+  assert.equal(f.bot.activity('execute').state,'paused');
+  let probes=0;
+  f.ctx.soduWorkAPI.conversationSession.probe=async()=>{
+    if(!probes++)throw Object.assign(Error('private reason'),{status:429});
+    return health;
+  };
+  f.bot.configure('execute',enabled('pi')); await f.drain();
+  const wait=f.bot.activity('execute');
+  assert.equal(wait.state,'waiting');
+  assert.ok(wait.retryAt>f.ctx.Date.now());
+  assert.equal(wait.taskId,'one');
+  assert.equal(f.calls.length,0);
+  await f.tick();
+  Object.assign(f.task,{status:'doing',requirementStage:'delivering',updatedAt:f.ctx.Date.now()});
+  assert.equal(f.bot.activity('execute').state,'running');
+  f.advance(30*60000);await f.tick();await f.tick();
+  assert.equal(f.bot.activity('execute').state,'attention');
+  assert.equal(notices.filter(x=>/30/.test(x)).length,1);
+  f.task.updatedAt=f.ctx.Date.now();
+  assert.equal(f.bot.activity('execute').state,'running');
+  f.task.issueDeliveryBlock='execution_failed';
+  assert.equal(f.bot.activity('execute').state,'failed');
+  f.task.assigneeUserId='bob';
+  assert.equal(f.bot.activity('execute').taskId,undefined);
+  assert.equal(f.calls.length,1);
+});
+
+test('project pickup does not trust a claim receipt or execute when a live projection disagrees',async()=>{
+  for(const change of [{claimedByMe:false},{claimedByMe:undefined},{projectId:'other'},{ownerClientId:'other'},
+    {assigneeUserId:'bob'},{hasExecutionHistory:true}]){
+    const {bot,api,task,drain,calls}=fixture();
+    api.claimNextRequirement=async plan=>{
+      assert.equal(plan.includePool,true);
+      Object.assign(task,{claimedByMe:true},change);
+      return {ok:true,state:'claimed',taskId:task.id};
+    };
+    bot.configurePlan({projectId:'p',includePool:true});
+    await drain();
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('project pickup distinguishes access and configuration problems from temporary outages',async()=>{
+  for (const [status,hint] of [[401,/登录/],[403,/权限/],[404,/项目不可用/],[422,/接单设置/],[503,/自动重试/]]){
+    const {bot,api,drain,calls,tick}=fixture();
+    let picks=0;
+    api.claimNextRequirement=async()=>{picks++;throw Object.assign(Error('private server message'),{status});};
+    bot.configurePlan({projectId:'p',includePool:true});await drain();
+    assert.match(bot.planStatus(),hint);
+    assert.doesNotMatch(bot.planStatus(),/private server/);
+    await tick();
+    assert.equal(picks,[403,404,422].includes(status)?1:2);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('a lost pickup acknowledgement reconciles the existing claim without replaying execution',async()=>{
+  const {bot,api,task,drain,calls,fire,tick}=fixture();
+  let picks=0;
+  api.claimNextRequirement=async()=>{
+    if(++picks===1){task.claimedByMe=true;throw Error('lost receipt');}
+    return {ok:true,state:'busy'};
+  };
+  bot.configurePlan({projectId:'p',includePool:true});
+  await drain();
+  assert.equal(picks,1);
+  assert.deepEqual(calls,[]);
+  for(let n=0;n<4;n++){fire('soduwork-work-task-change');await drain();}
+  assert.equal(picks,1);
+  await tick();
+  assert.equal(picks,2);
+  assert.deepEqual(calls,[['issue','one','pi']]);
+});
+
+test('disabling full automation during pickup, an unhealthy agent, and corrupt project settings fail closed',async()=>{
+  const {bot,api,task,ctx,calls,records,tick,drain}=fixture();
+  let picks=0;
+  api.claimNextRequirement=async()=>{
+    picks++; bot.configurePlan(null); task.claimedByMe=true;
+    return {ok:true,state:'claimed',taskId:task.id};
+  };
+  ctx.soduWorkAPI.conversationSession.probe=async()=>({ok:false});
+  bot.configurePlan({projectId:'p',includePool:false});
+  await drain();
+  assert.equal(picks,0);
+  ctx.soduWorkAPI.conversationSession.probe=async()=>health;
+  await tick();
+  assert.equal(picks,1);
+  records.set(api.taskStorageKey()+':requirement-bots-v1',JSON.stringify({
+    execute:enabled('pi'),review:enabled('qwen'),plan:{includePool:true}}));
+  bot.schedule();await drain();
+  assert.equal(bot.read().execute.enabled,false);
+  assert.deepEqual(calls,[]);
+});
+
+test('execution and review persist independent permissions and plugins and pin them to new work', async()=>{
   const {bot,task,ctx,api,records,drain,calls}=fixture();
   for(const mode of ['execute','review']){
     assert.deepEqual({...bot.read()[mode]}, {enabled:false,agentId:'pi',accessMode:'full',pluginId:''});
@@ -70,6 +281,18 @@ test('the two bots persist independent permissions and plugins and pin them to n
   assert.equal(again.read().execute.pluginId,'writer');
   again.configure('execute',{pluginId:''});
   assert.equal(again.read().review.pluginId,'checker');
+});
+
+test('automation without a plugin never requires a catalog lookup',async()=>{
+  const {bot,api,ctx}=fixture();
+  ctx.ChatPluginMentionModel=require('../components/panels/chat-plugin-mention-model');
+  let reads=0;
+  api.pluginCatalog=async()=>{reads++;throw Error('catalog offline');};
+  for(const mode of ['execute','review']){
+    assert.deepEqual(structuredClone(await bot.selectedPlugins(bot.read()[mode].pluginId)),[]);
+  }
+  assert.equal(reads,0);
+  await assert.rejects(bot.selectedPlugins('checker'),/catalog offline/);
 });
 
 test('the bot catalog excludes disabled, missing, interactive and workflow-only plugins',async()=>{
@@ -343,6 +566,85 @@ test('a native response cannot opt into retry after submission',async()=>{
   bot.configure('review',enabled('pi')); await drain(); await tick(); await tick();
   assert.deepEqual(calls,['one']);
   assert.equal(bot.read().jobs[0].status,'blocked');
+});
+
+test('a temporary review packet outage retries before open, never after a native send',async()=>{
+  for (const point of ['packet','denied','send']) {
+    const {ctx,api,bot,task,drain,tick}=fixture();
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/requirements/requirement-bot-review.js'),'utf8'),ctx);
+    Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:true,reviewRequestId:'r',reviewArtifactId:'v'});
+    let reads=0, opens=0, sends=0;
+    const unavailable=()=>{throw Object.assign(Error('offline'),{status:point==='denied'?403:503});};
+    api.getAcceptanceContext=async()=>{
+      reads++;
+      if(reads===1 && point!=='send')unavailable();
+      return {task,canDecide:true,approvalId:'r',artifactVersionId:'v',artifact:{id:'v',kind:'files'},
+        requirementVersion:1,requirementTimelineRevision:'a'.repeat(64),criteria:['ok'],readiness:{canApprove:true}};
+    };
+    ctx.crypto=require('node:crypto');
+    Object.assign(ctx.soduWorkAPI.conversationSession,{
+      async open(options){
+        opens++;
+        assert.equal(bot.read().jobs[0].status,'starting');
+        return {ok:true,ref:'local',sessionId:'s',adapterId:'pi',snapshot:{accessPolicy:{mode:'full'}},
+          accessControl:health.accessControl,acceptanceSession:{...options,acceptanceAdapterId:'pi'}};
+      },
+      async send(){sends++;if(point==='send')unavailable();return {ok:true,accepted:true};},
+      async release(){},
+    });
+    bot.configure('review',enabled('pi'));await drain();
+    assert.equal(reads,1);
+    await tick();await tick();await tick();
+    assert.deepEqual([reads,opens,sends],point==='packet'?[2,1,1]:point==='denied'?[1,0,0]:[1,1,1],point);
+    assert.equal(bot.read().jobs[0].status,point==='packet'?'started':'blocked');
+  }
+});
+
+test('a restart rechecks interrupted reads but never replays a send with no acknowledgement',async()=>{
+  for(const point of ['detail','probe','dispatch','reassigned','review']){
+    const first=fixture();
+    first.task.claimedByMe=true;
+    if(point==='review')Object.assign(first.task,{status:'doing',requirementStage:'reviewing',
+      reviewRequestId:'r',reviewArtifactId:'v',canReview:true});
+    let snapshot;
+    const freeze=()=>{snapshot=new Map(first.records);return new Promise(()=>{});};
+    if(point==='dispatch')first.api.dispatchClaimedIssue=freeze;
+    else if(point==='probe')first.ctx.soduWorkAPI.conversationSession.probe=freeze;
+    else first.api.getTask=freeze;
+    first.bot.configurePlan({projectId:'p',includePool:false});
+    await first.drain();
+    assert.ok(snapshot,point);
+    const restarted=fixture(snapshot);
+    Object.assign(restarted.task,first.task);
+    restarted.ctx.navigator={locks:{request:(_,run)=>run()}};
+    const reads=[];
+    restarted.api.getTask=async id=>{
+      reads.push(id);
+      return point==='reassigned'? {...restarted.task,claimedByMe:false,assigneeUserId:'bob'}:restarted.task;
+    };
+    restarted.fire('DOMContentLoaded');await restarted.drain();await restarted.tick();
+    if(point==='dispatch'){
+      assert.deepEqual(restarted.calls,[]);
+      assert.equal(restarted.bot.read().jobs[0].status,'blocked','an orphaned send needs manual verification');
+      assert.match(restarted.bot.reason(restarted.bot.read().jobs[0].key),/执行记录/);
+    }else{
+      assert.deepEqual(reads,['one'],point);
+      assert.deepEqual(restarted.calls,point==='reassigned'?[]:point==='review'?
+        [['review','v','pi']]:[['issue','one','pi']],point);
+    }
+  }
+});
+
+test('switching to semi-auto while reading does not poison the next project opt-in',async()=>{
+  const {bot,task,api,drain,calls}=fixture();
+  task.claimedByMe=true;
+  const read=api.getTask, plan={projectId:'p',includePool:false};
+  api.getTask=async id=>{bot.configurePlan(null);return read(id);};
+  bot.configurePlan(plan);await drain();
+  assert.deepEqual(calls,[]);
+  api.getTask=read;
+  bot.configurePlan(plan);await drain();
+  assert.deepEqual(calls,[['issue','one','pi']]);
 });
 
 test('concurrent windows share one decision and the waiting list can be canceled between starts',async()=>{

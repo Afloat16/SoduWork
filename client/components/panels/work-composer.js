@@ -188,9 +188,10 @@
     return { body, range: range.cloneRange() };
   }
 
-  function bindCreation(button, popup, close, { onCreate, scope, isConnecting } = {}) {
+  function bindCreation(button, popup, close, { onCreate, scope, activeCreator } = {}) {
     if (!button || !popup || !onCreate || !global.SoduWorkCreation) return;
-    const items = [['plugin', '制作插件', '将选中内容做成插件'], ['skill', '创建技能', '将选中内容做成技能'], ['connector', '添加连接']];
+    const registry = global.SoduWorkCreatorRegistry;
+    const available = entry => registry.get(entry.kind) === entry && global.SoduWorkCreation.enabled(entry.kind);
     let selection;
     if (scope) button.addEventListener('pointerdown', () => {
       selection = popup.hidden ? messageSelection() : null;
@@ -201,7 +202,7 @@
       selection = null;
       if (!popup.hidden) return;
       const owner = scope?.();
-      const rows = items.filter(([kind]) => global.SoduWorkCreation.enabled(kind));
+      const rows = registry.all().filter(available);
       if (!rows.length) return;
       const section = document.createElement('section');
       section.className = 'wc-more-section';
@@ -213,13 +214,14 @@
         return group;
       }
       const group = row();
-      for (const [kind, title, withSelection] of rows) {
+      for (const entry of rows) {
+        const { kind, title, selectionTitle: withSelection } = entry;
         const action = document.createElement('button');
         action.type = 'button';
         action.dataset.createKind = kind;
         action.textContent = tx(quote && withSelection ? withSelection : title);
         action.addEventListener('click', () => {
-          if (popup.hidden || scope?.() !== owner || !global.SoduWorkCreation.enabled(kind)) return close();
+          if (popup.hidden || scope?.() !== owner || !available(entry)) return close();
           if (quote && withSelection && (!quote.body.isConnected || !quote.body.contains(quote.range.commonAncestorContainer))) return close();
           const brief = quote && withSelection ? quote.range.toString().trim() : '';
           close();
@@ -227,20 +229,26 @@
         });
         group.append(action);
       }
-      if (isConnecting?.() && global.SoduWorkCapabilities?.openPlatform) {
-        const auth = row();
-        for (const [provider, label] of [['feishu', '飞书扫码'], ['wecom', '企业微信扫码'], ['dingtalk', '钉钉授权']]) {
+      const current = rows.find(entry => entry.kind === activeCreator?.());
+      const shortcuts = registry.read(() => current?.shortcuts?.());
+      if (Array.isArray(shortcuts) && shortcuts.length && shortcuts.every(item =>
+          typeof item?.id === 'string' && item.id && typeof item.label === 'string' && item.label)) {
+        const group = row();
+        for (const item of shortcuts) {
           const action = document.createElement('button');
           action.type = 'button';
-          action.dataset.creationPlatform = provider;
-          action.textContent = tx(label);
+          action.dataset.creationPlatform = item.id;
+          action.textContent = tx(item.label);
           action.addEventListener('click', () => {
-            if (popup.hidden || scope() !== owner || !isConnecting()) return close();
+            if (popup.hidden || scope?.() !== owner || !available(current) || activeCreator() !== current.kind) return close();
             close();
-            if (provider === 'dingtalk') onCreate('connector', tx('连接「钉钉」'));
-            else global.SoduWorkCapabilities.openPlatform(provider);
+            const create = (kind, brief) => {
+              if (kind === current.kind && scope?.() === owner && available(current) && activeCreator() === kind)
+                onCreate(kind, brief);
+            };
+            registry.read(() => current.shortcut(item, create));
           });
-          auth.append(action);
+          group.append(action);
         }
       }
       popup.insertBefore(section, popup.querySelector('.wc-more-section'));
@@ -371,7 +379,11 @@
     const originLeft = origin.left + (parent?.clientLeft || 0) - (parent?.scrollLeft || 0);
     const originTop = origin.top + (parent?.clientTop || 0) - (parent?.scrollTop || 0);
     const runtimeGrid = popup.classList?.contains('cp-runtime-pop');
-    const width = Math.min(runtimeGrid ? 432 : 320, global.innerWidth - edge * 2);
+    // The workspace clips the picker at its sidebar even when the window is wide enough.
+    const panel = popup.closest('.desk-panel')?.getBoundingClientRect();
+    const minLeft = Math.max(0, panel?.left ?? 0) + edge;
+    const maxRight = Math.min(global.innerWidth, panel?.right ?? global.innerWidth) - edge;
+    const width = Math.max(0, Math.min(runtimeGrid ? 432 : 320, maxRight - minLeft));
     const above = Math.max(0, anchor.top - edge - gap);
     const below = Math.max(0, global.innerHeight - anchor.bottom - edge - gap);
     const upward = above >= 240 || above >= below;
@@ -379,7 +391,7 @@
     popup.style.maxHeight = Math.min(runtimeGrid ? 458 : 400, upward ? above : below) + 'px';
     const rect = popup.getBoundingClientRect();
     const preferredLeft = runtimeGrid ? anchor.right - rect.width : anchor.left;
-    const left = Math.max(edge, Math.min(preferredLeft, global.innerWidth - edge - rect.width));
+    const left = Math.max(minLeft, Math.min(preferredLeft, maxRight - rect.width));
     const top = upward ? anchor.top - gap - rect.height : anchor.bottom + gap;
     // Do not move the popup to (0, 0) to measure: that transient position can
     // create scrollbars and move a centered composer underneath the anchor.

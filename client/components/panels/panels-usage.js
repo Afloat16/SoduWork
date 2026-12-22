@@ -316,15 +316,13 @@
   function tokenStats(row) {
     if (hasUnknownTokens(row)) return '';
     const stats = [];
-    if (known(row.input)) stats.push(t('输入量') + ' ' + number(row.input));
-    if (known(row.output)) {
-      const reasoning = row.reasoning > 0 ? ` (${t('其中推理')} ${number(row.reasoning)})` : '';
-      stats.push(t('输出量') + ' ' + number(row.output) + reasoning);
-    } else if (row.reasoning > 0) stats.push(t('推理 Tokens') + ' ' + number(row.reasoning));
-    for (const [field,label] of [['cacheRead','缓存读取 Tokens'],['cacheWrite','缓存写入 Tokens']]) {
-      if (row[field] > 0) stats.push(t(label) + ' ' + number(row[field]));
-    }
-    return stats.length ? `<div class="usage-stats">${stats.map(stat => `<span>${stat}</span>`).join('')}</div>` : '';
+    if (known(row.input)) stats.push(['输入量',row.input]);
+    if (known(row.output)) stats.push(['输出量',row.output]);
+    if (row.reasoning > 0) stats.push([known(row.output) ? '其中推理' : '推理 Tokens',row.reasoning]);
+    if (row.cacheRead > 0) stats.push(['缓存读取 Tokens',row.cacheRead]);
+    if (row.cacheWrite > 0) stats.push(['缓存写入 Tokens',row.cacheWrite]);
+    return stats.length ? `<div class="usage-stats">${stats.map(([label,value]) =>
+      `<span>${t(label)} <b>${number(value)}</b></span>`).join('')}</div>` : '';
   }
   function usageFields(row,key) {
     const pairs = [];
@@ -340,15 +338,18 @@
     const {row,key,overview} = visibleRecords[index];
     const title = workTitle(row), scene = tr(sceneLabel(row));
     const extra = usageFields(row,key);
-    const labels = [t(row.multipleModels ? '多个模型' : row.model || missing),t(sourceNames[key])];
+    const labels = [t(row.multipleModels ? '多个模型' : row.model || missing)];
     if (row.agent === 'app-ai' && !row.multipleAgents) extra.unshift(['底座',agentName(row,overview)]);
     else labels.unshift(esc(agentName(row,overview)));
     if (title !== scene) extra.unshift(['工作场景',scene]);
     const notice = row.incomplete && known(row.tokens) ? '部分用量未知'
       : ['estimated','unknown','mixed'].includes(row.quality) && !hasUnknownTokens(row) ? qualityLabels[row.quality] : '';
     const summary = `<section class="usage-work-summary">
-      <small data-user-content>${labels.join(' · ')}</small>
-      <small>${t('北京时间')} ${esc(dateTime(row.occurredAt,true))}</small>
+      <div class="usage-work-meta">
+        <small data-user-content>${labels.join(' · ')}</small>
+        <span class="usage-badge ${key}">${t(sourceNames[key])}</span>
+        <small>${t('北京时间')} ${esc(dateTime(row.occurredAt,true))}</small>
+      </div>
       <div class="usage-line"><strong>${tokenTotal(row)}</strong>
         ${known(row.requests) ? `<span>${t('模型请求')} · ${number(row.requests)}</span>` : ''}</div>
       ${notice ? `<small>${t(notice)}</small>` : ''}${tokenStats(row)}
@@ -386,7 +387,9 @@
           <span>${t(perRequest ? '请求 {n}' : '记录 {n}').replace('{n}',number(offset+i+1))}</span>
           <time>${esc(stamp)}</time><b>${tokenTotal(part)}</b>
           ${info.length ? `<small data-user-content>${info.join(' · ')}</small>` : ''}
-        </summary>${tokenStats(part)}${detailList(usageFields(part,key))}</details></li>`;
+        </summary><div class="usage-part-body">
+          ${tokenStats(part)}${detailList(usageFields(part,key))}
+        </div></details></li>`;
       }).join(''));
       offset += chunk.length;
       more.hidden = offset >= parts.length;

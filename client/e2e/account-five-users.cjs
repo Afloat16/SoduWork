@@ -263,6 +263,9 @@ if (typeof electron === 'string') {
     assert.equal(account.user.orgId, 'fixture-default-org');
     const evidence = await backendSummary();
     assert.equal(evidence.users.find(user => user.id === account.user.id)?.roleId, 'fixture-normal-role');
+    await until("document.querySelector('#soduworkFirstRun[open] .sw-intro-top .sw-intro-quiet')?.checkVisibility()");
+    await click('#soduworkFirstRun .sw-intro-top .sw-intro-quiet');
+    await until("!document.querySelector('#soduworkFirstRun[open]')");
     await shot(account.key + '-workspace');
   }
   async function profileName(account) {
@@ -310,11 +313,10 @@ if (typeof electron === 'string') {
     assert.ok(account.task.id); assert.equal(account.task.visibility, 'related'); await shot(account.key + '-requirement-created');
     return account.task;
   }
-  async function relogin(account, { emailCode = account.key === 'E' } = {}) {
-    await click(emailCode ? '.ac-auth-tabs [data-auth-mode=emailCode]' : '[data-auth-mode=password]');
+  async function relogin(account) {
+    await until("document.querySelector('#soduWorkAuthPassword:enabled')?.checkVisibility()");
     await fill('#soduWorkAuthAccount', account.email);
-    if (emailCode) { lastChallenge = ''; await click('[data-send-code]'); await fill('#acEmailCode', await mailbox()); }
-    else await fill('#soduWorkAuthPassword', account.password);
+    await fill('#soduWorkAuthPassword', account.password);
     const beforeNavigation = await js('performance.timeOrigin'); await click('[type=submit]');
     await authenticatedWorkspace(account, beforeNavigation);
     return true;
@@ -466,7 +468,7 @@ if (typeof electron === 'string') {
         await attempt(key, 'create-requirement-through-ui', () => requirement(account));
         if (account.task && key === 'A') await attempt(key, 'immediate-requirement-assignment-and-execution', () => arrange(account));
         const loggedOut = await attempt(key, 'logout', logout);
-        const loggedIn = loggedOut && await attempt(key, key === 'E' ? 'email-code-relogin' : 'password-relogin', () => relogin(account));
+        const loggedIn = loggedOut && await attempt(key, 'password-relogin', () => relogin(account));
         if (loggedIn && account.task) await attempt(key, 'reopen-saved-requirement', () => reopen(account));
       }
       // Recovery after an already-recorded UI failure uses the unchanged auth
@@ -483,7 +485,7 @@ if (typeof electron === 'string') {
     // Once all five private tasks exist, exercise every directed account pair
     // through the unchanged login UI, API, renderer snapshot and detail ACL.
     for (const account of report.accounts.filter(row => row.user && row.task)) {
-      const loggedIn = await attempt(account.key, 'matrix-password-relogin', () => relogin(account, { emailCode: false }));
+      const loggedIn = await attempt(account.key, 'matrix-password-relogin', () => relogin(account));
       if (loggedIn) {
         await attempt(account.key, 'all-accounts-private-task-matrix', () => isolationCheck(account));
         await attempt(account.key, 'matrix-reopen-own-requirement', () => reopen(account));

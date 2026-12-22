@@ -93,13 +93,12 @@ test('runtime, IPC and renderer share one queue contract instead of visually reo
   assert.match(runner, /manualStopRequested/);
   assert.match(runner, /turnQueue\.stopActive\(\)/);
   assert.match(runControl, /queue: ctx\.queueView\(\)/);
-  assert.ok(session.indexOf('if ((ctx.inFlight || ctx.turnQueue.size())')
-    < session.indexOf('await ctx.opts.resolvePlugins'),
+  const enqueue = session.indexOf('const item = ctx._enqueueTurn(rawText');
+  assert.ok(enqueue >= 0 && enqueue < session.indexOf('await pluginTurn.authorize'),
   'queued turns must not mint plugin grants before reaching the queue head');
   assert.match(session, /pluginIds: effectivePluginIds/);
   assert.match(session, /pluginIds: ctx\.goalPluginIds\.slice\(\)/);
-  assert.ok(session.indexOf('if ((ctx.inFlight || ctx.turnQueue.size())')
-    < session.indexOf('if (turn.clearPluginSelection === true) ctx.persistPluginSelection'),
+  assert.ok(enqueue < session.indexOf('if (turn.clearPluginSelection === true) ctx.persistPluginSelection'),
   'queued drafts must not change the conversation selection before execution');
   assert.match(ipc, /s\.submit\(text, staged\.files, sendOptions\)/);
   assert.match(ipc, /pi-session-queue-cancel/);
@@ -144,6 +143,18 @@ test('a failed turn names the item and the reason instead of an anonymous pause'
   assert.equal(state.paused, true);
   assert.match(state.reason, /排队指令/);
   assert.match(state.reason, /output-incomplete|尚未完成/);
+});
+
+test('a paused turn preserves the control-plane phase and delivery status', async () => {
+  const queue = createTurnQueue(() => 1);
+  queue.add({ text: 'catalog preflight' });
+  await queue.run(queue.take(), async () => ({ ok: false, notSent: true,
+    failureKind: 'model-ticket', phase: 'ticket', code: 'MODEL_TICKET_REJECTED', retrySafe: true,
+    reason: 'ticket unavailable' }));
+  assert.deepEqual(queue.state().failure, {
+    queueId: 'turn-1-1', reason: 'ticket unavailable', failureKind: 'model-ticket', phase: 'ticket',
+    code: 'MODEL_TICKET_REJECTED', retrySafe: true, notSent: true,
+  });
 });
 
 test('task turns surface their title in the pause banner', async () => {

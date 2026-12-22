@@ -12,8 +12,9 @@ test('account center keeps profile editing behind the account summary entry', ()
   const auth = read('components/client-auth/client-auth.js');
   assert.match(source, /function openProfileEditor\s*\(/);
   assert.match(source, /openProfileEditor,\s*refreshDevices/);
-  assert.match(source, /openProfileEditor/);
-  assert.match(auth, /data-account-profile-editor/);
+  assert.match(source, /dialog\.openProfileEditor = openProfileEditor/);
+  assert.match(auth, /card\.querySelector\('\[data-account-profile-editor\]'\)/);
+  assert.match(auth, /global\.AccountCenter\?\.openProfileEditor\?\.\(\)/);
   assert.doesNotMatch(auth, /soduwork-account-menu-btn|soduwork-account-menu-wrap|data-action="(?:change-password|logout)"/);
 });
 

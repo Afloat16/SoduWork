@@ -432,6 +432,7 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
 test('consecutive sends reuse a confirmed model until a directory change', async () => {
   const f = fixture();
   const ready = f.controls.waitForAccess(); await tick();
+  assert.equal(f.requests[0].options.retryManagedRead, true);
   f.requests[0].resolve({ usable: [{ name: 'selected' }], revision: 'catalog-v1' });
   assert.equal(await ready, true);
   for (let i = 0; i < 10; i++) assert.equal(await f.controls.waitForAccess(), true);
@@ -864,5 +865,36 @@ test('an open Codex chat admits an empty selection only with current account def
   f.state.selection = { name: 'denied', model: { id: 'denied', unavailable: true } };
   await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
   assert.equal(f.state.selection.name, 'denied');
+  f.controls.destroy();
+});
+
+test('a device text page waits for explicit interaction before loading model choices', async () => {
+  const f = fixture();
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true, model: null });
+  f.controls.render();
+  f.changed();
+  await tick();
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
+  const opened = f.open();
+  await tick();
+  assert.equal(f.requests.length, 1);
+  f.requests[0].resolve(catalog);
+  await opened;
+  f.controls.destroy();
+});
+
+test('settling a device picker before activation waits for the click without an extra catalog read', async () => {
+  const choice = deferred(), f = fixture({ runtimeWait: () => choice.promise });
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true });
+  f.controls.render();
+  let settled = false;
+  const waiting = f.controls.waitForSelection().then(ok => { settled = true; return ok; });
+  await tick();
+  assert.equal(settled, false);
+  choice.resolve(true);
+  assert.equal(await waiting, true);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
   f.controls.destroy();
 });

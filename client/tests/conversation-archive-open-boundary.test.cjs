@@ -27,6 +27,18 @@ function fixture(open,options={}){
   return{ctx,controller,window,native,opens,sends,released,failures,input,owner:value=>{owner=value;}};
 }
 
+test('metadata-only local history can explicitly request original details without a continuation grant', async () => {
+  const {ctx,controller,opens,sends}=fixture(() => opened('archive'));
+  ctx._sessionId='archive';
+  ctx._ref='device-page-1';
+  ctx._snap={devicePage:true,localReplica:true,historyRecovery:{bodyMissing:true},
+    execution:{readOnly:true,canContinueOnDevice:false},messages:[],tools:[]};
+  assert.equal(await controller._ensure('archive','stale'),false);
+  assert.equal(await controller._ensure('archive','device-page-1'),true);
+  assert.deepEqual(opens,[{chatId:'archive',historyIntent:'view'}]);
+  assert.equal(sends.length,0);
+});
+
 function attachDrafts({ ctx, window, input }) {
   ctx._conversationDrafts = new Map();
   ctx._failedConversationDrafts = new Map();
@@ -73,6 +85,33 @@ test('desktop preview keeps its transcript, draft and handle across failed activ
   assert.equal(f.ctx._ref, 'ref-original');
   assert.deepEqual(f.released, [preview.ref]);
   assert.equal(f.sends.length, 0);
+});
+
+test('a shared desktop task opens and continues the original transcript without reviving a previous review or task queue', async () => {
+  const row = { ...opened('original'), sharedOnDevice: true,
+    taskBindings: [{ taskId: 'old-task' }], activeTaskId: 'old-task',
+    acceptanceSession: { approvalId: 'old-review', acceptanceMode: 'manual' } };
+  const preview = { ...row, ref: 'shared-preview', localReplica: true,
+    snapshot: { ...row.snapshot, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((_options, n) => n === 1 ? preview : row);
+  f.owner('account-b');
+  f.ctx._sessionOptions = { passiveHistory: true, taskSession: true, projectId: 'sidebar-project' };
+  const restored = [];
+  f.ctx._bindCollaborationTask = id => restored.push(id);
+  f.ctx._restoreCollaboration = id => restored.push(id);
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.deepEqual(f.opens[0], { chatId: 'original', historyIntent: 'view' });
+  assert.equal(f.ctx._snap.messages[0].text, 'original saved history');
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.opens[1].historyIntent, 'continue');
+  assert.equal(f.opens[1].chatId, 'original');
+  assert.deepEqual(restored, []);
+  for (const key of ['projectId', 'taskSession', 'taskRef', 'approvalId', 'acceptanceSession']) {
+    assert.equal(f.opens[1][key], undefined, key);
+    assert.equal(f.ctx._sessionOptions[key], undefined, key);
+  }
+  assert.equal(f.ctx._ref, row.ref);
+  assert.equal(f.ctx._boundFromServer, false);
 });
 
 test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
@@ -736,4 +775,26 @@ test('existing archive recovery controls retain localization sources as the stat
   assert.equal(keyed('[data-history-open-retry]','重试'),retry);
   f.click('cancel');assert.equal(await pending,false);
   keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
+});
+
+for (const switched of [false, true]) test('device continuation preserves the chosen Agent and restrictive mode: switched=' + switched, async () => {
+  const preview = { ...opened('original'), ref: 'qwen-preview', localReplica: true,
+    snapshot: { adapterId: 'qwen', localReplica: true, messages: [], modelSelection: { name: 'archived' },
+      execution: { readOnly: true, canContinueOnDevice: true, continuationAccess: { adapterId: 'qwen', mode: switched ? 'full' : 'readonly' } } } };
+  const f = fixture((options, n) => n === 1 ? preview : { ...opened('original'), adapterId: options.adapterId });
+  const adapterId = switched ? 'pi' : 'qwen', modelName = switched ? 'chosen' : 'archived';
+  Object.assign(f.ctx, { _sessionId: 'original', _ref: 'device-page-example',
+    _sessionOptions: { adapterId, modelName, ...(switched ? { deviceRuntimeSelected: true, deviceModelSelected: true,
+      accessMode: 'readonly', modelProviderId: 'chosen-provider' } : {}) },
+    _snap: { devicePage: true, adapterId, localReplica: true, execution: { canContinueOnDevice: true },
+      modelSelection: { name: modelName } } });
+  f.native.snapshot = async () => ({ ok: true, snapshot: preview.snapshot });
+  assert.equal(await f.controller._ensure('original', f.ctx._ref), true);
+  await tick();
+  assert.equal(f.ctx._snap.adapterId, adapterId);
+  assert.equal(f.ctx._snap.modelSelection.name, modelName);
+  assert.equal(await f.controller._ensure('original', f.ctx._ref), true);
+  assert.deepEqual(f.opens[0], { chatId: 'original', historyIntent: 'view' });
+  assert.deepEqual(f.opens[1], { chatId: 'original', historyIntent: 'continue', adapterId, modelName, accessMode: 'readonly',
+    ...(switched ? { modelProviderId: 'chosen-provider' } : {}) });
 });

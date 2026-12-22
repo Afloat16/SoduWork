@@ -74,17 +74,22 @@ app.whenReady().then(async () => {
   })()`);
   assert.ok(guide.below && guide.singleRow && guide.height <= 36 && guide.inset >= 24, JSON.stringify(guide));
   fs.writeFileSync(path.join(output, 'upgrade-guide.png'), (await win.webContents.capturePage()).toPNG());
-  await sleep(6800);
-  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain after the glow fades');
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
-  await until("!document.querySelector('.skin-flow-guide')", 'automatic return to minimal');
+  await sleep(10500); // Beyond the former 10-second dismissal timer.
+  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain alongside the glow');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
+  await js("document.querySelector('.skin-flow-guide .sw-btn-subtle:not([aria-label])').click()");
+  await until("!document.querySelector('.skin-flow-guide')", 'cancel restores minimal');
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'minimal');
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
   await win.loadURL(origin + '/desk.html?panel=workspace');
   await js(`SoduWorkAPI.hubBase=()=> 'fixture';
     dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
   await sleep(1400);
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on reload');
-  await js(`SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false, 'cancel survives reload');
+  await js(`delete cfg.visualStyle; SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true, 'default style shows flow');
   await until("!!document.querySelector('.skin-flow-guide:not([hidden])')", 'independent account');
   await js("document.querySelector('.skin-flow-guide .sw-btn-primary').click()");
   assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
@@ -110,13 +115,23 @@ app.whenReady().then(async () => {
     const pixel = (await win.webContents.capturePage({x:Math.round(width * .47), y:44, width:2, height:2})).toBitmap();
     assert.ok(Math.max(...pixel.slice(0,3)) - Math.min(...pixel.slice(0,3)) > 12, 'glow below the titlebar');
   }
+  const chatFlowHeight = await js("document.querySelector('.wm-flow').offsetHeight");
   debuggerAPI.detach();
-  results.push({name:'first look waits for onboarding, fades once, and offers persistent opt-in',ok:true});
+  results.push({name:'first look waits for onboarding and stays visible until a choice',ok:true});
   await appearance();
   const motion = 'document.getElementById("titlebarMotion")';
   await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'minimal');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false);
   assert.ok(await js(motion + '.disabled'));
   assert.equal(await js(`getComputedStyle(${motion}).cursor`), 'default');
+  await select('jade-orb');
+  await win.loadURL(origin + '/desk.html?panel=workspace');
+  await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
+  await appearance();
+  assert.equal(await js("currentVisualStyle()"), 'minimal', 'explicit minimal survives a skin change and reload');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false);
+  await select('soduwork-logo');
   await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
   assert.equal(await js("document.documentElement.dataset.flowSkin"), 'soduwork-logo');
   const before = await sample();
@@ -132,6 +147,8 @@ app.whenReady().then(async () => {
     const enlarged = await sample();
     assert.ok(enlarged.label > before.label, id + ' scales text');
     assert.equal(await js("document.documentElement.dataset.flowSkin"), id);
+    assert.equal(await js("document.querySelector('.wm-flow').offsetHeight"), chatFlowHeight,
+      id + ' keeps the chat glow height in settings');
     assert.equal(await js("document.querySelector('.wm-flow').getAnimations({subtree:true}).length"),
       await js("matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 2"));
     assert.equal(enlarged.cfg.fontScale, 'large');
@@ -142,6 +159,50 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(output, id + '.png'), (await win.webContents.capturePage()).toPNG());
   }
   results.push({ name:'all skins respect font and view preferences', ok:true });
+  // Jade has a bright band across the library actions at wide window sizes.
+  await select('jade-orb');
+  win.setContentSize(1920, 900);
+  await until('innerWidth === 1920', 'wide workspace toolbar');
+  for (const [view, selector] of Object.entries({
+    agents:'#agPanel .ag-tabs', settings:'#settingsPanel .set-page-head',
+    create:'#composePanel .nchat-head',
+    library:'#libraryPanel .library-search', skills:'#capPanel .cap-toolbar',
+    history:'#historyBoard .ws-page-head', schedules:'#schPanel .ws-page-head',
+    apps:'#appsPanel .appsx-top', notices:'#noticePanel .ws-page-head'
+  })) {
+    const nav = ['agents','settings'].includes(view) ? 'data-view' : 'data-rail-view';
+    await js(`document.querySelector('[${nav}="${view}"]').click()`);
+    if (view === 'create') {
+      await js(`document.querySelector('#composePanel').dataset.stage = 'chat';
+        document.documentElement.dataset.composeStage = 'chat';
+        NativeChat.enter('', 'flow-fixture', {chatTitle:'Toolbar fixture'}); void 0`);
+    }
+    await until(`document.querySelector('${selector}')?.checkVisibility()`, view + ' toolbar');
+    const layer = await js(`(() => {
+      const toolbar = document.querySelector('${selector}');
+      const panel = document.querySelector('${selector.split(' ')[0]}');
+      const z = selector => Number(getComputedStyle(document.querySelector(selector)).zIndex);
+      const rect = toolbar.getBoundingClientRect();
+      const surfaces = [panel, toolbar.closest('.ws-page-head') || toolbar];
+      if (toolbar.matches('.cap-toolbar')) surfaces.push(toolbar);
+      return {
+        behindControls:getComputedStyle(document.querySelector('.workspace-shell')).zIndex === 'auto'
+          && z('.window-menu') < Math.min(z('.ws-rail'), z('.ws-side'), Number(getComputedStyle(panel).zIndex)),
+        transparent:surfaces.every(el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)'),
+        interactive:toolbar.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        layers:document.querySelectorAll('.wm-flow').length
+      };
+    })()`);
+    assert.deepEqual(layer, {behindControls:true, transparent:true, interactive:true, layers:1}, view);
+    if (view === 'settings') {
+      await js("document.querySelector('#settingsPanel').scrollTop = 200");
+      await until(`getComputedStyle(document.querySelector('${selector}')).backgroundColor !== 'rgba(0, 0, 0, 0)'`, 'sticky heading covers scrolled rows');
+      await js("document.querySelector('#settingsPanel').scrollTop = 0");
+    }
+  }
+  results.push({ name:'workspace controls paint above a single shared titlebar animation', ok:true });
+  win.setContentSize(1280, 900);
+  await appearance();
   await select('bear-vivid');
   const animated = "document.querySelector('.window-menu').getAnimations({subtree:true}).some(a=>a.animationName?.startsWith('wm-'))";
   assert.equal(await js(motion + '.checked'), true);

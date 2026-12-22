@@ -160,7 +160,7 @@
 #personalAccountPanel .soduwork-account-name { font-size: var(--ui-font-20, 20px); font-weight: 600; }
 #personalAccountPanel .soduwork-account-id { font-weight: 500; }
 #personalAccountPanel .ac-account-id-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#personalAccountPanel :is(dt, .ac-account-id-value, [data-copy-account-id], .ac-setting-row > div > span, .ac-device-row > div > span, .set-note) {
+#personalAccountPanel :is(dt, .ac-account-id-value, [data-copy-account-id], .ac-setting-row > div > span, .ac-device-meta, .set-note) {
   font-size: var(--ui-font-13, 13px);
   color: var(--ink-3);
 }
@@ -224,30 +224,43 @@
   #personalAccountPanel .ac-scope :is(dl, .ac-data-note) { padding: 12px; }
 }
 #personalAccountPanel .ac-device-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, 1fr)) minmax(240px, 1.4fr);
-  align-items: center;
-  gap: 20px;
-}
-#personalAccountPanel .ac-local-device:not([data-device-id]) .ac-device-row {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
+  gap: 12px 20px;
 }
-#personalAccountPanel :is(.ac-platform, .ac-activity):empty { display: none; }
-#personalAccountPanel .ac-device-row > div > span { display: block; margin-bottom: 6px; }
 #personalAccountPanel :is(.ac-machine,.ac-device-actions,.ac-device-name,.ac-legal-links,.hub-row) {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
 }
+/* Reserve room for the name and metadata before fitting the whole action group beside them. */
+#personalAccountPanel .ac-machine { flex: 1 1 28em; }
 #personalAccountPanel .ac-machine > svg { width: 36px; height: 36px; color: var(--accent); }
-#personalAccountPanel .ac-device-name { gap: 4px; }
+#personalAccountPanel .ac-machine > div { min-width: 0; }
+#personalAccountPanel .ac-device-name { gap: 4px; min-height: 32px; }
+#personalAccountPanel .ac-device-name b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #personalAccountPanel .ac-device-name button { flex: none; }
-#personalAccountPanel .ac-badge { margin: 4px 0 0; background: var(--action-subtle,var(--accent-soft)); color: var(--accent); }
-#personalAccountPanel :is(.ac-device-actions,.ac-legal-links,.hub-row) { flex-wrap: wrap; justify-content: end; }
-#personalAccountPanel [data-device-remove] { justify-self: end; }
+#personalAccountPanel .ac-badge { flex: none; margin: 0; background: var(--action-subtle,var(--accent-soft)); color: var(--accent); }
+#personalAccountPanel .ac-device-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1.4em;
+  overflow: clip;
+}
+#personalAccountPanel .ac-device-meta > span:empty { display: none; }
+#personalAccountPanel .ac-activity { position: relative; }
+/* The separator sits in the gap and is clipped when activity wraps to its own line. */
+#personalAccountPanel .ac-activity::before {
+  content: "·";
+  position: absolute;
+  inset-inline-end: 100%;
+  width: 1.4em;
+  text-align: center;
+}
+#personalAccountPanel .ac-device-actions { flex: none; max-width: 100%; align-items: stretch; }
+#personalAccountPanel :is(.ac-legal-links,.hub-row) { flex-wrap: wrap; justify-content: end; }
 #personalAccountPanel .hub-row { margin-top: 16px; }
 #personalAccountPanel .hub-input {
   min-width: 0;
@@ -266,8 +279,8 @@
 }
 #personalAccountPanel [data-binding][aria-expanded=true] svg { transform: rotate(180deg); }
 @container personal-account (max-width: 880px) {
-  #personalAccountPanel .ac-device-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-  #personalAccountPanel :is(.ac-machine,.ac-device-actions,[data-device-remove]) { grid-column: 1 / -1; justify-content: start; justify-self: start; }
+  #personalAccountPanel .ac-device-row { column-gap: 12px; }
+  #personalAccountPanel .ac-device-actions .sw-btn { padding-inline: 12px; }
 }
 @container personal-account (max-width: 540px) {
   #personalAccountPanel :is(.personal-account-summary,.ac-page-section) { padding: 16px; }

@@ -55,7 +55,7 @@
   function persist() {
     getCfg().shortcutBindings = Object.fromEntries(state.rows.map(row => [row.id, row.binding]));
     getCfg().shortcutBindingsVersion = model.BINDINGS_VERSION;
-    if (typeof Store !== 'undefined' && typeof Store.saveCfg === 'function') Store.saveCfg();
+    if (typeof Store !== 'undefined' && typeof Store.saveCfg === 'function') Store.saveCfg('shortcutBindings');
     else host.saveCfg?.();
     syncMenu();
   }

@@ -155,6 +155,65 @@ test('sent image attachments render as clickable previews even when clipboard MI
   assert.match(html, /2\.0 KB/);
 });
 
+test('history thumbnails skip distant rows, bound reads and retain cached pixels on repaint', async () => {
+  let observer, scope = 'viewer';
+  const context = { window: {
+    SoduWorkAPI: { taskStorageKey: () => scope },
+    IntersectionObserver: class {
+      constructor(notify) { this.notify = notify; this.observed = new Set(); observer = this; }
+      observe(target) { this.observed.add(target); }
+      unobserve(target) { this.observed.delete(target); }
+      show(nodes, isIntersecting = true) { this.notify(nodes.map(target => ({ target, isIntersecting }))); }
+    },
+  } };
+  for (const file of ['chat-media.js', 'conversation-attachments.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'components/panels', file), 'utf8'), context);
+  }
+  const card = token => ({ token, isConnected: true, dataset: {}, classList: { add() {}, remove() {} },
+    image: { hidden: true, removeAttribute(name) { delete this[name]; } },
+    getAttribute() { return this.token; }, querySelector() { return this.image; } });
+  const nodes = Array.from({ length: 24 }, (_, i) => card('att.' + i));
+  const calls = [], flush = () => new Promise(resolve => setImmediate(resolve));
+  const options = { ref: 'history', api: { attachmentImage(ref, token, mode) {
+    assert.equal(ref, 'history'); assert.equal(mode, 'thumbnail');
+    return new Promise(resolve => calls.push({ token, resolve }));
+  } } };
+  const hydrate = () => context.window.ConversationAttachments.hydrateMessageImages({ querySelectorAll: () => nodes }, options);
+  hydrate(); hydrate(); await flush();
+  assert.equal(calls.length, 0);
+  assert.equal(observer.observed.size, nodes.length);
+  observer.show(nodes.slice(0, 8)); await flush();
+  assert.deepEqual(calls.map(x => x.token), ['att.0', 'att.1', 'att.2', 'att.3']);
+  observer.show(nodes.slice(4, 6), false);
+  nodes[6].isConnected = false;
+  nodes[7].token = 'replaced';
+  observer.show(nodes.slice(-2));
+  const reply = { ok: true, mimeType: 'image/png', data: 'AA==' };
+  calls[0].resolve(reply); await flush();
+  assert.deepEqual(calls.slice(4).map(x => x.token), ['att.22']);
+  assert.equal(nodes[0].image.src, 'data:image/png;base64,AA==');
+  nodes[0].isConnected = false;
+  nodes[0] = card('att.0');
+  hydrate(); await flush();
+  assert.equal(nodes[0].image.hidden, false, 'a warm thumbnail needs no observer tick or queue slot');
+  assert.equal(calls.length, 5);
+  nodes[1].isConnected = false;
+  nodes[2].token = 'updated';
+  calls[1].resolve(reply); calls[2].resolve(reply); await flush();
+  assert.equal(nodes[1].image.hidden, true);
+  assert.equal(nodes[2].image.hidden, true);
+  assert.deepEqual(calls.slice(5).map(x => x.token), ['att.23']);
+  scope = 'another-viewer';
+  calls.forEach(call => call.resolve(reply)); await flush();
+  assert.equal(nodes[23].image.hidden, true);
+  hydrate();
+  assert.equal(nodes[0].image.src, undefined, 'a reused node cannot retain another account’s pixels');
+  observer.show([nodes[0], nodes[4]]); await flush();
+  assert.deepEqual(calls.slice(6).map(x => x.token), ['att.0', 'att.4']);
+  calls.slice(6).forEach(call => call.resolve(reply)); await flush();
+  assert.equal(nodes[4].image.src, 'data:image/png;base64,AA==');
+});
+
 test('sent files expose the action for their type and send only the active handle and recorded reference', async () => {
   const context = { window: {} };
   for (const source of ['core/input-attachment-types.js', 'components/panels/conversation-attachments.js']) {

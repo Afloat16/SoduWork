@@ -130,7 +130,6 @@
 .rn-component-job pre{max-height:112px;margin:5px 0 0;padding:6px;overflow:auto;border:1px solid var(--line-2);
   border-radius:6px;background:var(--bg-1);white-space:pre-wrap;word-break:break-word;font:var(--ui-font-14-5, 14.5px)/1.45 var(--font-mono);color:var(--ink-4)}
 .rn-capabilities.is-pending p{margin:0;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.5;color:var(--ink-3)}
-.rn-empty-line{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-3)}
 .rn-sessions{display:flex;flex-direction:column;gap:6px;padding-top:2px}.rn-subtitle{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));font-weight:610;color:var(--ink-4)}
 .rn-session{display:flex;align-items:stretch;gap:6px;min-width:0}.rn-session-main{flex:1;min-width:0;display:flex;align-items:center;gap:8px;
   padding:7px 9px;border:1px solid var(--line-2);border-radius:9px;background:var(--bg-0);font:inherit;text-align:left}

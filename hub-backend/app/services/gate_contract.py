@@ -205,7 +205,7 @@ async def prepare_context(session: AsyncSession, task: models.Task,
     refs = _manifest_attachment_ids(artifact)
     refs.update(_declared_attachment_ids(base))
     rows = []
-    if artifact.source_ref:
+    if artifact.source_ref and action != "review":
         rows = list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id,
             models.Attachment.source_ref == artifact.source_ref,
@@ -293,6 +293,12 @@ async def packet(session: AsyncSession, task: models.Task,
                     for index, value in enumerate(lines)]
     refs = {str(x) for x in (gate.get("evidenceRefs") or []) if x}
     manifest_refs = _manifest_attachment_ids(artifact)
+    # Older review gates also copied every file in the source conversation
+    # into evidenceRefs. A delegated review covers the frozen manifest,
+    # explicitly submitted evidence and uploads made to this exact gate.
+    routed_review = request.action == "review" and policy.get("reviewRoutingVersion") == 2
+    if routed_review:
+        refs = _declared_attachment_ids(context)
     rows = attachment_rows if attachment_rows is not None else \
         list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id
@@ -304,7 +310,7 @@ async def packet(session: AsyncSession, task: models.Task,
         role = str(getattr(row, "role", "") or "")
         linked = (str(row.id) in refs or str(row.id) in manifest_refs or
                   str(meta.get("gateRequestId") or "") == request.id or
-                  bool(artifact.source_ref and source == artifact.source_ref and role != "input"))
+                  bool(not routed_review and artifact.source_ref and source == artifact.source_ref and role != "input"))
         if linked and belongs_to_artifact(row, artifact):
             evidence.append(task_execution_contract.attachment_evidence(attachment_to_api(row)))
 
@@ -398,11 +404,15 @@ async def packet(session: AsyncSession, task: models.Task,
     # Expose failedEvidenceCount and per-item failure status to reviewers.
     # Preserve traceability without treating every historical failure as a current blocker.
     can_approve = not blockers
+    title = task.title
+    if routed_review:
+        from .task_requirements import public_content
+        title = public_content(task)["title"]
     return {
         "schemaVersion": SCHEMA_VERSION, "id": request.id,
         "kind": request.action, "title": gate.get("title") or _TITLES.get(request.action, "确认当前关口"),
         "status": request.status, "createdAt": _ms(request.created_at),
-        "subject": {"taskId": task.id, "taskTitle": task.title,
+        "subject": {"taskId": task.id, "taskTitle": title,
                     "artifactVersionId": artifact.id, "artifactSeq": artifact.seq,
                     "artifactKind": artifact.kind, "fingerprint": artifact.commit_sha or artifact.checksum,
                     "environmentId": request.environment_id,

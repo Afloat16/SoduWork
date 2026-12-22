@@ -290,13 +290,16 @@ function createPiSessionBridge(options) {
       const deviceContinuation = legacyOptions.deviceContinuationGrant
         ? require('../conversation/device-local-continuation.cjs').assert(legacyOptions.deviceContinuationGrant,
           legacyOptions.app, legacyOptions.identity, historyRecovery?.row?.id || restored?.id) : null;
+      // Keep account-bound task references out of the new actor's prompt and
+      // persisted recovery context. The original transcript stays intact.
+      const handover = deviceContinuation && historyRecovery ? { id: historyRecovery.row.id } : historyRecovery?.row;
       if (historyRecovery) {
         if (legacyOptions.resumePath || restored || !historyRecovery.row?.id || !historyRecovery.prefix?.messages)
           throw Error('本机历史恢复状态无效');
         if (bySessionId.has(historyRecovery.row.id)) throw Error('会话已有执行进程，请重新打开会话');
         legacyOptions = { ...legacyOptions, contextPrompts: [...(legacyOptions.contextPrompts || []),
           require('../conversation/device-history-handover.cjs').brief(historyRecovery.prefix, {
-            row: historyRecovery.row, cwd: legacyOptions.cwd, attachments: historyRecovery.historyRecovery?.attachments || [] })] };
+            row: handover, cwd: legacyOptions.cwd, attachments: historyRecovery.historyRecovery?.attachments || [] })] };
       }
       if (!registry.get(adapterId)) {
         // Removed runtimes can expose their authenticated transcript, but never
@@ -371,7 +374,7 @@ function createPiSessionBridge(options) {
         const previous = manifest && (manifest.deviceTransferId || '') === (row.deviceTransferId || '') ? manifest : null;
         if (historyRecovery.savedCopy && manifest) throw Error('会话已接入本机，请重新打开');
         if (previous && !deviceContinuation) runtimeSegments.assertOwner(legacyOptions.app, previous, legacyOptions.identity);
-        for (const binding of row.taskBindings || (row.taskId ? [{ taskId: row.taskId, title: row.taskTitle }] : [])) {
+        for (const binding of handover.taskBindings || (handover.taskId ? [{ taskId: handover.taskId, title: handover.taskTitle }] : [])) {
           const bound = await raw.bindTask?.(binding.taskId, binding.title || binding.taskTitle || '');
           if (bound?.ok === false) throw Error(bound.reason || '无法恢复需求关联');
         }
@@ -384,7 +387,8 @@ function createPiSessionBridge(options) {
         }
         const savedCopy = historyRecovery.savedCopy || previous?.savedCopy;
         restored = { version: 1, id: row.id, owner: deviceContinuation?.original || runtimeSegments.scope(legacyOptions.identity),
-          ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner } : {}),
+          ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner,
+            executionHub: deviceContinuation.executionHub } : {}),
           title: row.title || '', cwd: legacyOptions.cwd, originAdapter: previous?.originAdapter || row.adapterId || adapterId,
           at: Date.now(), prefix: historyRecovery.prefix, usedHarnesses: row.usedHarnesses,
           artifactHistory: require('../conversation/runtime-artifacts.cjs').forContinuation(
@@ -394,7 +398,7 @@ function createPiSessionBridge(options) {
           ...(savedCopy ? { savedCopy, hub: savedCopy.hub, savedCopyRunRef: historyRecovery.savedCopyRunRef || previous?.savedCopyRunRef } : {}),
           deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
-          deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
+          deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(handover, historyRecovery.historyRecovery?.attachments || []),
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
           accessPolicy: legacyOptions.accessPolicy, activePluginIds: [],
           active: { sessionId: raw.sessionId, adapterId, ref: raw.ref,
@@ -514,8 +518,10 @@ function createPiSessionBridge(options) {
     // A remote receipt may contain the renderer's local replay cache path.
     // Keep that path private to the passive view; history consumers must not
     // use it as a local project/workspace directory.
-    return { ...value, cwd: '', workDir: '', workspaceDir: '', workspaceName: '云端环境', workspaceLabel: '云端环境',
-      locationMode: 'remote', location: 'cloud', cloud: true };
+    const label = value.location === 'work-computer' && typeof value.workspaceLabel === 'string' &&
+      !/[\\/\r\n]/.test(value.workspaceLabel) ? value.workspaceLabel.trim() : '';
+    const place = require('../conversation/remote-history.cjs').locationFields({ runnerKind: value.location, runnerName: label });
+    return { ...value, ...place, workDir: '', workspaceDir: '' };
   }
   function historyPriority(row) {
     if (normalizeHistoryRow(row).cloud) return 4;
@@ -1129,9 +1135,10 @@ function createPiSessionBridge(options) {
       }));
       const value = { ok: true, runtimes: catalogRows, availableRuntimes: ready, missing,
         checkedAt: Date.now() };
-      // A warmup may reach the Runner before its process is ready. Retry on the
-      // next user read instead of caching 30 seconds of false unavailability.
-      if (queued.length && queued.every(([index]) => results[index].health.state === 'error')) {
+      // Unsupported adapters (e.g. FreeHand on Windows) never contacted the
+      // Runner. They cannot prove it was ready during a startup probe.
+      const contacted = queued.filter(([index]) => results[index].health.state !== 'unsupported');
+      if (contacted.length && contacted.every(([index]) => results[index].health.state === 'error')) {
         availabilityCache.value = null;
         return { ...value, retryable: true };
       }
@@ -1218,6 +1225,7 @@ function createPiSessionBridge(options) {
     deviceTransfer() { return deviceTransfer; },
     setDeviceTransfer(controller) { deviceTransfer = controller; },
     setReplicaHistory(source) { replicaHistory = source; },
+    desktopHistoryStore: () => replicaHistory?.store,
     indexedHistoryRow(id) { return replicaHistory?.indexedRow(id) || null; },
     readIndexedHistory(id, options) { return replicaHistory?.read(id, options) || null; },
     setExternalHistory(source) { externalHistory = source; },
@@ -1279,7 +1287,7 @@ function createPiSessionBridge(options) {
     availableRuntimes,
     invalidateRuntimes,
     addRuntime,
-    history,
+    history, refreshLocalHistory,
     archivedHistory,
     archiveHistory,
     restoreHistory,

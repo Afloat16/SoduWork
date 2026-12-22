@@ -293,6 +293,13 @@ if (typeof electron === 'string') {
     const catReply = '成品是 1024x1024 的 PNG 图片 [小猫.png](小猫.png)。\n\n' +
       ['\x60\x60\x60soduwork-media', JSON.stringify({ type: 'image', items: [{ url: '小猫.png' }] }), '\x60\x60\x60'].join('\n');
     await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='pi-local-drawing';ctx._pending='';
+      // The preview queue sets src after Chromium reports viewport visibility.
+      window.decodeDrawing=async photo=>{
+        photo.closest('.nmedia-item').scrollIntoView({block:'center'});
+        for(let i=0;i<120&&!photo.src;i++) await new Promise(requestAnimationFrame);
+        if(!photo.src)throw Error('Drawing preview did not receive an image source');
+        await photo.decode();
+      };
       window.catFile={...file('original','小猫.png'),kind:'image'};
       window.catVersion={...catFile,artifactId:'version:cat',versionId:'cat',originalArtifactId:'original',turnId:'turn:cat',userMessageIndex:0};
       window.imageCalls=[];ctx._api=()=>({artifactAction:async(ref,id,mode)=>{
@@ -302,7 +309,7 @@ if (typeof electron === 'string') {
         messages:[{...user('画一只小猫'),submissionId:'cat'},answer(${JSON.stringify(catReply)})]};render();`);
     const imageState = () => js(`(async()=>{
       const photo=nchatList.querySelector('.nmsg.ai .ntext [data-output-image] img');
-      if(photo)for(let i=0;i<60&&!photo.naturalWidth;i++) await new Promise(r=>setTimeout(r,10));
+      if(photo)await decodeDrawing(photo);
       return [photo?.closest('[data-output-image]').dataset.outputImage,photo?.naturalWidth,
         !!nchatList.querySelector('.nmsg.ai .ntext [data-local-media-declaration]')];
     })()`);
@@ -337,7 +344,7 @@ if (typeof electron === 'string') {
     await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='pi-local-drawing';ctx._outs=[catVersion];
       ctx._snap={...catSnapshot,messages:[catSnapshot.messages[0],answer(${JSON.stringify(echo)}),...catSnapshot.messages.slice(2)]};render();`);
     assert.equal(await js(`(async()=>{const photo=nchatList.querySelector('[data-output-image="version:cat"] img');
-      if(!photo)return false;await photo.decode();return photo.naturalWidth===1024&&!nchatList.textContent.includes('代码围栏内写')})()`), true);
+      if(!photo)return false;await decodeDrawing(photo);return photo.naturalWidth===1024&&!nchatList.textContent.includes('代码围栏内写')})()`), true);
     report.cases.push('A Chinese-named Pi PNG keeps its original pixels through a running or incomplete follow-up, chat switching and archive replay');
     const drawings = [
       { agent: 'deepseek', request: '画一只可爱的熊猫', name: 'panda.png', status: 'idle', wrapped: true },
@@ -356,7 +363,7 @@ if (typeof electron === 'string') {
         render();`);
       const state = () => js(`(async()=>{
         const photos=[...nchatList.querySelectorAll('.nmsg.ai [data-output-image]')];
-        if(photos.length)await photos[0].querySelector('img').decode();
+        if(photos.length)await decodeDrawing(photos[0].querySelector('img'));
         return {ids:photos.map(n=>n.dataset.outputImage),w:photos[0]?.querySelector('img').naturalWidth,
           raw:nchatList.textContent.includes('"items"')||nchatList.textContent.includes('{soduwork-media}'),
           prose:nchatList.textContent.includes('已生成的文件')&&nchatList.textContent.includes('生成说明')&&nchatList.textContent.includes('打开绘图')};
@@ -412,11 +419,11 @@ if (typeof electron === 'string') {
     await js(`(async()=>{await new Promise(r=>setTimeout(r,410));ctx._snap.messages[1].blocks[0].text+='\\n\\n'+
       ${JSON.stringify(frame('image','drawing.png'))}; render();})()`);
     assert.equal(await js(`(async()=>{const photo=nchatList.querySelector('[data-output-image="incremental-image"] img');
-      if(!photo)return false;await photo.decode();return photo.naturalWidth===1024&&!nchatList.textContent.includes('"items"')})()`), true);
+      if(!photo)return false;await decodeDrawing(photo);return photo.naturalWidth===1024&&!nchatList.textContent.includes('"items"')})()`), true);
     report.cases.push('A growing assistant block resolves its complete media line against an already available output index');
     report.cases.push('Verified galleries and videos deduplicate repeated declarations while docs, partial galleries, missing files, and wrong media types remain text');
     report.errors = await js('errors'); assert.deepEqual(report.errors, []); report.ok = true;
-  }).catch(error => { report.error = error.stack; }).finally(() => {
+  }).catch(error => { report.error = error?.stack || String(error); }).finally(() => {
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report));
     if (win) win.destroy(); app.exit(report.ok ? 0 : 1);
   });

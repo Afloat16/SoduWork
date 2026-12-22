@@ -20,6 +20,7 @@ let _processCredential = '';
 let _identityOf = null;
 let _sessionOf = null;
 let _localOwnerOf = null;
+let _onStarted = null;
 let _canConnect = () => true;
 const _ownedRunners = new Map();
 const _runnerStops = new Set();
@@ -100,7 +101,10 @@ function _skillRoots(app, resourceRoot = process.resourcesPath) {
 function _runnerEnv(base, deviceSecret, app, resourceRoot) {
   const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
-  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
+  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase()) ||
+    /^(?:CONNECTOR_|SODUWORK_CONNECTOR_|AUTH_SECRET$|DATABASE_URL$|ADMIN_PASS$)/i.test(key)) delete env[key]; });
+  if (process.platform === 'darwin' && app?.getPath)
+    env.SODUWORK_PRIVATE_PATHS = JSON.stringify(require('./agent-runtime/connector-isolation.cjs').privatePaths(app, env));
   require('./runner-museapp-environment.cjs').applyToRunner(env);
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');
   /*
@@ -394,6 +398,27 @@ function _consumeRunnerLines(lines, logPath, child) {
 }
 
 const modelCapabilitiesByProcess = new WeakMap();
+
+// Discovery and admission both report the Runner's static model contract.
+// Retain only matching, immutable catalog fields, never the permission probe,
+// account information or the mutable response returned to the caller.
+function rememberModelCapabilities(child, key, data) {
+  const spec = require('./agent-runtime/runtime-catalog').runtime(key);
+  if (!spec?.vendorModels && !spec?.managedProvider) return;
+  const { vendorModels, managedProvider, managedReasoning } = spec;
+  let verified = modelCapabilitiesByProcess.get(child);
+  if (!data || (data.key !== undefined && data.key !== key) ||
+      (vendorModels && data.vendorModels !== true) ||
+      (managedProvider && data.managedProvider !== managedProvider) ||
+      (managedReasoning?.length && (!Array.isArray(data.managedReasoning) ||
+        !managedReasoning.every(level => data.managedReasoning.includes(level))))) {
+    verified?.delete(key);
+    return;
+  }
+  if (!verified) modelCapabilitiesByProcess.set(child, verified = new Map());
+  verified.set(key, { vendorModels, managedProvider, managedReasoning });
+}
+
 async function rpc(op, payload = {}, timeoutMs = 30000) {
   const child = _proc;
   if (!child || child.killed || !child.stdin || !child.stdin.writable) {
@@ -408,26 +433,25 @@ async function rpc(op, payload = {}, timeoutMs = 30000) {
     if (vendor && (!spec?.vendorModels || llm))
       return { ok: false, uncertain: false, error: '厂商模型请求包含无效的模型来源' };
     if (vendor || spec?.managedProvider) {
-      let verified = modelCapabilitiesByProcess.get(child);
-      if (!verified) modelCapabilitiesByProcess.set(child, verified = new Map());
-      let capabilities = verified.get(key);
+      let capabilities = modelCapabilitiesByProcess.get(child)?.get(key);
       if (!capabilities) {
         const probe = await rpc('runtime.detect', { key, accessControlOnly: true }, 15000);
-        capabilities = _proc === child && probe?.ok ? probe.data : null;
+        capabilities = _proc === child && probe?.ok === true &&
+          (probe.data?.key === undefined || probe.data.key === key) ? probe.data : null;
       }
       if (vendor && capabilities?.vendorModels !== true)
         return { ok: false, uncertain: false, error: '此执行机尚未支持厂商模型，请更新并重启执行机后重试。' };
       if (llm && capabilities?.managedProvider !== spec.managedProvider)
         return { ok: false, uncertain: false, code: 'MANAGED_PROVIDER_UNAVAILABLE',
           error: '此执行机尚未支持所选底座的企业模型，请更新或重启执行机后重试。' };
-      if (llm?.thinkingLevel && spec.managedReasoning?.length && !capabilities?.managedReasoning?.includes(llm.thinkingLevel))
+      if (llm?.thinkingLevel && spec.managedReasoning?.length &&
+          (!Array.isArray(capabilities?.managedReasoning) || !capabilities.managedReasoning.includes(llm.thinkingLevel)))
         return { ok: false, uncertain: false, error: '此执行机未声明支持所选思考强度，请更新执行机或重新选择。' };
-      verified.set(key, capabilities);
     }
   }
   const id = Date.now().toString(36) + '-' + (++_rpcSeq).toString(36);
   const message = { ...(payload && typeof payload === 'object' ? payload : {}), op: String(op || '') };
-  return new Promise((resolve, reject) => {
+  const response = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       _rpcPending.delete(id);
       const error = new Error('Runner request timed out');
@@ -447,6 +471,10 @@ async function rpc(op, payload = {}, timeoutMs = 30000) {
       pending.reject(error);
     });
   });
+  if (op !== 'runtime.detect') return response;
+  const result = await response;
+  if (_proc === child && result?.ok === true) rememberModelCapabilities(child, message.key, result.data);
+  return result;
 }
 
 function _retire(child) {
@@ -532,6 +560,7 @@ function _start(app) {
     child.stdin.write('@@SODUWORK_RUNNER_CONFIG@@' + JSON.stringify({ ..._stored(cfg),
       codexAccountScope: desktopAccountScope(app, _identityOf?.(app)),
       customAgents: require('./agent-runtime/custom-runtime-store.cjs').startupAgents(app) }) + '\n', 'utf8');
+    child.once('spawn', () => { if (_proc === child) _onStarted?.(); });
     child.once('error', (e) => {
       if (_proc !== child) return;
       _lastError = String(e && e.message || e);
@@ -613,7 +642,8 @@ function _applyConfig(app, raw) {
   }
 }
 
-function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf, onSessionIssued }) {
+function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf, onSessionIssued, onStarted }) {
+  _onStarted = onStarted;
   _localOwnerOf = localOwnerOf;
   onSessionIssued?.(() => {
     if (!_proc) return;
@@ -705,7 +735,7 @@ function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf
 }
 
 module.exports = {
-  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities,
+  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities, connectorRuntime: _spec,
   _clean, _stored, _grants, _migrateRaw, _mergeRaw, _prepareWorkRoot, _runnerEnv, _bundledPi,
   _bundledShell, _skillRoots,
   CAPABILITY_KEYS, CAPABILITY_GRANT_VERSION, DEFAULT_CAPABILITY_GRANTS, RUNNER_ENV_DENY,

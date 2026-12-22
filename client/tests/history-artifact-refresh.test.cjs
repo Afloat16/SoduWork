@@ -124,7 +124,7 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     await release.promise;
     return read(options);
   });
-  return { id, store, history, html, release, readBody,
+  return { id, root, cwd, store, history, html, release, readBody,
     setIdentity: value => { currentIdentity = value; },
     restoreBackup() { for (const { original, held } of offlineFiles) fs.renameSync(held, original); },
     appendTurn(relative) {
@@ -162,6 +162,52 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     },
   };
 }
+
+test('a settled Pi gallery reopens without decoding the transcript again and still checks each picture', async t => {
+  const f = await fixture(t);
+  f.release.resolve();
+  await f.history.backfill(f.id);
+  const storage = require('../main/conversation/device-artifact-archive.cjs');
+  const { digest, savedAt, ...body } = f.readBody(f.id);
+  const files = ['day.png', 'night.png'].map(name => {
+    const bytes = Buffer.from('picture-' + name);
+    fs.writeFileSync(path.join(f.cwd, name), bytes);
+    return { action: 'created', path: name, after: { exists: true, path: name, size: bytes.length,
+      hash: require('node:crypto').createHash('sha256').update(bytes).digest('hex') } };
+  });
+  const captured = await require('../main/conversation/device-history-artifacts.cjs').capture({
+    row: f.store.get(f.id), journal: { cwd: f.cwd, turnId: 'gallery', userMessageIndex: 0, files },
+    snapshot: body.snapshot,
+  });
+  const prior = body.localArtifactHistory;
+  body.localArtifactHistory = await storage.preserve(f.root, f.id, storage.retain(prior, captured), prior, () => {});
+  assert.equal(f.store.saveDeviceHistory(f.id, body, { expectedHistoryDigest: digest,
+    expectedRevision: f.store.get(f.id).replicaRevision }).ok, true);
+  await f.history.backfill(f.id);
+  await (await f.open()).close();
+  await f.history.backfill(f.id);
+  const read = t.mock.method(f.store, 'deviceHistory', f.readBody);
+  const view = await f.open();
+  const { items } = await runtime.viewSnapshotAsync(view);
+  const pictures = files.map(file => items.find(item => item.relative === file.path && !item.versionId));
+  assert.ok(pictures.every(Boolean));
+  assert.equal(read.mock.callCount(), 0, 'reopening and listing a stable archive should use its verified preview');
+  const probe = t.mock.method(native, 'probe');
+  const load = picture => runtime.action(view, view.ref, picture.artifactId, 'image-full', {});
+  const replies = await Promise.all(pictures.map(load));
+  assert.deepEqual(replies.map(r => Buffer.from(r.data, 'base64').toString()), ['picture-day.png', 'picture-night.png']);
+  assert.equal(probe.mock.callCount(), 1, 'simultaneous reads share the next authorization, never a previous grant');
+  fs.writeFileSync(pictures[0].path, 'changed archive bytes');
+  fs.writeFileSync(path.join(f.cwd, 'day.png'), 'changed original bytes');
+  assert.equal((await load(pictures[0])).ok, false);
+  assert.equal(probe.mock.callCount(), 2);
+  await view.close();
+  const fresh = await f.open();
+  assert.ok(read.mock.callCount() > 0, 'an edited archive must fall back to normal recovery');
+  const pending = runtime.action(fresh, fresh.ref, pictures[1].artifactId, 'image-full', {});
+  f.setIdentity(identity('two'));
+  await assert.rejects(pending);
+});
 
 test('an artifact commit during the first window retries the complete preview and authorizes its results', async t => {
   const f = await fixture(t), before = f.readBody(f.id);

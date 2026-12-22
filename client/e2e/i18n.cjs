@@ -83,11 +83,11 @@ async function run() {
   await js(`(()=>{const select=document.querySelector('#localeSelect');select.value='ja-JP';SoduWorkI18n.setLocale(select.value);})()`); await tick();
   assert.equal(await js('SoduWorkI18n.getLocale()'), 'ja-JP');
   assert.equal(await js('document.querySelector("#localeSelect").value'), 'ja-JP');
-  assert.equal(await js('document.querySelector("#settingsPanel [data-i18n=language]").textContent'), '言語');
+  assert.equal(await js('document.querySelector("#settingsLanguageLabel").textContent'), '表示言語');
   await js(`(()=>{const select=document.querySelector('#localeSelect');select.value='ko-KR';SoduWorkI18n.setLocale(select.value);})()`); await tick();
   assert.equal(await js('SoduWorkI18n.getLocale()'), 'ko-KR');
   assert.equal(await js('document.querySelector("#localeSelect").value'), 'ko-KR');
-  assert.equal(await js('document.querySelector("#settingsPanel [data-i18n=language]").textContent'), '언어');
+  assert.equal(await js('document.querySelector("#settingsLanguageLabel").textContent'), '인터페이스 언어');
   await js('SoduWorkI18n.setLocale("en-US")'); await tick();
   report.cases.push('Japanese and Korean settings selections persist in the native locale select and translate the settings label');
   await shot('settings-en');
@@ -101,13 +101,18 @@ async function run() {
   report.missing.models = await js(`SoduWorkI18n.getMissing().filter(s=>s!=='简体中文')`);
   assert.deepEqual(report.missing.models, [], 'models or sidebar contain untranslated UI');
   assert.equal(await js('document.querySelector(".cfg-master-head strong").textContent'), 'Available models: 2');
-  await js(`fill('[data-pkey]', 'unsaved-input');document.querySelector('[data-pkey]').focus();`);
+  await js(`document.querySelector('[data-model-tab="connection"]').click();
+    document.querySelector('[data-preplace]').click();
+    fill('[data-pkey]', 'unsaved-input');`);
   await shot('models-en');
-  await js('SoduWorkI18n.setLocale("zh-CN")'); await tick();
-  assert.equal(await js('document.querySelector("[data-ptest]").textContent.includes("保存")'), true);
+  for (const [locale, label] of [['ja-JP', '保存してテスト'], ['ko-KR', '저장 후 테스트'], ['en-US', 'Save and test'], ['zh-CN', '保存并测试']]) {
+    await js(`SoduWorkI18n.setLocale(${JSON.stringify(locale)})`); await tick();
+    assert.equal(await js('document.querySelector("[data-ptest]").textContent'), label);
+    assert.equal(await js('document.querySelector("[data-ptest]").title'), await js('SoduWorkI18n.translateText("保存全部并测试连接")'));
+    assert.equal(await js('document.querySelector("[data-pkey]").value'), 'unsaved-input');
+    assert.equal(await js('document.activeElement.hasAttribute("data-pkey")'), true);
+  }
   assert.equal(await js('document.querySelector(".cfg-master-head strong").textContent'), '2 个可选模型');
-  assert.equal(await js('document.querySelector("[data-pkey]").value'), 'unsaved-input');
-  assert.equal(await js('document.activeElement.hasAttribute("data-pkey")'), true);
   report.cases.push('production model form follows toggles after service selection');
   await win.loadURL('about:blank');
   await js(`document.body.innerHTML='<main id="goal"></main>';document.head.innerHTML='<style>'+${JSON.stringify(read('theme/variables.css') + read('components/panels/work-intent.css'))}+'</style>'`);

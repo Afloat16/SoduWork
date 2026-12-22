@@ -13,7 +13,27 @@
     const owner = ownerScope(), id = String(options.cardId || saved?.cardId || 'requirement-' + Date.now() + '-' + (++cardSequence));
     if (saved?.ownerScope && saved.ownerScope !== owner) throw Error('账号或服务已切换，请重新打开需求');
     const key = owner + '\n' + id;
-    if (saved && cards.has(key)) return cards.get(key);
+    const previous = cards.get(key);
+    if (saved && previous) {
+      // Keep a live submission on its original record, but rebind the view
+      // callback whenever an idle saved card is opened again. Otherwise a
+      // later editor can publish state through a closed editor's callback.
+      const busy = previous.parsing || previous.submission?.preflighting || previous.submission?.running ||
+        previous.phase === 'submitting';
+      if (busy) {
+        previous.notify = options.onCardState;
+        return previous;
+      }
+      // A parse completed after the form was left. Its durable snapshot still
+      // says loading, so keep the newer parsed draft when it is reopened.
+      if (saved.phase === 'loading' && previous.phase === 'draft') {
+        previous.notify = options.onCardState;
+        return previous;
+      }
+      previous.notify = null;
+      previous.observer = null;
+      cards.delete(key);
+    }
     const value = { cardId: id, ownerScope: owner, phase: 'loading', draft: null, receipt: null, error: '',
       ...clone(saved ? { ...saved, files: undefined, submission: undefined } : {}),
       files: (saved?.files || options.atts?.() || []).slice(), notify: options.onCardState, observer: null };

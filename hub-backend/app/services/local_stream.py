@@ -608,8 +608,10 @@ def _items_from(m: dict, run=None) -> list[dict]:
     if str(m.get("type") or "") == "item.completed" and isinstance(m.get("item"), dict):
         it = m["item"]
         it_type = str(it.get("type") or "")
-        if it_type == "agent_message" and (it.get("text") or "").strip():
-            _t = str(it["text"]).strip()
+        if it_type == "agent_message":
+            _t = str(it.get("text") or "").strip()
+            if not _t:
+                return items
             row = {"kind": "say", "tool": "", "text": _t[:600]}
             if len(_t) > 600:
                 row["full"] = _t[:20000]     # Retain the full response for plan parsing.

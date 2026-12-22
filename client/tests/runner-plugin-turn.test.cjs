@@ -542,7 +542,8 @@ test('real MCP grant config lives only for the active Runner turn, including can
         identityOf:async()=>({hub:'https://fixture.invalid',clientId:'fixture',secret:'fixture'}),
         fetchImpl:async()=>({ok:true,json:async()=>({ok:true,items:[plugin('mcp',{mcpServers:['crm']})],
           mcpGrant:{ticket:'isolated-mcp-ticket',servers:['crm']}})})});
-      configFile=resolved.grant.configFile;return resolved;
+      configFile = require('../../skills/mcp-tools/scripts/lease-file.cjs').location(resolved.grant.configFile);
+      return resolved;
     }}});
     const s=await h.open(),handle=getRunnerSessionDetails(s).handle;
     const sent=s.send({text:'MCP test',options:{pluginIds:['mcp']}});

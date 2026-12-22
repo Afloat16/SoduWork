@@ -267,7 +267,7 @@ test('workspace motion follows focus, suspension and thermal state and releases 
     return { ...value };
   };
   win.webContents.emit('did-finish-load');
-  assert.deepEqual(state(), { active: true, limited: false, previewFlow: false });
+  assert.deepEqual(state(), { active: true, limited: false, previewFlow: false, previewOnboarding: false });
   f.power.emit('suspend');
   assert.equal(state().active, false);
   f.power.emit('resume');
@@ -283,15 +283,19 @@ test('workspace motion follows focus, suspension and thermal state and releases 
 });
 
 for (const platform of ['win32', 'darwin', 'linux']) {
-  test(platform + ' only a source launch can force the flow guide', () => {
-    for (const [packaged, launchArgs, expected] of [
-      [false, [], false], [false, ['--preview-flow'], true], [true, ['--preview-flow'], false]
+  test(platform + ' only a source launch can force either guide', () => {
+    for (const [packaged, launchArgs, flow, onboarding] of [
+      [false, [], false, false], [false, ['--preview-flow'], true, false],
+      [false, ['--preview-onboarding'], false, true],
+      [false, ['--preview-flow', '--preview-onboarding'], true, true],
+      [true, ['--preview-flow', '--preview-onboarding'], false, false],
     ]) {
       const f = fixture({ platform, packaged, launchArgs, workspace: 'missing' });
       f.launch();
       const [win] = f.created;
       win.webContents.emit('did-finish-load');
-      assert.equal(win.sent.at(-1)[1].previewFlow, expected);
+      assert.equal(win.sent.at(-1)[1].previewFlow, flow);
+      assert.equal(win.sent.at(-1)[1].previewOnboarding, onboarding);
     }
   });
 }

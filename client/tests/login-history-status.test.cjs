@@ -270,7 +270,7 @@ test('an observed replay cannot turn a retained genuine failure into a recoverab
   assert.equal(f.store.get(row.id).status, 'unreachable');
 });
 
-test('terminal outcome recovery requires the owning account even when another account can read the ordinary chat', async t => {
+test('desktop recovery uses a verified local terminal outcome across accounts without changing its creator', async t => {
   const f = await fixture(t), row = f.rows[0];
   await f.history.register([{ ...row, state: 'failed', status: 'failed',
     creator: { account: 'one', hub: f.actor.hub }, runtimeUnavailable: true,
@@ -279,11 +279,17 @@ test('terminal outcome recovery requires the owning account even when another ac
       state: 'completed', status: 'idle' } }]);
   f.setIdentity(tokens.identity('two'));
   await f.history.projectRows(f.rows);
-  assert.ok((await f.states()).some(([id,state])=>id===row.id&&state==='failed'));
-  assert.equal(f.store.get(row.id).state, 'failed');
-  f.setIdentity(f.actor);
+  assert.ok((await f.states()).some(([id,state])=>id===row.id&&state==='completed'));
+  const recovered = f.store.get(row.id);
+  assert.equal(recovered.state, 'completed');
+  assert.equal(recovered.creator.account, 'one');
+  assert.equal(recovered.executionOutcome.owner, 'one');
+  const other = f.rows[1];
+  await f.history.register([{ ...other, state: 'failed', status: 'failed', creator: recovered.creator,
+    runtimeUnavailable: true, runtimeFailure: recovered.runtimeFailure,
+    executionOutcome: { ...recovered.executionOutcome, owner: 'two' } }]);
   await f.history.projectRows(f.rows);
-  assert.equal(f.store.get(row.id).state, 'completed');
+  assert.equal(f.store.get(other.id).state, 'failed', 'a different account cannot supply the original runtime outcome');
 });
 
 test('a concurrent genuine failure wins over an older lifecycle repair', async t => {

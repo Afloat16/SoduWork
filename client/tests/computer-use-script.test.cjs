@@ -73,6 +73,39 @@ test('real PowerShell waits for begin ACK then sends ownership and heartbeats, e
   for (const call of b.calls.slice(1)) assert.deepEqual(call.body, { scope: 'pi:fixture:resolved', leaseId: 'lease-1' });
 });
 
+test('each simulated click flags only the first existing heartbeat after button-up', { skip: !win }, async () => {
+  // Load just Do-Click. Never load the native input class or touch the desktop.
+  const click = fs.readFileSync(screen, 'utf8').match(/^function Do-Click\([^\n]+\{[\s\S]*?^\}/m)[0];
+  const result = await powershell(prologue + `
+    function Move-To {}
+    function Assert-IntRange {}
+    $LDOWN = 2; $LUP = 4; $RDOWN = 8; $RUP = 16
+    class SoduWorkDesk {
+      static [void] mouse_event([int]$button, $x, $y, $data, $extra) { $global:trace += $button }
+    }
+    ${click}
+    $global:trace = @()
+    $script:DesktopControl = @{scope='fixture'; leaseId='test'}
+    function Invoke-DesktopControlRequest($path, $body) {
+      if ($path -ne '/status') { throw 'Unexpected route' }
+      if ($body.ContainsKey('click')) {
+        if ($body.click -isnot [bool] -or !$body.click) { throw 'Expected a boolean click indicator' }
+        $global:trace += 'clicked'
+      } else { $global:trace += 'status' }
+      return @{cancelled=$false}
+    }
+    Do-Click 10 20 'l' 2
+    Do-Click 30 40 'r' 1
+    Wait-DesktopControl 10
+    Wait-DesktopControl 201 -Clicked
+    $global:trace | ConvertTo-Json -Compress`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    'status', 2, 4, 'clicked', 'status', 2, 4, 'clicked', 'status', 8, 16, 'clicked', 'status',
+    'clicked', 'status',
+  ]);
+});
+
 test('real script batch stops after cancellation and cannot run its next action', { skip: !win }, async t => {
   let statuses = 0;
   const b = await bridge(t, route => route === '/begin' ? { ok: true, leaseId: 'lease-2', cancelled: false }

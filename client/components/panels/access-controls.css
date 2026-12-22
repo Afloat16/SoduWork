@@ -140,7 +140,6 @@
 #cpPermissionPop .wc-pop-row:not(.on) .wc-check { visibility: hidden; }
 .compose-panel .cp-toolbar-context > #cpPermission { order: 4; height: 30px; }
 .compose-panel .cp-toolbar-context > .cp-more { order: 5; }
-@media (max-width: 900px) { #cpPermission .wc-context-label { display: none; } }
 
 .cp-permission-state{margin:2px 4px 8px;padding:10px;border-radius:9px;background:var(--bg-1);color:var(--ink-3)}
 .cp-permission-state[hidden]{display:none}

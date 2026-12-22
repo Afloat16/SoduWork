@@ -17,15 +17,28 @@
     '<button type="button" class="ac-secondary" data-copy-device-pairing>复制设备配对码</button>' +
     '<button type="button" class="ac-secondary" data-logout>退出登录</button>';
 
+  function deviceSummary(current) {
+    const controls = current
+      ? '<button class="sw-btn ac-text-action" data-rename aria-controls="accountRename" aria-expanded="false" aria-label="重命名设备" title="重命名设备"><span class="ac-pencil"></span></button>' +
+        '<span class="ac-badge">当前设备</span>'
+      : '';
+    return '<div class="ac-machine">' + icon('computer') +
+      '<div><div class="ac-device-name"><b data-user-content></b>' + controls + '</div>' +
+      '<div class="ac-device-meta"><span class="ac-platform"></span><span class="ac-activity"></span></div></div></div>';
+  }
+
+  function setDeviceName(row, value) {
+    const name = row.querySelector('.ac-device-name b');
+    name.textContent = value;
+    name.title = value;
+  }
+
   // Keep local controls outside the independently refreshed server lists.
   function overview() {
     const section = (key, title, extra = '') => '<section class="ac-page-section" data-account-section="' + key +
       '" aria-labelledby="ac-heading-' + key + '"><div class="ac-section-head"><h2 tabindex="-1" id="ac-heading-' + key + '">' + title +
       '</h2><div class="ac-section-tools"></div></div>' + extra + '<div class="ac-section-body"></div></section>';
-    const local = '<div class="ac-local-device"><div class="ac-device-row">' +
-      '<div class="ac-machine">' + icon('computer') + '<div><div class="ac-device-name"><b data-user-content></b>' +
-      '<button class="sw-btn ac-text-action" data-rename aria-controls="accountRename" aria-expanded="false" aria-label="重命名设备" title="重命名设备"><span class="ac-pencil"></span></button></div>' +
-      '<span class="ac-badge">当前设备</span></div></div><div class="ac-platform"></div><div class="ac-activity"></div>' +
+    const local = '<div class="ac-local-device"><div class="ac-device-row">' + deviceSummary(true) +
       '<div class="ac-device-actions"><button class="sw-btn" data-binding popovertarget="boxBindNote" aria-controls="boxBindNote" aria-expanded="false">绑定信息' + icon('down') + '</button>' +
       '<button class="sw-btn" data-copy-device-pairing>' + icon('copy') + '复制配对码</button></div></div>' +
       '<div class="ac-device-popover ac-pair-feedback" popover="auto" role="status" aria-live="polite"></div></div>';
@@ -41,16 +54,14 @@
     const rename = local.querySelector('[data-rename]');
     const binding = local.querySelector('[data-binding]');
     const note = device.querySelector('#boxBindNote');
-    const name = local.querySelector('.ac-device-name b');
-    if (input.value) name.textContent = input.value;
-    else name.textContent = global.SoduWorkI18n?.translateText('未命名设备') || '未命名设备';
+    setDeviceName(local, input.value || global.SoduWorkI18n?.translateText('未命名设备') || '未命名设备');
     local.append(device);
     device.hidden = false;
     let saved = input.value;
     function finish(commit) {
       if (commit) {
         saved = input.value;
-        name.textContent = saved;
+        setDeviceName(local, saved);
       } else input.value = saved;
       editor.hidden = true;
       rename.setAttribute('aria-expanded', 'false');
@@ -59,7 +70,7 @@
     rename.onclick = () => {
       if (!editor.hidden) return finish(false);
       saved = input.value;
-      if (local.dataset.deviceId) input.value = name.textContent;
+      if (local.dataset.deviceId) input.value = local.querySelector('.ac-device-name b').textContent;
       editor.hidden = false;
       rename.setAttribute('aria-expanded', 'true');
       input.focus();
@@ -93,16 +104,11 @@
     const platform = {darwin: 'macOS', win32: 'Windows', linux: 'Linux'}[os] || os;
     const chip = os === 'darwin' && arch === 'arm64' ? (global.SoduWorkI18n?.translateText('Apple 芯片') || 'Apple 芯片') : arch;
     const seen = item.lastSeenAt && new Date(item.lastSeenAt);
-    const values = [
-      ['.ac-platform', '操作系统', platform ? platform + (chip ? '（' + chip + '）' : '') : '—'],
-      ['.ac-activity', '最近活动', seen && Number.isFinite(seen.getTime())
-        ? seen.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '暂无活动记录'],
-    ];
-    for (const [selector, label, value] of values) {
-      const caption = document.createElement('span');
-      caption.textContent = label;
-      row.querySelector(selector).replaceChildren(caption, document.createTextNode(value));
-    }
+    if (item.name || !item.current) setDeviceName(row, item.name || item.id);
+    row.querySelector('.ac-platform').textContent = platform ? platform + (chip ? '（' + chip + '）' : '') : '—';
+    row.querySelector('.ac-activity').textContent = seen && Number.isFinite(seen.getTime())
+      ? '最近活动 ' + seen.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : '暂无活动记录';
   }
 
   function navigation() {
@@ -334,7 +340,6 @@
         if (dialog.embedded && item.current) {
           const local = content.parentElement.querySelector('.ac-local-device');
           local.dataset.deviceId = item.id;
-          if (item.name) local.querySelector('.ac-device-name b').textContent = item.name;
           deviceInfo(local, item);
           continue;
         }
@@ -342,9 +347,7 @@
         row.className = dialog.embedded ? 'ac-device-row' : 'ac-setting-row';
         row.dataset.deviceId = item.id;
         if (dialog.embedded) {
-          row.innerHTML = '<div class="ac-machine">' + icon('computer') + '<b data-user-content>' + text(item.name || item.id) +
-            '</b></div><div class="ac-platform"></div><div class="ac-activity"></div>' +
-            '<button class="sw-btn" data-device-remove>删除设备</button>';
+          row.innerHTML = deviceSummary(false) + '<button class="sw-btn" data-device-remove>删除设备</button>';
           deviceInfo(row, item);
         } else {
           const lastActive = item.lastSeenAt

@@ -101,6 +101,61 @@ class CatalogWriteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(denied.status_code, status, denied.text)
                     self.assertEqual((await self.http.get(route)).json()["items"], saved)
 
+    async def test_gantt_density_is_independent_of_desktop_and_font_size(self):
+        route = "/api/v1/config"
+        initial = {"uiScale": "small", "fontScale": "medium", "ganttDensity": "large"}
+        saved = await self.http.put(route, params={"withRevision": "true"}, json=initial)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn("ganttDensity", saved.json()["_configKeys"])
+        invalid = await self.http.put(route, json={"ganttDensity": "huge"})
+        self.assertEqual(invalid.status_code, 422)
+        current = (await self.http.get(route)).json()
+        self.assertEqual({key: current[key] for key in initial}, initial)
+
+    async def test_companion_style_is_independent_of_theme_and_visibility(self):
+        route = "/api/v1/config"
+        initial = {"theme": "jade", "_lastSkinId": "jade-orb", "petVisible": False}
+        saved = await self.http.put(route, params={"withRevision": "true"}, json=initial)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn("petStyleId", saved.json()["_configKeys"])
+        change = {"petStyleId": "red-panda", "_configRevision": saved.json()["_configRevision"]}
+        updated = await self.http.put(route, params={"withRevision": "true"}, json=change)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual((await self.http.get(route)).json(), {**initial, "petStyleId": "red-panda"})
+        changed_theme = {"theme": "ruby", "_lastSkinId": "bear-ruby", "_configRevision": updated.json()["_configRevision"]}
+        self.assertEqual((await self.http.put(route, json=changed_theme)).status_code, 200)
+        for invalid in (["penguin"], 1, "x" * 161):
+            self.assertEqual((await self.http.put(route, json={"petStyleId": invalid})).status_code, 422)
+        self.assertEqual((await self.http.get(route)).json(),
+                         {"theme": "ruby", "_lastSkinId": "bear-ruby", "petVisible": False, "petStyleId": "red-panda"})
+
+    async def test_bundled_companions_round_trip_as_ids_without_rewriting_other_settings(self):
+        route = "/api/v1/config"
+        base = {"_lastSkinId": "bear-ruby", "petVisible": True,
+                "petBehavior": {"enabled": True, "follow": "gaze", "click": True, "idle": True, "idleMinutes": 5}}
+        saved = await self.http.put(route, params={"withRevision": "true"}, json={**base, "petStyleId": "tianqing"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        for companion in ("soduwork-signature", "red-panda", "basketball-chick", "office-hamster",
+                          "tianqing", "yaochuan", "silver-boy", "silver-girl", "floating-boy",
+                          "pixel-courier", "pixel-coder", "pixel-bot", "pixel-fox"):
+            change = {"petStyleId": companion, "_configRevision": saved.json()["_configRevision"]}
+            saved = await self.http.put(route, params={"withRevision": "true"}, json=change)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual((await self.http.get(route)).json(), {**base, "petStyleId": companion})
+
+    async def test_companion_behavior_is_a_strict_device_preference(self):
+        route = "/api/v1/config"
+        settings = {"enabled": True, "follow": "fixed", "click": False, "idle": True, "idleMinutes": 10}
+        saved = await self.http.put(route, params={"withRevision": "true"},
+                                    json={"petBehavior": settings, "petStyleId": "penguin"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn("petBehavior", saved.json()["_configKeys"])
+        for bad in ({"follow": "free"}, {"idleMinutes": True}, {"click": "false"}, {"idleMinutes": 0},
+                    {"idleMinutes": 10.5}, {"enabled": 1}, {"cursorX": 93}, {"speech": True}):
+            result = await self.http.put(route, json={"petBehavior": {**settings, **bad}})
+            self.assertEqual(result.status_code, 422, bad)
+        self.assertEqual((await self.http.get(route)).json(), {"petBehavior": settings, "petStyleId": "penguin"})
+
     async def test_config_rejects_unknown_bad_types_and_stale_or_missing_revisions(self):
         route = "/api/v1/config"
         for payload in ({"unknown": 1}, {"automationConversationV1": 99}, {"automationConversationV1": True},

@@ -6,7 +6,7 @@
  * renderer overrides cannot relocate it; missing-path recovery remains intact.
  * Existing migrated archives retain their persisted location on reopen.
  */
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('./renderer-source.cjs');
 const path = require('node:path');
@@ -34,7 +34,7 @@ function fakeElement(parentElement = null) {
 }
 function bootShell({ recent = { ok: true, dir: '', name: '' } } = {}) {
   const bridge = {
-    get: async () => ({ ...recent }),
+    get: mock.fn(async () => ({ ...recent })),
     set: async () => ({ ok: true }),
     clear: async () => ({ ok: true }),
   };
@@ -95,29 +95,29 @@ test('云端会话的目录不延续（远端缓存路径不得串进本地草�
 });
 
 test('云端会话和最近手选目录均不污染新会话', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: 'D:/work/local', name: 'local' } });
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: 'D:/work/local', name: 'local' } });
   shell.setChats([{ id: 'c2', cloud: true, cwd: 'C:/cache/remote-only', workspaceName: '云端' }]);
   shell.setActiveChat('c2');
-  shell.refreshRecentWorkspace();
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   const payload = shell.newSessionPayload();
   assert.equal(payload.cwd, undefined);
   assert.equal(payload.workspaceSource, undefined);
 });
 
 test('冷启动不自动沿用最近一次手选目录', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: 'D:/work/soduwork', name: 'soduwork' } });
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: 'D:/work/soduwork', name: 'soduwork' } });
   shell.setActiveChat('');
-  shell.refreshRecentWorkspace();
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   assert.deepEqual(JSON.parse(JSON.stringify(shell.newSessionPayload())),
     { newSession: true });
 });
 
 test('最近目录已失效（主进程返回空）时不兜底，回落默认工作区', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: '', name: '' } });
-  shell.refreshRecentWorkspace();
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: '', name: '' } });
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   assert.deepEqual(JSON.parse(JSON.stringify(shell.newSessionPayload())), { newSession: true });
 });
 

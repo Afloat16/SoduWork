@@ -75,7 +75,68 @@
       connectionFields:def.fields||[],tools:def.tools||[],template:{command:'soduwork-api',args:[]},
       limitations:[],apiDefinition:def};
   }
-  const api = {parse,status,summary,credentialPaste,apiTemplate};
+  function linearLogin(url, redirect, attempt) {
+    const callback = new URL(redirect);
+    const params = url.searchParams;
+    const allowed = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge',
+      'code_challenge_method', 'resource'];
+    return !!attempt && url.origin === 'https://mcp.linear.app' && url.pathname === '/authorize' &&
+      !url.username && !url.password && !url.hash && callback.protocol === 'https:' && !callback.username &&
+      !callback.password && !callback.search && !callback.hash && callback.pathname === '/api/v1/mcp-servers/oauth/callback' &&
+      params.get('redirect_uri') === redirect && params.get('client_id') === new URL('linear-client.json', callback).href &&
+      params.get('response_type') === 'code' && params.get('scope') === 'read' &&
+      params.get('resource') === 'https://mcp.linear.app/mcp/readonly' && params.get('code_challenge_method') === 'S256' &&
+      /^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) && params.get('state')?.startsWith(attempt + '.') &&
+      [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
+  }
+  const controls = typeof module !== 'undefined' && module.exports
+    ? require('../../core/connector-setup') : global.SoduWorkConnectorSetup;
+  function loginMetadata(result, id, hubBase) {
+    const profile = controls.accountLogin(id);
+    const rows = result?.providers?.filter(row => row.id === id);
+    if (!profile || rows?.length !== 1) return null;
+    const [row] = rows;
+    if (row.available !== true) return { ...row, available: false };
+    if (row.tokenField !== profile.tokenField || row.readOnly === false ||
+        !Array.isArray(row.scopes) || row.scopes.length !== profile.scopes.length ||
+        !profile.scopes.every(scope => row.scopes.includes(scope))) return null;
+    if (row.source === 'local') return ['google', 'microsoft', 'linear'].includes(profile.family) &&
+      row.readOnly === true && !row.redirectUri ? { ...row, ...profile } : null;
+    // Older Hubs omit redirectUri. Tie their callback to the active Hub.
+    const redirectUri = row.redirectUri ?? (hubBase && new URL('/api/v1/mcp-servers/oauth/callback', hubBase).href);
+    return redirectUri ? { ...row, ...profile, redirectUri } : null;
+  }
+  function localLoginStarted(started) {
+    return started?.source === 'local' && started.openedExternally === true && !started.authorizationUrl &&
+      typeof started.attemptId === 'string' && started.attemptId.startsWith('local-');
+  }
+  // Validate both editor and chat launches against the bundled profile.
+  function accountLoginUrl(id, url, redirect, attempt) {
+    const profile = controls.accountLogin(id);
+    if (!profile || !attempt || !redirect || url.protocol !== 'https:' || url.username || url.password || url.hash) return false;
+    if (profile.family === 'linear') return linearLogin(url, redirect, attempt);
+    const google = profile.family === 'google';
+    if (google ? url.host !== 'accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' :
+        url.host !== 'login.microsoftonline.com' ||
+        !/^\/(organizations|common|consumers|[0-9a-fA-F-]{36})\/oauth2\/v2\.0\/authorize$/.test(url.pathname)) return false;
+    const params = url.searchParams;
+    const allowed = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge',
+      'code_challenge_method', 'prompt', google ? 'access_type' : 'response_mode'];
+    const scopes = google ? profile.scopes : ['offline_access', ...profile.scopes];
+    const requested = (params.get('scope') || '').split(/\s+/).filter(Boolean);
+    if (params.get('redirect_uri') !== redirect) return false;
+    let callback;
+    try { callback = new URL(redirect); } catch { return false; }
+    const local = callback.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(callback.hostname);
+    return (callback.protocol === 'https:' || local) && !callback.username && !callback.password &&
+      !callback.search && !callback.hash && callback.pathname === '/api/v1/mcp-servers/oauth/callback' &&
+      !!params.get('client_id') &&
+      params.get('response_type') === 'code' && params.get('code_challenge_method') === 'S256' &&
+      /^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) && params.get('state')?.startsWith(attempt + '.') &&
+      requested.length === scopes.length && scopes.every(scope => requested.includes(scope)) &&
+      [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
+  }
+  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, loginMetadata, localLoginStarted, accountLoginUrl, ...controls };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.SoduWorkConnectorConfig = api;
 })(typeof window === 'undefined' ? globalThis : window);

@@ -67,6 +67,27 @@ def _credential_names(raw, secrets: set[str], env: bool = False) -> dict:
     return {key: "" for key in raw}
 
 
+def _reject_managed(raw: dict) -> None:
+    binding = raw.get("oauth")
+    provider = binding.get("provider") if isinstance(binding, dict) else ""
+    if any(str(value).strip().startswith("managed:") for value in (provider, raw.get("templateKey"))):
+        raise ValueError("受管连接绑定到当前 Hub，请通过管理员发布的服务重新授权")
+
+
+def _template_env(template, normal, secrets):
+    """Carry reviewed read restrictions across devices without copying credential values."""
+    keys = (template.get("template") or {}).get("env") or {}
+    result = _credential_names(keys, secrets, env=True)
+    scope = normal["env"].get("READ_TABLES")
+    if scope and "READ_TABLES" in result:
+        from .connector_catalog import configuration
+        configuration(template, {"READ_TABLES": scope})
+        if _unsafe(scope, secrets) or any(_unsafe(name.strip(), secrets) for name in scope.split(",")):
+            raise ValueError("读取范围可能包含敏感内容，不能安全迁移")
+        result["READ_TABLES"] = scope
+    return result
+
+
 def _target(raw, secrets: set[str], warnings: list[str]) -> str:
     if not isinstance(raw, str) or len(raw) > 400:
         raise ValueError("连接地址无效，无法导出")
@@ -116,6 +137,7 @@ def _unsafe_api_definition(value, secrets):
 
 
 def _one(raw: dict, secrets: set[str]) -> tuple[str, dict, list[str]]:
+    _reject_managed(raw)
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip() or len(name) > 60 or _unsafe(name, secrets):
         raise ValueError("连接名称无效或包含敏感内容，无法安全导出")
@@ -154,7 +176,9 @@ def _one(raw: dict, secrets: set[str]) -> tuple[str, dict, list[str]]:
             raise ValueError("本地模板包含环境值，需要管理员提供可迁移版本")
         result = {"type": "stdio", "command": trusted["command"],
                   "args": list(trusted.get("args") or []),
-                  "env": _credential_names(trusted.get("env") or {}, secrets, env=True)}
+                  "env": _template_env(template, normal, secrets)}
+        if result["env"].get("READ_TABLES"):
+            warnings.append("已保留可读表和视图名称，请核对目标数据库中的读取范围")
         warnings.append("本地连接使用可信模板；目标设备仍需安装依赖并确认工作目录权限")
     return name.strip(), {**result, **controls, "enabled": False}, warnings
 
@@ -200,40 +224,3 @@ def personal(rows: list[dict], body: dict) -> dict:
         raise ExportError("导出配置超过 1MB，请减少选择的连接")
     return {"ok": True, "filename": "soduwork-connectors.json", "content": content,
             "warnings": list(dict.fromkeys(warnings)), "exported": list(servers), "skipped": skipped}
-
-
-def shared_spec(raw: dict, name: str) -> dict:
-    """Share only credential-free destinations; never silently rewrite an address before publishing
-    it to other users.
-    """
-    secrets = _secrets([raw])
-    if _unsafe(name, secrets):
-        raise ValueError("公司连接名称可能包含敏感内容，请修改后共享")
-    try:
-        normal = mcp_servers.personal_spec(raw)
-    except (ValueError, TypeError):
-        raise ValueError("连接配置无效，请重新编辑后再共享") from None
-    # Personal routing labels must not become organization-wide metadata.
-    normal.pop("tags", None)
-    if str(normal.get("id") or "").startswith("soduwork-feishu-"):
-        raise ValueError("平台扫码账号不能共享，请由其他用户在本机连接")
-    if normal.get("command") == "soduwork-api":
-        from . import connector_api
-        meta = connector_api.definition(raw.get("apiDefinition"))
-        if _unsafe_api_definition(meta, secrets):
-            raise ValueError("接口文档可能包含凭据或本机路径，请移除后共享")
-        normal["apiDefinition"] = meta
-    if normal["type"] == "http":
-        target = urlsplit(normal["url"])
-        if target.query or target.fragment or _unsafe((target.hostname or "") + target.path, secrets) or re.search(r"[A-Za-z0-9_-]{40,}", target.path):
-            raise ValueError("连接地址可能包含个人凭据或专属参数，请改用无凭据地址和鉴权头后再共享")
-    if any(_unsafe(tool, secrets) for field in ("enabledTools", "disabledTools") for tool in normal[field]):
-        raise ValueError("工具范围包含敏感内容，请修改后再共享")
-    description = normal["description"]
-    if _unsafe(description, secrets):
-        description = ""
-    return {**normal, "id": "", "name": name, "enabled": False, "approved": False, "approvedTarget": "",
-            "description": description, "keycloak": {},
-            "oauth": {},
-            "headers": _credential_names(normal["headers"], secrets),
-            "env": _credential_names(normal["env"], secrets, env=True)}

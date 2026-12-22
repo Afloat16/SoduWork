@@ -1,4 +1,5 @@
 'use strict';
+const remoteHistory = require('./remote-history.cjs');
 
 // A picker stages a selection; the next message carries that immutable choice
 // to Hub. Hub validates and commits it together with the continuation receipt.
@@ -57,7 +58,7 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
       }
       // Recheck after network work; another window may have submitted meanwhile.
       const latest = read(handle.sessionId);
-      if (latest.pendingMessage || ['running', 'queued'].includes(latest.remoteState)) throw Error('会话已开始执行，请等待本轮完成');
+      if (latest.pendingMessage || remoteHistory.isActive(latest.remoteState)) throw Error('会话已开始执行，请等待本轮完成');
       await identity(latest);
       await save({ ...latest, pendingExecutionSelection: next,
         pickedModel: { name: next.modelName, providerId: next.providerId || '', label: modelLabel } });

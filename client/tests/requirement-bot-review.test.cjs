@@ -200,12 +200,15 @@ test('a Runner review keeps its selected adapter through restoration and the Hub
   assert.equal(restored.acceptanceSession.acceptanceAdapterId, adapterId);
   const { turn } = f.sent[0];
   await turn.beforeTurn();
-  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'reject', summary: '字数不足',
+  const snapshot = f.handle.snapshot();
+  f.handle.snapshot = () => ({ ...snapshot, activePlugins: ['checker'] });
+  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'reject', summary: '字数不足', pluginId: 'from-report',
     checks: [{ criterion: 'c1', result: 'fail', evidence: '正文仅 20 字' }] }));
   assert.equal((await turn.afterTurn('completed')).verdict, 'rejected');
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].body.report.verdict, 'reject');
   assert.equal(f.writes[0].body.execution.agent, adapterId);
+  assert.equal(f.writes[0].body.execution.pluginId, 'checker');
   assert.equal(f.writes[0].body.artifactVersionId, f.task.reviewArtifactId);
 });
 

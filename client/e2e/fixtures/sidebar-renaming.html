@@ -25,6 +25,6 @@ ChatChrome.identify('chat-0');ChatChrome.resume('整理本周项目进展');
 WorkspaceShell.setTasks(Array.from({length:8},(_,i)=>({id:'task-'+i,title:'行动项 '+(i+1),status:'todo'})));
 window.row=id=>[...document.querySelectorAll('.ws-chat-row')].find(el=>el.querySelector('.ws-chat').dataset.chatId===id);
 window.chatName=id=>row(id)?.querySelector('.ws-chat-title').textContent;
-window.startRename=id=>{ChatChrome.identify(id);ChatChrome.resume(chatName(id));document.querySelector('[data-chat-menu]').click();document.querySelector('[data-chat-rename]').click();};
+window.startRename=id=>{ChatChrome.identify(id);ChatChrome.resume(chatName(id));const current=row(id);current?.querySelector('.ws-chat-more')?.click();current?.querySelector('.ws-chat-rename')?.click();};
 window.typeName=value=>{const input=document.querySelector('.nchat-rename-input');input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));};
 </script></body></html>

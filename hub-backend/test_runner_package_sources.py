@@ -84,6 +84,18 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 with tarfile.open(runner_enroll.source_package(), "r:gz") as archive:
                     self.assertEqual(archive.extractfile("hub-backend/" + name).read(), source.read_bytes())
 
+    def test_source_archive_keeps_project_and_prior_notices_when_rebuilt(self):
+        current = self.write("LICENSE", "Current project terms")
+        legacy = self.write("third-party/licenses/soduwork-legacy-MIT.txt", "Prior MIT terms")
+        package = runner_enroll.source_package()
+        legacy.write_text("Updated prior notice", encoding="utf-8")
+        future = package.stat().st_mtime + 2
+        os.utime(legacy, (future, future))
+        with tarfile.open(runner_enroll.source_package(), "r:gz") as archive:
+            for source in (current, legacy):
+                name = source.relative_to(self.project).as_posix()
+                self.assertEqual(archive.extractfile(name).read(), source.read_bytes())
+
     def test_adapter_resources_require_a_fresh_runner(self):
         for name in ("claude_windows_cli.cjs", "dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
                      "dsh_gateway_bundle/package.json",

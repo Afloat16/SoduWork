@@ -5,6 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('local shared work card actions and notices follow the active chat locale', () => {
+  const c = client();
+  for (const phrase of ['查看需求', '复制到新对话', '上次提交尚未确认',
+    '已在当前账号的新会话中打开草稿，原会话已保留', '新对话已有草稿，请先处理草稿再复制工作记录']) {
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR'])
+      assert.notEqual(c.api.translateText(phrase, locale), phrase, locale + ' ' + phrase);
+  }
+});
+
 test('archive recovery status and actions follow the active chat locale', () => {
   const c = client();
   for (const phrase of ['仍在打开对话…', '已取消打开对话', '取消', '重试']) {

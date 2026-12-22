@@ -39,6 +39,8 @@
   --s-doing:#f5a524; --s-doing-2:#fbc056;
   --s-done:#22c197;  --s-done-2:#54d6b3;
   --s-cancel:#a2abbb; --s-cancel-2:#c4cbd6;
+  /* Explicit permission escalation uses one semantic risk color everywhere. */
+  --access-risk:#be2943;
   --liq-todo:rgba(91,141,239,.12);  --liq-doing:rgba(245,158,11,.12);
   --liq-done:rgba(16,185,129,.12);  --liq-cancel:rgba(156,163,175,.10);
   --liq-todo-2:rgba(91,141,239,.06); --liq-doing-2:rgba(245,158,11,.06);
@@ -467,6 +469,39 @@ html[data-theme="signature"][data-character="soduwork"]{
   --accent:#343c50;--accent-hover:#2c3243;--accent-soft:#e7ebf4;--accent-soft-2:#dfe0e3;
   --ink:#202736;--ink-3:#545f75;--line:#dce1ed;--bg-1:#fbfcfd;
   --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+
+/* Minimal captions follow the skin. Flow artwork fades into its original blue edge. */
+html[data-theme="vivid"]:is([data-skin="glass"],[data-skin="diamond"]){
+  --titlebar-base:var(--accent-soft);
+  --titlebar-ink:var(--ink);
+  &[data-flow-skin]{
+    --titlebar-base:color-mix(in srgb,var(--box-c2-hi) 28%,white);
+    --titlebar-ink:#16334a;
+  }
+}
+html[data-theme="signature"]{
+  --titlebar-base:#edf9f8; /* A subtle tint of the cyan in the partner's flow artwork. */
+  --titlebar-ink:var(--ink);
+  &[data-flow-skin]{
+    --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,var(--accent)) 16%,white);
+    --titlebar-ink:var(--box-ink);
+  }
+}
+
+/* The logo and gift box use distinct category colors. Other skins use their
+   accent for the same glyphs, independently of title bar effects. */
+html[data-character="soduwork"]:is([data-theme="vivid"],[data-theme="signature"]){
+  --purpose-development:var(--soduwork-pet-blue,var(--accent));
+  --purpose-documents:#8052cf;
+  --purpose-data:#00987d;
+  --purpose-research:#c5750c;
+}
+html[data-theme="vivid"][data-character="box"]{
+  --purpose-development:var(--box-blue);
+  --purpose-documents:var(--box-pink);
+  --purpose-data:var(--box-green);
+  --purpose-research:var(--box-orange);
 }
 
 /* Brand swatches sampled from the seven featured skin illustrations. */

@@ -473,7 +473,6 @@
     const status = normalizeStatus(activeValue.status || execution.status || activeTask.status);
     const phase = phaseOf(activeValue);
     const a = actors(activeValue);
-    const statusLabel = LABELS[status] || '准备中';
     const artifacts = artifactRows(activeValue);
     const collapsedClass = collapsed ? ' is-collapsed' : '';
     const pickerOpen = Boolean(value.picker && value.picker.open);

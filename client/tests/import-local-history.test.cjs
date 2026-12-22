@@ -101,7 +101,7 @@ test('explicit indexed Pi import preserves the entire transcript and tool result
   assert.deepEqual(fs.readFileSync(f.file), before); assert.ok(!(await f.store.get('legacy')).creator);
   assert.equal(fs.existsSync(path.join(f.root, 'conversation-history-owners')), false);
 });
-test('production native index and shared-history enforce A to B to A visibility for the new copy only', async t => {
+test('explicitly imported local copies remain readable across accounts without adopting the original', async t => {
   const f = await fixture(t), session = require('../main/pi-session/session');
   f.session.historyEntry = session.historyEntry;
   const result = await f.importer(f.event); assert.equal(result.ok, true);
@@ -109,8 +109,10 @@ test('production native index and shared-history enforce A to B to A visibility 
   assert.equal(await history.resolve('legacy'), null, 'The original stays unknown');
   const view = await history.open(result.id); assert.equal(view.readOnly, true);
   assert.equal(view.snapshot().messages.length, 4);
-  f.current = identity('two'); assert.equal(await history.resolve(result.id), null);
-  await assert.rejects(history.read(result.id), /不存在/);
+  assert.equal(view.snapshot().execution.canForkOnDevice, true);
+  f.current = identity('two'); assert.ok(await history.resolve(result.id));
+  assert.equal((await history.read(result.id)).items.length, 4);
+  await assert.rejects(history.read(result.id, { accountOnly: true }), /账号/);
   assert.throws(() => view.snapshot(), /切换/);
   f.current = identity(); assert.ok(await history.resolve(result.id));
   assert.equal(await history.resolve('legacy'), null);

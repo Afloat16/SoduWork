@@ -229,6 +229,12 @@
         if (usesCard(state) && nativeView === 'effort' && pop.querySelector('.cp-effort-card')) paintNativeEffort(state);
         else renderThinking(state);
       }
+      if (state.devicePage && pop.hidden) {
+        // The saved badge needs no model list. Picker and send paths still
+        // verify availability and the current account's selection.
+        options.catalogChanged?.(modelCatalogState());
+        return;
+      }
       if (savedChoice(state) && state.adapterId !== 'codex') {
         if (!localChoice(state) && historyReadScope !== scope) {
           historyReadScope = scope; void loadModels();
@@ -374,6 +380,11 @@
       flight.promise = readModels(flight).finally(() => { flight.done = true; });
       return flight.promise;
     }
+    async function retryModelCatalog() {
+      if (lifecycle.signal.aborted) return false;
+      const result = await loadModels(true, true);
+      return result === true && modelCatalogState().blocked !== true;
+    }
     async function readModels(flight) {
       catalogLoads++;
       const current = options.state(), scope = flight.scope;
@@ -409,8 +420,11 @@
             const readVendor = () => global.soduWorkAPI.conversationSession.runtimeModels(adapter,
               current.devicePreview ? undefined : current.ref, adapter === 'codex', vendorRef(selectedAtStart)?.id);
             const readManaged = () => global.SoduWorkAPI.myModels({
-              forSelection: true, localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
+              forSelection: true, allowStale: true,
+              localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
               ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
+              retryManagedRead: Boolean(current.ref && selectedAtStart && !current.cloudHandoff &&
+                !localChoice(current) && !vendorRef(selectedAtStart)),
               ...(flight.retryManaged ? { refreshManaged: true, recoverManagedFailure: true } : {}),
             });
             if (native) response = current.cloudHandoff ? { models: [] } : await read(readVendor());
@@ -607,8 +621,12 @@
         return false;
       } finally { catalogLoads--; }
     }
-    const passiveLocalPreview = () => pop.hidden && savedChoice(options.state()) && localChoice(options.state());
-    const offModels = global.soduWorkAPI?.conversationSession?.onModelsChanged?.(() => { void loadModels(true); });
+    const passiveLocalPreview = () => pop.hidden && (options.state().devicePage ||
+      savedChoice(options.state()) && localChoice(options.state()));
+    const offModels = global.soduWorkAPI?.conversationSession?.onModelsChanged?.(() => {
+      if (options.state().devicePage && pop.hidden) { verifiedModel = null; supersedeCatalog(); return; }
+      void loadModels(true);
+    });
     const refreshVisibleModels = () => {
       if (!reusableModel(options.state()) && !passiveLocalPreview() && !catalogLoads && el.isConnected && el.getClientRects().length && document.visibilityState !== 'hidden') void loadModels();
     };
@@ -800,7 +818,7 @@
       if (ref === options.state().ref && id !== before && id !== row.dataset.queueRow) void options.updateQueue(id, 'before', before);
     });
     on(queue, 'dragend', clearDrag);
-    async function waitForAccess() {
+    async function waitForAccess({ selectionOnly = false } = {}) {
       // Capture pending choices before other awaits can clear a failed result.
       const model = modelRequest, effort = effortRequest, deadline = Date.now() + MODEL_WAIT_MS;
       const identity = () => {
@@ -819,7 +837,7 @@
         '执行选项尚未确认，请稍候重试；输入已保留。'));
       const ready = (await waitAccess(runtimePicker?.wait())) && (await waitAccess(sessionControls?.wait())) &&
         (await waitModel(model)) && (await waitModel(modelRequest)) && (await waitChoice(effort)) &&
-        (await waitChoice(effortRequest)) && (await waitAccess(options.draft?.ready()));
+        (await waitChoice(effortRequest)) && (selectionOnly || await waitAccess(options.draft?.ready()));
       if (requested !== identity() || lifecycle.signal.aborted) return false;
       if (!options.state().ref && !options.state().draftOnly) return false;
       if (!ready) {
@@ -827,6 +845,9 @@
         if (failed) throw failed;
         return false;
       }
+      // A device page must settle pending picker clicks before its handle
+      // changes. Only the subsequent account preview can confirm access.
+      if (selectionOnly) return true;
       const state = options.state();
       if (state.adapterId === 'codex') {
         if (state.cloudHandoff) return true;
@@ -863,7 +884,8 @@
       }
       return false;
     }
-    return { render, positionContext, waitForAccess, modelCatalogState, destroy() { offModels?.(); global.clearInterval?.(modelTimer); effortEpoch++; pendingEffort = null; options.draft?.destroy(); runtimePicker?.destroy(); sessionControls?.destroy(); close(); closeContext(); lifecycle.abort(); supersedeCatalog(); drag = null; }, isDragging: () => Boolean(drag), reset() { runtimePicker?.reset(); sessionControls?.reset(); close(); closeContext(); drag = null; render(); } };
+    return { render, positionContext, waitForAccess, waitForSelection: () => waitForAccess({ selectionOnly: true }),
+      retryModelCatalog, modelCatalogState, destroy() { offModels?.(); global.clearInterval?.(modelTimer); effortEpoch++; pendingEffort = null; options.draft?.destroy(); runtimePicker?.destroy(); sessionControls?.destroy(); close(); closeContext(); lifecycle.abort(); supersedeCatalog(); drag = null; }, isDragging: () => Boolean(drag), reset() { runtimePicker?.reset(); sessionControls?.reset(); close(); closeContext(); drag = null; render(); } };
   }
   global.ChatComposerControls = { create };
 })(window);

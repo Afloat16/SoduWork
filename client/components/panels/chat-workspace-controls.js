@@ -4,6 +4,13 @@
   function create(ctx) {
 function previewKey(file) { return ctx.workScope() + ':' + locationKey(file); }
 
+    // A fork preview belongs to a verified history page, outside the live file index.
+    function toolbarFile(id) {
+      const selected = ctx.activeTab()?.file;
+      if (selected && global.LocalChatFork?.fileRef?.(selected)) return fileKey(selected) === id ? selected : null;
+      return ctx.WB.files.find(item => fileKey(item) === id || item.path === id);
+    }
+
 function loadText(tab, inlineText) {
       const file = tab.file;
       const key = previewKey(file);
@@ -20,7 +27,8 @@ function loadText(tab, inlineText) {
       ctx.WB.previewKey = key; ctx.WB.previewLoading = true; ctx.WB.previewText = ''; ctx.WB.previewError = ''; ctx.WB.previewTooBig = false;
       const api = ctx.sessionApi();
       const current = () => ownsPreview() && ctx.WB.previewKey === key && ctx.WB.previewRequest === token;
-      const request = ctx.links.readPreview(file, api, ctx.context().ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read', current);
+      const ref = global.LocalChatFork?.fileRef?.(file) || ctx.context().ref;
+      const request = ctx.links.readPreview(file, api, ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read', current);
       Promise.resolve(request).then((got) => {
         if (!current()) return;
         if (!got || got.ok === false) ctx.WB.previewError = (got && got.reason) || '这份文件暂时读不出来';
@@ -75,8 +83,9 @@ async function referenceSvg(tab, dispatch) {
         } else if (history) {
           // Only the verified history reader may access archived revisions.
           // Never retry a denied or truncated read against today's workspace.
-          if (!ref || !file.artifactId) throw Error(unavailable);
-          result = await api.artifactAction(ref, file.artifactId, 'svg-source');
+          const source = global.LocalChatFork?.fileRef?.(file) || ref;
+          if (!source || !file.artifactId) throw Error(unavailable);
+          result = await api.artifactAction(source, file.artifactId, 'svg-source');
         } else {
           if (!ref || (!file.artifactId && !file.path)) throw Error(unavailable);
           result = await api.readOutputBinary(ref, file.artifactId ? { artifactId: file.artifactId } : file.path);
@@ -427,13 +436,17 @@ async function copyLocation(tab, button) {
       ctx.WB.locationRequest = token;
       let location = ctx.locationFor(tab);
       const absolute = absolutePath;
-      if (file && !absolute(location) && !/^https?:\/\//i.test(location)) {
+      const archivedMedia = file?.archivedReadOnly && file.versionId && ['image', 'video'].includes(tab.kind);
+      if (archivedMedia || (file && !absolute(location) && !/^https?:\/\//i.test(location))) {
         // Public artifact metadata omits absolute paths. Ask the existing
         // workspace-authorized resolver; remote files do not imply local bytes.
         if (!file.artifactId || file.taskId || file.attachmentId || file.cloudPending) return;
         const key = fileKey(file), at = file.at, size = file.size;
         try {
-          const result = await ctx.sessionApi()?.artifactAction?.(ref, file.artifactId, 'location');
+          const source = global.LocalChatFork?.fileRef?.(file) || ref;
+          const result = archivedMedia
+            ? await ctx.sessionApi()?.openLocalDelivery?.(source, [file.artifactId], { locationOnly: true })
+            : await ctx.sessionApi()?.artifactAction?.(source, file.artifactId, 'location');
           const current = tab === active ? tab.file : ctx.WB.files.find(item => fileKey(item) === key);
           if (!ownsPreview() || ctx.WB.locationRequest !== token || ctx.workScope() !== scope || ctx.context().ref !== ref ||
               ctx.activeTab() !== active || !current || fileKey(current) !== key || current.at !== at || current.size !== size) return;
@@ -524,9 +537,9 @@ function bindWorkbench(root, getContext) {
         }
         if (hit.hasAttribute('data-wb-image-retry') || hit.hasAttribute('data-wb-video-retry')) { ctx.WB.previewKey = ''; ctx.paint(); return; }
         if (hit.hasAttribute('data-wb-image-copy')) {
-          const file = ctx.WB.files.find(item => ctx.artifactKey(item) === hit.dataset.wbImageCopy);
+          const file = toolbarFile(hit.dataset.wbImageCopy);
           if (!file || hit.disabled) return;
-          const copyContext = { ref: ctx.context().ref, api: ctx.sessionApi() };
+          const copyContext = { ref: global.LocalChatFork?.fileRef?.(file) || ctx.context().ref, api: ctx.sessionApi() };
           hit.disabled = true; ctx.info.buttonStatus(hit, '正在复制…', ctx.ICONS.image);
           Promise.resolve().then(() => global.ConversationAttachments.copyOutputImage(file, copyContext))
             .then(result => { if (result && result.ok === false) throw Error(result.reason || '复制失败'); ctx.info.copied(hit, '复制图片', ctx.ICONS.image); })
@@ -657,9 +670,16 @@ function bindWorkbench(root, getContext) {
           return;
         }
         if (hit.hasAttribute('data-wb-file-open')) {
-          const file = ctx.WB.files.find((item) => fileKey(item) === hit.dataset.wbFileOpen ||
-            item.path === hit.dataset.wbFileOpen);
-          if (file) ctx.artifactRequest(ctx.sessionApi(), ctx.context().ref, file, 'open');
+          const file = toolbarFile(hit.dataset.wbFileOpen);
+          if (file) {
+            const ref = global.LocalChatFork?.fileRef?.(file) || ctx.context().ref;
+            const action = file.archivedReadOnly && file.versionId && ['image', 'video'].includes(ctx.previewKind(file))
+              ? 'open-media-copy' : 'open';
+            const current = ctx.previewOwner();
+            Promise.resolve(ctx.artifactRequest(ctx.sessionApi(), ref, file, action)).then(result => {
+              if (result?.ok === false && current()) global.petSay?.(result.reason || '文件暂时不可用');
+            }).catch(() => { if (current()) global.petSay?.('文件暂时不可用'); });
+          }
           return;
         }
         if (hit.hasAttribute('data-wb-nav')) {

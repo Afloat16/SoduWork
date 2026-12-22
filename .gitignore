@@ -9,6 +9,7 @@ dev-environment.md
 # Local databases and secrets.
 # .auth_secret and .admin_pass contain generated development signing secrets and bootstrap passwords; never commit them.
 .auth_secret
+.soduwork-source-keys/
 .admin_pass
 *.db
 *.db-journal

@@ -194,7 +194,13 @@ test('logout during a protected native transcript page cancels the read before r
   await f.history.projectRows([f.row]);
   let release, entered;
   const waiting = new Promise(resolve => { entered = resolve; });
-  f.session.historyEntry = async () => { entered(); return new Promise(resolve => { release = () => resolve({ ok: true, entry: f.row }); }); };
+  const read = f.store.deviceHistory;
+  t.mock.method(f.store, 'deviceHistory', async id => {
+    const body = await read(id);
+    entered();
+    await new Promise(resolve => { release = resolve; });
+    return body;
+  }, { times: 1 });
   const pending = f.history.read(f.row.id);
   await waiting; f.identity = null; release();
   await assert.rejects(pending, /账号(?:或服务)?已切换/);
@@ -573,7 +579,7 @@ test('verified same-account native history remains readable and manageable offli
   assert.equal((await f.store.get(f.row.id)).deleted, false);
 });
 
-test('catalog scope retains persisted protection without disclosing protected IDs after credential expiry', async t => {
+test('local task history remains visible after credential expiry without publishing private catalog fields', async t => {
   const f = setup(t), first = identity(), auth = require('../main/device-auth'), previous = auth.localOwner;
   const scope = require('../main/platform-connections/runtime.cjs').scope(first);
   const signals = [{ historyProtection: 'account' }, { acceptanceReview: true }, { requirementContext: { private: 'context' } },
@@ -588,9 +594,10 @@ test('catalog scope retains persisted protection without disclosing protected ID
   auth.localOwner = () => scope;
   t.after(() => { auth.localOwner = previous; });
   f.identity = { ...first, session: require('./helpers/platform-session-fixture.cjs').sessions().expired };
-  const denied = await f.history.page({ limit: 20 });
-  assert.deepEqual(denied.chats, []);
-  assert.deepEqual(denied.localCatalog.items, [], 'Catalog IDs and aliases obey the full row protection boundary');
+  const offline = await f.history.page({ limit: 20 });
+  assert.deepEqual(offline.chats.map(row => row.id), authorized.chats.map(row => row.id));
+  assert.deepEqual(offline.localCatalog.items, authorized.localCatalog.items);
+  assert.ok(!JSON.stringify(offline.localCatalog).includes('private-'));
   assert.equal((await f.store.list({ limit: 20 })).items.length, signals.length, 'Filtering does not delete protected records');
 });
 
@@ -956,7 +963,7 @@ test('an accepted turn before initial registration survives even while the nativ
   } finally { release(); await handle.close(); }
 });
 
-test('a live task binding protects the indexed conversation before the native read completes', async t => {
+test('a live task binding protects remote reads without hiding the local conversation', async t => {
   const f = setup(t);
   let begin, release, on, original = f.row;
   const started = new Promise(resolve => { begin = resolve; });
@@ -978,7 +985,10 @@ test('a live task binding protects the indexed conversation before the native re
   } finally { release(); await handle.close(); }
   assert.equal(f.store.get('one').historyProtection, 'account');
   f.switch(identity('two'));
-  assert.equal(await f.history.open('one'), null);
+  const view = await f.history.open('one');
+  assert.ok(view);
+  await view.close();
+  await assert.rejects(f.history.read('one', { accountOnly: true }), /账号/);
 });
 
 test('additional dialogue write failures leave native archiving available', async t => {

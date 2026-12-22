@@ -53,6 +53,29 @@ test('only a completed Studio turn offers a verified frozen connector revision',
   assert.equal(await f.read(candidate.artifactId, candidate.versionHash), undefined);
 });
 
+test('Studio keeps only an inert authentication hint from the archived HTTP draft', async t => {
+  const f = fixture(t);
+  const [item] = await f.deliver(0, config({ ...http, description: 'Bearer Keycloak JWT and a gateway key',
+    headers: { Authorization: '', 'X-Gateway': '' } }));
+  const draft = await f.read(item.artifactId, item.versionHash);
+  assert.equal(item.connectorDraft.authHint, 'login');
+  assert.equal(draft.authHint, 'login');
+  assert.doesNotMatch(draft.text, /description|JWT|Keycloak|authHint/);
+  for (const description of ['OAuth 2.0', '企业单点登录', 'OIDC', 'browser with PKCE', 'SSO']) {
+    const result = drafts.prepare(Buffer.from(config({ ...http, description })));
+    assert.equal(result.summary.authHint, 'login', description);
+  }
+  for (const description of ['JWT', 'Bearer', 'myssotest']) {
+    const result = drafts.prepare(Buffer.from(config({ ...http, description })));
+    assert.equal(result.summary.authHint, undefined, description);
+  }
+  for (const authHint of ['login', 'static']) {
+    const result = drafts.prepare(Buffer.from(config({ ...http, authHint })));
+    assert.equal(result.summary.authHint, authHint);
+    assert.doesNotMatch(result.text, /authHint/);
+  }
+});
+
 test('Studio drafts reject populated credentials, enabled connections and untrusted commands', () => {
   for (const row of [{ ...http, enabled: true }, { ...http, headers: { Authorization: 'non-empty' } },
     { ...http, url: 'https://example.org/mcp?auth=non-empty' }, { command: 'node', args: ['main.js'], enabled: false }]) {

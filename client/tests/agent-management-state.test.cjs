@@ -270,6 +270,20 @@ test('a delayed older inventory cannot undo a newer refresh and revive a stale s
   assert.equal(run('_agProbeResults.size'), 0);
 });
 
+test('a broken desktop Pi offers a bundled check without standalone repair', () => {
+  const f = fixture();
+  const pi = { ...base, key: 'pi', name: 'Pi', bundled: true, installed: false,
+    setupState: 'broken', runtimeIssue: 'Bundle failed to start', warn: 'Bundle failed to start' };
+  f.run("_agJobs['computer~pi']={ action:'check', state:'done', ok:false, detail:'Bundle failed to start' }");
+  const detail = f.context._agBodyHtml(pi, 'broken', 'computer~pi');
+  const card = f.context._agRowHtml(pi, { runnerId: 'computer' });
+  for (const html of [detail, card]) {
+    assert.match(html, /data-acheck="computer~pi"/);
+    assert.doesNotMatch(html, /data-ainstall=|data-aupdate=|data-aunin=|data-aprobe=/);
+  }
+  assert.equal(detail.split('Bundle failed to start').length, 2);
+});
+
 test('Pi cannot be uninstalled when old runners omit bundled metadata or its payload is broken', async () => {
   const f = fixture(); let calls = 0;
   f.context.SoduWorkAPI.agentInstall = async () => { calls++; return { jobId: 'unexpected' }; };

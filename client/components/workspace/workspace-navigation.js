@@ -4,7 +4,8 @@
   'use strict';
   let context = null, contextRequest = null, epoch = 0, reportSequence = 0;
   let view = '', selected = '', restoring = 0, scrollTimer = null;
-  let applicationRoute = null, unrestoredReading = null;
+  let applicationRoute = null, unrestoredReading = null, deviceSelection = '';
+  let deviceBookmark = null;
   let ready = !global.__deskArgs, markReady;
   const workspaceReady = ready ? Promise.resolve() : new Promise(resolve => { markReady = resolve; });
   global.addEventListener?.('soduwork-workspace-ready', () => { ready = true; markReady?.(); });
@@ -39,7 +40,8 @@
     const chatId = selected || current.sessionId || global.WorkspaceShell?.activeChatId || '';
     if (!chatId) return row;
     row.chatId = String(chatId);
-    if (current.sessionId === row.chatId && current.ref) row.restoreRef = current.ref;
+    if (row.chatId === deviceSelection || global.WorkspaceShell?.isDeviceHistory?.(row.chatId)) row.deviceHistory = true;
+    else if (current.sessionId === row.chatId && current.ref) row.restoreRef = current.ref;
     const scroll = chatScroll();
     if (scroll && String(current.sessionId || '') === row.chatId) {
       row.reading = global.NativeChat?.readingPosition?.() || { top: Math.max(0, Number(scroll.scrollTop) || 0),
@@ -65,6 +67,12 @@
     }
     unrestoredReading = null;
     const sequence = ++reportSequence, capturedEpoch = epoch, capturedScope = scope();
+    deviceBookmark = row.deviceHistory ? row : null;
+    if (row.deviceHistory) {
+      // Do not wait for account context to record a read-only, local bookmark.
+      try { api()?.reportWorkspaceView?.(row); return Promise.resolve(true); }
+      catch (_) { return Promise.resolve(false); }
+    }
     const publish = current => {
       if (!current || sequence !== reportSequence || capturedEpoch !== epoch || capturedScope !== scope() || restoring) return false;
       try { api()?.reportWorkspaceView?.({ ...row, ...current }); return true; }
@@ -76,6 +84,9 @@
 
   function chatChanged(id) {
     selected = String(id || '');
+    if (selected !== deviceSelection) {
+      deviceSelection = global.WorkspaceShell?.isDeviceHistory?.(selected) ? selected : '';
+    }
     return record(view || global.WorkspaceShell?.active);
   }
 
@@ -83,6 +94,7 @@
     if (!value) return null;
     try {
       const row = typeof value === 'string' ? JSON.parse(value) : value;
+      if (row?.deviceHistory === true && row.view === 'create' && row.chatId) return row;
       return row && typeof row.owner === 'string' && Number.isSafeInteger(row.generation) ? row : null;
     } catch (_) { return null; }
   }
@@ -94,23 +106,24 @@
   }
 
   async function restore(viewKey, payload, saved, opener, ticket) {
-    if (saved.chatId && !ready) await workspaceReady;
+    const device = payload.applicationRoute?.deviceHistory === true;
+    if (!device && saved.chatId && !ready) await workspaceReady;
     if (!active(ticket)) return false;
-    const current = await readContext(true);
+    const current = device ? null : await readContext(true);
     if (!active(ticket)) return false;
-    if (!current || current.owner !== saved.owner || current.generation !== saved.generation ||
-        (saved.chatId && !current.owner)) {
+    if (!device && (!current || current.owner !== saved.owner || current.generation !== saved.generation ||
+        (saved.chatId && !current.owner))) {
       restoring = 0;
       return open('create', { newSession: true }, opener);
     }
     // A restored window has its own saved destination, including following
     // the latest message. A second per-chat seek could fetch the wrong page.
     const opened = await opener(viewKey, saved.chatId ? { ...payload, restoreReadingPosition: false,
-      ...(saved.restoreRef ? { restoreRef: saved.restoreRef } : {}) } : payload);
+      ...(!device && saved.restoreRef ? { restoreRef: saved.restoreRef } : {}) } : payload);
     if (!active(ticket)) return false;
-    const verified = await readContext(true);
+    const verified = device ? null : await readContext(true);
     if (!active(ticket)) return false;
-    if (opened === false || !verified || verified.owner !== saved.owner || verified.generation !== saved.generation) {
+    if (opened === false || (!device && (!verified || verified.owner !== saved.owner || verified.generation !== saved.generation))) {
       restoring = 0;
       return open('create', { newSession: true }, opener);
     }
@@ -146,12 +159,25 @@
   function open(viewKey, raw, opener) {
     const payload = { ...(raw || {}) }, saved = parseRestore(payload.workspaceRestore);
     delete payload.workspaceRestore;
+    const id = String(payload.chatId || '');
+    const history = viewKey === 'create' && id && !payload.taskRef && !payload.taskId;
+    const device = history && api()?.conversationSession?.readLocalHistory &&
+      (payload.deviceHistory === true || global.WorkspaceShell?.isDeviceHistory?.(id) ||
+        saved?.deviceHistory === true && saved.chatId === id);
+    // Startup can restore its destination behind the full login gate. Ignore
+    // user navigation and shortcuts until the workspace is actually visible.
+    if (global.document?.documentElement?.classList?.contains('soduwork-auth-pending') &&
+        !saved && raw !== global.__deskArgs && (viewKey !== 'create' || id || payload.taskId || payload.taskRef)) return false;
     const ticket = ++epoch;
     applicationRoute = null;
     const begin = () => {
-      reportSequence++; view = viewKey; selected = String(payload.chatId || '');
+      reportSequence++; view = viewKey; selected = id;
+      deviceSelection = device ? id : '';
+      deviceBookmark = device && saved?.chatId === id
+        ? { view: viewKey, chatId: id, deviceHistory: true, reading: saved.reading } : null;
       unrestoredReading = null;
       restoring = saved ? ticket : 0;
+      if (device) global.WorkspaceShell?.setActiveChat?.(id);
       if (saved) return restore(viewKey, payload, saved, opener, ticket).catch(() => {
         if (!active(ticket)) return false;
         restoring = 0;
@@ -162,7 +188,17 @@
       return opened;
     };
     const openApplication = api()?.conversationSession?.openApplication;
-    if (viewKey !== 'create' || !payload.chatId || payload.taskRef || payload.taskId || !openApplication) return begin();
+    if (device) {
+      applicationRoute = { ticket, chatId: id, deviceHistory: true };
+      payload.applicationRoute = applicationRoute;
+      const opened = begin();
+      Promise.resolve(opened).then(ok => {
+        if (ok === false || !active(ticket)) return;
+        global.WorkspaceShell?.prefetchLocalHistory?.(id);
+      }).catch(() => {});
+      return opened;
+    }
+    if (!history || !openApplication) return begin();
     const capturedScope = scope();
     return Promise.resolve(openApplication(String(payload.chatId))).then(result => {
       if (!active(ticket) || scope() !== capturedScope) return false;
@@ -181,12 +217,20 @@
 
   function consumeApplicationRoute(receipt, chatId) {
     if (!receipt || receipt !== applicationRoute || receipt.ticket !== epoch ||
-        receipt.chatId !== String(chatId) || receipt.scope !== scope()) return false;
+        receipt.chatId !== String(chatId) || (!receipt.deviceHistory && receipt.scope !== scope())) return false;
     applicationRoute = null;
     return true;
   }
 
   function scopeChanged() {
+    if (view === 'create' && deviceSelection) {
+      // A login transition invalidates account operations, not the local page
+      // or its in-flight reading-position restoration.
+      context = null; contextRequest = null;
+      reportSequence++;
+      record(view);
+      return;
+    }
     applicationRoute = null;
     unrestoredReading = null;
     epoch++; reportSequence++; restoring = 0; selected = ''; context = null; contextRequest = null;
@@ -199,7 +243,17 @@
     global.WorkspaceHost?.open('create', { newSession: true });
   }
 
-  global.WorkspaceNavigation = { record, chatChanged, open, scopeChanged, consumeApplicationRoute, get generation() { return epoch; } };
+  // Account sign-out and sign-in reload the renderer. Keep a bookmark only
+  // in this window's current history entry, never in durable web storage.
+  function reloadDestination() {
+    if (!api()?.conversationSession?.readLocalHistory ||
+        global.performance?.getEntriesByType?.('navigation')?.[0]?.type !== 'reload') return null;
+    const row = global.history?.state?.localReading;
+    if (!row?.deviceHistory || !row.chatId || row.view !== 'create') return null;
+    return { view: 'create', chatId: row.chatId, workspaceRestore: row };
+  }
+  global.WorkspaceNavigation = { record, chatChanged, open, scopeChanged, consumeApplicationRoute, reloadDestination,
+    get deviceHistoryId() { return deviceSelection; }, get generation() { return epoch; } };
   if (global.__deskPanel !== 'workspace') return;
   global.addEventListener?.('soduwork-data-scope-changed', scopeChanged);
   global.addEventListener?.('soduwork-device-auth', () => {
@@ -207,7 +261,15 @@
     record(view);
   });
   const flush = () => { if (scrollTimer) global.clearTimeout(scrollTimer); scrollTimer = null; record(view); };
-  global.addEventListener?.('beforeunload', flush);
+  global.addEventListener?.('beforeunload', () => {
+    flush();
+    const history = global.history;
+    if (!history?.replaceState || !api()?.conversationSession?.readLocalHistory) return;
+    // The last accepted bookmark survives a pending or failed seek. Capturing
+    // the fallback scroll position here would undo record's interaction guard.
+    try { history.replaceState({ ...history.state, localReading: deviceBookmark }, ''); }
+    catch (_) { /* The main process still has its window bookmark. */ }
+  });
   global.addEventListener?.('pagehide', flush);
   global.document?.addEventListener('scroll', event => {
     if (event.target?.id !== 'nchatScroll' || scrollTimer) return;

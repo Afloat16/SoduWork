@@ -15,14 +15,24 @@ def insert_tables(kind, config):
         return set()
     names = {item.strip() for item in config.get(INSERT_LIST.get(kind), "").split(",") if item.strip()}
     if kind == "postgres":
-        return {name if "." in name else "public." + name for name in names}
+        return {name if name == "*" or "." in name else "public." + name for name in names}
     return names
+
+
+def check_postgres_scope(target, allowed):
+    # Catalog objects may be shared across databases. Require an exact grant.
+    schema = target.split(".", 1)[0]
+    if "*" in allowed and target not in allowed and (schema.startswith("pg_") or schema == "information_schema"):
+        raise InputError("通配授权不包含 PostgreSQL 系统表")
 
 
 def authorize(kind, config, args):
     table = args["table"]
     target = args.get("schema", "public") + "." + table if kind == "postgres" else table
-    if target not in insert_tables(kind, config):
+    allowed = insert_tables(kind, config)
+    if kind == "postgres":
+        check_postgres_scope(target, allowed)
+    if "*" not in allowed and target not in allowed:
         raise InputError("此连接未授权向该表新增数据")
     if not 1 <= len(args["values"]) <= 100:
         raise InputError("新增一行须提供 1 至 100 个字段")

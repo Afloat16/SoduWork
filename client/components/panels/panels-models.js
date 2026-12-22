@@ -1128,6 +1128,8 @@ function _mdScopeChanged() {
   _mdDirty = _mdLocalDirty = _mdManagedDirty = _mdManagedNeedsReload = false;
   if (document.getElementById('mdPanel')?.classList.contains('show')) void _mdLoad({ fresh: true });
 }
+// Refresh dynamic action labels in place so unsaved credentials and focus survive locale changes.
+window.addEventListener?.('soduwork-locale-change', _mdMark);
 window.addEventListener?.('soduwork-data-scope-changed', _mdScopeChanged);
 window.addEventListener?.('pagehide', _mdStopModelChecks);
 window.addEventListener?.('soduwork-domain-changed', event => {

@@ -2,17 +2,18 @@
 (function (root) {
   'use strict';
   const fold = value => value.normalize('NFKC').toLowerCase();
-  const db = new Set(['mysql', 'postgres', 'mongodb', 'redis', 'sqlite', 'clickhouse', 'elasticsearch']);
   const systemTools = Object.freeze({
     'mcp-filesystem':'文件与目录', 'mcp-git':'Git 仓库', 'mcp-fetch':'网页内容读取',
     'mcp-time':'时间与时区', 'mcp-memory':'结构化记忆', 'mcp-sequential-thinking':'结构化推理',
   });
   const isSystem = key => Object.hasOwn(systemTools, key);
-  const aliases = { __proto__: null,
-    feishu: ['飞书', 'feishu', 'lark'], wecom: ['企业微信', 'wecom'], dingtalk: ['钉钉', 'dingtalk'],
+  const databaseAliases = {
     postgres: ['postgresql', 'postgres', 'pg'], mongodb: ['mongodb', 'mongo'], mysql: ['mysql'],
     redis: ['redis'], sqlite: ['sqlite'], elasticsearch: ['elasticsearch'], clickhouse: ['clickhouse'],
-    gmail: ['gmail'], 'google-drive': ['google drive', 'google-drive'], outlook: ['outlook'],
+  };
+  const aliases = { __proto__: null, ...databaseAliases,
+    feishu: ['飞书', 'feishu', 'lark'], wecom: ['企业微信', 'wecom'], dingtalk: ['钉钉', 'dingtalk'],
+    gmail: ['gmail'], 'google-drive': ['google drive', 'google-drive', '谷歌云盘', '谷歌硬盘', '谷歌云端硬盘'], outlook: ['outlook'],
     'aliyun-ecs': ['阿里云 ecs', 'aliyun-ecs'], 'aws-ec2': ['amazon ec2', 'aws-ec2'],
     'huawei-cloud': ['华为云 ecs', 'huawei-cloud'], 'tencent-cloud': ['腾讯云 cvm', 'tencent-cloud'],
     'volcengine-ecs': ['火山引擎 ecs', 'volcengine-ecs'],
@@ -72,10 +73,20 @@
     }
     return labels;
   }
-  function service(text, { atEnd = false } = {}) {
+  // During setup, only standalone tags in the command line can be public.
+  // URI fragments and subsequent configuration lines stay in the renderer.
+  function setupHashtags(text) {
+    const header = text.trimStart().split(/[\r\n]/, 1)[0];
+    return hashtags(header.replace(/\b(?:jdbc:)?[a-z][\w.+-]{0,63}:\/\/\S+/gi, ' ')
+      .replace(/(?<=[^\s，,」])#/g, ' '));
+  }
+  function services(text, { atEnd = false } = {}) {
     const input = fold(text).replace(/[」”'"]$/, '');
-    const found = Object.keys(aliases).filter(key => aliases[key].some(alias =>
+    return Object.keys(aliases).filter(key => aliases[key].some(alias =>
       (!atEnd || input.endsWith(alias)) && mentions(input, alias)));
+  }
+  function service(text, options) {
+    const found = services(text, options);
     return found.length === 1 ? found[0] : '';
   }
   // Only derive public labels from explicit tags, a short service qualifier,
@@ -97,7 +108,7 @@
     const sentence = input.split(/[,，。!！?？;；]/)[0];
     const prefix = sentence.replace(/^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(?:再)?(?:连接|接入|连上|添加|新建|新增|创建|配置|设置|connect (?:to )?)\s*(?:另一个|一个|个(?!人)|我的)?\s*/i, '');
     const target = targets.find(token => mentions(fold(prefix), token));
-    const signals = /生产环境|测试环境|开发环境|预发布|生产|正式|测试|开发|预发|线上|线下|沙箱|个人|工作|公司|总部|华东|华南|华北|华中|西南|西北|东北|财务|订单|库存|销售|采购|运营|研发|人事|市场|客服|报表|分析|项目管理|(?<![a-z0-9_])(?:prod(?:uction)?|staging|dev|test|sandbox|personal|work|finance|sales)(?![a-z0-9_])/gi;
+    const signals = /生产环境|测试环境|开发环境|预发布|生产|正式|测试|开发|预发|线上|线下|沙箱|个人|工作|公司|总部|海外|华东|华南|华北|华中|西南|西北|东北|财务|订单|库存|销售|采购|运营|研发|人事|市场|客服|报表|分析|项目管理|(?<![a-z0-9_])(?:prod(?:uction)?|staging|dev|test|sandbox|personal|work|finance|sales)(?![a-z0-9_])/gi;
     // Treat words before the service name as tags only after an explicit connection command.
     if (target && prefix !== sentence) {
       const before = prefix.slice(0, fold(prefix).indexOf(target)).replace(/[的「“‘"\s]+$/u, '');
@@ -118,13 +129,37 @@
     return result;
   }
   function kind(row) {
+    if (isManaged(row.templateKey)) return row.templateKey;
     const name = fold(String(row.name || ''));
     if (/^feishu(?:-|$)/.test(name)) return 'feishu';
     const provider = row.provider || (typeof row.templateKey === 'string' && row.templateKey.replace(/^connector-/, '')) || row.args?.[0];
     if (typeof provider === 'string' && provider) return fold(provider);
     return name.replace(/ \(\d+\)$/, '');
   }
-  function match(text, rows) {
+  // Renderer scripts can load before the bundled setup catalog. Never let
+  // connection names, form values or a row's own metadata declare its type.
+  function isDatabase(row) {
+    if (!row || row.apiDefinition || row.type && row.type !== 'stdio' || row.command && row.command !== 'soduwork-connector') return false;
+    const args = row.args || [];
+    if (!Array.isArray(args) || args.length > 1) return false;
+    const key = row.templateKey || (row.command === 'soduwork-connector' && args.length && 'connector-' + args[0]);
+    if (typeof key !== 'string' || !key.startsWith('connector-') || args.length && key !== 'connector-' + args[0]) return false;
+    const setup = root.SoduWorkConnectorSetup?.setup;
+    return setup ? setup({ key })?.kind === 'database' : Object.hasOwn(databaseAliases, key.slice('connector-'.length));
+  }
+  // Routing and name matching must agree on when a user is picking a new account.
+  function selectionTarget(text) {
+    const input = fold(text.trim());
+    const rest = input.replace(/^(?:请)?(?:使用|用|选择|选|切换到|use )\s*/, '');
+    return rest === input ? '' : rest;
+  }
+  function namedTarget(text, command, name) {
+    if (typeof name !== 'string' || !name) return false;
+    const label = fold(name);
+    return label === text.trim() || command === label ||
+      command.startsWith(label) && /^[\s,;。]/.test(command.slice(label.length));
+  }
+  function match(text, rows, databaseProvider = isDatabase) {
     const none = { status: 'none', rows: [] };
     if (typeof text !== 'string' || !Array.isArray(rows) || !text.trim()) return none;
     const input = fold(text);
@@ -134,20 +169,22 @@
       .some(alias => mentions(prose, alias)));
     const database = !providers.length && /数据库|\bdatabase\b/i.test(prose);
     const pool = providers.length ? rows.filter(row => providers.includes(kind(row))) :
-      database ? rows.filter(row => db.has(kind(row))) : rows;
+      database ? rows.filter(row => databaseProvider(row) === true) : rows;
     const labels = new Map(pool.map(row => [row, safe(row.tags).map(fold)]));
     const terms = new Set([...labels.values()].flat());
     const exact = ids.length > 0;
     const found = exact ? ids : [...terms].filter(tag => mentions(prose, tag));
     const needed = exact ? ids : found.filter(tag => !found.some(longer => longer !== tag && longer.includes(tag)));
     const ambiguous = candidates => ({ status: 'ambiguous', rows: candidates });
-    const negative = /不要用|别用|不用|排除|不要选|除了|do not use|except /.test(prose);
+    const negative = /不要用|别用|不用|排除|不要选|除了|不要使用|不使用|别选|do not use|don't use|except |exclude /.test(prose);
+    if (negative && (providers.length || database || needed.length)) return ambiguous(pool);
     if (providers.length > 1 && needed.length) return ambiguous(pool);
+    const command = selectionTarget(prose);
     const named = pool.filter(row => {
       if (typeof row.name !== 'string' || !row.name) return false;
       const label = fold(row.name);
       if (aliases[kind(row)]?.includes(label)) return false;
-      if (label === prose.trim() || label === prose.trim().replace(/^(?:请)?(?:使用|用|选择|选|use )\s*/, '')) return true;
+      if (namedTarget(prose, command, label)) return true;
       return providers.length === 1 && label !== kind(row) && mentions(prose, label);
     });
     if (named.length && (negative || named.length > 1)) return ambiguous(named);
@@ -155,17 +192,20 @@
     if (!needed.length) {
       if (providers.length === 1 || database) {
         if (pool.length > 1) return ambiguous(pool);
-        if (pool.length === 1 && pool[0].connectionId && pool[0].connectionId !== 'default')
+        if (pool.length === 1 && (pool[0].connectionId && pool[0].connectionId !== 'default' ||
+            isSystem(providers[0]) && pool[0].templateKey === providers[0]))
           return { status: 'match', rows: pool };
       }
       return none;
     }
     const hits = (named.length ? named : pool).filter(row => needed.every(tag => labels.get(row).includes(tag)));
-    if (hits.length > 1 || (hits.length && negative)) return ambiguous(pool);
+    if (hits.length > 1) return ambiguous(hits);
     if (!hits.length) return { status: 'missing', rows: [] };
     return { status: 'match', rows: hits };
   }
-  const api = Object.freeze({ normalize, safe, format, parse, suggest, service, match, hashtags, isSystem });
+  const isManaged = key => typeof key === 'string' && /^managed:[a-z0-9][a-z0-9_.-]{0,63}$/.test(key);
+  const api = Object.freeze({ normalize, safe, format, parse, suggest, service, services, match, hashtags, setupHashtags,
+    isSystem, isManaged, isDatabase, mentions, kind, selectionTarget, namedTarget });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SoduWorkConnectorTags = api;
 })(typeof window === 'object' ? window : globalThis);

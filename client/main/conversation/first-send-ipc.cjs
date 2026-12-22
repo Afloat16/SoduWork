@@ -6,7 +6,7 @@ const runtime = require('../platform-connections/runtime.cjs');
 const trusted = event => require('../access-control/preferences').isTrusted(event) &&
   !require('../work-preview').isAppComposer?.(event.sender);
 
-function install({ app, session, ipcMain, BrowserWindow, identityOf, openConversation, sendConversation, attach, detach }) {
+function install({ app, session, ipcMain, BrowserWindow, identityOf, openConversation, sendConversation, attach, detach, releaseFork }) {
   function binding(captured) {
     if (!captured?.readScope || !captured.identity?.clientId) return '';
     return require('node:crypto').createHash('sha256').update(JSON.stringify([captured.readScope, captured.identity.clientId])).digest('hex');
@@ -35,12 +35,12 @@ function install({ app, session, ipcMain, BrowserWindow, identityOf, openConvers
       throw Error('工作台或账号已变化，请重新打开会话');
   }
   const service = require('./first-send.cjs').create({
-    root: path.join(app.getPath('userData'), 'first-send-requests'), actor, assertCurrent,
-    async open(context, options) {
+    root: path.join(app.getPath('userData'), 'first-send-requests'), actor, assertCurrent, releaseFork,
+    async open(context, options, intent) {
       // Use the ordinary foreground contract: expectedIdentity belongs to
       // non-interactive automation and rejects interactive full-access grants.
       await assertCurrent(context);
-      const reply = await openConversation(context.event, options);
+      const reply = await openConversation(context.event, options, undefined, undefined, intent);
       if (reply?.ok && reply.ref) detach(reply.ref);
       return reply;
     },
@@ -68,6 +68,7 @@ function install({ app, session, ipcMain, BrowserWindow, identityOf, openConvers
         return { ok: false, notSent: true, reason: error.message };
       }
     },
+    interruptedConnection: (owner, row) => require('./connector-checkpoint.cjs').interrupted(app, owner, row),
     received: (context, row) => require('./first-send-receipt.cjs').received({ app, session, row, owner: context.owner,
       guard: () => history.assertCurrent(app, context.captured) }),
     notify() {

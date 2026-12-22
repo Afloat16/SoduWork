@@ -87,6 +87,22 @@ test('direct Pi preserves real permission policy and files, emits events, and ne
   const dispatched = f.saved.find(value => value.nodes[0].dispatched);
   assert.ok(dispatched.nodes[0].ref.startsWith('workflow-pi:'));
 });
+test('direct Pi authorizes only the active node and cannot substitute another plugin', async t => {
+  const f = setup(t);
+  f.args.grants = { items: [{ pluginId: f.record.pluginId, context: 'Already in the prompt',
+    capabilities: { mcpServers: ['accounts', 'reports'] } }], grant: { servers: ['reports'], guide: 'Node guide' } };
+  f.node.capabilities = { mcpServers: ['reports'] };
+  await f.executor.execute(f.args);
+  const options = f.calls[0].open;
+  const prepared = await require('../main/pi-session/plugin-turn').prepare(options, f.calls[1].selected);
+  assert.equal(prepared.ok, true, prepared.reason);
+  assert.deepEqual(prepared.plugins[0].capabilities.mcpServers, ['reports']);
+  const prompt = prepared.augment('Work');
+  assert.doesNotMatch(prompt, /Already|accounts/);
+  assert.match(prompt, /Node guide/);
+  prepared.cleanup();
+  await assert.rejects(options.resolvePlugins(['local:other']), /插件已变化/);
+});
 test('direct Pi forwards actual broker permission with bounded operation details and grants only once', async t => {
   const f = setup(t, { waitPermission: true });
   const done = f.executor.execute(f.args);

@@ -114,7 +114,7 @@ app.whenReady().then(async () => {
   const changeMode = () => win.webContents.executeJavaScript('void soduWorkAPI.conversationSession.setAccessMode("access-e2e","full",' +
     fixture.access.policy.revision + ')');
   await changeMode(); let dialog = await dialogReady();
-  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
+  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), false);
   await clickConsent(dialog, '#consentCancel'); await delay(100);
   assert.equal(fullConfirmations, 1); assert.equal(fixture.access.policy.mode, 'standard');
   assert.equal(fs.existsSync(fullTarget), false); assert.equal(fixture.access.broker.pending().length, 1);
@@ -125,7 +125,7 @@ app.whenReady().then(async () => {
   assert.equal(dialog.isDestroyed(), true, 'hiding the native prompt should cancel the outstanding consent');
   assert.equal(fixture.access.policy.mode, 'standard');
   await changeMode(); dialog = await dialogReady();
-  await clickConsent(dialog, '#consentAcknowledged'); await clickConsent(dialog, '#consentAllow'); await turn;
+  await clickConsent(dialog, '#consentAllow'); await turn;
   assert.equal(fullConfirmations, 3); assert.equal(fixture.access.policy.mode, 'full');
   assert.equal(fs.readFileSync(fullTarget, 'utf8'), 'full consent');
   await fixture.send('write', { path: path.join(root, 'full-next.txt'), content: 'no repeat approval' });

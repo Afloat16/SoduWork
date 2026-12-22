@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   const marker = '# SODUWORK_CONNECTOR_SECRET_V1';
-  const warning = '本机凭据文件不能作为附件或消息发送。请保存文件后回到连接引导继续。';
+  const warning = '本机凭据文件不能作为附件或消息发送。请改用连接器配置卡片。';
   const named = name => /(?:^|[\\/])soduwork-connector-secret(?:s?[-. ]|$)/i.test(String(name || ''));
   function marked(value) {
     if (typeof value === 'string') return value.includes(marker);

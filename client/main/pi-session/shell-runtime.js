@@ -46,6 +46,7 @@ function candidates(options = {}) {
   }
   add(path.join(clientRoot, '.runtime', 'git', 'bin', 'bash.exe'), 'development-bundle', true);
   add(path.join(clientRoot, '.runtime', 'git', 'usr', 'bin', 'bash.exe'), 'development-bundle', true);
+  if (options.bundledOnly) return out;
   add(options.configuredPath, 'configured');
 
   if (platform === 'win32') {
@@ -188,6 +189,10 @@ function resolve(options = {}) {
 }
 
 async function resolveAsync(options = {}) {
+  // An idle worker can verify the bundled Windows tools before the first
+  // session opens. Skip any custom shell startup script during warmup.
+  if (options.bundledOnly && ((options.platform || process.platform) !== 'win32' ||
+      _envValue(options.env || process.env, 'BASH_ENV', 'win32'))) return null;
   const failures = [];
   for (const candidate of candidates(options)) {
     try { if (!(await fs.promises.stat(candidate.shellPath)).isFile()) continue; } catch (_) { continue; }
@@ -195,6 +200,7 @@ async function resolveAsync(options = {}) {
     if (checked.ok) return { ...candidate, tools: [...REQUIRED_TOOLS] };
     failures.push(candidate.source + ': ' + checked.reason);
   }
+  if (options.bundledOnly) return null;
   throw _missing(failures);
 }
 

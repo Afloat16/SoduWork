@@ -35,7 +35,8 @@ if (typeof electron === 'string') {
     const href = file => pathToFileURL(path.join(client, file)).href, desk = href('desk.html');
     const html = '<meta charset="utf-8"><link rel="stylesheet" href="' + href('theme/variables.css') + '">' +
       '<link rel="stylesheet" href="' + href('components/panels/conversation-attachments.css') + '">' +
-      '<main id="messages"></main><script src="' + href('components/panels/conversation-attachments.js') + '"></script>';
+      '<main id="messages"></main><script src="' + href('components/panels/conversation-attachments.js') + '"></script>' +
+      '<script src="' + href('components/panels/chat-media.js') + '"></script>';
     const isolated = session.fromPartition('history-preview-test');
     isolated.protocol.handle('file', request => request.url === desk
       ? new Response(html, {headers: {'content-type': 'text/html; charset=utf-8'}})
@@ -44,6 +45,29 @@ if (typeof electron === 'string') {
       session: isolated, preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false}});
     handle.attachedWindow = win;
     await win.loadURL(desk);
+    await js(`(() => {
+      const history = document.createElement('section');
+      history.style.cssText = 'height:200px;overflow:auto';
+      messages.append(history);
+      for (let i = 0; i < 24; i++) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:grid;align-items:center;height:200px';
+        row.innerHTML = ConversationAttachments.messageHtml([{ name: i + '.png', previewRef: 'att.' + i }]);
+        history.append(row);
+      }
+      window.reads = [];
+      ConversationAttachments.hydrateMessageImages(history, { ref: 'scroll', api: { attachmentImage(ref, token, mode) {
+        reads.push([ref, token, mode]);
+        return { ok: true, mimeType: 'image/png', data: ${JSON.stringify(image.toPNG().toString('base64'))} };
+      } } });
+    })()`);
+    await until('messages.querySelector("img").naturalWidth === 1');
+    assert.deepEqual(await js('reads'), [['scroll', 'att.0', 'thumbnail']]);
+    await js('messages.firstChild.scrollTop = messages.firstChild.scrollHeight');
+    await until('messages.firstChild.lastChild.querySelector("img").naturalWidth === 1');
+    assert.deepEqual(await js('reads'), [['scroll', 'att.0', 'thumbnail'], ['scroll', 'att.23', 'thumbnail']]);
+    assert.equal(await js('messages.querySelector("img").naturalWidth'), 1);
+    report.cases.push('jumping through 24 sent images loads only the two viewed rows');
     await js(`window.options={ref:'chat-reopened',api:soduWorkAPI.conversationSession};messages.innerHTML=ConversationAttachments.messageHtml(${JSON.stringify(rows)});
       ConversationAttachments.hydrateMessageImages(messages,options);void 0;`);
     await until('Boolean(messages.querySelector("img")?.naturalWidth)');

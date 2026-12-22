@@ -19,9 +19,11 @@ if (typeof electron === 'string') {
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
   fs.rmSync(output, { force: true });
+  // This fixture needs a visible native workspace. On Windows, SW_HIDE can
+  // leave it focused but invisible, so the overlap guard correctly ignores it.
   const child = require('node:child_process').spawnSync(electron,
     [__filename, '--output=' + output, ...(hostOnly ? ['--host-only'] : [])], {
-    env, windowsHide: true, stdio: 'inherit', timeout: 60000 });
+    env, stdio: 'inherit', timeout: 60000 });
   if (!fs.existsSync(output)) fs.writeFileSync(output, JSON.stringify({ ok: false,
     error: child.error?.message || 'Electron exited without a report', status: child.status }, null, 2));
   process.exit(child.status ?? 1);
@@ -499,7 +501,8 @@ app.whenReady().then(async () => {
   'the synthetic cursor must overlap the actual OS-clamped work-window bounds');
   report.focusPreparation = { appActivationRequested: true, cursorOverlapsWorkWindow: true,
     workspaceBounds: workBounds, overlayBounds: overlay.getBounds(), cursor: { ...cursor } };
-  await until(() => workspace.isFocused() && ignored && overlay.isAlwaysOnTop(), 'focused work window retains input beneath topmost overlay');
+  await until(() => workspace.isVisible() && workspace.isFocused() && ignored && overlay.isAlwaysOnTop(),
+    'focused work window retains input beneath topmost overlay');
   assert.equal(overlay.isFocused(), false);
   const beforeKeys = await js('fixtureKeys.length');
   workspace.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A' });
@@ -762,11 +765,19 @@ app.whenReady().then(async () => {
   await until(() => controller.noticeAvailable, 'pet restored after consecutive dock regression');
 
   controller.setWorkspaceMaximized(true);
-  await until(() => !overlay.isVisible(), 'maximized workspace policy hides overlay');
+  await until(() => js("document.documentElement.hasAttribute('data-dock-covered')"), 'dock yields on maximize');
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
+  assert.equal(await js('pet.getBoundingClientRect().width > 0'), true);
+  controller.setWorkWindowFocused(false);
+  await js('soduWorkAPI.setAlwaysOnTop(false)');
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isFocused(), false);
   controller.setWorkspaceMaximized(false);
+  await until(() => js("!document.documentElement.hasAttribute('data-dock-covered')"), 'dock returns on restore');
   await until(() => overlay.isVisible(), 'ordinary workspace policy restores overlay');
   assert.equal(overlay.isAlwaysOnTop(), true);
-  report.cases.push({ name: 'controller maximized-workspace hiding and restore policy remains intact' });
+  report.cases.push({ name: 'the pet stays topmost without focus on workspace maximize, focus loss and restore' });
   assert.deepEqual(report.blockedNetworkRequests, []);
   assert.deepEqual(await js('fixtureErrors'), []);
   report.ok = true;

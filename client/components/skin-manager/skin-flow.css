@@ -9,11 +9,9 @@ html[data-flow-skin="soduwork-signature"]{--flow-art:url("flow/soduwork-signatur
 /* Electron inherits the title bar's drag region even on transparent artwork.
    Reset it here so only the title bar itself contributes a drag rectangle. */
 .wm-flow{
-  position:absolute;inset:0 0 auto;height:74px;overflow:clip;
+  /* Paint to the viewport edges independently of the OS caption insets. */
+  position:fixed;inset:0 0 auto;height:clamp(78px,7.3vw,112px);overflow:clip;
   -webkit-app-region:initial;pointer-events:none;z-index:-1;opacity:0;
-}
-html[data-workspace-view="create"][data-compose-stage="compose"] .wm-flow{
-  height:clamp(78px,7.3vw,112px)
 }
 .wm-flow i{
   position:absolute;inset:0 0 0 auto;width:6%;z-index:1;

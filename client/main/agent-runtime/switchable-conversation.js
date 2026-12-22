@@ -80,11 +80,11 @@ function resumeOptions(options) {
   if (options.deviceContinuationGrant) {
     const granted = require('../conversation/device-local-continuation.cjs').assert(
       options.deviceContinuationGrant, options.app, options.identity, row.id);
-    if (!row.deviceShared || row.executionOwner !== granted.executionOwner)
+    if (!segments.matchesExecution(row, granted.executionOwner, granted.executionHub))
       throw Error('执行账号已变化，请从本机历史新建执行段');
   } else {
     segments.assertOwner(options.app, row, options.identity);
-    if (row.deviceShared && row.executionOwner !== segments.scope(options.identity))
+    if (row.deviceShared && !segments.matchesExecution(row, segments.scope(options.identity), options.identity.hub))
       throw Error('执行账号已变化，请在本机桌面重新打开会话');
   }
   if (options.workspaceBinding) {
@@ -175,6 +175,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       record = { ...before, active: { ...before.active, piAdmissionAttempt: attempt.identity, started: true } };
       attempt.done = segments.save(options.app, record, undefined, current => {
         if (!current || current.owner !== before.owner || current.executionOwner !== before.executionOwner ||
+            current.executionHub !== before.executionHub ||
             current.active.sessionId !== native.sessionId || current.active.piAdmissionVersion !== 1 || current.active.started !== false)
           throw Error('会话的执行段已变化，请重新打开');
       }, () => {
@@ -190,6 +191,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         let current;
         try { current = segments.read(options.app, publicId, true); } catch { /* Keep an uncertain allocation fenced. */ }
         if (current && current.owner === before.owner && current.executionOwner === before.executionOwner &&
+            current.executionHub === before.executionHub &&
             current.active.sessionId === native.sessionId && current.active.piAdmissionVersion === 1 &&
             current.active.started === false) record = before;
         else piAdmissionError = error;
@@ -390,7 +392,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         turnMetrics: [...(prefix.turnMetrics || []), ...clone((before.turnMetrics || []).slice(prefix.turnMetrics?.length || 0))] };
       const nextRecord = { version: 1, id: publicId, owner: record?.deviceShared ? record.owner : owner,
         ...(record?.savedCopy ? { savedCopy: record.savedCopy, savedCopyRunRef: record.savedCopyRunRef, hub: record.savedCopy.hub } : {}),
-        ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner } : {}),
+        ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner, executionHub: record.executionHub } : {}),
         ...(record?.deviceHistoryComplete ? { deviceHistoryComplete: true, usedHarnesses: record.usedHarnesses, deviceTransferId: record.deviceTransferId || '',
           deviceHistoryContext: record.deviceHistoryContext, historyRecovery: recovery } : {}),
         title: segments.title(record) || old.historyRow?.()?.title || '', cwd: old.cwd, originAdapter,

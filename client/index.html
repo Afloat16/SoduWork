@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="theme/buttons.css">
 <!-- Component styles. -->
 <link rel="stylesheet" href="components/pet/pet.css">
+<link rel="stylesheet" href="components/pet/companion.css">
 <link rel="stylesheet" href="components/panels/feedback-toast.css">
 <!-- Panel styles load in cascade order. -->
 <link rel="stylesheet" href="components/panels/panels-base.css">
@@ -55,6 +56,7 @@
 <link rel="stylesheet" href="components/panels/panel-forms.css">
 <link rel="stylesheet" href="components/settings/client-update-view.css">
 <link rel="stylesheet" href="components/panels/panels.css">
+<link rel="stylesheet" href="components/panels/empty-state.css">
 <link rel="stylesheet" href="components/panels/panels-forward-plugin.css">
 <!-- Load shared cursor policy after component styles so it takes precedence. -->
 <link rel="stylesheet" href="theme/cursor.css">
@@ -100,7 +102,7 @@
     </div>
     <svg class="pet-svg" id="petSvg" viewBox="0 0 120 120"></svg>
     <!-- SoduWork action art is inserted and controlled by soduwork-pet-skin.js. -->
-    <span class="pet-unread-badge" id="petUnreadBadge" aria-hidden="true" hidden></span>
+    <button type="button" class="sw-btn pet-unread-badge" id="petUnreadBadge" aria-label="通知" title="通知" hidden></button>
   </div>
   <div class="pet-bubble" id="petBubble"></div>
   <div class="edge-dock" id="edgeDock" title="桌面快捷导航"></div>
@@ -159,6 +161,10 @@
 <script src="core/i18n.js"></script>
 <script src="core/user.js"></script>
 <script src="core/skin-registry.js"></script>
+<script src="components/pet/companion-registry.js"></script>
+<script src="components/companion-3d/adapter.js"></script>
+<script src="components/pet/companion-renderer.js"></script>
+<script src="components/pet/companion-behavior.js"></script>
 <script src="core/electron.js"></script>
 <script src="core/drag.js"></script>
 <!-- Load the routing and state-invalidation bridge in both windows. -->
@@ -249,6 +255,7 @@
 <script src="components/panels/capability-art.js"></script>
 <script src="components/panels/panels-capability-plugins.js"></script>
 <script src="components/panels/panels-capability-directory.js"></script>
+<script src="core/connector-setup.js"></script>
 <script src="components/panels/connector-config.js"></script>
 <script src="components/panels/connector-auth.js"></script>
 <script src="components/panels/connector-editor.js"></script>
@@ -279,6 +286,8 @@
 <!-- Keep the shared skin model here for theme changes and remote commands. Skin grids, terminals, team views, and Gantt UI load in the workspace. -->
 <script src="components/skin-manager/skin-model.js"></script>
 <script src="components/pet/soduwork-pet-skin.js"></script>
+<script src="components/pet/companion-host.js"></script>
+<script src="components/pet/companion-activity.js"></script>
 <!-- Load settings helpers in both windows because scale, font, visibility, and workRoot are shared effects despite workspace-only form DOM. -->
 <script src="components/settings/access-preferences.js"></script>
 <script src="components/settings/client-update-view.js"></script>

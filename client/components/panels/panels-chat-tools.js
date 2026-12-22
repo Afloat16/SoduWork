@@ -396,6 +396,33 @@
     });
     return '<div class="nd">' + rows.join('') + '</div>';
   }
+  function setupCard(t) {
+    const action = t.args?.action;
+    if (!['install', 'update', 'status'].includes(action)) return null;
+    const running = t.state === 'running';
+    const raw = running ? t.partial : t.result;
+    let result;
+    try { result = JSON.parse(raw); } catch { /* Pi may return a plain-text error before submission. */ }
+    const operation = result?.operation || action;
+    let label = '底座进度';
+    if (action === 'install') label = operation === 'update' ? '修复底座' : '安装底座';
+    if (action === 'update') label = '更新底座';
+    const target = [t.args.agentKey, t.args.runnerId].filter(Boolean).join(' · ');
+    const denied = !running && t.isError && /^Access denied by user or policy\./.test(raw);
+    const fallback = denied ? '操作未获授权，未执行。' : running ? '正在核对作业状态…' : '未取得最终结果。';
+    const message = typeof result?.message === 'string' ? result.message :
+      global.SoduWorkI18n?.translateText?.(fallback) || fallback;
+    const next = running && result?.state === 'running' ? ' 正在自动跟踪，无需重复提交。' : '';
+    return {
+      setup: true, title: label, tip: '查看作业详情',
+      sub: target + '\n' + message + next,
+      get body() {
+        if (!running && !result && raw) return '<pre><span data-user-content>' + esc(raw) + '</span></pre>';
+        return '<pre>' + esc(result ? JSON.stringify(result, null, 2) : message) + '</pre>';
+      },
+    };
+  }
+
   /* Classify a tool call into icon, title, sub, and body; return null when unrecognized. */
   function render(t) {
     if (t.phase === 'preparing') return {
@@ -414,6 +441,7 @@
           : '此操作在执行前因权限调整而取消，将按新权限继续当前任务。') + '</pre>',
       };
     }
+    if (t.name === 'soduwork_agent_setup') return setupCard(t);
     // Conversation command cards show status only, without expandable command/receipt details or hover payloads.
     // Avoid reading potentially large result/partial payloads here; execution records retain them intact.
     if (isCommandTool(t)) {

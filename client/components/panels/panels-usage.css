@@ -176,10 +176,17 @@
 #usageDialogBody:has(.usage-work-summary),.usage-detail-list {display:flex;flex-direction:column;min-height:0}
 .usage-work-summary {flex:none;margin-top:8px;max-height:calc(80vh - 94px);overflow:auto}
 .usage-work-summary > small {display:block}
-.usage-work-summary .usage-line {margin:12px 0 6px}
-.usage-work-summary strong {font-size:var(--ui-font-20,20px);font-weight:600}
+.usage-work-meta {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.usage-work-meta small:first-child {color:var(--ink-2)}
+.usage-work-meta small:last-child {margin-inline-start:auto}
+.usage-work-summary .usage-line {margin:16px 0 8px;font-size:var(--ui-font-13,13px);color:var(--usage-muted)}
+.usage-work-summary strong {color:var(--usage-ink);font-size:var(--ui-font-20,20px);font-weight:600}
 .usage-work-summary summary {color:var(--usage-link);margin-top:8px}
-.usage-stats {display:flex;gap:4px 16px;flex-wrap:wrap;color:var(--usage-muted);font-size:var(--ui-font-13,13px)}
+.usage-stats,#usageDialogBody .usage-part-body dl {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(10em,100%),1fr));gap:6px 12px;font-size:var(--ui-font-13,13px);line-height:1.5}
+.usage-stats {color:var(--usage-muted)}
+.usage-stats b {margin-inline-start:3px;font-weight:600;color:var(--usage-ink)}
+.usage-work-summary > .usage-stats,.usage-part-body {background:var(--usage-wash);padding:10px 12px;border-radius:8px}
+.usage-part-body {margin-bottom:10px}
 #usageDialogBody > [data-task] {align-self:flex-start;flex:none}
 #usageDialogBody:has(.usage-detail-list) .usage-work-summary {max-height:calc(80vh - 200px)}
 .usage-detail-list {margin-top:16px}
@@ -190,8 +197,8 @@
 #usageDialogBody summary {cursor:pointer;font-size:var(--ui-font-13,13px)}
 #usageDialogBody summary:focus-visible,.usage-parts-scroll:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
 .usage-detail-list summary {display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:4px 12px;padding:11px 2px}
-.usage-detail-list summary::before {content:'›';color:var(--usage-muted)}
-.usage-detail-list details[open] > summary::before {transform:rotate(90deg)}
+.usage-detail-list summary::before {content:'';width:6px;height:6px;border:solid var(--usage-muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.usage-detail-list details[open] > summary::before {transform:rotate(45deg)}
 .usage-detail-list summary b {min-width:10ch;text-align:right;font-weight:600}
 .usage-detail-list time {color:var(--usage-muted)}
 .usage-detail-list small {grid-column:2/-1}
@@ -202,8 +209,10 @@
 }
 .usage-panel dialog dl {margin:16px 0}
 .usage-panel dialog dl > div {display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--usage-rule)}
-#usageDialogBody :is(.usage-work-summary,.usage-detail-list) dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:4px 16px;margin:8px 0 12px;font-size:var(--ui-font-13,13px)}
-#usageDialogBody :is(.usage-work-summary,.usage-detail-list) dl > div {border:0;padding:0}
+#usageDialogBody .usage-work-summary dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:6px 12px;margin:10px 0 0;font-size:var(--ui-font-13,13px)}
+#usageDialogBody :is(.usage-work-summary,.usage-detail-list) dl > div {border:0;padding:0;justify-content:flex-start;gap:6px}
+#usageDialogBody .usage-part-body dl {margin:0}
+#usageDialogBody .usage-part-body .usage-stats + dl {margin-top:8px;padding-top:8px;border-top:1px solid var(--usage-rule)}
 .usage-panel dialog dt {color:var(--ink-3)}
 .usage-panel dialog dd {margin:0;text-align:right}
 @container usage-panel (max-width:800px) {

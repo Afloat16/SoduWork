@@ -102,6 +102,11 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
     if raw_type in ("sse", "websocket", "ws"):
         errors.append("当前仅支持 stdio 和 Streamable HTTP；该旧传输方式需先迁移")
     type_ = "http" if url or raw_type in _SUPPORTED_HTTP else "stdio"
+    # File import cannot resolve a Studio login against the user's approved Hub policies.
+    if raw.get("authHint") == "login":
+        errors.append("此连接需要登录，请在「连接器快速配置」对话中继续授权")
+    elif "authHint" in raw and (raw["authHint"] != "static" or type_ != "http" or raw_type == "stdio" or command):
+        errors.append("文件导入仅支持 HTTP 连接的静态凭据提示")
     if type_ == "http" and not url:
         errors.append("HTTP 连接缺少 url")
     if type_ == "http" and url:
@@ -157,7 +162,7 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
     unsupported = sorted(key for key in _IGNORED_FIELDS if key in raw)
     if unsupported:
         warnings.append("未导入底座专属策略：" + "、".join(unsupported))
-    known = {"apiDefinition",
+    known = {"apiDefinition", "authHint",
         "args", "bearer_token_env_var", "command", "description", "enabled",
         "env", "env_http_headers", "env_vars", "headers", "http_headers",
         "type", "url", "startup_timeout_sec", "tool_timeout_sec",
@@ -323,3 +328,36 @@ def import_rows(parsed: dict, existing_rows: list[dict], max_total: int = 200) -
         imported.append(item["row"])
         names.add(item["name"].casefold())
     return {"rows": [*existing_rows, *imported], "imported": imported, "skipped": skipped}
+
+
+def personal_candidates(parsed):
+    from . import capability_catalog, mcp_servers
+    for item in parsed["items"]:
+        row = item["row"]
+        if not item["valid"]:
+            continue
+        if row.get("command") == "soduwork-api":
+            row.update(approved=True, approvedTarget="api:" + row["apiDefinition"]["id"])
+            try:
+                item["row"] = mcp_servers.personal_spec(row)
+            except ValueError as exc:
+                item["valid"] = False
+                item["errors"].append(str(exc))
+            continue
+        if row["type"] == "stdio":
+            template = next((t for t in capability_catalog.MCP_TEMPLATES
+                             if t.get("template", {}).get("command") == row["command"]
+                             and t.get("template", {}).get("args", []) == row["args"]
+                             and (t.get("configurable") or t.get("template", {}).get("env", {}) == row["env"])), None)
+            if not template:
+                item["valid"] = False
+                item["errors"].append("自定义本地命令需管理员导入；个人连接仅支持可信模板")
+                continue
+            row["templateKey"] = template["key"]
+        row.update(approved=True, approvedTarget=row.get("templateKey") or row["url"])
+        try:
+            item["row"] = mcp_servers.personal_spec(row)
+        except ValueError as exc:
+            item["valid"] = False
+            item["errors"].append(str(exc))
+    return parsed

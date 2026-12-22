@@ -516,6 +516,7 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   // The image action distinguishes a missing receipt from an existing unsupported MIME type.
   const artifactNames = id => (index ||= artifactIndex(history?.items)).names(id);
   const namedSnapshot = names => snapshot({ ...history, items: (index ||= artifactIndex(history?.items)).rows(names) });
+  const indexedImage = id => namedSnapshot(artifactNames(id)).items.find(item => item.artifactId === id);
   // Export only the files in this reader's receipt set. The packaging worker
   // rechecks the opened descriptor and any recorded digest before using bytes.
   function packageFiles() {
@@ -538,11 +539,8 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
       return matches(target, stat) && (!entry.receiptHash || verified.get(entry) === true);
     }, snapshot: verifiedFiles => snapshot(history, verifiedFiles),
     snapshotRows: items => snapshot({ ...history, items: items.filter(item => retainedItems.has(item)) }),
-    artifactNames, namedSnapshot,
-    async findImage(artifactId) {
-      await authorize();
-      return namedSnapshot(artifactNames(artifactId)).items.find(item => item.artifactId === artifactId);
-    },
+    artifactNames, namedSnapshot, indexedImage,
+    async findImage(id) { await authorize(); return indexedImage(id); },
     snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
 }
 
@@ -563,13 +561,17 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
     return { ...copy, items, delivery, got: { ...copy.got, delivery } };
   }
   const owner = item => archived.verify(item.path) ? archived : original;
-  return { authorize,
-    async findImage(artifactId) {
-      await authorize();
-      const names = original.artifactNames(artifactId);
-      const index = combine(original.namedSnapshot(names), archived.namedSnapshot(names));
-      return index.items.find(item => item.artifactId === artifactId);
-    },
+  function indexedImage(artifactId) {
+    const names = original.artifactNames(artifactId);
+    const copy = archived.namedSnapshot(names);
+    // A unique, available archive receipt wins unless a newer live replacement
+    // can take precedence. Avoid a second workspace scan in the common case.
+    if (names.size === 1 && copy.items.length === 1 && !fallbackNames.has(copy.items[0].relative) &&
+        copy.items[0].artifactId === artifactId) return copy.items[0];
+    return combine(original.namedSnapshot(names), copy).items.find(item => item.artifactId === artifactId);
+  }
+  return { authorize, indexedImage,
+    async findImage(id) { await authorize(); return indexedImage(id); },
     missingOutputs: items => original.missingOutputs(items),
     packageFiles: item => owner(item).packageFiles(item),
     mediaSource: (draft, name) => owner(draft).mediaSource(draft, name),

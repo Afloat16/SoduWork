@@ -63,17 +63,17 @@ async function assertConnectionLabel(hub) {
       role: el.getAttribute('role'), entries: document.querySelectorAll('.soduwork-auth-service-entry').length };
   })()`);
   assert.deepEqual(label, { tag: 'SPAN', text: '连接 ' + new URL(hub).host, tabIndex: -1, role: null, entries: 0 },
-    'the footer names the active service');
+    'the connection label names the active service');
 }
 async function assertNarrowLayout() {
   const layout = await run(`(() => {
     const gate = document.querySelector('.soduwork-auth-gate'), card = document.querySelector('.soduwork-auth-card');
-    const bounds = card.getBoundingClientRect(), footer = card.querySelector('.soduwork-auth-hub').getBoundingClientRect();
+    const bounds = card.getBoundingClientRect(), footer = (card.querySelector('.ac-service-toggle') || card.querySelector('.soduwork-auth-hub')).getBoundingClientRect();
     return { scrollWidth: gate.scrollWidth, clientWidth: gate.clientWidth,
       footerInCard: footer.left >= bounds.left && footer.right <= bounds.right };
   })()`);
   assert.ok(layout.scrollWidth <= layout.clientWidth, 'login gate has no horizontal overflow: ' + JSON.stringify(layout));
-  assert.equal(layout.footerInCard, true, 'the host footer stays within the login card');
+  assert.equal(layout.footerInCard, true, 'the connection control stays within the login card');
 }
 async function service(label) {
   const users = new Map(), secrets = new Map();
@@ -87,7 +87,7 @@ async function service(label) {
     if (req.method === 'OPTIONS') return res.end('{}');
     if (req.url.startsWith('/api/v1/client-updates/check?')) return res.end(JSON.stringify({ hasUpdate: false }));
     if (req.url === '/api/v1/usage/events') return res.end(JSON.stringify({ ok: true }));
-    if (req.url.endsWith('/policy')) return res.end(JSON.stringify({ allowSelfRegistration: true, mailReady: true, passwordMinLength: 8 }));
+    if (new URL(req.url, 'http://localhost').pathname === '/api/v1/client-auth/policy') return res.end(JSON.stringify({ allowSelfRegistration: true, mailReady: true, passwordMinLength: 8 }));
     if (req.url.endsWith('/enroll') || req.url.endsWith('/login')) {
       if (secrets.has(device)) assert.equal(req.headers['x-device-key'], secrets.get(device));
       else secrets.set(device, req.headers['x-device-key']);
@@ -235,6 +235,7 @@ app.whenReady().then(async () => {
   assert.equal(await run('document.querySelector("[data-auth-code]").hidden'), true);
   assert.equal(await run('document.querySelector(".soduwork-auth-connection").open'), false);
   await assertConnectionLabel(a.url);
+  await click('.ac-service-toggle');
   await click('[data-edit-hub]');
   assert.equal(await run('document.querySelector(".soduwork-auth-connection").open'), true);
   await fill('#soduWorkAuthHub', '123'); await click('.soduwork-auth-connect');
@@ -253,11 +254,12 @@ app.whenReady().then(async () => {
   assert.equal(await run('document.querySelector(".ac-account-label").textContent'), '邮箱');
   assert.equal(await run('document.querySelector("[data-send-code]").disabled'), false);
   await assertConnectionLabel(a.url);
+  await click('.ac-service-toggle');
   await click('[data-edit-hub]');
   assert.equal(await run('document.querySelector(".soduwork-auth-connection").open'), true,
     'local-code email registration retains the editable service panel');
   fs.writeFileSync(path.join(out, 'local-email-registration-connection.png'), (await win.webContents.capturePage()).toPNG());
-  report.cases.push('EmailAuth defaults to account/password; local address saves work through real clicks and registration retains its editable panel with a plain host footer');
+  report.cases.push('EmailAuth defaults to account/password; local address saves work through real clicks and registration retains its editable service panel');
 
   win.destroy();
   endpoint.initialize(app, { SODUWORK_TEST_HUB_URL: a.url, SODUWORK_USER_DATA: app.getPath('userData') });
@@ -345,7 +347,7 @@ app.whenReady().then(async () => {
   assert.match(report.appearance.fontToken, /sans-serif/);
   assert.match(report.appearance.fontFamily, /sans-serif/);
   assert.match(report.appearance.headingFont, /sans-serif/);
-  assert.equal(report.appearance.accent, '#3d8bff');
+  assert.equal(report.appearance.accent, 'rgb(0 101 251)');
   assert.equal(report.appearance.logoLoaded, true);
   fs.writeFileSync(path.join(out, 'fixed-email-login.png'), (await win.webContents.capturePage()).toPNG());
   win.setSize(420, 760); await sleep(180);
@@ -361,7 +363,7 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(out, 'fixed-email-registration.png'), (await win.webContents.capturePage()).toPNG());
   win.setSize(420, 760); await sleep(180);
   await assertNarrowLayout();
-  await run('document.querySelector(".ac-auth-footer").scrollIntoView({block:"end"})');
+  await run('document.querySelector(".ac-auth-back").scrollIntoView({block:"end"})');
   await sleep(100);
   fs.writeFileSync(path.join(out, 'fixed-email-registration-narrow.png'), (await win.webContents.capturePage()).toPNG());
   win.setSize(920, 860); await sleep(180);
@@ -379,7 +381,7 @@ app.whenReady().then(async () => {
   assert.equal(b.secrets.get('fixture-renderer'), 'fixture-old-local-key');
   assert.ok(requests.filter(row => row.key === 'fixture-old-local-key').every(row => row.label === 'bob'));
   assert.deepEqual(await run('fixtureErrors'), []);
-  report.cases.push('fixed EmailAuth login and registration show only a plain host footer with no editor at normal and narrow widths; secure account/password login and foreign IPC rejection still work');
+  report.cases.push('fixed EmailAuth login and registration show the active host with no editor at normal and narrow widths; secure account/password login and foreign IPC rejection still work');
   report.requests = { fixture: requests.length, aliceFixture: requests.filter(row => row.label === 'alice').length,
     bobFixture: requests.filter(row => row.label === 'bob').length, fixedEndpointSelectionsRejected: 2 };
   report.ok = true;

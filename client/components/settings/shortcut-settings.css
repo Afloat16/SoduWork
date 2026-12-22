@@ -52,8 +52,6 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
 #shortcutsPanel .shortcut-btn-primary:hover { background: var(--action-primary,color-mix(in srgb, var(--shortcut-accent) 86%, #111827)); color: var(--action-on-primary,#fff); }
 #shortcutsPanel .shortcut-btn-quiet { border-color: transparent; background: transparent; color: var(--shortcut-muted); }
 #shortcutsPanel .shortcut-btn-quiet:hover { border-color: transparent; color: var(--shortcut-accent); }
-#shortcutsPanel .shortcut-btn-danger { color: var(--s-critical, #c64151); }
-#shortcutsPanel .shortcut-btn-danger:hover { border-color: color-mix(in srgb, var(--s-critical, #c64151) 35%, var(--shortcut-line)); background: color-mix(in srgb, var(--s-critical, #c64151) 6%, var(--shortcut-paper)); color: var(--s-critical, #c64151); }
 #shortcutsPanel .shortcuts-search {
   display: flex;
   align-items: center;
@@ -145,7 +143,6 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   cursor: pointer;
 }
 #shortcutsPanel .shortcut-binding-button:hover { border-color: color-mix(in srgb, var(--shortcut-accent) 26%, var(--shortcut-line)); background: var(--shortcut-paper); }
-#shortcutsPanel .shortcut-keycaps { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-height: 26px; }
 #shortcutsPanel .shortcut-keycap { display: inline-grid; place-items: center; min-width: 25px; min-height: 26px; box-sizing: border-box; padding: 3px 7px; border: 1px solid var(--shortcut-line); border-bottom-width: 2px; border-radius: 5px; background: var(--bg-1, #f6f8fb); color: var(--ink-2, #334155); font: 550 var(--shortcut-text)/1.15 var(--font-latin, sans-serif); white-space: nowrap; }
 #shortcutsPanel .shortcut-plus { color: var(--shortcut-faint); font-size: var(--shortcut-text); }
 #shortcutsPanel .shortcut-unset { display: inline-flex; align-items: center; min-height: 26px; color: var(--shortcut-muted); font-size: var(--shortcut-text); }
@@ -179,7 +176,6 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   #shortcutsPanel .shortcut-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'main' 'binding' 'actions' 'hint' 'conflict'; gap: 7px; }
   #shortcutsPanel .shortcut-row-binding { justify-self: start; }
   #shortcutsPanel .shortcut-row-actions { justify-content: flex-start; }
-  #shortcutsPanel .shortcut-keycaps { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { #shortcutsPanel .shortcut-btn, #shortcutsPanel .shortcut-row { transition: none; } }
 

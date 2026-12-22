@@ -1,7 +1,15 @@
-﻿(function (global) {
+(function (global) {
   'use strict';
   const strings = {
     'zh-CN': {
+      editButton: '编辑偏好', live: '实时预览', hello: '你好，{name}！',
+      welcome: '很高兴认识你', follow: '新对话建议随选择更新', empty: '选择用途后在这里预览',
+      customize: '选择常做的事，定制你的新对话。', previewHint: '选择主要用途后，建议会出现在这里',
+      promptHint: '点击建议，查看会填入的提示词。', replay: '重新体验引导', save: '保存更改',
+      saved: '已保存', dirty: '有未保存的更改', discard: '放弃更改',
+      keep: '继续编辑', saveContinue: '保存并继续', home: '返回新对话',
+      extra: '其他信息（选填）', required: '请输入称呼', nicknameHint: '称呼会更新账号昵称',
+      count: '已选 {count} 项',
       steps: ['称呼', '常做的事', '设备设置'],
       titles: ['欢迎来到 SoduWork', '你想用 SoduWork 做什么？', '设置这台电脑'],
       hints: ['从你的称呼开始。', '选几个常做的任务，新对话会显示相应的建议。', '新对话默认使用此目录。已有会话沿用原目录，本机资料不会自动迁移。'],
@@ -20,6 +28,14 @@
       folderFailure: '未能选择文件夹，请重试。'
     },
     'en-US': {
+      editButton: 'Edit preferences', live: 'Live preview', hello: 'Hello, {name}!',
+      welcome: 'Nice to meet you', follow: 'Suggestions follow your choices', empty: 'Select a use to preview suggestions',
+      customize: 'Personalize new chats around your work.', previewHint: 'Choose your main uses to see suggestions here.',
+      promptHint: 'Select a suggestion to preview its prompt.', replay: 'Replay setup', save: 'Save changes',
+      saved: 'Saved', dirty: 'Unsaved changes', discard: 'Discard changes',
+      keep: 'Keep editing', saveContinue: 'Save and continue', home: 'Back to new chat',
+      extra: 'Other information (optional)', required: 'Enter a name', nicknameHint: 'Updates your account nickname',
+      count: '{count} selected',
       steps: ['Your name', 'Your work', 'This device'],
       titles: ['Welcome to SoduWork', 'What do you do with SoduWork?', 'Set up this device'],
       hints: ['Start with what we should call you.', 'Pick the kinds of work you do. We’ll suggest starting points in new chats.', 'New chats use this folder by default. Existing chats and local files stay in place.'],
@@ -38,6 +54,14 @@
       folderFailure: 'Could not select the folder. Please try again.'
     },
     'ja-JP': {
+      editButton: '設定を編集', live: 'プレビュー', hello: 'こんにちは、{name}さん！',
+      welcome: 'はじめまして', follow: '選択に合わせて提案を更新します', empty: '用途を選ぶと提案が表示されます',
+      customize: 'よく行う作業に合わせて新しいチャットをカスタマイズできます。', previewHint: '主な用途を選ぶと、ここに提案が表示されます。',
+      promptHint: '提案を選ぶと入力内容を確認できます。', replay: 'ガイドを再表示', save: '変更を保存',
+      saved: '保存済み', dirty: '未保存の変更があります', discard: '変更を破棄',
+      keep: '編集を続ける', saveContinue: '保存して続行', home: '新しいチャットに戻る',
+      extra: 'その他（任意）', required: '呼び名を入力してください', nicknameHint: 'アカウントの表示名に反映されます',
+      count: '{count} 件選択中',
       steps: ['呼び名', '用途', 'デバイス'],
       titles: ['SoduWork へようこそ', 'どんな作業に使いますか？', 'このデバイスを設定'],
       hints: ['まずは呼び名を教えてください。', 'よく行う作業を選ぶと、新しいチャットに提案が表示されます。', '新しいチャットの既定のフォルダーです。既存のチャットやローカルファイルは移動しません。'],
@@ -56,6 +80,14 @@
       folderFailure: 'フォルダーを選択できませんでした。もう一度お試しください。'
     },
     'ko-KR': {
+      editButton: '설정 편집', live: '실시간 미리 보기', hello: '{name}님, 안녕하세요!',
+      welcome: '만나서 반가워요', follow: '선택에 따라 제안이 바뀝니다', empty: '용도를 선택하면 제안이 표시됩니다',
+      customize: '자주 하는 일에 맞춰 새 채팅을 설정하세요.', previewHint: '주요 용도를 선택하면 여기에 제안이 표시됩니다.',
+      promptHint: '제안을 선택하면 입력할 내용을 볼 수 있습니다.', replay: '설정 다시 보기', save: '변경 사항 저장',
+      saved: '저장됨', dirty: '저장하지 않은 변경 사항', discard: '변경 사항 취소',
+      keep: '계속 편집', saveContinue: '저장하고 계속', home: '새 채팅으로 돌아가기',
+      extra: '기타 정보 (선택)', required: '이름을 입력하세요', nicknameHint: '계정의 표시 이름이 변경됩니다',
+      count: '{count}개 선택됨',
       steps: ['이름', '활용 목적', '기기 설정'],
       titles: ['SoduWork에 오신 것을 환영합니다', '어떤 작업을 하시나요?', '이 기기 설정'],
       hints: ['어떻게 불러 드릴까요?', '자주 하는 작업을 선택하면 새 채팅에 제안이 표시됩니다.', '새 채팅에 사용할 기본 폴더입니다. 기존 채팅과 로컬 파일은 원래 폴더에 유지됩니다.'],

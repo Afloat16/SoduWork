@@ -75,7 +75,7 @@ test('metadata-only reads verify v2 manifest bytes once per lookup and full read
   meta.active.sessionId = 'modified-by-caller';
   assert.equal(segments.identities(f.app)[0].active.sessionId, first.id);
   assert.equal(digest.mock.callCount(), 2);
-  assert.equal(read.mock.callCount(), 1, 'unchanged metadata needs no second read to parse it again');
+  assert.equal(read.mock.callCount(), 0, 'the small header is parsed directly from its verified digest buffer');
   fs.writeFileSync(f.file, JSON.stringify({...header, owner: 'other'}));
   assert.equal(segments.read(f.app, first.id, true).owner, 'other');
   assert.deepEqual(segments.read(f.app, first.id).prefix.messages, first.prefix.messages);

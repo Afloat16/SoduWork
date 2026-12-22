@@ -35,8 +35,23 @@ async def _runner_call(r, op: str, data: dict, timeout: int = 60) -> dict:
     res = await r.call(op, data, timeout=timeout)
     if not res.get("ok"):
         if op == "agent.job" and res.get("code") == "AGENT_JOB_NOT_FOUND":
-            raise HTTPException(status_code=410, detail="没有这个作业（执行机可能重启过）")
-        raise HTTPException(status_code=503, detail=res.get("error") or "桌宠执行机没有应答")
+            raise HTTPException(status_code=410, detail={
+                "code": "AGENT_JOB_NOT_FOUND", "message": "没有这个作业（执行机可能重启过）",
+                "retryable": False, "uncertain": False, "runnerId": str(getattr(r, "id", "") or ""),
+                "operation": op,
+            })
+        code = str(res.get("code") or "RUNNER_UNAVAILABLE")
+        retryable = res.get("retryable")
+        if not isinstance(retryable, bool):
+            retryable = code in {"RUNNER_NOT_READY", "RUNNER_ACK_TIMEOUT", "RUNNER_CONNECTION_ERROR", "RUNNER_RECONNECTED", "RUNNER_DISCONNECTED"}
+        raise HTTPException(status_code=503, detail={
+            "code": code,
+            "message": str(res.get("error") or "桌宠执行机没有应答"),
+            "retryable": retryable,
+            "uncertain": bool(res.get("uncertain")),
+            "runnerId": str(getattr(r, "id", "") or ""),
+            "operation": op,
+        })
     return dict(res.get("data") or {})
 
 
@@ -157,13 +172,19 @@ async def _machines(session: AsyncSession, client: Client, has_model: bool,
                                runner_hub.is_client_runtime(r))
             data = await _runner_call(r, "agent.setup", {"hasModel": has_model or local_available})
         except Exception as e:  # noqa: BLE001  A failed probe must not hide other machines.
-            reason = "这台执行机没有应答（%s）" % type(e).__name__
+            detail = e.detail if isinstance(e, HTTPException) else None
+            structured: dict[str, object] = detail if isinstance(detail, dict) else {}
+            reason = str(structured.get("message") or (detail if isinstance(detail, str) else "这台执行机没有应答（%s）" % type(e).__name__))
             out.append({"runnerId": r.id, "machineKey": mkey,
                         "scope": scope_for(client, r),
                         "label": labels.get(mkey) or r.host or r.id[:12],
                         "host": r.host, "os": getattr(r, "os", ""), "execution": "runner",
                         "isCurrentDevice": r.client_id == client.id and runner_hub.is_client_runtime(r),
                         "env": {"ok": False, "why": reason,
+                                **({"whyCode": structured["code"]} if structured.get("code") else {}),
+                                **({"retryable": bool(structured["retryable"])} if "retryable" in structured else {}),
+                                **({"uncertain": bool(structured["uncertain"])} if "uncertain" in structured else {}),
+                                "runnerId": r.id, "operation": "agent.setup",
                                 "whyMessage": _runtime_descriptor(reason)},
                         "agents": []})
             continue

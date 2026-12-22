@@ -77,7 +77,7 @@
       : (task, time) => task.due && task.due < time && task.status !== 'done';
     const q = (opts.query || '').trim().toLowerCase();
     const clickAttr = opts.clickAttr || 'data-gvtid';
-    const length = px => opts.taskRows ? 'calc(' + px + 'px * var(--ui-scale, 1))' : px + 'px';
+    const length = px => opts.taskRows ? 'calc(' + px + 'px * var(--gv-scale, 1))' : px + 'px';
 
     let total = 0;
     const rowsH = rows.map(r => {

@@ -505,13 +505,16 @@ test('a retired Pi registration grants an oversized text view and a blank indepe
 
   const snapshot = async () => f.handlers.get('pi-session-snapshot')(f.event, view.ref, { messageLimit: 2 });
   fs.writeFileSync(backup, registration.replace(retired, 'x'.repeat(retired.length)));
-  await assert.rejects(snapshot, /账号|归属/, 'cached text must observe a same-size registration revocation');
-  assert.equal((await workdir('new-chat')).ok, false);
+  assert.equal((await snapshot()).ok, true, 'Local text does not depend on a retired device registration');
+  assert.deepEqual(await workdir('new-chat'), { ok: true });
   fs.writeFileSync(backup, registration);
   fs.appendFileSync(file, line(entry('b'.repeat(32))));
+  await assert.rejects(snapshot, /变化|重新打开/, 'An altered archive invalidates the previous page');
   const conflict = await open();
-  assert.equal(conflict.ok, false, 'a retired binding cannot erase conflicting native owner evidence');
-  assert.equal(conflict.snapshot, undefined);
+  assert.equal(conflict.ok, true, conflict.reason);
+  assert.equal(conflict.sharedOnDevice, true);
+  assert.equal(conflict.snapshot.execution.canContinueOnDevice, false);
+  assert.deepEqual(await f.handlers.get('pi-session-open-session-workdir')(f.event, conflict.ref, 'new-chat'), { ok: true });
 });
 
 async function signedOutArchive(f, id) {
@@ -527,7 +530,23 @@ async function signedOutArchive(f, id) {
   assert.equal(require('../main/conversation/history-access').actor(f.app).readScope, '');
 }
 
-test('a signed-out trusted desktop opens ordinary work cards and a paged read-only transcript, then releases it', async t => {
+test('a signed-out trusted desktop can view an explicit local import without starting its source', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const original = await openCachedCopy(f);
+  await original.close();
+  assert.equal((await f.logout()).ok, true);
+  const chatId = 'imported-snapshot';
+  const preview = await f.openInstalled({ chatId, historyIntent: 'view' });
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.sharedOnDevice, true);
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, false);
+  assert.deepEqual(preview.snapshot.messages.map(message => message.text), ['Cached private prompt', 'Cached private answer']);
+  assert.equal((await f.openInstalled({ chatId, historyIntent: 'continue' })).ok, false);
+  assert.deepEqual(f.turns, []);
+  await f.handlers.get('pi-session-release')(f.event, preview.ref);
+});
+
+test('a signed-out trusted desktop reads local task and ordinary history without execution rights', async t => {
   const f = await fixture(t, catalog.runtime('pi')), id = 'guest-native';
   await signedOutArchive(f, id);
   const call = (method, ...args) => f.handlers.get(method)(f.event, ...args);
@@ -540,8 +559,15 @@ test('a signed-out trusted desktop opens ordinary work cards and a paged read-on
   const cards = await call('pi-session-work-cards', id);
   assert.equal(cards.ok, true, cards.reason);
   assert.deepEqual(cards.cards, []);
-  await denied(() => call('pi-session-work-cards', id+'-protected'));
-  await denied(() => f.openInstalled({chatId:id+'-protected', historyIntent:'view'}));
+  const taskCards = await call('pi-session-work-cards', id+'-protected');
+  assert.equal(taskCards.ok, true, taskCards.reason);
+  assert.deepEqual(taskCards.cards, []);
+  const taskPreview = await f.openInstalled({chatId:id+'-protected', historyIntent:'view'});
+  assert.equal(taskPreview.ok, true, taskPreview.reason);
+  assert.equal(taskPreview.sharedOnDevice, true);
+  assert.equal(taskPreview.snapshot.execution.canContinueOnDevice, false);
+  await denied(() => call('pi-session-send', taskPreview.ref, 'guest attempt', [], { taskId: 'private-task' }));
+  await call('pi-session-release', taskPreview.ref);
   const opened = await f.openInstalled({chatId:id, historyIntent:'view'});
   assert.equal(opened.ok, true, opened.reason); assert.equal(opened.snapshot.execution.canContinueOnDevice, false);
   assert.equal(opened.snapshot.messages.length, 100);

@@ -8,9 +8,6 @@
   color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:500}.catt-copy small{color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 10.5px)}
 .catt-item>button{appearance:none;border:0;background:transparent;color:var(--ink-5);width:24px;height:24px;border-radius:7px;
   font:400 var(--ui-font-17, 17px)/1 var(--font-ui);display:grid;place-items:center}.catt-item>button:hover{background:var(--bg-2);color:var(--ink-2)}
-.wc-attach{appearance:none;border:0;background:transparent;color:var(--ink-4);width:30px;height:30px;border-radius:8px;display:grid;place-items:center;padding:0}
-.wc-attach:hover{background:var(--bg-2);color:var(--ink-2)}.wc-attach svg{width:17px;height:17px;fill:none;stroke:currentColor;
-  stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .work-composer.drag{border-color:color-mix(in srgb,var(--accent) 58%,var(--line));background:color-mix(in srgb,var(--accent-soft) 28%,var(--bg-0))}
 .nuser-atts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:7px;margin-top:8px}
 .nuser-att{box-sizing:border-box;min-width:0;border:1px solid color-mix(in srgb,var(--line) 78%,transparent);
@@ -103,10 +100,6 @@
 .catt-image:hover>[data-catt-remove],.catt-image:focus-within>[data-catt-remove]{opacity:1}
 .catt-item.catt-image>[data-catt-remove]:hover{background:var(--bg-2);color:var(--ink-1)}
 .catt-image-preview:focus-visible,.catt-image>[data-catt-remove]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.catt-image-status{position:absolute;bottom:4px;left:4px;right:4px;display:flex;align-items:center;justify-content:center;gap:5px;
-  padding:3px 2px;border-radius:6px;background:color-mix(in srgb,var(--bg-0) 94%,transparent);color:var(--ink-3);
-  font:400 var(--ui-font-12, 12px)/1.5 var(--font-ui)}
-.catt-image-status.is-error{color:var(--danger)}.catt-image-status .catt-library-retry{font-size:var(--ui-font-12, 12px)}
 @media(hover:none){.catt-item.catt-image>[data-catt-remove]{opacity:1}}
 @media(max-width:640px){.catt-item.catt-image{width:96px;height:96px}.work-composer>.catt-tray{padding-inline:16px}}
 @media(prefers-reduced-motion:reduce){.catt-item.catt-image>[data-catt-remove]{transition:none}}

@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
   const LIMIT = 200, WINDOW_MS = 10 * 60 * 1000;
-  const views = new Set(['settings', 'shortcuts', 'skin', 'history', 'aidesk', 'create', 'apps', 'skills',
+  const views = new Set(['settings', 'shortcuts', 'skin', 'companions', 'history', 'aidesk', 'create', 'apps', 'skills',
     'library', 'models', 'agents', 'codeacct', 'cloud', 'usage', 'notices', 'briefs', 'team', 'inbox', 'memory', 'schedules', 'archive']);
   const paths = new Set(['/team/capability', '/plugins/catalog', '/capabilities', '/skills', '/skills/refresh',
     '/mcp-servers', '/my-models', '/my-git', '/library', '/library/storage/status', '/agent-setup', '/tasks/:id', '/task-execution-options']);

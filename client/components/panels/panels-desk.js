@@ -203,10 +203,7 @@ function _renderDesks() {
     _dkOfficePatchScene(roster, sig);
     roster._officeMarkup = sig;
   }
-  const d = _dkPick === '__all__' ? null
-    : (desks.find(x => (x.key || x.name) === _dkPick) || null);
   if (body.firstChild) body.replaceChildren();
-
 }
 
 /* Compute elapsed time from the dispatch ISO timestamp; use an unspecified label when unavailable. */

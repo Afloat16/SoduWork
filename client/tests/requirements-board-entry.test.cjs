@@ -270,6 +270,44 @@ function ganttFixture() {
   };
 }
 
+test('Gantt defaults to standard regardless of the desktop widget size', () => {
+  for (const uiScale of [undefined, 'small', 'medium', 'large']) {
+    const f = ganttFixture();
+    f.context.Store.cfg = {uiScale};
+    f.api.open();
+    assert.equal(f.root.dataset.ganttDensity, 'medium');
+    assert.equal(f.context.Store.cfg.ganttDensity, undefined);
+  }
+});
+
+test('Gantt restores a saved density and stays independent of desktop size', () => {
+  const f = ganttFixture(), config = {uiScale: 'medium', fontScale: 'small', ganttDensity: 'large'};
+  let saves = 0;
+  Object.assign(f.context.Store, {cfg:config, saveCfg() { saves++; }});
+  f.api.open();
+  assert.equal(f.root.dataset.ganttDensity, 'large');
+  assert.equal(f.root.querySelector('#rqGanttDensity').hidden, false);
+  const select = value => {
+    const button = {dataset:{rqDensity:value}, hasAttribute:name => name === 'data-rq-density'};
+    f.root.dispatchEvent({type:'click', target:{closest:() => button}});
+  };
+  select('small');
+  select('small');
+  select('invalid');
+  assert.equal(saves, 1);
+  assert.deepEqual(config, {uiScale:'medium', fontScale:'small', ganttDensity:'small'});
+  config.uiScale = 'large';
+  f.api.render();
+  assert.equal(f.root.dataset.ganttDensity, 'small');
+  f.showView('list');
+  assert.equal(f.root.querySelector('#rqGanttDensity').hidden, true);
+  f.showView('gantt');
+  assert.equal(f.root.dataset.ganttDensity, 'small');
+  config.ganttDensity = 'bad';
+  f.api.syncGanttDensity();
+  assert.equal(f.root.dataset.ganttDensity, 'medium');
+});
+
 function ganttBars(html) {
   return Object.fromEntries(Array.from(
     html.matchAll(/class="gv-bar gv-(\w+)" data-(?:rq-open|gvtid)="([^"]+)"/g),

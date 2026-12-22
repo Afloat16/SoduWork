@@ -23,7 +23,9 @@ SVC = os.path.join(BASE, "app", "services")
 # Keep the excluded dependency list aligned with runner.spec.
 BANNED = ("sqlalchemy", "fastapi", "uvicorn", "pydantic", "pydantic_settings",
           "dotenv", "app.db", "app.models", "app.services.llm",
-          "app.services.runner_access_policy", "app.services.model_runtime")
+          "app.services.runner_access_policy", "app.services.model_runtime",
+          "app.services.connector_oauth", "app.services.connector_storage", "app.services.managed_bindings",
+          "app.services.managed_execution", "app.services.mcp_company_write")
 
 # Import the entry point and hidden-import modules in behavioral verification.
 RUNNER_MODULES = [
@@ -43,6 +45,8 @@ RUNNER_MODULES = [
     # absent in the standalone bundle, while Hub transport remains unchanged.
     "app.services.runner_hub",
     "app.services.conversation_turn_skills",
+    "app.services.conversation_reads", "app.services.personal_connector",
+    "app.services.connector_broker", "app.services.connector_model_policy", "app.services.runner_mcp_lease", "app.services.mcp_servers",
 ]
 
 passed = failed = 0
@@ -135,16 +139,15 @@ def static_audit() -> None:
 
 
 _CHILD = r"""
+import os
 import sys
 from datetime import datetime, timedelta
 
-BANNED_ROOTS = {"sqlalchemy", "fastapi", "uvicorn", "pydantic", "pydantic_settings", "dotenv"}
+BANNED = __BANNED__
 
 class _Block:
     def find_spec(self, name, path=None, target=None):
-        root = name.split(".")[0]
-        if root in BANNED_ROOTS or name in ("app.db", "app.models", "app.services.llm",
-                                           "app.services.runner_access_policy", "app.services.model_runtime"):
+        if any(name == module or name.startswith(module + ".") for module in BANNED):
             raise ModuleNotFoundError("No module named " + repr(name) + " (blocked: runner bundle)")
         return None
 
@@ -157,6 +160,17 @@ for mod in __MODS__:
         failures.append(mod + ": " + type(exc).__name__ + ": " + str(exc))
 if failures:
     print("IMPORT-FAIL:", "; ".join(failures)); sys.exit(31)
+
+# Desktop routing shares the read policy but must never load Hub signing code.
+from app.services import personal_connector
+path = os.path.abspath("fixture.sqlite")
+summary = personal_connector.dispatch({"action": "prepare", "spec": {
+    "id": "sample", "name": "sample", "type": "stdio", "templateKey": "connector-sqlite",
+    "approved": True, "approvedTarget": "connector-sqlite", "enabled": True,
+    "enabledTools": ["read_rows"], "env": {"SQLITE_PATH": path},
+}})["summary"]
+assert summary["readAvailable"] and not summary["writeTool"]
+assert len(summary["readRevision"]) == 64 and summary["env"]["SQLITE_PATH"] != path
 
 # A packaged Runner must validate turn skills without Hub HTTP dependencies.
 import asyncio
@@ -187,7 +201,7 @@ print("RUNNER-WORLD-OK", label, "|", seat)
 
 
 def behavior_probe() -> None:
-    code = _CHILD.replace("__MODS__", repr(RUNNER_MODULES))
+    code = _CHILD.replace("__MODS__", repr(RUNNER_MODULES)).replace("__BANNED__", repr(BANNED))
     proc = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=BASE,
                           capture_output=True, text=True, timeout=180)
     out = (proc.stdout or "") + (proc.stderr or "")
