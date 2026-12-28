@@ -73,6 +73,11 @@ test('an empty tool list is unverified rather than a ready business capability',
 
 test('automation distinguishes configured-only, invalid authorization and offline runner', async () => {
   for (const [health, expected] of [[{ok:true,connectionState:'configured',tools:['list'],authenticationTested:false},'ready'],
+    [{connectionState:'configured',tools:['list']},'ready'],
+    [{connectionState:'needs_auth',tools:['list']},'blocked'],
+    [{ok:true,connectionState:'offline',tools:['list']},'waiting'],
+    [{ok:true,connectionState:'configured',tools:'list'},'waiting'],
+    [{ok:true,connectionState:'configured',tools:['list'],missingEnabledTools:['query']},'waiting'],
     [{ok:false,connectionState:'needs_auth',tools:['list']},'blocked'],
     [{ok:false,connectionState:'offline',tools:[]},'waiting']]) {
     const f=fixture({discovery:health}); const [result]=await probe(identity,['docs'],f);

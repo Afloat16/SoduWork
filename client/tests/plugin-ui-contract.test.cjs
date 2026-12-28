@@ -12,7 +12,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
 test('generated single-page apps normalize to the canonical manifest before installation', () => {
   const builder = require('../main/plugin-builder-plugin.cjs');
-  assert.ok(builder.body().instructions.includes(builder.packagedUiExample));
+  assert.ok(!builder.body().instructions.includes(builder.packagedUiExample));
   const { ui } = JSON.parse(builder.packagedUiExample);
   const page = ui.contributions[0];
   const app = { template: 'app', name: page.title, description: 'Fixture app', instructions: 'Open the page.',

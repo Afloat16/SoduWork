@@ -40,7 +40,12 @@ function createTurnQueue(now, onCompleted) {
     // preflight can fail before a new user/assistant message is appended.
     turnFailure = { queueId: item.id,
       ...(result?.checkedDrafts?.length ? { checkedDrafts: result.checkedDrafts, submissionId: item.options.submissionId || '' } : {}),
-      reason: String(result?.reason || result?.failureKind || '本轮请求未完成') };
+      reason: String(result?.reason || result?.failureKind || '本轮请求未完成'),
+      ...(result?.failureKind ? { failureKind: String(result.failureKind) } : {}),
+      ...(result?.phase ? { phase: String(result.phase) } : {}),
+      ...(result?.code ? { code: String(result.code) } : {}),
+      ...(result?.retrySafe !== undefined ? { retrySafe: result.retrySafe === true } : {}),
+      ...(result?.notSent !== undefined ? { notSent: result.notSent === true } : {}) };
   }
 
   function add(payload) {
@@ -200,7 +205,8 @@ function createTurnQueue(now, onCompleted) {
       const renewal = !enteredSend && item.options.modelRecovery && error?.failureKind === 'model-ticket-renewal';
       result = { ok: false, reason: String(error && error.message || error),
         ...(!enteredSend ? { notSent: true } : {}),
-        ...(renewal ? { failureKind: error.failureKind, retrySafe: error.retrySafe === true } : {}),
+        ...(renewal ? { failureKind: error.failureKind, phase: error.phase || 'ticket',
+          code: error.code || 'MODEL_TICKET_REFRESH_FAILED', retrySafe: error.retrySafe !== false } : {}),
         ...require('../../core/token-quota').fields(error) };
       record('failed', result.reason);
       if (pauseRevision === startingPauseRevision) {

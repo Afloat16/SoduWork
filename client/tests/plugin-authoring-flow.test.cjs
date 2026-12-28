@@ -124,13 +124,13 @@ test('conversation action preflights exact draft before showing installation con
   assert.deepEqual(messages,['制作中']);assert.equal(button.disabled,false);assert.equal(button.textContent,'检查并安装');
 });
 
-test('conversation skill artifacts use the skill preflight and installation flow', async () => {
+test('legacy skill cards open the local review directly and revalidate the package at installation', async () => {
   const calls = [];
   const bytes = Buffer.from('fixture skill archive');
   const result = { ok: true, kind: 'skill', skillPackage: { name: 'weekly-summary.skill', base64: bytes.toString('base64') } };
   let scope = 'alice';
   const window = {
-    soduWorkAPI: { conversationSession: { pluginDraft: async () => result } },
+    soduWorkAPI: { conversationSession: { pluginDraft: async () => structuredClone(result) } },
     SoduWorkAPI: {
       taskStorageKey: () => scope,
       preflightMySkill: async file => {
@@ -146,16 +146,27 @@ test('conversation skill artifacts use the skill preflight and installation flow
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-plugin-maker-utils.js'), 'utf8'),
     { window, File, atob });
   const button = { disabled: false, textContent: '检查并安装' };
-  const ctx = { openSkillImport: (file, preview) => {
+  let receipt;
+  const ctx = { openModal: () => assert.fail('Unexpected intermediate dialog'), openSkillImport(file, preview, owner) {
     assert.equal(file.name, 'weekly-summary.skill');
-    assert.equal(preview.skill.name, 'weekly-summary'); calls.push('skill-preview');
+    assert.equal(preview.skill.name, 'weekly-summary');
+    calls.push('skill-preview');
+    receipt = owner;
   }, say: () => {} };
-  await window.SoduWorkPluginMakerUtils.openConversationDraft('chat', 'artifact', button, ctx);
+  const review = () => window.SoduWorkPluginMakerUtils.openConversationDraft('chat', 'artifact', button, ctx);
+  await review();
   assert.deepEqual(calls, ['skill-preflight', 'skill-preview']);
   assert.equal(button.disabled, false);
+  await receipt.verify();
+  result.skillPackage.base64 = 'bmV3';
+  await assert.rejects(receipt.verify());
+  result.skillPackage.base64 = bytes.toString('base64');
+  scope = 'bob';
+  await assert.rejects(receipt.verify());
+  scope = 'alice';
   window.SoduWorkAPI.preflightMySkill = async () => { scope = 'bob'; return { ok: true }; };
-  await window.SoduWorkPluginMakerUtils.openConversationDraft('chat', 'artifact', button, ctx);
-  assert.deepEqual(calls, ['skill-preflight', 'skill-preview'], 'A stale preflight cannot open an install dialog for another account');
+  await review();
+  assert.deepEqual(calls, ['skill-preflight', 'skill-preview'], 'A stale review cannot open a dialog for another account');
 });
 
 test('platform account is restored before requesting Feishu MCP authorization', async t => {

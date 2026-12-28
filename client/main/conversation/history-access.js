@@ -1,7 +1,7 @@
 'use strict';
 
-// Local transcripts and remote projections are account/Hub scoped. Reading an
-// archive never claims unknown ownership or grants execution permissions.
+// The desktop can share local transcripts. Account projections, cloud copies
+// and execution credentials retain their own authorization boundaries.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -88,10 +88,11 @@ function classify(app, id, row, metadata) {
   const canonical = String(row.id || row.sessionId || '');
   const ids = new Set([canonical, ...(Array.isArray(row.historyAliasIds) ? row.historyAliasIds : [])].filter(Boolean));
   const authority = [], clouds = [];
+  let savedCopy = false;
   let protectedData = Boolean(row.cloud || row.remoteProjection || row.accountProjection || row.accountConversation ||
     row.acceptanceReview || row.requirementContext || row.taskId || row.taskRef || row.activeTaskId ||
     row.taskIds?.length || row.taskBindings?.length || row.historyProtection === 'account');
-  const result = (kind, invalid = false) => Object.freeze({ kind, id: canonical, ids: Object.freeze([...ids]), row,
+  const result = (kind, invalid = false, native = false) => Object.freeze({ kind, native, savedCopy, id: canonical, ids: Object.freeze([...ids]), row,
     authority: Object.freeze(authority), clouds: Object.freeze(clouds), invalid,
     ownership: target => ({ records: ['session-memory-bindings', 'requirement-session-context', 'conversation-runtime-segments']
       .map(directory => metadata(directory, target)).filter(Boolean), legacy: metadata(LEGACY_OWNER_DIRECTORY, target) }) });
@@ -110,7 +111,7 @@ function classify(app, id, row, metadata) {
       const record = metadata('conversation-runtime-segments', current);
       if (record) {
         // A continued cloud transcript remains private on every native alias.
-        if (record.savedCopy) { protectedData = true; authority.push(record.owner); }
+        if (record.savedCopy) { savedCopy = true; protectedData = true; authority.push(record.owner); }
         if (record.version !== 1 || record.id !== current || !Array.isArray(record.segments) || !record.active?.sessionId)
           return result('unknown', true);
         for (const part of [...record.segments, record.active]) {
@@ -163,15 +164,14 @@ function classify(app, id, row, metadata) {
         authority.push(owner);
       }
     }
-    if (protectedData) return result('protected');
     // A downloaded transcript is not a native runtime. Old copies did not
     // retain complete requirement provenance, so absence is not sharing proof.
-    if (row.cached || row.adapterId === 'account-sync' || row.source) return result('unknown');
-    let native = row.localReplica === true || row.nativeHistory === true;
+    if ((row.cached && !isLocalImport(row)) || row.adapterId === 'account-sync' || row.source) return result(protectedData ? 'protected' : 'unknown');
+    let native = row.localReplica === true || row.nativeHistory === true || Boolean(row.workOnly && row.workOwner);
     if (!native && typeof row.path === 'string' && path.isAbsolute(row.path)) {
       let root, real;
       try { root = fs.realpathSync(path.join(app.getPath('userData'), 'pi-agent')); real = fs.realpathSync(row.path); }
-      catch (error) { if (error.code === 'ENOENT') return result('unknown'); throw error; }
+      catch (error) { if (error.code === 'ENOENT') return result(protectedData ? 'protected' : 'unknown'); throw error; }
       const relative = path.relative(root, real);
       if (relative && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative) &&
           path.extname(row.path).toLowerCase() === '.jsonl') {
@@ -187,23 +187,35 @@ function classify(app, id, row, metadata) {
         assertNoLinks(root, real); native = fs.statSync(real).isFile();
       }
     }
-    return result(native ? 'ordinary' : 'unknown');
+    if (protectedData) return result('protected', false, native);
+    return result(native ? 'ordinary' : 'unknown', false, native);
   } catch (_) { return result('unknown', true); }
 }
 function classifyLocal(app, id, row = {}) {
   return classify(app, id, row, app?.getPath ? metadataReader(app) : () => null);
 }
 function catalogChecker(app, captured, entries) {
-  const snapshots = new Map(entries.map(entry => [entry.name + '/' + entry.file, entry]));
-  const key = (directory, id) => directory + '/' + crypto.createHash('sha256').update(String(id)).digest('hex') + '.json';
+  const snapshots = new Map(), filenames = new Map();
+  for (const entry of entries) {
+    if (!snapshots.has(entry.name)) snapshots.set(entry.name, new Map());
+    snapshots.get(entry.name).set(entry.file, entry);
+  }
+  // All sidecar directories use the same filename for a given session. Keep
+  // only the current row's aliases and skip hashing for absent directories.
+  const lookup = (directory, id) => {
+    const files = snapshots.get(directory), target = String(id);
+    if (!files) return;
+    if (!filenames.has(target)) filenames.set(target, crypto.createHash('sha256').update(target).digest('hex') + '.json');
+    return files.get(filenames.get(target));
+  };
   const metadata = (directory, id) => {
-    const entry = snapshots.get(key(directory, id));
+    const entry = lookup(directory, id);
     if (!entry) return null;
     if (!Object.hasOwn(entry, 'value')) entry.value = JSON.parse(entry.bytes.toString('utf8'));
     if (!entry.value || typeof entry.value !== 'object') throw Error('Invalid conversation metadata');
     return entry.value;
   };
-  metadata.contains = (directory, id) => snapshots.has(key(directory, id));
+  metadata.contains = (directory, id) => !!lookup(directory, id);
   metadata.protection = id => metadata('conversation-work-cards', id);
   let parents, parentFailure;
   metadata.parents = id => {
@@ -211,8 +223,7 @@ function catalogChecker(app, captured, entries) {
     if (!parents) {
       const index = new Map();
       try {
-        for (const entry of entries) {
-          if (entry.name !== 'conversation-runtime-segments') continue;
+        for (const entry of snapshots.get('conversation-runtime-segments')?.values() || []) {
           const record = entry.value;
           for (const part of [...record.segments, record.active]) {
             if (typeof part?.sessionId !== 'string' || !part.sessionId || part.sessionId.length > 512)
@@ -230,8 +241,12 @@ function catalogChecker(app, captured, entries) {
   // bytes, even if a file changes and changes back while the query yields.
   const snapshotActor = { ...captured, readMetadata: metadata };
   return row => {
-    try { assertClassifiedReadable(app, row.id, snapshotActor, row, classify(app, row.id, row, metadata), true); return true; }
-    catch (_) { return false; }
+    filenames.clear();
+    try {
+      const local = classify(app, row.id, row, metadata);
+      assertClassifiedReadable(app, row.id, snapshotActor, row, local, true);
+      return isDeviceChat(row, local) ? 'device' : 'account';
+    } catch (_) { return false; }
   };
 }
 function connectionActor(app, identity) {
@@ -390,20 +405,33 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
 function assertReadable(app, id, captured = actor(app), row = {}) {
   return assertClassifiedReadable(app, id, captured, row, null);
 }
-function assertDeviceReadable(app, id, captured = actor(app), row = {}) {
-  return assertClassifiedReadable(app, id, captured, row, null, true);
+function assertDeviceReadable(app, id, captured = actor(app), row = {}, local = null) {
+  return assertClassifiedReadable(app, id, captured, row, local, true);
 }
-// An original oversized archive may use a retired enrollment only for its
-// authenticated creator on the original Hub. General desktop sharing is wider.
-function assertOriginalPreviewReadable(app, id, captured, row, local) {
-  const hub = origin(captured.identity?.hub);
-  const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
-  return assertClassifiedReadable(app, id, { ...captured, candidates: sameHub }, row, local, false, true);
+function isLocalImport(row) {
+  return row.importedHistory === true && /^[a-f0-9]{64}$/.test(row.importDigest);
 }
-function isDeviceChat(row, classification) {
-  return classification.kind === 'ordinary' && !row.deviceTransferId && !row.importedHistory &&
-    !row.importDigest && !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
+// Artifact readers need both checks at the same instant. Use one fresh
+// manifest snapshot per call, never a cached grant across requests or awaits.
+function assertDeviceChatReadable(app, id, captured, candidate) {
+  const row = require('./history-evidence.cjs').mergeNativeEvidence(candidate);
+  const local = classifyLocal(app, id, row);
+  if (row.cached || row.workOnly || row.historyProtection || !ordinaryDeviceChat(row, local))
+    throw Error('会话归属已变化，请重新打开成果');
+  return assertClassifiedReadable(app, id, captured, row, local, true);
+}
+function isDeviceChat(row, local) {
+  return local.native && !local.invalid && !local.savedCopy && !local.clouds.length &&
+    !row.continuedSavedCopy && !row.savedCopyRunRef &&
+    !row.cloud && !row.remoteProjection && !row.accountProjection && !row.accountConversation &&
+    (!row.cached || isLocalImport(row)) && row.adapterId !== 'account-sync' && !row.source &&
+    (!(row.importedHistory || row.importDigest) || isLocalImport(row)) &&
+    !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
     (!row.location || row.location === 'local') && (!row.locationMode || row.locationMode === 'local');
+}
+function ordinaryDeviceChat(row, local) {
+  return isDeviceChat(row, local) && local.kind === 'ordinary' &&
+    !row.deviceTransferId && !row.importedHistory && !row.importDigest;
 }
 function requestsAccountContext(options) {
   return Boolean(options.taskRef || options.taskId || options.taskSession || options.requireTaskBinding ||
@@ -420,25 +448,22 @@ function usesDeviceChatContext(app, options, indexedRow, nativeRow) {
     !options.accountConversation && (!options.locationMode || options.locationMode === 'local');
   if (!indexedRow || indexedRow.workOnly || nativeRow?.workOnly) return false;
   const row = require('./history-evidence.cjs').mergeNativeEvidence(indexedRow, nativeRow);
-  return isDeviceChat(row, classifyLocal(app, indexedRow.id, row));
+  return ordinaryDeviceChat(row, classifyLocal(app, indexedRow.id, row));
 }
-function assertClassifiedReadable(app, id, captured, row, classified, desktop = false, originalPreview = false) {
+function assertClassifiedReadable(app, id, captured, row, classified, desktop = false) {
   if (!id || typeof id !== 'string' || id.length > 512 || (row.id || row.sessionId) !== id)
     throw Error('会话标识无效');
-  // Trusted local provenance is necessary even for offline native data.
-  // Requirement/work-card protection can add restrictions, never relax it.
   const local = classified || classifyLocal(app, id, row);
   if (local.invalid) throw Error('无法读取会话归属记录，请重新打开 SoduWork');
-  const deviceChat = desktop && !row.cached && !row.workOnly && !row.accountConversation &&
-    !row.remoteProjection && !row.accountProjection && !row.cloud && row.adapterId !== 'account-sync' && isDeviceChat(row, local);
+  const deviceChat = desktop && isDeviceChat(row, local);
   if (!captured.readScope && !deviceChat) throw Error('请先登录 SoduWork 后查看会话');
   if (row.remoteProjection === true || row.accountProjection === true || row.accountConversation === true ||
       (!row.localReplica && row.adapterId === 'account-sync') || row.cloud === true)
     return assertClassifiedOwner(app, id, captured, row, {}, local);
   const hub = origin(captured.identity?.hub);
   const provenance = row.creator || (row.cached && row.source?.account ? row.source : null);
-  // Desktop sharing applies only to native rows. Transfers, imports and remote
-  // locators keep their original account boundary even when stored locally.
+  // Local attribution selects a clean execution context when the original
+  // account is unavailable. It grants no business permissions.
   const recordHubs = new Set();
   const creatorOwner = provenance?.account && accountOwner(provenance.account);
   let proven = false;
@@ -452,6 +477,7 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
   // Check all persisted aliases for conflicting owners. Missing aliases do not
   // create ownership; immutable capture/import provenance can own a read-only copy.
   const owners = [...nativeOwners(row)];
+  if (deviceChat) owners.push(...local.authority);
   if (row.workOwner) owners.push(row.workOwner);
   for (const alias of deviceChat ? local.ids : new Set([id, ...(row.historyAliasIds || [])])) {
     const indexed = captured.ownership?.(alias) || local.ownership(alias);
@@ -471,38 +497,23 @@ function assertClassifiedReadable(app, id, captured, row, classified, desktop = 
       }
     }
   }
-  if (deviceChat && proven) {
-    const originalOwners = new Set(creatorOwner ? [creatorOwner, ...owners] : owners);
-    const [owner] = originalOwners;
-    if (recordHubs.size !== 1) throw Error('会话服务归属冲突，请重新核实历史来源');
-    // Migrated account bindings alone do not attest that the transcript was created on this device.
-    if ((!captured.readScope || !recordHubs.has(hub)) && !creatorOwner)
-      throw Error('这条会话属于另一个账号或服务，请切回原账号');
-    if (originalOwners.size === 1 && /^[a-f0-9]{32}$/.test(owner) &&
-        (!captured.readScope || !recordHubs.has(hub) || owner !== captured.owner && !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
-      return { sharedOnDevice: true, originalOwner: owner };
+  if (deviceChat) {
+    const originalOwner = creatorOwner || owners.find(Boolean);
+    // A bare inventory placeholder cannot establish that a transcript exists.
+    if (!originalOwner && !row.nativeHistory && !row.deviceHistory)
+      throw Object.assign(Error('无法确认这条会话的本机来源'), { code: 'HISTORY_OWNER_MISSING' });
+    const active = captured.authenticated || captured.readScope && ordinaryDeviceChat(row, local);
+    const sameContext = active && originalOwner && (!creatorOwner || creatorOwner === captured.owner) &&
+      recordHubs.size === 1 && recordHubs.has(hub) && owners.every(owner => owner &&
+        (owner === captured.owner || runtime.scopeMatches(owner, captured.identity, captured.candidates)));
+    if (!sameContext) return { sharedOnDevice: true, originalOwner };
+    return;
   }
   if (!captured.readScope || recordHubs.size && !recordHubs.has(hub)) throw Error('这条会话属于另一个账号或服务，请切回原账号');
   if (creatorOwner && creatorOwner !== captured.owner) throw Error('这条会话属于另一个账号或服务，请切回原账号');
-  const unmatched = owners.filter(owner => !owner || owner !== captured.owner &&
-    !runtime.scopeMatches(owner, captured.identity, captured.candidates));
-  if (unmatched.length) {
-    // Reconstructed enrollments can prove ordinary desktop history. Keep the
-    // original execution permissions and private memory behind their own checks.
-    if (originalPreview && captured.authenticated && creatorOwner === captured.owner && recordHubs.size === 1 &&
-        recordHubs.has(hub) && local.ids.length === 1 && isDeviceChat(row, local) &&
-        require('./legacy-history-devices.cjs').verified(app, captured, unmatched))
-      return { retiredRegistration: true };
-    if (deviceChat && creatorOwner === captured.owner && recordHubs.size === 1 && recordHubs.has(hub)) {
-      const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
-      const retired = owners.filter(owner => !runtime.scopeMatches(owner, captured.identity, sameHub));
-      // An already-open native view can outlive a registration backup or its
-      // directory record. Revalidate the evidence before releasing its page.
-      if (require('./legacy-history-devices.cjs').verified(app, captured, retired))
-        return { sharedOnDevice: true, originalOwner: creatorOwner };
-    }
+  if (owners.some(owner => !owner || owner !== captured.owner &&
+      !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
     throw Error('这条会话属于另一个账号或服务，请切回原账号');
-  }
   // Older environment fingerprints can prove their original Hub without
   // rewriting the archive. A newer account-only fingerprint cannot do so.
   if (!proven) for (const candidate of captured.candidates || []) {
@@ -539,6 +550,7 @@ function readScope(identity, trustedOwner = '') {
 }
 function assertLocalMutation(app, id, captured = actor(app), row = {}) {
   const local = classifyLocal(app, id, row);
+  if (isDeviceChat(row, local)) return assertClassifiedReadable(app, id, captured, row, local, true);
   if (local.kind !== 'ordinary' &&
       (!captured.owner || runtime.scope(captured.identity) !== captured.owner))
     throw Error('请先登录 SoduWork 后查看会话');
@@ -592,6 +604,6 @@ function assertSameActor(captured, current) {
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 module.exports = { ownsHandoff, assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
-  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertOriginalPreviewReadable,
-  usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
+  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertDeviceChatReadable,
+  isDeviceChat, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

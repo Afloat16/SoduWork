@@ -11,6 +11,31 @@ test('reordered argument keys cannot hide exact repeated results', () => {
   for (let i = 0; i < progress.MAX_NO_PROGRESS; i++) step(state, String(i), { offset: 1, path: 'a' });
   assert.equal(progress.blocked(state), true);
 });
+test('only successful live install/update status polls can repeat, isolated per session', () => {
+  const waiting = { state: 'running', operation: 'install', progressLines: 0 };
+  function poll(state, { toolName = 'soduwork_agent_setup', action = 'status', details = waiting,
+    isError = false, cancelled = false } = {}) {
+    const event = { toolName, toolCallId: 'poll' };
+    progress.observe(state, { ...event, type: 'tool_execution_start', args: { action } });
+    progress.observe(state, { ...event, type: 'tool_execution_end', isError, state: cancelled ? 'cancelled' : 'done',
+      result: { details, content: [{ type: 'text', text: JSON.stringify(details) }] } });
+  }
+  const installing = progress.create();
+  poll(installing);
+  step(installing, 'failed', {}, '', { isError: true });
+  for (const other of [{ toolName: 'read' }, { action: 'install' }, { action: 'inspect' },
+    { details: { ...waiting, operation: 'probe' } }, { details: { ...waiting, state: 'done' } },
+    { details: { state: 'unavailable' } }, { details: { state: 'no-job' } }, { details: { state: 'lost' } },
+    { isError: true }, { cancelled: true }]) {
+    const state = progress.create();
+    for (let i = 0; i <= progress.MAX_NO_PROGRESS; i++) {
+      poll(state, other);
+      poll(installing);
+    }
+    assert.ok(progress.blocked(state), JSON.stringify(other));
+    assert.equal(installing.noProgress, 1);
+  }
+});
 test('genuine new output resets no-progress while unconfirmed empty or failed calls do not', () => {
   const state = progress.create();
   for (let i = 0; i < 15; i++) step(state, String(i), { path: String(i) }, '', i % 2 === 0 ? { isError: true } : {});

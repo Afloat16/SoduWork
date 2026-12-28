@@ -21,35 +21,37 @@ const SkinRegistry = (function () {
     { id:'soduwork-logo', character:'soduwork', material:'box', palette:'vivid', tube:'glass', name:'SoduWork',
       desc:'默认', shot:false, previewType:'logo',
       bearColor:'#4f8ff5', tubeColor:'rgba(180,220,255,.5)' },
-    { id:'soduwork-enlarged', character:'soduwork', material:'box', palette:'enlarged', tube:'glass', name:'放大',
+    { id:'soduwork-enlarged', legacy:true, character:'soduwork', material:'box', palette:'enlarged', tube:'glass', name:'放大',
       desc:'更大文字 · 清晰易读', shot:false, previewType:'logo',
       bearColor:'#4f8ff5', tubeColor:'rgba(180,220,255,.5)' },
     { id:'bear-vivid', character:'bear', material:'glass', palette:'vivid',  tube:'glass', name:'玻璃球', desc:'晶莹玻璃盒 · 水晶浮珠', shot:true,
       bearColor:'#8fbdf0', tubeColor:'rgba(180,220,255,.55)', bg:'linear-gradient(135deg,#eaf2fc,#dbe9fb)' },
-    { id:'box-biz',    character:'box',  material:'box',   palette:'vivid',  tube:'glass', name:'彩色盒子', desc:'彩色礼盒 · 四色盒盖', shot:true,
+    { id:'box-biz',    character:'box',  material:'box',   palette:'vivid',  tube:'glass', name:'五彩盒子', desc:'彩色礼盒 · 四色盒盖', shot:true,
       bearColor:'#f5a524', tubeColor:'rgba(180,220,255,.5)',  bg:'linear-gradient(135deg,#fff6ea,#ffeede)' },
-    { id:'diamond-ice',character:'diamond', material:'diamond', palette:'vivid', tube:'glass', name:'钻石盒子', desc:'冰晶切面 · 棱彩折光', shot:true,
+    { id:'diamond-ice',character:'diamond', material:'diamond', palette:'vivid', tube:'glass', name:'冰晶', desc:'冰晶切面 · 棱彩折光', shot:true,
       bearColor:'#bfe3ff', tubeColor:'rgba(210,235,255,.6)',  bg:'linear-gradient(135deg,#eef7ff,#e2f0ff)' },
     /* Two Ruby variants reuse the glass-orb and box shapes, with colors from variables.css
        [data-skin="ruby"] / [data-skin="ruby-box"] and [data-theme="ruby"].
        shotFile decouples previews from characters so multiple palettes cannot overwrite previews/<character>.png. */
-    { id:'bear-ruby',  character:'bear', material:'ruby',     palette:'ruby', tube:'glass', name:'红玻璃球', desc:'红宝石质感玻璃球', shot:true, shotFile:'ruby-ball',
+    { id:'bear-ruby',  character:'bear', material:'ruby',     palette:'ruby', tube:'glass', name:'朱砂红', desc:'红宝石质感玻璃球', shot:true, shotFile:'ruby-ball',
       bearColor:'#e8323c', tubeColor:'rgba(255,190,190,.55)', bg:'linear-gradient(135deg,#fff4f4,#ffe6e6)' },
-    { id:'box-ruby',   character:'box',  material:'ruby-box', palette:'ruby', tube:'glass', name:'红盒子',   desc:'正红盒盖 · 纯白盒身',   shot:true, shotFile:'ruby-box',
+    { id:'box-ruby', legacy:true,   character:'box',  material:'ruby-box', palette:'ruby', tube:'glass', name:'红盒子',   desc:'正红盒盖 · 纯白盒身',   shot:true, shotFile:'ruby-box',
       bearColor:'#e60012', tubeColor:'rgba(255,190,190,.5)',  bg:'linear-gradient(135deg,#fff6f6,#ffeaea)' },
     /*
      * Azure flat skin uses solid-shaded flatball geometry and flat material. A distinct azure
      * palette preserves the character, palette, and tube identity tuple.
      */
-    { id:'flat-azure', character:'flatball', material:'flat', palette:'azure', tube:'glass', name:'晴空蓝', desc:'扁平蓝调 · 纯色圆球', shot:true, shotFile:'flat-azure',
+    { id:'flat-azure', legacy:true, character:'flatball', material:'flat', palette:'azure', tube:'glass', name:'晴空蓝', desc:'扁平蓝调 · 纯色圆球', shot:true, shotFile:'flat-azure',
       bearColor:'#3b86f0', tubeColor:'rgba(140,185,250,.55)', bg:'linear-gradient(135deg,#eef4ff,#dfeaff)' },
     /* The flat skin changes interface surfaces while retaining the glass pet's character palette.
    Palette distinguishes the azure glass variant from the vivid glass variant. */
-    { id:'flat-azure-glass', character:'bear', material:'flat', palette:'azure', tube:'glass', name:'晴空·玻璃球', desc:'界面扁平 · 玻璃球不变', shot:true, shotFile:'flat-azure-glass', shotPosition:'center center',
+    { id:'flat-azure-glass', legacy:true, character:'bear', material:'flat', palette:'azure', tube:'glass', name:'晴空·玻璃球', desc:'界面扁平 · 玻璃球不变', shot:true, shotFile:'flat-azure-glass', shotPosition:'center center',
       bearColor:'#4f9be0', tubeColor:'rgba(140,185,250,.55)', bg:'linear-gradient(135deg,#eef4ff,#dfeaff)' },
-    /* Local branded pet assets use the four-color mark and respond to task state. */
-    { id:'soduwork-signature', character:'soduwork', material:'glass', palette:'signature', tube:'glass', name:'SoduWork·品牌伙伴',
-      desc:'SoduWork 原生桌宠 · 随工作状态回应', shot:false, previewType:'soduwork',
+    { id:'jade-orb', character:'flatball', material:'flat', palette:'jade', tube:'glass', name:'青玉',
+      bearColor:'#368870', tubeColor:'rgba(145,210,188,.55)', bg:'#eef8f4' },
+    /* Keep the signature ID and palette for saved appearance preferences. */
+    { id:'soduwork-signature', character:'soduwork', material:'glass', palette:'signature', tube:'glass', name:'极光贝',
+      shot:false, previewType:'soduwork',
       bearColor:'#4f8ff5', tubeColor:'rgba(140,185,250,.55)', bg:'linear-gradient(135deg,#f4f8ff,#e9f1ff)',
       cssVars:{'--soduwork-pet-blue':'#4f8ff5','--soduwork-pet-orange':'#ffac2f','--soduwork-pet-mint':'#20c79a','--soduwork-pet-pink':'#ef5f92'} },
   ];
@@ -70,24 +72,43 @@ const SkinRegistry = (function () {
     return Array.from(map.values());
   }
 
+  // Keep legacy metadata available for cleanup, outside both pickers.
+  function getSelectableSkins() {
+    return getSkins().filter(s => !s.legacy);
+  }
+
   function getSkin(id) {
     return getSkins().find(s => s.id === id) || null;
   }
 
-  /* Upgrade the former defaults once; explicit skin selections opt out even
-     when the user switches back to an old default. A fresh default needs no
-     save: delayed Hub settings must still be able to restore a custom skin. */
-  function migrateDefaultLogo(cfg) {
-    if (!cfg || cfg._defaultLogoVersion >= 1 || (cfg.tube && cfg.tube !== 'glass')) return false;
-    const id = cfg._lastSkinId;
-    // Store merges defaults before saved settings, so older partial settings
-    // can inherit the new id while retaining their original character.
-    const inheritedId = !id || id === 'soduwork-logo';
-    const oldBox = cfg.character === 'box' && (!cfg.theme || cfg.theme === 'vivid') && (inheritedId || id === 'box-biz');
-    const oldBrand = cfg.character === 'soduwork' && (!cfg.theme || cfg.theme === 'signature') && (inheritedId || id === 'soduwork-signature');
-    if (!oldBox && !oldBrand) return false;
-    clearSkinCSSVars(getSkin(id));
-    Object.assign(cfg, { character:'soduwork', theme:'vivid', tube:'glass', _lastSkinId:'soduwork-logo', _defaultLogoVersion:1 });
+  // An explicit ID wins over stale saved colors. Only pre-ID profiles may
+  // match by character and palette. Hidden legacy entries are not choices.
+  function selectedSkin(cfg) {
+    const available = getSelectableSkins();
+    return cfg._lastSkinId
+      ? available.find(s => s.id === cfg._lastSkinId)
+      : available.find(s => s.character === cfg.character && s.palette === cfg.theme);
+  }
+
+  function resolveSkin(cfg) {
+    return selectedSkin(cfg) || getSkin('soduwork-logo');
+  }
+
+  function migrateSkin(cfg) {
+    const selected = selectedSkin(cfg);
+    const skin = selected || getSkin('soduwork-logo');
+    if (cfg._lastSkinId === skin.id && cfg.character === skin.character && cfg.theme === skin.palette) {
+      // Filling an implicit default must not race a delayed Hub restore.
+      cfg.tube ||= skin.tube;
+      return false;
+    }
+    const enlarged = cfg._lastSkinId === 'soduwork-enlarged' ||
+      (skin.id === 'soduwork-logo' && cfg.character === 'soduwork' && cfg.theme === 'enlarged');
+    if (enlarged && !cfg.fontScale) cfg.fontScale = 'large';
+    clearSkinCSSVars(getSkin(cfg._lastSkinId));
+    Object.assign(cfg, { character:skin.character, theme:skin.palette, tube:(selected && cfg.tube) || skin.tube,
+      _lastSkinId:skin.id, _defaultLogoVersion:1 });
+    applySkinCSSVars(skin);
     return true;
   }
 
@@ -237,8 +258,10 @@ const SkinRegistry = (function () {
     BUILTIN_SKINS,
     BUILTIN_TUBE_STYLES,
     getSkins,
+    getSelectableSkins,
     getSkin,
-    migrateDefaultLogo,
+    resolveSkin,
+    migrateSkin,
     getTubeStyles,
     isRemote,
     isMine(skinId) {

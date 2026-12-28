@@ -1,6 +1,6 @@
 'use strict';
 // Use real personal-plugin storage and IPC with an in-memory HTTP database in isolated Electron; no user accounts or vendor services.
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, ipcMain } = require('electron');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process'), assert = require('node:assert/strict');
 const repo = path.resolve(__dirname, '../..'), evidence = path.resolve(process.argv[2] || '');
@@ -44,21 +44,8 @@ app.whenReady().then(async () => {
     { cwd: path.join(repo, 'hub-backend'), windowsHide: true, stdio: ['ignore', log, log] });
   await until(async () => { try { tokens = await (await fetch(base + '/fixture/auth')).json(); return Boolean(tokens.alice); } catch { return false; } }, 30000);
   const plugin = personal.create(store, source).plugin;
-  ipcMain.handle('template-auth', () => ({ ok: true, stored: true, clientId: 'device-alice', session: tokens.alice, expiresIn: 1800 }));
-  ipcMain.handle('template-plugin', (_event, id) => ({ ok: true, plugin: personal.get(store, id) }));
-  const preload = path.join(root, 'preload.cjs');
-  fs.writeFileSync(preload, `const {contextBridge,ipcRenderer}=require('electron');
-localStorage.setItem('soduwork_work_hub_environment_v1','development');
-localStorage.setItem('soduwork_work_development_hub_url_v1',${JSON.stringify(base)});
-contextBridge.exposeInMainWorld('soduWorkAPI',{getHubConnection:async()=>({hub:${JSON.stringify(base)},internalTest:true}),deviceAuthBootstrap:()=>ipcRenderer.invoke('template-auth'),personalPlugins:{get:id=>ipcRenderer.invoke('template-plugin',id)}});`);
-  win = new BrowserWindow({ show: false, width: 1280, height: 960,
-    webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false, offscreen: true } });
-  win.webContents.on('console-message', details => {
-    if (details.level === 'error') console.error(JSON.stringify({ message: details.message, line: details.lineNumber, sourceId: details.sourceId }));
-  });
-  win.webContents.on('did-fail-load', (_event, code, description, url) => console.error(JSON.stringify({ code, description, url })));
-  win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => cb({ cancel: !details.url.startsWith(base + '/') }));
-  await win.loadURL(base + '/fixture/client');
+  ipcMain.handle('personal-plugin-get', (_event, id) => ({ ok: true, plugin: personal.get(store, id) }));
+  ({ win } = await require('./lib/mcp-desktop.cjs').desktop(base, tokens, 1280, 960));
   await until(() => js('Boolean(window.SoduWorkAPI && window.SoduWorkCapabilityEditors && window.SoduWorkMcpManagement)'));
   await js(fs.readFileSync(path.join(repo, 'client/components/panels/plugin-mcp-gate.js'), 'utf8'));
   await js(`(() => {
@@ -80,24 +67,24 @@ contextBridge.exposeInMainWorld('soduWorkAPI',{getHubConnection:async()=>({hub:$
   })()`);
   await click('#templateTry');
   await until(() => js('Boolean(document.querySelector(".cap-mcp-import-row"))'));
-  check('real IPC retrieves exact installed resource and HTTP preview exposes URL/header names', await js('document.querySelector("[data-mcp-preview]").textContent.includes("https://import.fixture.invalid/mcp") && document.querySelector("[data-mcp-preview]").textContent.includes("Authorization")'));
+  check('real IPC retrieves exact installed resource and desktop preview exposes URL/header names', await js('document.querySelector("[data-mcp-preview]").textContent.includes("https://import.fixture.invalid/mcp") && document.querySelector("[data-mcp-preview]").textContent.includes("Authorization")'));
   check('bundled template preview does not show an unrelated file picker', await js('!document.querySelector("[data-mcp-file]")'));
   check('preview does not create or enable connections', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===0 && document.querySelector("[data-mcp-import-do]").disabled})()'));
   await click('[data-mcp-import-consent]'); await click('[data-mcp-import-do]');
   await until(() => js('Boolean(document.querySelector("#capMcpUrl"))'));
   check('confirmed import opens prefilled target, credential field and explicit connect action', await js('document.querySelector("#capMcpUrl").value==="https://import.fixture.invalid/mcp" && document.querySelector("#capMcpHeaders").value==="Authorization=" && document.querySelector("#capMcpSave").textContent.includes("连接")'));
   check('tool restrictions persist into the real editor', await js('document.querySelector("#capMcpEnabledTools").value==="read_status" && document.querySelector("#capMcpDisabledTools").value==="delete_item"'));
-  check('explicit import consent approves only the reviewed target and keeps it disabled', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && !c.personal[0].enabled && c.personal[0].approved===true && c.personal[0].approvedTarget==="https://import.fixture.invalid/mcp"})()'));
+  check('explicit import consent approves only the reviewed target and keeps it disabled', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && c.personal[0].storage==="local" && !c.personal[0].enabled && c.personal[0].approved===true && c.personal[0].approvedTarget==="https://import.fixture.invalid/mcp"})()'));
   await js('document.querySelector("#capMcpQuickConfig").value="{broken";document.querySelector("#capMcpQuickConfig").dispatchEvent(new Event("input",{bubbles:true}))');
   await click('#capMcpSave');
   check('malformed replacement blocks connecting and never resumes execution', await js('!document.querySelector("#templateModal").hidden && testResumes===0 && document.querySelector("#capMcpAutoFillStatus").textContent.includes("JSON")'));
-  check('rejected replacement leaves the approved but disabled target unchanged', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && !c.personal[0].enabled && c.personal[0].approvedTarget==="https://import.fixture.invalid/mcp" && c.personal[0].url==="https://import.fixture.invalid/mcp"})()'));
+  check('rejected replacement leaves the approved but disabled target unchanged', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && c.personal[0].storage==="local" && !c.personal[0].enabled && c.personal[0].approvedTarget==="https://import.fixture.invalid/mcp" && c.personal[0].url==="https://import.fixture.invalid/mcp"})()'));
   await delay(200);
   fs.writeFileSync(path.join(evidence, 'prefilled.png'), (await win.webContents.capturePage()).toPNG());
   await click('#capModalCancel'); await click('#templateTry');
   await until(() => js('!document.querySelector("#templateModal").hidden'));
   check('repeat trial edits the existing disabled connection instead of creating a duplicate', await js('Boolean(document.querySelector("#capMcpUrl")) && !document.querySelector("[data-mcp-import-do]")'));
-  check('reopening never enables the saved connection', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && !c.personal[0].enabled && testResumes===0})()'));
+  check('reopening never enables the saved connection', await js('(async()=>{const c=await SoduWorkAPI.myMcpServers();return c.personal.length===1 && c.personal[0].storage==="local" && !c.personal[0].enabled && testResumes===0})()'));
   report.ok = true;
 }).catch(async error => { report.error = error.stack;
   if (win && !win.isDestroyed()) report.ui = await js('({messages:window.testMessages,preview:document.querySelector("[data-mcp-preview]")?.textContent,modalHidden:document.querySelector("#templateModal")?.hidden,bridge:Boolean(window.soduWorkAPI?.personalPlugins)})').catch(() => null);

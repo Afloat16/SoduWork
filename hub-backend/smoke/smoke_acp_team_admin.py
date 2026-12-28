@@ -1,12 +1,7 @@
-"""Regression coverage for ACP registration, Codex Harness isolation, missing-model checks, and
-team visibility.
-"""
+"""Regression coverage for ACP registration, Codex Harness isolation and model checks."""
 from __future__ import annotations
 import json, os, sys
-import tempfile
-from pathlib import Path
-_fixture = tempfile.TemporaryDirectory(prefix="soduwork-smoke-acp-team-")
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///" + (Path(_fixture.name) / ".smoke.db").as_posix()
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 sys.path.insert(0, ".")
 from app.services import acp_agents, agent_setup, dsh_gateway  # noqa: E402
 from app.services.local_base import _PROFILES, _env_for  # noqa: E402
@@ -88,18 +83,6 @@ def main() -> int:
         ok(False, "Pi rejects dispatch without model configuration")
     except RuntimeError as e:
         ok("Pi" in str(e) and "模型配置" in str(e), "Pi reports missing dispatch model configuration", e)
-    # Team visibility defaults to managers, permits everyone, and normalizes invalid values.
-    import asyncio
-    from app.db import SessionLocal, init_db
-    from app.services import team as team_svc
-    async def scope_check():
-        await init_db()
-        async with SessionLocal() as s:
-            ok(await team_svc.team_module_scope(s) == "managers", "默认口径=负责人及以上")
-            ok(await team_svc.set_team_module_scope(s, "everyone") == "everyone", "可放宽为全员")
-            ok(await team_svc.team_module_scope(s) == "everyone", "放宽后读取一致")
-            ok(await team_svc.set_team_module_scope(s, "banana") == "managers", "非法值回落 managers")
-    asyncio.run(scope_check())
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
 

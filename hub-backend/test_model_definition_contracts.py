@@ -1,7 +1,9 @@
 """Model definitions preserve strict edits and tolerant historic-row reads."""
 import copy
+import json
 import os
 import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import select
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -168,6 +170,56 @@ class CatalogInitializationTests(IsolatedDatabase):
             levels = response["thinkingLevelMap"]
             self.assertEqual({key for key, value in levels.items() if value is not None},
                              {"low", "high", "max"})
+
+    async def test_managed_search_requires_exact_route_at_config_and_dispatch(self):
+        from app.api import ai_proxy as proxy
+        name = "glm-5.3"
+        async with self.sessions() as session:
+            await model_catalog.bootstrap(session)
+            definition = copy.deepcopy(next(row for row in model_catalog.BUILTIN_MODELS if row["name"] == name))
+            session.add(models.ModelDef(id="zhipu:" + name, builtin=False, enabled=True, **definition))
+            session.add(models.User(id="catalog-user", username="catalog-user"))
+            client = models.Client(id="search-fixture", auth_state="active", user_ref="catalog-user")
+            session.add(client)
+            (await session.get(models.ModelProvider, "zhipu")).api_key = "isolated-fixture-key"
+            await session.commit()
+            body = {"model": name, "messages": [{"role": "user", "content": "public query"}],
+                    "stream": False, "soduwork_web_search": "public query"}
+            request = MagicMock(json=AsyncMock(return_value=body), is_disconnected=AsyncMock(return_value=False))
+            reply = {"web_search": [{"link": "https://example.com/", "content": "synthetic source"}]}
+            upstream = AsyncMock(read=AsyncMock(return_value=json.dumps(reply).encode()), timing=None)
+            with (patch.object(proxy.settings, "zhipu_web_search_models", []) as routes,
+                  patch.object(proxy.model_transport, "open_response", AsyncMock(return_value=upstream)) as send):
+                routes.extend([("zhipu", "other"), ("other", name)])
+                config = await proxy.proxy_config(model=name, client=client, session=session)
+                self.assertNotIn("webSearch", config["capabilityProfile"])
+                routes.append(("zhipu", name))
+                config = await proxy.proxy_config(model=name, client=client, session=session)
+                self.assertEqual(config["capabilityProfile"]["webSearch"], {"state": "supported", "format": "zhipu"})
+                self.assertEqual(config["quotaScope"], "platform")
+                self.assertTrue(config["quotaUsageToken"])
+                routes.clear()
+                rejected = await proxy.chat_completions(request, client, session)
+                self.assertEqual(rejected.status_code, 403)
+                send.assert_not_called()
+                routes.append(("zhipu", name))
+                self.assertFalse(proxy._zhipu_search({"kind": "openai-compat", "provider": "zhipu",
+                                                      "model": name, "quotaScope": "personal"}, "pi"))
+                for invalid in ({"stream": True}, {"soduwork_web_search": {}}, {"soduwork_web_search": " "}):
+                    request.json.return_value = {**body, **invalid}
+                    rejected = await proxy.chat_completions(request, client, session)
+                    self.assertEqual(rejected.status_code, 400)
+                    send.assert_not_called()
+                request.json.return_value = body
+                response = await proxy.chat_completions(request, client, session)
+                self.assertEqual(json.loads(response.body), reply)
+                send.assert_awaited_once()
+                payload = json.loads(send.await_args.args[2])
+                self.assertNotIn("soduwork_web_search", payload)
+                self.assertEqual(payload["tools"], [{"type": "web_search", "web_search": {
+                    "enable": True, "search_engine": "search_std", "search_query": "public query",
+                    "search_result": True, "require_search": True,
+                }}])
 
     async def test_bootstrap_preserves_existing_rows_and_administrator_overrides(self):
         async with self.sessions() as session:

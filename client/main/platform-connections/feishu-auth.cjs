@@ -10,16 +10,26 @@ const TOKEN_URL = 'https://open.feishu.cn/open-apis/authen/v2/oauth/token';
 function failure(code) {
   const messages = {
     abort: '已取消本次飞书授权', expired_token: '飞书授权已过期，请重新扫码',
-    access_denied: '未获得飞书授权，请重新连接并在飞书中确认',
+    access_denied: '未获得飞书授权，请在飞书授权页查看详情',
+    account_unavailable: '当前飞书账号无法使用此应用，请切换账号',
+    admin_consent_required: '此应用需要组织审批，请联系飞书管理员',
     invalid_grant: '飞书登录已失效，请重新扫码授权',
     invalid_client: '飞书应用已失效，请在飞书开放平台检查应用状态',
     brand: '当前插件支持飞书账号，请使用飞书完成扫码',
     response: '飞书授权返回不完整，请重新连接',
     identity: '未能确认飞书个人身份，请重新扫码授权',
+    identity_mismatch: '飞书个人身份或组织不匹配，请切换到原账号',
     network: '暂时无法连接飞书，请检查网络后重试',
-    scope: '飞书未授予所需权限，请重新连接并确认权限',
+    scope: '飞书未授予所需权限，请先申请应用权限',
+    unknown: '飞书授权未完成，请在飞书授权页查看详情',
   };
-  return Object.assign(Error(messages[code] || '飞书授权未完成，请检查应用权限或企业审批后重试'), { code });
+  if (code === 'invalid_scope' || code === 'insufficient_scope') code = 'scope';
+  if (typeof code !== 'string' || !Object.hasOwn(messages, code)) code = 'unknown';
+  // Never pass the provider's error text, identifiers or unrecognized codes to the renderer.
+  return Object.assign(Error(messages[code]), { code, authIssue: code });
+}
+function failed(response, data) {
+  return !response.ok || data.error || (data.code != null && data.code !== 0 && data.code !== '0');
 }
 function check(signal) { if (signal?.aborted) throw failure(signal.reason?.code === 'brand' ? 'brand' : signal.reason?.name === 'TimeoutError' ? 'expired_token' : 'abort'); }
 function seconds(value, fallback, max = 3600) {
@@ -74,7 +84,9 @@ async function registerApp(app, { signal, progress }) {
     if (result.user_info?.tenant_brand && result.user_info.tenant_brand !== 'feishu') throw failure('brand');
     if (!/^cli_[a-zA-Z0-9]{5,100}$/.test(result.client_id) || typeof result.client_secret !== 'string' ||
         !result.client_secret || result.client_secret.length > 512) throw failure('response');
-    return { appId: result.client_id, appSecret: result.client_secret };
+    const owner = result.user_info?.open_id;
+    if (owner != null && (typeof owner !== 'string' || !owner || owner.length > 512)) throw failure('response');
+    return { appId: result.client_id, appSecret: result.client_secret, ...(owner ? { registrationOpenId: owner } : {}) };
   } catch (error) {
     if (signal?.aborted) check(signal);
     throw failure(error.code || (active.aborted ? 'expired_token' : 'network'));
@@ -113,7 +125,7 @@ async function authorize(value, { signal, progress, fetchImpl = fetch, sleep = d
     form({ client_id: value.appId, scope: SCOPES.join(' ') },
       { Authorization: 'Basic ' + Buffer.from(value.appId + ':' + value.appSecret).toString('base64') }), signal, fetchImpl);
   const data = started.data;
-  if (!started.response.ok || data.error) throw failure(data.error || 'response');
+  if (failed(started.response, data)) throw failure(data.error || 'unknown');
   if (typeof data.device_code !== 'string' || !data.device_code || data.device_code.length > 4096) throw failure('response');
   const url = authUrl(data.verification_uri_complete || data.verification_uri);
   const expiresAt = now() + seconds(data.expires_in, 240) * 1000;
@@ -138,7 +150,13 @@ async function authorize(value, { signal, progress, fetchImpl = fetch, sleep = d
     const result = reply.data;
     if (result.error === 'authorization_pending') continue;
     if (result.error === 'slow_down') { interval = Math.min(interval + 5, 60); continue; }
-    if (!reply.response.ok || result.error) throw failure(result.error || 'response');
+    if (failed(reply.response, result)) throw failure(result.error || 'unknown');
+    // Device grants may omit scope when it matches the request. Reject explicitly partial grants.
+    if (Object.hasOwn(result, 'scope')) {
+      const granted = new Set(typeof result.scope === 'string' ? result.scope.split(/\s+/) : []);
+      if (result.refresh_token) granted.add('offline_access');
+      if (SCOPES.some(scope => !granted.has(scope))) throw failure('scope');
+    }
     return tokens(result, now());
   }
   throw failure('expired_token');
@@ -147,13 +165,14 @@ async function userInfo(accessToken, signal, fetchImpl = fetch) {
   const { response, data } = await json('https://open.feishu.cn/open-apis/authen/v1/user_info',
     { method: 'GET', headers: { Authorization: 'Bearer ' + accessToken } }, signal, fetchImpl);
   if (!response.ok || data.code !== 0 || typeof data.data?.open_id !== 'string' || !data.data.open_id) throw failure('identity');
-  return { openId: data.data.open_id, name: String(data.data.name || '飞书用户').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80) };
+  return { openId: data.data.open_id, name: String(data.data.name || '飞书用户').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80),
+    ...(typeof data.data.tenant_key === 'string' && data.data.tenant_key ? { tenantKey: data.data.tenant_key } : {}) };
 }
 async function refresh(value, signal, fetchImpl = fetch) {
   if (!value.refreshToken || (value.refreshExpiresAt && value.refreshExpiresAt <= Date.now())) throw failure('invalid_grant');
   const { response, data } = await json(TOKEN_URL, form({ grant_type: 'refresh_token',
     refresh_token: value.refreshToken, client_id: value.appId, client_secret: value.appSecret }), signal, fetchImpl);
-  if (!response.ok || data.error || (data.code && data.code !== 0)) throw failure(data.error || 'invalid_grant');
+  if (failed(response, data)) throw failure(data.error || 'invalid_grant');
   return tokens(data, Date.now(), value);
 }
 module.exports = { SCOPES, registerApp, authorize, userInfo, refresh, authUrl, failure, check };

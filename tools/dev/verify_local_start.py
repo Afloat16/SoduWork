@@ -264,7 +264,10 @@ def verify(*, desktop=False, temp_root: Path | None = None):
         duplicate_log.close()
         assert request(base, "/readyz")["ready"]
         checks.append("duplicate-launch-does-not-disrupt-service")
-        secret_before = json.loads((state / "local-service.json").read_text())["authSecret"]
+        catalog = json.loads((state / "local-service.json").read_text())
+        assert "authSecret" not in catalog and "connectorSecret" not in catalog
+        key_ref = catalog["keyRef"]
+        assert (state.parent / ".soduwork-source-keys" / key_ref).is_file()
         stamps = {p.name: p.stat().st_mtime_ns for p in state.glob("*.sha256")}
         stop(child, base)
         if desktop:
@@ -288,7 +291,7 @@ def verify(*, desktop=False, temp_root: Path | None = None):
         assert request(base, "/api/v1/admin/tasks/" + task["id"], token=token)["title"] == task["title"]
         saved = next(row for row in request(base, attachment_path, token=token) if row["id"] == attachment["id"])
         assert request(base, saved["url"], raw=True) == content
-        assert json.loads((state / "local-service.json").read_text())["authSecret"] == secret_before
+        assert json.loads((state / "local-service.json").read_text())["keyRef"] == key_ref
         assert {p.name: p.stat().st_mtime_ns for p in state.glob("*.sha256")} == stamps
         assert request(base, "/api/v1/admin/login", {"user": "admin", "pass": password})["token"]
         checks.append("restart-preserves-account-login-token-task-attachment-and-build-cache")

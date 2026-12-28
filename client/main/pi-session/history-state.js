@@ -34,7 +34,7 @@ function archivedTurnState(entries) {
       if (message.stopReason === 'toolUse') return 'interrupted';
       if (message.stopReason === 'aborted') return 'aborted';
       if (message.stopReason === 'error') return 'unreachable';
-      if (message.stopReason === 'length') return 'incomplete';
+      if (message.stopReason === 'length' || turnOutcome.emptyAssistantStop(message)) return 'incomplete';
       return 'idle';
     }
     if (message.role === 'toolResult' || message.role === 'user') return 'interrupted';
@@ -56,7 +56,8 @@ function archiveTurn() {
           user = { type: 'message', message: { role: 'user', sentAt: stored.sentAt, submissionId: stored.submissionId } };
           stopped = null;
         }
-        last = { type: 'message', message: { role: message.role, stopReason: message.stopReason } };
+        last = { type: 'message', message: { role: message.role, stopReason: message.stopReason,
+          ...(turnOutcome.emptyAssistantStop(message) ? { content: [] } : {}) } };
       } else if (entry?.customType === turnOutcome.ENTRY_TYPE && entry.data?.kind === 'stopped') {
         stopped = { type: 'custom', customType: turnOutcome.ENTRY_TYPE, data: {
           kind: 'stopped', sentAt: entry.data.sentAt, submissionId: entry.data.submissionId } };

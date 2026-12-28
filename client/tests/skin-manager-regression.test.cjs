@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const manager = fs.readFileSync(path.join(root, 'components/skin-manager/skin-manager.js'), 'utf8');
+const skinCss = fs.readFileSync(path.join(root, 'components/skin-manager/skin-manager.css'), 'utf8');
+const desk = fs.readFileSync(path.join(root, 'desk.html'), 'utf8');
 const registry = fs.readFileSync(path.join(root, 'core/skin-registry.js'), 'utf8');
 const store = fs.readFileSync(path.join(root, 'core/store.js'), 'utf8');
 
@@ -16,8 +18,8 @@ test('skin settings no longer renders or auto-connects the cloud status bar', ()
 
 test('retired bunny skin is not listed and old config falls back safely', () => {
   assert.equal(registry.includes("id:'bunny-cream'"), false);
-  assert.match(store, /cfg\._lastSkinId==='bunny-cream'/);
-  assert.match(store, /cfg\._lastSkinId='bear-vivid'/);
+  assert.match(store, /SkinRegistry\.migrateSkin/);
+  assert.doesNotMatch(store, /cfg\._lastSkinId='bear-vivid'/);
 });
 
 test('flat glass ball uses the real preview content instead of the blank top crop', () => {
@@ -33,10 +35,17 @@ test('section hint keeps its translatable text as its own DOM node', () => {
   assert.equal(/class="hint">· [^<]/.test(manager), false);
 });
 
-test('applying a skin announces the translated skin name', () => {
+test('applying a skin refreshes the picker without a desktop announcement', () => {
   const model = fs.readFileSync(path.join(root, 'components/skin-manager/skin-model.js'), 'utf8');
-  assert.match(model, /translateText\(s\.name\)/);
-  assert.match(model, /换上「' \+ shownName \+ '」~/);
+  assert.match(model, /renderSkinGrid\(\)/);
+  assert.doesNotMatch(model, /petSay\(|换上「/);
+});
+
+test('motion control uses a compact switch without a decorative color strip', () => {
+  assert.match(desk, /id="titlebarMotion"/);
+  assert.doesNotMatch(desk, /motion-sample/);
+  assert.match(skinCss, /#skinBody \.skin-display-motion\.pref-switch input/);
+  assert.doesNotMatch(skinCss, /motion-sample/);
 });
 
 test('non-Chinese locales load localized preview shots with the zh fallback wired', () => {

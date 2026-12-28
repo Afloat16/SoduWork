@@ -107,12 +107,21 @@ def t_codex_temp_boundary() -> None:
                 runtime_ref="../chat:one")
             ok(again.get("CODEX_HOME") == runtime_home, "同一会话续聊复用同一 Codex 状态目录")
 
-            pi_env = local_base._env_for(
-                local_base._PROFILES["pi"], {"local_workspace_root": work,
-                    "llm": {"base": "http://model.invalid/v1", "model": "fixture",
-                            "key": "fixture-model-key"}}, runtime_ref="pi-temp-boundary")
-            ok(pi_env.get("TEMP") == os.path.join(work, "temp"),
-               "其他底座仍严格使用用户设定工作根下的 temp", pi_env.get("TEMP"))
+            private = {"CONNECTOR_CONFIG_KEY": "fixture-key", "AUTH_SECRET": "fixture-secret",
+                       "SODUWORK_MCP_SERVERS_JSON": "fixture-settings"}
+            with patch.dict(os.environ, private):
+                pi_env = local_base._env_for(
+                    local_base._PROFILES["pi"], {"local_workspace_root": work,
+                        "runtimeSecrets": {"UNRELATED_ALIAS": "CONNECTOR_CONFIG_KEY"},
+                        "llm": {"base": "http://model.invalid/v1", "model": "fixture",
+                                "key": "fixture-model-key"}}, runtime_ref="pi-temp-boundary")
+            ok(not set(pi_env).intersection(private) and "UNRELATED_ALIAS" not in pi_env,
+               "本地底座不继承连接配置、加密密钥或密钥别名")
+            scratch = Path(pi_env.get("TEMP", ""))
+            ok(scratch.is_dir() and scratch.parent == Path(data).resolve() / "agent-runtimes" / "temp"
+               and str(scratch) == pi_env.get("TMP") == pi_env.get("TMPDIR")
+               and not Path(work, "temp").exists(),
+               "Pi 临时文件留在 Runner 私有目录内，不写入项目", scratch)
         finally:
             if old is None:
                 os.environ.pop("CODEX_HOME", None)

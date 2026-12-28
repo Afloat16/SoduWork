@@ -36,6 +36,17 @@ test('Google/Graph 身份探测限制返回字段，不读文件/邮件', async 
   }
 });
 
+test('Drive rejects invalid subjects and contradictory success responses without leaking identity details', async () => {
+  const drive = spec('google-drive', { GOOGLE_ACCESS_TOKEN: 'fixture-token' });
+  for (const payload of [{ user: { permissionId: 'private-identity' }, error: 'private-error' },
+    ...[true, 1, ' ', 'x'.repeat(257), 'x\ny', {}, []].map(permissionId => ({ user: { permissionId } }))]) {
+    const result = await probe(drive, { fetchImpl: async () => new Response(JSON.stringify(payload)) });
+    assert.equal(result.authenticationTested, false);
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-token|private-/);
+  }
+});
+
 test('空身份响应不能伪装授权成功', async () => {
   for (const payload of ['{}', 'null', '[]', '"success"']) {
     const out = await probe(spec('figma', { FIGMA_PAT: 'fixture-pat' }), { fetchImpl: async () => new Response(payload) });

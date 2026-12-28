@@ -9,7 +9,7 @@ function fixture() {
   const storage = { getItem: key => values.get(key) || null, setItem: (key, value) => {
     if (blocked) throw Error('quota exceeded'); values.set(key, value);
   } };
-  return { api: window.WorkspaceSidebarState, values, storage, block: () => { blocked = true; },
+  return { window, api: window.WorkspaceSidebarState, values, storage, block: () => { blocked = true; },
     create: key => window.WorkspaceSidebarState.create({ storage, key: key || 'one' }) };
 }
 const ids = rows => Array.from(rows, row => row.id);
@@ -309,7 +309,7 @@ test('one conversation belongs to exactly one group, pin and recent moves are re
   assert.equal(s.view([a, b]).pinned.length, 0);
   assert.deepEqual(ids(s.view([a, b]).recent), ['a', 'b']);
 });
-test('recent and project conversations default to creation-time descending, then keep a manual drag order', () => {
+test('recent and project conversations without send receipts use creation time, then keep a manual drag order', () => {
   const f = fixture(), s = f.create();
   const older = { id: 'older', title: '较早', createdAt: 100 };
   const newer = { id: 'newer', title: '较新', createdAt: 300 };
@@ -323,6 +323,199 @@ test('recent and project conversations default to creation-time descending, then
   assert.deepEqual(ids(s.view([older, newer]).projects[0].items), ['older', 'newer']);
   const reloaded = f.create();
   assert.deepEqual(ids(reloaded.view([older, newer]).projects[0].items), ['older', 'newer']);
+});
+
+for (const section of ['recent', 'project']) {
+  test(section + ' promotes only accepted user turns and retains their order after reload', () => {
+    const f = fixture(), s = f.create();
+    const time = minute => Date.UTC(2026, 11, 25, 9, minute);
+    const a = { id: 'A', title: 'First', createdAt: time(0), at: time(0) };
+    const b = { id: 'B', title: 'Second', createdAt: time(5), at: time(5) };
+    const rows = [a, b];
+    if (section === 'project') {
+      const id = s.saveProject({ name: 'Example' });
+      for (const row of rows) s.fileChat(row.id, id, row);
+    }
+    const order = store => {
+      const view = store.view(rows);
+      return ids(section === 'project' ? view.projects[0].items : view.recent);
+    };
+    assert.deepEqual(order(s), ['B', 'A']);
+    assert.equal(s.recordSend('A', time(15)), true);
+    assert.deepEqual(order(s), ['A', 'B']);
+    Object.assign(b, { title: 'Renamed', state: 'completed', at: time(17), updatedAt: time(17) });
+    assert.deepEqual(order(s), ['A', 'B']);
+    assert.deepEqual(order(f.create()), ['A', 'B']);
+    assert.deepEqual(ids(f.create('other').view(rows).recent), ['B', 'A']);
+    assert.equal(s.recordSend('A', time(8)), false, 'late acknowledgement cannot roll back a newer send');
+    s.recordSend('B', time(11));
+    assert.deepEqual(order(s), ['A', 'B']);
+    s.recordSend('B', time(18));
+    assert.deepEqual(order(s), ['B', 'A']);
+  });
+}
+
+function deferredSidebar(f) {
+  const timers = new Map(), writes = [];
+  let sequence = 0;
+  f.window.setTimeout = fn => { timers.set(++sequence, fn); return sequence; };
+  f.window.clearTimeout = id => timers.delete(id);
+  const storage = { ...f.storage, setItem(key, value) {
+    if (key === f.api.sendTimesKey('one')) writes.push(JSON.parse(value));
+    f.storage.setItem(key, value);
+  } };
+  const store = f.api.create({ storage, key: 'one', deferSendWrites: true });
+  return { store, timers, writes, tick() { for (const fn of [...timers.values()]) fn(); } };
+}
+
+test('a burst updates the current view immediately and saves the latest timestamps once', () => {
+  const f = fixture(), { store, timers, writes, tick } = deferredSidebar(f);
+  const rows = [{ id: 'a', createdAt: 10 }, { id: 'b', createdAt: 20 }];
+  store.view(rows);
+  for (let at = 30; at < 80; at++) store.recordSend('a', at);
+  assert.deepEqual(ids(store.view(rows).recent), ['a', 'b']);
+  assert.equal(timers.size, 1);
+  assert.equal(writes.length, 0);
+  tick();
+  assert.deepEqual(writes, [[['a', 79]]]);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['a', 'b']);
+  store.recordSend('b', 80);
+  store.flushSends();
+  tick();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['b', 'a']);
+});
+
+test('a deferred write merges another window and cannot roll back a newer receipt or restore a forgotten row', () => {
+  const f = fixture(), { store, tick } = deferredSidebar(f);
+  store.recordSend('a', 10);
+  store.recordSend('b', 20);
+  const other = f.create();
+  other.recordSend('a', 30);
+  other.recordSend('c', 40);
+  tick();
+  const saved = () => Object.fromEntries(JSON.parse(f.values.get(f.api.sendTimesKey('one'))));
+  assert.deepEqual(saved(), { a: 30, b: 20, c: 40 });
+  store.recordSend('b', 50);
+  store.forget('b');
+  tick();
+  assert.deepEqual(saved(), { a: 30, c: 40 });
+});
+
+test('only a strictly newest single change can bypass the full sidebar sort', () => {
+  const f = fixture(), s = f.create(), moves = [];
+  const rows = [{id: 'a', createdAt: 100}, {id: 'b', createdAt: 200}, {id: 'c', createdAt: 300}];
+  const send = (id, at) => s.recordSend(id, at, target => moves.push(target));
+  s.view(rows);
+  send('a', 500);
+  send('b', 400);
+  assert.deepEqual(ids(s.view(rows).recent), ['a', 'b', 'c']);
+  send('c', 500);
+  f.create().recordSend('b', 550);
+  send('a', 600);
+  assert.deepEqual(moves, ['a', null, null, null]);
+  assert.deepEqual(ids(s.view(rows).recent), ['a', 'b', 'c']);
+  const entries = Array.from({length: 4096}, (_, i) => ['chat-' + i, i + 1]);
+  f.values.set(f.api.sendTimesKey('one'), JSON.stringify(entries));
+  s.view(rows);
+  send('b', 5000);
+  assert.equal(moves.at(-1), null);
+  const saved = new Map(JSON.parse(f.values.get(f.api.sendTimesKey('one'))));
+  assert.equal(saved.size, 4096);
+  assert.equal(saved.has('chat-0'), false);
+});
+
+test('a legacy transcript timestamp cannot overwrite a send on reload and deletion removes the receipt', () => {
+  const f = fixture(), s = f.create();
+  const rows = [{ id: 'A', at: 600 }, { id: 'B', createdAt: 500 }];
+  s.recordSend('A', 400);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['B','A']);
+  s.forget('A');
+  assert.deepEqual(ids(f.create().view(rows).recent), ['A','B']);
+});
+
+test('the next send releases only its own manual group, keeping pins and project order', () => {
+  const f = fixture(), s = f.create();
+  const rows = Array.from('abcdefghi', (id, i) => ({ id, createdAt: 100 + i }));
+  const first = s.saveProject({ name: 'First' }), second = s.saveProject({ name: 'Second' });
+  s.reorderProjects([second, first]);
+  for (const [i, row] of rows.entries()) if (i < 6) s.fileChat(row.id, i < 3 ? first : second, row);
+  s.togglePin('d', rows[3], rows);
+  s.togglePin('e', rows[4], rows);
+  s.move(rows[0], first, 'c', rows);
+  s.move(rows[3], second, 'f', rows);
+  s.togglePin('d', rows[3], rows);
+  s.move(rows[6], 'recent', 'i', rows);
+  const check = (store, recent, one, two) => {
+    const view = store.view(rows);
+    assert.deepEqual(ids(view.projects), [second, first]);
+    assert.deepEqual(ids(view.pinned), ['e', 'd']);
+    assert.deepEqual(ids(view.recent), [...recent]);
+    assert.deepEqual(ids(view.projects[1].items), [...one]);
+    assert.deepEqual(ids(view.projects[0].items), [...two]);
+  };
+  const reopened = f.create(), moves = [];
+  const send = (id, at) => reopened.recordSend(id, at, target => moves.push(target));
+  check(reopened, 'gih', 'acb', 'dfe');
+  send('h', 300);
+  check(reopened, 'hig', 'acb', 'dfe');
+  send('b', 310);
+  check(reopened, 'hig', 'bca', 'dfe');
+  send('e', 320);
+  check(f.create(), 'hig', 'bca', 'efd');
+  send('a', 330);
+  send('i', 340);
+  check(f.create(), 'ihg', 'abc', 'efd');
+  assert.deepEqual(moves, [null, null, null, 'a', 'i']);
+  reopened.move(rows[8], first, '', rows);
+  check(reopened, 'hg', 'abci', 'efd');
+  assert.equal(send('i', 200), false);
+  check(reopened, 'hg', 'abci', 'efd');
+  send('c', 350);
+  check(f.create(), 'hg', 'ciab', 'efd');
+  reopened.move(rows[2], 'recent', '', rows);
+  check(reopened, 'hgc', 'iab', 'efd');
+  send('g', 360);
+  check(f.create(), 'gch', 'iab', 'efd');
+});
+
+test('project admission before filing releases its own group without syncing layout or disturbing recent', () => {
+  const f = fixture(), s = f.create(), project = s.saveProject({ name: 'Work' });
+  const rows = Array.from('abcd', (id, i) => ({ id, createdAt: 100 + i }));
+  s.move(rows[0], project, '', rows);
+  s.move(rows[1], project, '', rows);
+  s.move(rows[2], 'recent', 'd', rows);
+  let syncs = 0;
+  const composer = f.api.create({ storage: f.storage, key: 'one', onChange: () => syncs++ });
+  composer.recordSend('new', 300, null, project);
+  assert.equal(syncs, 0);
+  const added = { id: 'new', createdAt: 200 };
+  s.fileChat('new', project, added, { ifUnassigned: true });
+  const view = f.create().view([...rows, added]);
+  assert.deepEqual(ids(view.recent), ['c', 'd']);
+  assert.deepEqual(ids(view.projects[0].items), ['new', 'b', 'a']);
+  s.move(rows[0], project, 'new', rows);
+  composer.recordSend('c', 400, null, project);
+  const after = f.create().view([...rows, added]);
+  assert.deepEqual(ids(after.projects[0].items), ['a', 'new', 'b']);
+  assert.equal(after.manualOrder.recent, false, 'an explicit move takes precedence over the original project hint');
+});
+
+test('a second drop starts from the latest send order without reviving a previous drop', () => {
+  const f = fixture(), s = f.create();
+  const rows = Array.from('abcd', (id, i) => ({ id, createdAt: 100 + i }));
+  s.move(rows[0], 'recent', 'b', rows);
+  assert.deepEqual(ids(s.view(rows).recent), ['d', 'c', 'a', 'b']);
+  s.recordSend('b', 200);
+  s.recordSend('a', 300);
+  const reopened = f.create();
+  assert.deepEqual(ids(reopened.view(rows).recent), ['a', 'b', 'd', 'c']);
+  reopened.move(rows[2], 'recent', 'a', rows);
+  const after = f.create().view(rows);
+  assert.deepEqual(ids(after.recent), ['c', 'a', 'b', 'd']);
+  assert.equal(after.hasPlacement('a'), true, 'the explicit move still prevents delayed project filing');
+  assert.equal(after.hasPlacement('b'), false);
 });
 
 test('first project drag preserves the visible order of the other conversations', () => {
@@ -917,3 +1110,17 @@ for (const status of [200, 409, 'lost response']) {
     }
   });
 }
+
+test('a stable remote project repaint cannot trigger another sync through remember', async () => {
+  const f = fixture();
+  let reads = 0, sync;
+  const store = f.api.create({ storage: f.storage, key: 'one', onChange: () => { void sync.run(); } });
+  const remote = { id: 'project-mobile', name: 'Mobile', revision: 1, chatIds: ['cloud-task:task-one'] };
+  sync = f.api.projectSync({ store, storage: f.storage, key: 'one', current: () => reads < 4, api: {
+    conversationProjects: async () => { reads++; return { items: [remote] }; },
+    saveConversationProject: () => assert.fail('unchanged remote project'),
+  }, changed: () => store.remember([]) });
+  await sync.run();
+  assert.equal(reads, 1);
+  assert.equal(store.get().projects[0].id, remote.id);
+});

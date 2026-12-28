@@ -66,11 +66,14 @@ function write(app, identity, key, id, tags, draft = false, generation = '') {
   try { fs.renameSync(tmp, file); }
   finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
 }
+function hasAccountData(app, key, scope) {
+  const { account } = runtime.paths(app, key, scope);
+  return fs.readdirSync(account).some(name => name !== '.soduwork-hub-binding.json');
+}
 function create(app, identity, key, tags, available) {
   const profile = resolve(app, identity, key);
-  const { account } = runtime.paths(app, key, profile.scope);
   // Never claim an existing or partially recovered legacy credential directory.
-  const empty = available && !profile.recorded && !fs.readdirSync(account).some(name => name !== '.soduwork-hub-binding.json');
+  const empty = available && !profile.recorded && !hasAccountData(app, key, profile.scope);
   const connectionId = empty ? DEFAULT : crypto.randomUUID();
   write(app, identity, key, connectionId, tags, true, crypto.randomUUID());
   return connectionId;
@@ -83,6 +86,24 @@ function discard(app, identity, key, profile) {
   const marker = path.join(runtime.paths(app, key, profile.scope).account, lifecycle.MARKER);
   fs.rmSync(marker, { force: true });
   fs.unlinkSync(location(app, identity, key, profile.connectionId));
+}
+function remove(app, identity, key, profile, revision) {
+  if (!matches(app, identity, key, profile.scope, profile)) throw missing();
+  const lifecycle = require('./account-lifecycle.cjs');
+  const saved = lifecycle.read(app, key, profile.scope);
+  if (!saved.disconnected || !saved.cleanupPending || saved.revision !== revision) throw missing();
+  // Keep the account discoverable until every credential and registration is gone.
+  const file = location(app, identity, key, profile.connectionId);
+  lifecycle.clear(app, key, profile.scope);
+  fs.unlinkSync(path.join(runtime.paths(app, key, profile.scope).account, lifecycle.MARKER));
+  if (profile.recorded) {
+    try { fs.unlinkSync(file); }
+    catch (error) {
+      // Keep the failed removal retryable even if only the profile directory is read-only.
+      lifecycle.begin(app, key, profile.scope, true, () => saved.registration);
+      throw error;
+    }
+  }
 }
 function matches(app, identity, key, scope, profile) {
   if (!profile) return runtime.platformScope(app, identity, key) === scope;
@@ -107,4 +128,4 @@ function info(profile) {
     ...(profile.draft && profile.generation ? { draftToken: profile.generation } : {}),
     ...(provider === 'feishu' ? { registrationName: registrationName(scope, profile) } : {}) };
 }
-module.exports = { create, ids, resolve, write, discard, matches, checkTags, registrationName, info, DEFAULT };
+module.exports = { create, ids, resolve, write, discard, remove, hasAccountData, matches, checkTags, registrationName, info, DEFAULT };

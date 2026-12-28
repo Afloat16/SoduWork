@@ -10,6 +10,7 @@
 const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const GLM_LEVEL_MAP = { off: null, minimal: null, low: 'low', medium: null,
   high: 'high', xhigh: null, max: 'max' };
+const MINIMAX_LEVEL_MAP = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
 
 function text(value) { return String(value == null ? '' : value).trim().toLowerCase(); }
 
@@ -48,6 +49,12 @@ function profile(model) {
   // value when the profile is passed through a second time (for example when
   // writing Pi's models.json or registering a provider for a turn).
   let format = text(value.thinkingFormat || value.reasoningFormat || value.format);
+  // MiniMax Chat Completions defaults to max when effort is omitted. Match
+  // the transport identity before Pi replaces it with a private reference.
+  const adaptive = /(?:^|\/)minimax-(?:m4(?:-highspeed)?|m3\.1-flash)$/.test(id) &&
+    explicit !== false && explicitEffort !== false && mode !== 'none' &&
+    (!format || format === 'openai' || format === 'openrouter');
+  if (adaptive && !format) format = 'openai';
   let hinted = Boolean(format);
   if (!format && /deepseek/.test(key)) { format = 'deepseek'; hinted = true; }
   else if (!format && /(?:glm|zhipu|zai)/.test(key)) { format = 'zai'; hinted = true; }
@@ -68,6 +75,11 @@ function profile(model) {
     // GLM 5.3 standard endpoints reject disabled/minimal/medium. Pi clamps a
     // requested off level to low without pretending that thinking is disabled.
     Object.assign(thinkingLevelMap, { ...GLM_LEVEL_MAP, ...thinkingLevelMap, off: null });
+  }
+  if (adaptive) {
+    // Pi clamps a saved off/minimal choice to the first available effort.
+    // Preserve gateway-specific aliases and disabled higher levels.
+    Object.assign(thinkingLevelMap, { ...MINIMAX_LEVEL_MAP, ...thinkingLevelMap, off: null, minimal: null });
   }
   // Some OpenAI-compatible gateways always emit hidden reasoning and reject
   // every attempt to disable it. Marking `off` as null makes Pi clamp the

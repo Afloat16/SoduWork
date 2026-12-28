@@ -1,8 +1,9 @@
-.skill-sharing{margin:20px 24px;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg-0)}
-.skill-sharing>header{display:flex;align-items:center;gap:16px;margin-bottom:14px}
-.skill-sharing>header>div{flex:1;min-width:0}.skill-sharing b{font-size:max(var(--font-min-readable, 14.5px), 14px);font-weight:600}
+.skill-sharing>header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:12px;color:var(--ink-3)}
+.skill-sharing-pending{color:var(--accent);background:var(--accent-soft);padding:1px 7px;border-radius:12px;font-variant-numeric:tabular-nums}
+.skill-sharing b{font-size:max(var(--font-min-readable, 14.5px), 14px);font-weight:600}
 .skill-sharing p{font-size:max(var(--font-min-readable, 14.5px), 13px);line-height:1.6;color:var(--ink-3);margin:4px 0}
-.skill-sharing-empty{padding:12px 0}
+.skill-sharing-empty{padding:34px 12px;text-align:center;background:var(--surface-1);border-radius:10px}
+@media(max-width:780px){.skill-sharing-row{flex-wrap:wrap}.skill-sharing-copy{flex-basis:70%}}
 .skill-sharing-list{display:flex;flex-direction:column;max-height:350px;overflow:auto}
 .skill-sharing-row{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:13px 0;border:0;border-top:1px solid var(--line);background:none;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 13px);color:var(--ink-2)}
 .skill-sharing-row:hover{background:var(--bg-1)}.skill-sharing-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}

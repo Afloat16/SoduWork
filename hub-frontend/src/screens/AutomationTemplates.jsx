@@ -189,12 +189,12 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
         placeholder={tx("团队日报")} />
         <small className="at-field-hint" id={`${formId}-name-hint`}>{tx("1–80 个字符，支持多语言和常用符号，不能全为空白或包含换行、控制字符。")}</small>
         {touched.name && errors.name && <small className="at-field-error" id={`${formId}-name-error`} role="status">{errors.name}</small>}</label>
-      <label className="wide"><span>{tx("一句话说明")}</span><input maxLength="240" value={value.description}
+      <label><span>{tx("一句话说明")}</span><input maxLength="240" value={value.description}
         onChange={(e) => set('description', e.target.value)} placeholder={tx("让团队每天自动收到一份日报")} /></label>
-      <label className="wide"><span>{tx("生成需求标题")}</span><input maxLength="200" value={value.title}
+      <label><span>{tx("生成需求标题")}</span><input maxLength="200" value={value.title}
         onChange={(e) => set('title', e.target.value)} placeholder={tx("每日工作总结")} /></label>
       <label className="wide"><span id={`${formId}-note-label`}>{tx("交给 AI 的工作说明")}</span>
-        <textarea ref={noteRef} required maxLength="8000" rows="5" value={value.note}
+        <textarea ref={noteRef} required maxLength="8000" rows="4" value={value.note}
           aria-labelledby={`${formId}-note-label`} aria-describedby={`${formId}-note-hint`}
           onChange={(e) => set('note', e.target.value)} placeholder={tx("说明 AI 每次需要完成的工作、交付物和验收要求")} />
         <small className="at-field-hint" id={`${formId}-note-hint`}>{tx("写法示例：把会议记录整理成待办表。每行列出任务、负责人和截止日期，缺失项写“待确认”。")}</small></label>
@@ -273,7 +273,7 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
 }
 
 export default function AutomationTemplates() {
-  const uiLocale = useLocale();
+  useLocale()
   const listRef = useViewportHeight(180)
   const [items, setItems] = useState(null)
   const [revision, setRevision] = useState(null)
@@ -282,6 +282,7 @@ export default function AutomationTemplates() {
   const [pendingDelete, setPendingDelete] = useState(null)
   const [busy, setBusy] = useState(false)
   const [toggling, setToggling] = useState(null)
+  const [visibility, setVisibility] = useState('all')
   const [error, setError] = useState('')
   const pendingLoad = useRef(null)
   function load() {
@@ -303,7 +304,8 @@ export default function AutomationTemplates() {
     return pendingLoad.current
   }
   useEffect(() => { load() }, [])
-  const enabled = useMemo(() => (items || []).filter((x) => x.enabled).length, [items, uiLocale])
+  const enabled = useMemo(() => (items || []).filter((x) => x.enabled).length, [items])
+  const visible = (items || []).filter(item => visibility === 'all' || Boolean(item.enabled) === (visibility === 'published'))
   async function save() {
     if (!editing || busy || conflict) return
     if (editing.updatedAt && !items.some(item => item.id === editing.id)) {
@@ -342,12 +344,48 @@ export default function AutomationTemplates() {
   if (items === null) return <Loading />
   return <section className="at-page">
     {conflict && !editing && <div role="alert"><p>{tx("模板已被其他管理员修改。请加载最新目录后重试。")}</p><button className="btn btn-ghost" onClick={() => { setPendingDelete(null); load() }}>{tx("重新加载")}</button></div>}
-    <div className="at-topbar"><div className="at-summary"><span><b>{items.length}</b>{tx(" 个模板")}</span><span><b>{enabled}</b>{tx(" 个已发布")}</span><span>{tx("模板只保存工作说明和默认节奏")}</span></div><button className="btn btn-primary at-create" disabled={busy} onClick={() => setEditing(blank())}><Icon name="plus" />{tx("新建模板")}</button></div>
-    <p className="at-visibility-hint">{tx("停用后客户端不再展示模板，已创建的自动化不受影响。")}</p>
-    {items.length === 0 && <div className="at-empty"><Icon name="box" /><b>{tx("还没有自动化模板")}</b><span>{tx("把团队重复工作配置一次，员工在客户端的自动化页面就能直接使用。")}</span><button className="btn btn-ghost" disabled={busy} onClick={() => setEditing(blank())}>{tx("创建第一个模板")}</button></div>}
-    <div className="at-list admin-viewport-list" ref={listRef} role="region" tabIndex={0} aria-label={tx("自动化模板")}>{items.map((item) => <article className={'at-card' + (item.enabled ? '' : ' off')} key={item.id}><div className="at-card-icon"><Icon name="activity" /></div><div className="at-card-main"><div className="at-card-title"><h3 title={item.name}>{item.name}</h3><code title={item.id}>{item.id}</code>{!item.enabled && <em>{tx("已停用")}</em>}</div><p title={item.description || item.note || tx("暂无说明")}>{item.description || item.note || tx("暂无说明")}</p><div className="at-card-meta"><span title={timingSummary(item)}>{timingSummary(item)}</span><span title={(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}>{(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}</span></div></div><div className="at-card-actions admin-card-actions"><button className="admin-card-action is-primary" disabled={busy} onClick={() => setEditing({ ...item, requiredCapabilities: [...(item.requiredCapabilities || [])] })}>{tx("编辑")}</button><button type="button" className="admin-card-action at-toggle" disabled={busy}
-        aria-busy={toggling === item.id} aria-label={item.enabled ? tx("停用模板「{0}」", [item.name]) : tx("启用模板「{0}」", [item.name])}
-        onClick={() => toggleEnabled(item)}>{toggling === item.id ? tx("保存中…") : item.enabled ? tx("停用") : tx("启用")}</button><button className="admin-card-action is-danger" disabled={busy} onClick={() => setPendingDelete(item)}>{tx("删除")}</button></div></article>)}</div>
+    <div className="at-topbar">
+      <div className="at-counts" role="group" aria-label={tx("自动化模板")}>
+        {[['all', tx("全部"), items.length], ['published', tx("已发布"), enabled],
+          ['disabled', tx("已停用"), items.length - enabled]].map(([key, label, count]) =>
+          <button key={key} type="button" disabled={busy} onClick={() => setVisibility(key)} aria-pressed={visibility === key}>
+            {label}<span>{count}</span>
+          </button>)}
+      </div>
+      <button className="btn btn-primary at-create" disabled={busy} onClick={() => setEditing(blank())}><Icon name="plus" />{tx("新建模板")}</button>
+    </div>
+    {items.length > 0 && <p id="at-visibility" className="at-visibility-hint" hidden>{tx("停用后客户端不再展示模板，已创建的自动化不受影响。")}</p>}
+    {items.length === 0 ? <div className="at-empty"><Icon name="box" /><b>{tx("还没有自动化模板")}</b></div> :
+      <div className="at-list admin-viewport-list" ref={listRef} role="region" tabIndex={0} aria-label={tx("自动化模板")}>
+        {!visible.length && <div className="at-empty"><b>{tx("当前筛选范围没有匹配记录")}</b></div>}
+        {visible.map(item => {
+          const timing = timingSummary(item)
+          const capabilities = (item.requiredCapabilities || []).map(key => capOptions.find(([id]) => id === key)?.[1] || key).join('、') || tx("基础对话")
+          const description = item.description || item.note
+          return <article className={'at-card' + (item.enabled ? '' : ' off')} key={item.id}>
+            <div className="at-card-icon" data-cycle={item.every} aria-hidden="true">
+              <Icon name={{ daily: 'sun', weekly: 'grid', monthly: 'layers', once: 'check' }[item.every] || 'activity'} />
+            </div>
+            <div className="at-card-main">
+              <div className="at-card-title">
+                <h3 title={item.name}>{item.name}</h3><code title={item.id}>{item.id}</code>
+                {!item.enabled && <em>{tx("已停用")}</em>}
+              </div>
+              {description && <p title={description}>{description}</p>}
+              </div>
+            <div className="at-card-meta"><span>{timing}</span><small>{capabilities}</small></div>
+            <div className="at-card-actions admin-card-actions">
+              <button className="admin-card-action is-primary" disabled={busy} onClick={() => setEditing({ ...item, requiredCapabilities: [...(item.requiredCapabilities || [])] })}>{tx("编辑")}</button>
+              <button type="button" className="admin-card-action at-toggle" disabled={busy}
+                title={item.enabled ? tx("停用后客户端不再展示模板，已创建的自动化不受影响。") : undefined}
+                aria-busy={toggling === item.id} aria-describedby={item.enabled ? 'at-visibility' : undefined}
+                aria-label={item.enabled ? tx("停用模板「{0}」", [item.name]) : tx("启用模板「{0}」", [item.name])}
+                onClick={() => toggleEnabled(item)}>{toggling === item.id ? tx("保存中…") : item.enabled ? tx("停用") : tx("启用")}</button>
+              <button className="admin-card-action is-danger" disabled={busy} onClick={() => setPendingDelete(item)}>{tx("删除")}</button>
+            </div>
+          </article>
+        })}
+      </div>}
     {editing && <Editor value={editing} items={items} onChange={setEditing} onCancel={() => setEditing(null)} onSave={save} busy={busy} conflict={conflict} onReload={load} />}
     {pendingDelete && <Confirm title={tx("删除模板")} text={tx("确定删除「{0}」吗？已创建的自动化不会受影响。", [pendingDelete.name])}
       danger confirmText={tx("删除")} onConfirm={() => remove(pendingDelete)} onClose={() => setPendingDelete(null)} />}

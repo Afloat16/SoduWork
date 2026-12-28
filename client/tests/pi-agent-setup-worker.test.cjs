@@ -18,11 +18,11 @@ test('an ordinary Pi turn manages the selected Runner through the production wor
     getPath:key => key === 'exe' ? process.execPath : path.join(root, key)};
   const second = 'runner-b', selected = 'runner-a', agentKey = 'codebuddy';
   const target = {runnerId:selected, agentKey};
-  const actions = ['inspect','install','status'];
+  const actions = ['inspect','install'];
   const toolName = 'soduwork_agent_setup';
   const final = 'The requested agent is installed on Runner A. Sign in before testing.';
   const mutations = [], modelReads = [], requests = [];
-  let installed = false, readOnly = false;
+  let installed = false, readOnly = false, reads = 0;
   const server = http.createServer(async (req,res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -43,6 +43,8 @@ test('an ordinary Pi turn manages the selected Runner through the production wor
       mutations.push(body); return json({jobId:'runner|' + selected + '|job1'});
     }
     if (decodeURIComponent(url.pathname) === '/api/v1/agent-setup/job/runner|' + selected + '|job1') {
+      if (++reads === 1) return json({id:'job1', key:agentKey, action:'install', state:'running',
+        phase:'verify', elapsedSeconds:5, idleSeconds:0});
       installed = true; return json({id:'job1',key:agentKey,action:'install',state:'done',ok:true});
     }
     if (!url.pathname.endsWith('/chat/completions')) return json({detail:'Unused fixture endpoint'},404);
@@ -89,7 +91,8 @@ test('an ordinary Pi turn manages the selected Runner through the production wor
     return opened.session;
   }
   const session = await chat('agent-setup-normal','standard','Inspect CodeBuddy on Runner A, install it there, and check the job.');
-  assert.equal(modelReads.length,4);
+  assert.equal(modelReads.length,3);
+  assert.equal(reads,2);
   assert.ok(modelReads.every(value => value.tools.includes(toolName)));
   assert.deepEqual(mutations,[{runnerId:selected,key:agentKey,action:'install'}]);
   assert.ok(requests.some(([,route]) => decodeURIComponent(route).endsWith('/runner|' + selected + '|job1')));
@@ -101,10 +104,7 @@ test('an ordinary Pi turn manages the selected Runner through the production wor
   assert.equal(plan.state,'inspected');
   assert.equal(plan.installed,false);
   assert.equal(plan.next,'install');
-  const receipt = latestResult(modelReads[2]);
-  assert.equal(receipt.state,'running');
-  assert.equal(receipt.operation,'install');
-  const outcome = latestResult(modelReads[3]);
+  const outcome = latestResult(modelReads[2]);
   assert.equal(outcome.state,'done');
   assert.equal(outcome.operation,'install');
   assert.equal(outcome.ok,true);

@@ -7,6 +7,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const MAX_BYTES = 128 * 1024 * 1024;
 const PARSE_GUARD_INTERVAL_MS = 250;
+const PARSE_BATCH_BYTES = 1024 * 1024;
+const PI_TAIL_BACKOFF_MS = Object.freeze([100, 300, 700, 1500]);
+const PI_TAIL_STABLE_LIMIT = 2;
 const EMPTY_JOURNAL = crypto.createHash('sha256').digest('hex');
 const failure = (code, message) => Object.assign(Error(message), { code });
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
@@ -58,13 +61,16 @@ function distinguishPiCalls(entries) {
   }
   return original;
 }
-function piTools(entries, snapshot) {
+function piTools(entries, snapshot, turns) {
   const ledger = new Map(), epoch = require('./message-time').epoch;
   let after = -1;
   for (const [index, entry] of entries.entries()) {
     const message = entry.type === 'message' ? entry.message : null;
     const at = epoch(message?.completedAt) || epoch(message?.timestamp) || epoch(entry.timestamp);
-    if (['user', 'assistant'].includes(message?.role)) after++;
+    // Replay hides automatic continuation prompts. Counting them as visible
+    // messages would move an unresolved receipt into the next user turn.
+    if (message?.role === 'user') after = turns.get(entry)?.userMessageIndex ?? after;
+    else if (message?.role === 'assistant') after++;
     if (message?.role === 'assistant' && !['error', 'aborted', 'length'].includes(message.stopReason)) {
       // Failed or truncated argument drafts never reach SDK tool execution.
       for (const [block, call] of (Array.isArray(message.content) ? message.content : []).entries()) {
@@ -107,7 +113,20 @@ function publicSnapshot(value = {}) {
   for (const name of ['goal', 'goalState', 'qualityPhase', 'qualityReason', 'activePlugins', 'turnMetrics', 'historyRecovery'])
     if (value[name] !== undefined) snapshot[name] = value[name];
   if (value.modelSelection?.name) snapshot.modelSelection = { name: value.modelSelection.name };
-  return JSON.parse(JSON.stringify(snapshot));
+  // Preserve the JSON-only contract and isolate mutable receipt metadata. Base64
+  // strings are immutable and can be shared without serializing the pixels again.
+  const images = [];
+  snapshot.tools = snapshot.tools.map((tool, i) => {
+    if (!Array.isArray(tool?.readImages)) return tool;
+    return { ...tool, readImages: tool.readImages.map((image, j) => {
+      if (typeof image?.data !== 'string') return image;
+      images.push([i, j, image.data]);
+      return { ...image, data: '' };
+    }) };
+  });
+  const copy = JSON.parse(JSON.stringify(snapshot));
+  for (const [i, j, data] of images) copy.tools[i].readImages[j].data = data;
+  return copy;
 }
 function extendsPiArchive(bytes, revision, previous) {
   if (!previous || previous.revision === revision) return true;
@@ -130,7 +149,39 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
-async function readPiArchive(app, session, id, guard, previous, knownOversizedPath) {
+function mayBePartialJson(error, line) {
+  // V8 reports the offset of a syntax error or an unexpected token. Only
+  // rule out retries for definite errors before EOF, keeping unknown formats retryable.
+  const offset = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message);
+  return offset ? Number(offset[1]) >= line.length : !error.message.startsWith('Unexpected token');
+}
+async function readPiArchive(app, session, id, guard, previous, knownOversizedPath, options = {}) {
+  // A reader can observe the final JSONL record mid-append. Reopen the file
+  // for each attempt, preserving all identity, ownership and prefix checks.
+  const retryDelays = options?.retryDelays;
+  const backoff = Array.isArray(retryDelays)
+    ? PI_TAIL_BACKOFF_MS.slice(0, retryDelays.length).map((limit, i) =>
+      Number.isFinite(retryDelays[i]) && retryDelays[i] >= 0 ? Math.min(limit, retryDelays[i]) : limit)
+    : PI_TAIL_BACKOFF_MS;
+  let lastTailStamp = '', stableTailReads = 0;
+  for (let attempt = 0; ; attempt++) {
+    try { return await readPiSnapshot(app, session, id, guard, previous, knownOversizedPath); }
+    catch (error) {
+      const tailStamp = error.incompletePiTailStamp;
+      if (!error.incompletePiTail || tailStamp === undefined || attempt >= backoff.length) throw error;
+      if (tailStamp && tailStamp === lastTailStamp) stableTailReads++;
+      else { lastTailStamp = tailStamp; stableTailReads = 0; }
+      // A writer that has not changed the archive for several fresh reads is
+      // not making progress. Stop early rather than repeatedly parsing a
+      // permanently torn 128 MB file, while still allowing two intervals for
+      // a slow append to finish.
+      if (stableTailReads >= PI_TAIL_STABLE_LIMIT) throw error;
+      await new Promise(resolve => setTimeout(resolve, backoff[attempt]));
+      guard();
+    }
+  }
+}
+async function readPiSnapshot(app, session, id, guard, previous, knownOversizedPath) {
   const found = await session.historyEntry(app, id, { strict: true, ...(knownOversizedPath ? { knownOversizedPath } : {}) });
   guard(found?.entry);
   if (!found?.ok || !found.entry?.path) {
@@ -151,15 +202,42 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
     bytes = await handle.readFile();
   } finally { await handle.close(); }
   guard();
+  const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
   const entries = [];
   // These bytes stay private until the final guard checks their own bindings.
   // Keep yielding on fast parses without re-reading all ownership metadata on every yield.
   let nextGuardAt = performance.now() + PARSE_GUARD_INTERVAL_MS;
-  for (const line of bytes.toString('utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try { entries.push(JSON.parse(line)); }
-    catch (_) { throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试'); }
-    if (entries.length % 500 === 0) {
+  // Decode individual JSONL records. A single non-ASCII message would otherwise
+  // expand the entire base64-heavy archive to a two-byte JS string.
+  const hash = crypto.createHash('sha256');
+  let batchStart = 0, batchCount = 0;
+  for (let start = 0; start < bytes.length;) {
+    const newline = bytes.indexOf(10, start);
+    const line = bytes.toString('utf8', start, newline < 0 ? bytes.length : newline);
+    start = newline < 0 ? bytes.length : newline + 1;
+    if (line.trim()) {
+      try { entries.push(JSON.parse(line)); }
+      catch (cause) {
+        const error = failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试');
+        if (newline < 0 && entries[0]?.type === 'session' && entries[0]?.id === id) {
+          error.incompletePiTail = true;
+          // A writer may have finished while we parsed the previous bytes.
+          // Never count a changed snapshot toward the stable-read limit.
+          if (mayBePartialJson(cause, line)) {
+            const stable = await unchanged().catch(checkError => {
+              if (checkError.code === 'ENOENT') return false;
+              throw checkError;
+            });
+            Object.defineProperty(error, 'incompletePiTailStamp', { value: stable ? stamp(before) : '' });
+          }
+        }
+        throw error;
+      }
+    }
+    if (++batchCount >= 500 || start - batchStart >= PARSE_BATCH_BYTES) {
+      hash.update(bytes.subarray(batchStart, start));
+      batchStart = start;
+      batchCount = 0;
       await new Promise(resolve => setImmediate(resolve));
       if (performance.now() >= nextGuardAt) {
         guard();
@@ -168,7 +246,6 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
     }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
-  const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
   if (!await unchanged()) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
   // Authorization must describe the bytes being replayed, not only the earlier
   // directory summary. A task binding may have been appended between those reads.
@@ -176,12 +253,12 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
   const owners = entries.filter(entry => entry?.type === 'custom' && entry.customType === 'soduwork.work-entry' &&
     entry.data?.version === 1).map(entry => entry.data.owner);
   guard({ id, ...binding, ...(owners.length ? { historyNativeOwners: owners } : {}) });
-  const revision = crypto.createHash('sha256').update(bytes).digest('hex');
+  const revision = hash.update(bytes.subarray(batchStart)).digest('hex');
   if (!extendsPiArchive(bytes, revision, previous))
     throw failure('NATIVE_HISTORY_DIVERGED', '原生会话记录与已保存的完整历史不一致，已保留本机副本。请恢复原档后继续');
   return { entries, revision, byteLength: bytes.length, before, indexedCwd: found.entry.cwd, unchanged };
 }
-async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath, isRunning } = {}) {
   const { entries, revision, byteLength, before, indexedCwd } = await readPiArchive(app, session, id, guard, previous, knownOversizedPath);
   const original = distinguishPiCalls(entries);
   const acc = require('../pi-session/event-stream').create({ archiveReplay: true });
@@ -192,7 +269,7 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
       turns.set(entry, { turnId, userMessageIndex });
     } });
   guard();
-  const snapshot = publicSnapshot(acc.state); piTools(entries, snapshot);
+  const snapshot = publicSnapshot(acc.state); piTools(entries, snapshot, turns);
   if (original.size) {
     for (const tool of snapshot.tools) if (original.has(tool.id)) tool.callId = original.get(tool.id);
     for (const message of snapshot.messages) for (const block of message.blocks || []) {
@@ -204,10 +281,10 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: indexedCwd } : row;
-  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 3 };
+  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 5 };
   if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
-  const artifacts = retired || id === row.id && !row.deliveryWorkspaceKey
-    ? require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns) : {};
+  const artifacts = require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns,
+    { htmlOnly: !retired && (id !== row.id || !!row.deliveryWorkspaceKey), deferCurrentTurn: isRunning?.() });
   if (artifacts.localWorkspace && before.nlink === 1n) {
     const firstUser = entries.find(entry => entry.type === 'message' && entry.message?.role === 'user');
     artifacts.localWorkspace.firstTurnAt = require('./message-time').epoch(firstUser?.timestamp);
@@ -539,7 +616,7 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
 }
 async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot, frozenPi,
   previousBusyRunnerIds = [],
-  expectedManifest, retainsScope = () => true,
+  expectedManifest, idlePi, isRunning, retainsScope = () => true,
   mayVerifyLegacyRetired = () => false, mayRecoverUnstartedPi = () => false,
   mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
@@ -548,6 +625,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   const parts = record ? [...record.segments, record.active] : [{ sessionId: row.id, adapterId: row.adapterId || 'pi' }];
   const snapshot = { messages: [], tools: [] }, sources = [], localToolReceipts = [];
   let localWorkspace, localJournal;
+  const localHtml = [];
   const previous = new Set(previousToolReceipts);
   const busyRunnerIds = new Set(previousBusyRunnerIds);
   const requirement = require('./requirement-history-preview.cjs').eligible(row);
@@ -591,6 +669,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       // the local journal before asking the subprocess to parse its first page.
       const pageLimit = part.adapterId !== 'pi' && await require('./oversized-runner-history.cjs').assertFits(app, part.sessionId, part.adapterId, guard);
       saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row, {
+        isRunning: index === nativeParts.length - 1 ? isRunning : undefined,
         knownOversizedPath: nativeParts.length === 1 && part.sessionId === row.id && row.path && mayPreviewOversizedPrefix() ? row.path : undefined })
         : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement, pageLimit);
     } catch (error) {
@@ -602,15 +681,17 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
           !record.deviceShared && !record.deviceTransferId && record.historyRecovery?.mode === 'device-history' &&
           !record.historyRecovery.transcriptTail && !record.historyRecovery.retiredRunnerSources?.length) {
         const recovery = require('./unstarted-pi-recovery.cjs');
-        const check = async () => {
+        const check = async reuse => {
           const valid = await mayRecoverUnstartedPi(record, () => recovery.verified({
-            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision }));
+            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision, reuse }));
           verifyManifest();
           return valid;
         };
         // Keep the independent checkpoint (including native revisions and tool
         // receipts). Only genuine absence permits the existing continuation path.
-        if (await check()) {
+        // An idle handle can be inspected for preview or reattachment only.
+        // Retirement always calls check() again without that handle.
+        if (await check(idlePi)) {
           recovery.remember(error, record, check);
           throw error;
         }
@@ -651,6 +732,8 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
     else if (saved.terminal) busyRunnerIds.delete(part.sessionId);
     for (const proof of saved.localToolReceipts || []) localToolReceipts.push(proof);
     const offset = snapshot.messages.length;
+    for (const page of saved.localHtml || [])
+      localHtml.push({ ...page, userMessageIndex: page.userMessageIndex + offset });
     snapshot.messages.push(...saved.snapshot.messages);
     snapshot.tools.push(...saved.snapshot.tools.map(tool => ({ ...tool, id: part.sessionId + ':' + tool.id, after: Number(tool.after || 0) + offset })));
     if (requirement) {
@@ -665,6 +748,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
   }
   verifyManifest();
   return { snapshot, ...(localWorkspace ? { localWorkspace } : {}), ...(localJournal ? { localJournal } : {}),
+    ...(localHtml.length ? { localHtml } : {}),
     ...(busyRunnerIds.size ? { localBusyRunnerIds: [...busyRunnerIds] } : {}), coverage: { complete: true, sources, unresolvedTools: unresolvedTools(snapshot) },
     ...(localToolReceipts.length ? { localToolReceipts } : {}) };
 }
@@ -698,7 +782,7 @@ async function originalPiJournal({ app, session, row, record, guard, previousSou
       const frozen = frozenTools.get(id + ':' + tool.id) || frozenTools.get(tool.id);
       return frozen?.name === tool.name && frozen.state === tool.state && canonicalJson(frozen.args) === canonicalJson(tool.args);
     });
-    if (matches) return { id, journal: saved.localJournal };
+    if (matches) return { id, journal: saved.localJournal, localHtml: saved.localHtml };
   }
   return null;
 }

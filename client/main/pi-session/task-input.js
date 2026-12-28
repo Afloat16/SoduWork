@@ -119,7 +119,7 @@ async function loadTaskAttachments(identity, route, selection, observeList) {
       throw changed();
   }
   const selectedIds = Array.isArray(options.selectedIds) ? options.selectedIds : null;
-  const listed = await request(identity, route + '/attachments');
+  const listed = options.reviewAttachments ?? await request(identity, route + '/attachments');
   const available = Array.isArray(listed) ? listed : listed.attachments || [];
   if (observeList && (Array.isArray(listed) || Array.isArray(listed?.attachments))) observeList(available);
   const scoped = options.latestDelivery ? latestDeliveryAttachments(available) : available;
@@ -212,9 +212,14 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     ? requested.agentId.slice(6) : '';
   if (bot && (!botAdapter || requested.executionChoice !== 'native' || requested.acceptanceOnly ||
       requested.submissionMode !== 'auto' || requested.followUp || requested.reuseConversation ||
+      (bot.allowRework !== undefined && (bot.allowRework !== true || !bot.projectId || bot.artifactOnly)) ||
       task.repoId || bot.requirementVersion !== task.requirementVersion || bot.updatedAt !== task.updatedAt ||
       bot.projectId !== (task.projectId || '')))
     throw Error('自动处理范围已变化，请重新确认需求');
+  const botFiles = bot && (requested.reworkSession || requested.expectedReworkRequestId !== undefined ||
+    bot.reworkRequestId !== undefined)
+    ? require('../access-control/requirement-bot').reworkFiles(runtime?.handle, identity, task, requested, turnId)
+    : null;
   require('../requirement-diagnostics.cjs').record('native.prepared', {
     ...require('../../core/requirement-diagnostics').task(task),taskId,conversationId,turnId,
     selectedMode:requested.submissionMode,hubKey:identity.hub});
@@ -235,17 +240,21 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   // Review analysis reads requirement context and attachments without execution or plugin-run receipts.
   // Allow reviewer follow-ups without accidentally starting the requirement.
   if (requested.acceptanceOnly === true) {
-    const acceptance = await require('./acceptance-turn').prepare({ identity, taskId, turnId, instruction,
+    const { reviewAttachments, ...acceptance } = await require('./acceptance-turn').prepare({ identity, taskId, turnId, instruction,
       requested, runtime, request });
+    // Keep review tickets local to preparation. A restricted packet is not a
+    // complete attachment list and must never replace the execution index.
+    const readSelected = ids => loadTaskAttachments(identity, route,
+      { selectedIds: ids, reviewAttachments }, reviewAttachments ? undefined : observeList);
     const bundle = acceptance.deliveryBundle;
     const extraIds = [...new Set([...acceptance.referenceAttachmentIds, ...acceptance.optionalAttachmentIds])];
     if (bundle && extraIds.length + 1 > MAX_FILES)
       throw new Error('需求附件超过本轮可接收的数量，请先调整附件');
     const attachments = bundle
       ? [await require('./acceptance-bundle').load(identity, route, bundle)]
-      : await loadTaskAttachments(identity, route, acceptance.attachmentIds, observeList);
+      : await readSelected(acceptance.attachmentIds);
     if (bundle && extraIds.length)
-      attachments.push(...await loadTaskAttachments(identity, route, extraIds, observeList));
+      attachments.push(...await readSelected(extraIds));
     if (attachments.reduce((size, file) => size + file.data.byteLength, 0) > MAX_BYTES)
       throw new Error('需求附件总大小超过 256 MB');
     return { ...acceptance, attachments };
@@ -339,7 +348,15 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     // After queuing, use Hub's saved selection instead of reapplying stale override markers over concurrent changes.
     const savedNative = explicitNative && (refresh || sameQueued);
     if (savedNative) assertNativeChoice(fresh);
-    const checked = savedNative ? { ...requested, executionChoice: undefined } : requested;
+    // A bot revision uses the original native selection in a fresh directory.
+    // It cannot reselect a runtime on an already delivered requirement.
+    if (refresh && botFiles && (receipt.state !== 'queued' || receipt.turnId !== turnId ||
+        receipt.conversationId !== conversationId || receipt.botAgentId !== requested.agentId ||
+        receipt.reworkRequestId !== expectedReworkRequestId || receipt.requirementBot?.reworkRequestId !== expectedReworkRequestId ||
+        fresh.requirementVersion !== bot.requirementVersion || fresh.projectId !== bot.projectId ||
+        fresh.assigneeUserId !== task.assigneeUserId || fresh.status !== 'doing' || fresh.archivedAt))
+      throw Error('返修轮次已变化，请重新确认需求');
+    const checked = savedNative || botFiles ? { ...requested, executionChoice: undefined } : requested;
     await context.validate({ ...runtime, identity }, fresh, checked,
       controlled.executionSpec(fresh, checked), route => request(identity, route));
   };
@@ -367,13 +384,15 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     ? pendingRework : previousRework;
   const rework = (followUp || reworkSession) ? scopedRework || {} : {};
   const reworkFeedback = String(rework.feedback || '').trim();
-  const text = (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
+  const text = botFiles ? taskPrompt(task, instruction, { botRework: true }) :
+    (followUp || reworkSession) ? (String(instruction || '') + (reworkFeedback ?
     ('\n\n【验收打回意见 · ' + (String(rework.actor || '').trim() || '验收人') + '】' + reworkFeedback +
      '\n（验收人已退回上一版交付，本轮请按此意见返修现有交付并重新完整提交，不要从零重做。）') : '')) :
     taskPrompt(task, instruction);
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
   let attachments = !confirmedRecovery && (followUp || runnerContinuation) ? [] : await loadTaskAttachments(identity, route,
-    confirmed ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
+    botFiles ? { selectedIds: botFiles } :
+      confirmed ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
   const scope = { conversationId, turnId };
   const nativeReceiptScope = () => capturedModel.source === 'device'
     ? { ...scope, modelSource: 'device', modelAgentId: capturedModel.agentId } : scope;
@@ -484,7 +503,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
-  if (bot && receipt.turn.requirementBot?.requirementVersion !== bot.requirementVersion) {
+  if (bot && (receipt.turn.requirementBot?.requirementVersion !== bot.requirementVersion ||
+      receipt.turn.requirementBot.allowRework !== bot.allowRework ||
+      receipt.turn.requirementBot.reworkRequestId !== bot.reworkRequestId ||
+      (botFiles && (receipt.turn.reworkRequestId !== expectedReworkRequestId || receipt.turn.botAgentId !== requested.agentId ||
+        receipt.turn.conversationId !== conversationId || receipt.turn.turnId !== turnId)))) {
     await transition('cancel').catch(() => {});
     throw Error('服务端未确认自动处理，请更新 Hub 后重试');
   }
@@ -498,7 +521,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     try { assertNativeChoice(receipt.task); }
     catch (error) { await transition('cancel').catch(() => {}); throw error; }
   }
-  const requiresReworkFiles = spec.mode === 'native' && await reworkFileRequirement(identity, route, task, receipt,
+  const requiresReworkFiles = !!botFiles || spec.mode === 'native' && await reworkFileRequirement(identity, route, task, receipt,
     expectedReworkRequestId || (reworkSession && task.workRouting?.reworkPending?.requestId));
   return {
     text, attachments, task: receipt.task || task,
@@ -543,6 +566,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       }
     },
     beforeRetry: async turn => {
+      if (botFiles) throw Error('自动返修仅限一次，请在需求详情中查看结果');
       if (confirmedRecovery) throw new Error('请重新预览需求附件后安排新的执行轮次');
       // Mint a fresh receipt attempt, but retain this conversation's context.
       // Queue admission freezes a model independently of later picker changes.

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 const agentSource = require('./agent-source.cjs');
+const { epoch } = require('./message-time');
 
 function ordinaryPiReply(message) {
   return message?.role === 'assistant' && message.sourceAgent?.agentId === 'pi' && message.scope === 'normal' &&
@@ -38,8 +39,60 @@ function piDisplayReply(messages, start, limit = messages.length, earliest = sta
   return changed || end > start + 1 ? { text: parts.join('\n'), start, end } : null;
 }
 
-function conversationTranscriptEntries(messages, { includeNativeSource = false, piDisplayRanges, prefixLength = messages?.length } = {}) {
+// Only these presentation facts may accompany public text. Never copy a raw
+// receipt, tool argument or provider error into the display index.
+function presentation(message, tools) {
+  const source = message.presentation || message;
+  const field = message.role === 'user' ? 'sentAt' : 'completedAt';
+  const at = epoch(source[field]);
+  const result = at ? { [field]: at } : {};
+  if (message.role === 'assistant') {
+    const blocks = Array.isArray(message.blocks) ? message.blocks : [];
+    const last = blocks.findLastIndex(block => block?.kind === 'toolcall' ||
+      typeof block?.text === 'string' && block.text.trim());
+    if (source.incomplete === true || last >= 0 && (blocks[last].done === false || blocks[last].kind !== 'text' &&
+        blocks[last].kind !== 'toolcall')) result.incomplete = true;
+    // A same-message tool can precede the answer in a merged Pi continuation.
+    // Unpositioned tools are conservatively treated as following the text.
+    const preceding = tools?.length ? new Set() : null;
+    if (preceding && blocks[last]?.kind === 'text') {
+      for (let i = 0; i < last; i++) {
+        if (blocks[i]?.kind === 'toolcall' && blocks[i].toolCall?.id) preceding.add(blocks[i].toolCall.id);
+      }
+    }
+    if (blocks[last]?.kind === 'toolcall' ||
+        tools?.some(tool => !['done', 'error'].includes(tool.state) || !preceding.has(tool.id)))
+      result.stopReason = 'toolUse';
+    else if (typeof source.stopReason === 'string' && /^(tool_?use|tool_?calls?|error|aborted|cancelled|canceled|length|max_tokens)$/i.test(source.stopReason))
+      result.stopReason = source.stopReason;
+    else if (message.errorMessage) result.stopReason = 'error';
+  }
+  if (message.presentation) {
+    if (Number.isFinite(source.elapsedMs) && source.elapsedMs >= 0) result.elapsedMs = source.elapsedMs;
+    if (['interrupted', 'stopped'].includes(source.outcome)) result.outcome = source.outcome;
+  }
+  return result;
+}
+
+function conversationTranscriptEntries(messages, { includeNativeSource = false, includePresentation = false,
+  turnMetrics, tools, piDisplayRanges, prefixLength = messages?.length } = {}) {
   const visible = [];
+  const toolsByMessage = new Map();
+  if (includePresentation && Array.isArray(tools)) for (const tool of tools) {
+    if (!Number.isSafeInteger(tool?.after)) continue;
+    if (!toolsByMessage.has(tool.after)) toolsByMessage.set(tool.after, []);
+    toolsByMessage.get(tool.after).push(tool);
+  }
+  const metrics = includePresentation && Array.isArray(turnMetrics)
+    ? new Map(turnMetrics.map(row => [row?.fromMessage, row])) : null;
+  let userIndex = -1, userPosition = -1;
+  function finishTurn(end) {
+    const metric = metrics?.get(userIndex);
+    if (userPosition < 0 || !metric || metric.toMessage !== end) return;
+    const last = visible.at(-1).presentation;
+    if (Number.isFinite(metric.elapsedMs) && metric.elapsedMs >= 0) last.elapsedMs = metric.elapsedMs;
+    if (['interrupted', 'stopped'].includes(metric.outcome)) last.outcome = metric.outcome;
+  }
   let rangeIndex = 0;
   for (let index = 0; index < (messages?.length || 0); index++) {
     const sourceIndex = index, message = messages[index];
@@ -66,16 +119,33 @@ function conversationTranscriptEntries(messages, { includeNativeSource = false, 
         if (reply?.end === end) { text = reply.text; index = end - 1; }
       }
     }
-    if (typeof text !== 'string' || !text.length) continue;
+    if (includePresentation && message.role === 'user') {
+      finishTurn(index - 1);
+      userIndex = index;
+      userPosition = typeof text === 'string' && text.length ? visible.length : -1;
+    }
+    const fields = includePresentation ? presentation(messages[index], toolsByMessage.get(index)) : null;
+    if (typeof text !== 'string' || !text.length) {
+      // A hidden tool, reasoning block or draft must not turn preceding
+      // progress into a final reply. An empty usage receipt is harmless.
+      if (fields && message.role === 'assistant' && visible.at(-1)?.role === 'assistant' && (userIndex < 0 || userPosition >= 0)) {
+        const prior = visible.at(-1).presentation;
+        if (fields.stopReason) prior.stopReason = fields.stopReason;
+        if (fields.incomplete || messages[index].done === false) prior.incomplete = true;
+      }
+      continue;
+    }
     const entry = { role: message.role, text };
     if (includeNativeSource) {
       entry.sourceIndex = sourceIndex;
       if (typeof message.id === 'string') entry.id = message.id;
       if (message.userTextUntrimmed === true) entry.userTextUntrimmed = true;
     }
+    if (includePresentation) entry.presentation = fields;
     if (message.role === 'assistant' && typeof messages[index].done === 'boolean') entry.done = messages[index].done;
     visible.push(entry);
   }
+  finishTurn(messages?.length - 1);
   return visible;
 }
 
@@ -112,17 +182,39 @@ function recoveryTail(dialogue, verifiedNativeMessages) {
   return { digest: entriesDigest(dialogue, true), prefixDigest: entriesDigest(prefix), prefixLength: prefix.length };
 }
 
+// Replaying the same checkpoint can omit native receipts and timestamps.
+// Preserve those display hints until a newer answer or a different text arrives.
+function retainTailHints(current, stored) {
+  let saved;
+  try { saved = JSON.parse(stored); }
+  catch { return; }
+  if (!saved) return;
+  const prior = presentation({ role: current.role, presentation: saved });
+  const fields = current.presentation;
+  if (prior.sentAt) fields.sentAt = prior.sentAt;
+  if (prior.completedAt && fields.completedAt > prior.completedAt) return;
+  if (prior.completedAt) fields.completedAt = prior.completedAt;
+  if (prior.elapsedMs !== undefined) fields.elapsedMs ??= prior.elapsedMs;
+  if (prior.outcome) fields.outcome ??= prior.outcome;
+  if (saved.nativeReceipt === true)
+    current.presentation = { ...(fields.completedAt ? { completedAt: fields.completedAt } : {}), ...prior, nativeReceipt: true };
+  const start = epoch(saved.turnStartedAt);
+  if (start) current.presentation.turnStartedAt = start;
+}
+
 function create(db, exact, transaction) {
-  const tail = db.prepare('SELECT position,data FROM conversation_transcript WHERE replica=? ORDER BY position DESC LIMIT 1');
+  const tail = db.prepare('SELECT position,data,presentation FROM conversation_transcript WHERE replica=? ORDER BY position DESC LIMIT 1');
   const storedPrefix = db.prepare('SELECT digest FROM conversation_transcript WHERE replica=? AND position=?');
   const tipDigest = db.prepare('SELECT digest FROM conversation_transcript WHERE replica=? ORDER BY position DESC LIMIT 1');
-  const write = db.prepare(`INSERT INTO conversation_transcript(replica,position,data,digest) VALUES(?,?,?,?)
-    ON CONFLICT(replica,position) DO UPDATE SET data=excluded.data,digest=excluded.digest
-    WHERE conversation_transcript.digest<>excluded.digest`);
+  const supplyTime = db.prepare(`UPDATE conversation_transcript SET presentation=? WHERE replica=? AND position=?
+    AND (presentation IS NULL OR presentation='{}')`);
+  const write = db.prepare(`INSERT INTO conversation_transcript(replica,position,data,digest,presentation) VALUES(?,?,?,?,?)
+    ON CONFLICT(replica,position) DO UPDATE SET data=excluded.data,digest=excluded.digest,presentation=excluded.presentation
+    WHERE conversation_transcript.digest<>excluded.digest OR conversation_transcript.presentation IS NOT excluded.presentation`);
   const select = db.prepare('SELECT position,data,digest FROM conversation_transcript WHERE replica=? ORDER BY position');
 
   function saveConversationTranscript(id, messages, { expectedRevision, expectedCatalogRevision, expectedTransferId, pendingTailDigest } = {}) {
-    const next = conversationTranscriptEntries(messages);
+    const next = conversationTranscriptEntries(messages, { includePresentation: true });
     const bytes = next.reduce((sum, message) => sum + Buffer.byteLength(message.text), 0);
     if (bytes > 128 * 1024 * 1024) throw Error('Conversation transcript exceeds the local history limit');
     return transaction(() => {
@@ -151,12 +243,20 @@ function create(db, exact, transaction) {
         const extendsText = old.role === current.role && (old.text === current.text ||
           (old.role === 'assistant' && current.text.startsWith(old.text)));
         if (!extendsText && !settledDraft) return { ok: false, diverged: true };
+        if (old.role === current.role && old.text === current.text) retainTailHints(current, last.presentation);
       }
+      // A user timestamp can arrive after the first assistant checkpoint.
+      // The prefix was verified above. Fill only a missing time and bind the
+      // cached page revision to that change even when the answer is unchanged.
+      const prompt = next.findLastIndex(entry => entry.role === 'user');
+      const sentAt = next[prompt]?.presentation.sentAt;
+      if (sentAt && prompt < start && supplyTime.run(JSON.stringify({ sentAt }), id, prompt).changes)
+        next.at(-1).presentation.turnStartedAt = sentAt;
       for (let i = start; i < next.length; i++) {
         const draft = i === next.length - 1 && next[i].done === false && (i !== start || !old || old.done === false);
         const data = encode(next[i], draft);
         digest = hash(digest, data);
-        write.run(id, i, data, digest);
+        write.run(id, i, data, digest, JSON.stringify(next[i].presentation));
       }
       return { ok: true };
     });
@@ -177,12 +277,12 @@ function create(db, exact, transaction) {
   }
   // Called inside the native archive transaction. A changed input is allowed
   // only if both the original dialogue and the newly signed prefix still match.
-  function reconcileNativeTail(id, marker, messages) {
+  function reconcileNativeTail(id, marker, { messages, tools, turnMetrics }) {
     if (!Number.isSafeInteger(marker.prefixLength) || marker.prefixLength < 1) return;
     if (tipDigest.get(id)?.digest !== marker.digest) return;
     const old = conversationTranscript(id, { includeDraftState: true });
     if (old.at(-1)?.role !== 'user') return;
-    const next = conversationTranscriptEntries(messages);
+    const next = conversationTranscriptEntries(messages, { includePresentation: true, tools, turnMetrics });
     if (next[marker.prefixLength]?.role !== 'user' ||
         entriesDigest(next.slice(0, marker.prefixLength)) !== marker.prefixDigest) return;
     let digest = '';
@@ -192,7 +292,8 @@ function create(db, exact, transaction) {
       const data = encode(next[i], draft);
       digest = hash(digest, data);
       if (!changed) changed = old[i]?.role !== next[i].role || old[i].text !== next[i].text || (old[i].done === false) !== draft;
-      if (changed) write.run(id, i, data, digest);
+      // A repeated prompt can have identical text and a new submission time.
+      if (changed || i >= marker.prefixLength) write.run(id, i, data, digest, JSON.stringify(next[i].presentation));
     }
     if (next.length < old.length)
       db.prepare('DELETE FROM conversation_transcript WHERE replica=? AND position>=?').run(id, next.length);
@@ -203,4 +304,4 @@ function create(db, exact, transaction) {
   return { saveConversationTranscript, conversationTranscript, conversationTranscriptDigest, reconcileNativeTail };
 }
 
-module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, piDisplayReply, recoveryTail, create };
+module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, presentation, entriesDigest, piDisplayReply, recoveryTail, create };

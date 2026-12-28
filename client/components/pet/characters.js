@@ -424,18 +424,38 @@ function _getCharDef(characterId) {
   return fallback;
 }
 
-/* Render the character selected by cfg.character. */
+/* The page character remains a theme token. Resolve the pet independently. */
+function _petCharacter() {
+  if (typeof CompanionRegistry === 'undefined') return { character: cfg.character };
+  const item = CompanionRegistry.current(cfg);
+  const builtin = SkinRegistry.BUILTIN_SKINS.find(s => s.id === item.id);
+  // Keep the selected artwork underneath the actor while native visibility changes.
+  return { id: item.id, character: item.character || builtin?.character || 'soduwork', portrait: item.portrait };
+}
+
 function renderPetSVG(gender) {
   const petSvg = document.getElementById('petSvg');
   if (!petSvg) return;
-  const ch = _getCharDef(cfg.character);
+  const chosen = _petCharacter();
+  const ch = _getCharDef(chosen.character);
   const cv = (v) => {
     const val = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
     return val || '';
   };
   let html;
   try {
-    html = ch.render(gender || cfg.gender || 'boy', cv);
+    const selected = chosen.id || (typeof currentSkinId === 'function' && currentSkinId()) ||
+      cfg.petStyleId || cfg._lastSkinId;
+    if (selected === 'soduwork-logo') {
+      // Keep the default desktop companion identical to the borderless picker art.
+      html = '<image class="soduwork-logo-art" x="0" y="0" width="120" height="120" href="icon.png" preserveAspectRatio="xMidYMid meet"/>';
+    } else {
+      const cutout = chosen.portrait || (selected && typeof SkinArt !== 'undefined'
+        ? SkinArt.source(selected, 'pet') : '');
+      html = cutout
+        ? `<image x="8" y="8" width="104" height="104" href="${cutout}"/>`
+        : ch.render(gender || cfg.gender || 'boy', cv);
+    }
   } catch (e) {
     console.error('[renderPetSVG] render failed, fallback bear', e);
     html = PET_CHARACTERS.bear.render(gender || cfg.gender || 'boy', cv);
@@ -450,7 +470,7 @@ function renderPetSVG(gender) {
 
 /* Read the current character's shadow color. */
 function getPetShadowColor(gender) {
-  const ch = _getCharDef(cfg.character);
+  const ch = _getCharDef(_petCharacter().character);
   const key = ch.dsKey(gender || cfg.gender || 'boy');
   return getComputedStyle(document.documentElement).getPropertyValue(key).trim() || 'rgba(0,0,0,.22)';
 }

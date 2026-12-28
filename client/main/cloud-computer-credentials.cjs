@@ -34,7 +34,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { replaceFileSync } = require('./verified-file-replace.cjs');
 const { isTrusted } = require('./access-control/preferences');

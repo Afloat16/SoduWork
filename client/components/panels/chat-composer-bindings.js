@@ -17,22 +17,92 @@
     return libraryRow ? libraryRow.querySelector('.noutput-library-name[data-preview-file]')
       : header.querySelector('.ndelivery-heading > button[data-open-app]');
   }
+  function mergeDevicePageSnapshot(previous, next) {
+    if (!previous?.devicePage || !next) return next;
+    const merged = { ...next, devicePage: true };
+    for (const key of ['adapterId', 'displayName', 'modelSelection', 'previewAccessMode']) {
+      if (Object.hasOwn(previous, key)) merged[key] = previous[key];
+    }
+    if (previous.historyRecovery && !next.historyRecovery) merged.historyRecovery = previous.historyRecovery;
+    return merged;
+  }
+  function updateAccess(ctx, result) {
+    const value = result.snapshot || result;
+    if (!ctx._snap || !('accessPolicy' in value)) return;
+    const previous = ctx._snap.nextAccessPolicy || ctx._snap.accessPolicy;
+    const selected = value.nextAccessPolicy || value.accessPolicy;
+    if (previous?.revision > selected?.revision) return;
+    ctx._snap = { ...ctx._snap, accessPolicy: value.accessPolicy, nextAccessPolicy: value.nextAccessPolicy || null,
+      ...(value.accessControl ? { accessControl: value.accessControl } : {}) };
+    // A quick return to this chat can beat the native event or sidebar refresh.
+    ctx._rememberConversationSnapshot?.(ctx._sessionId, ctx._snap);
+    ctx._paintBar?.();
+  }
+  // The text page and its authorized details have different references. Wait
+  // for the latter's verdict even if the text page already has a mode label.
+  const pendingDeviceAccess = new WeakMap(), pendingLabels = new WeakMap();
+  function beginDeviceAccess(ctx) {
+    if (ctx._ref && ctx._snap?.devicePage && ctx._snap.execution?.canContinueOnDevice)
+      pendingDeviceAccess.set(ctx, ctx._ref);
+  }
+  function finishDeviceAccess(ctx, ref) {
+    if (!ref || pendingDeviceAccess.get(ctx) !== ref) return;
+    pendingDeviceAccess.delete(ctx);
+    if (ctx._ref === ref && ctx._snap?.devicePage) ctx._paintBar();
+  }
+  async function refreshDeviceLabels(ctx) {
+    const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+    const owner = ctx._draftOwnerScope?.() || '', initial = ctx._snap?.modelSelection;
+    const read = { ref, epoch, scope, owner };
+    pendingLabels.set(ctx, read);
+    let response;
+    try { response = await ctx._api().snapshot(ref, { readLabels: true }); }
+    catch { /* Keep the transcript usable and finish the loading state. */ }
+    // A late badge is not a new user selection. Do not invalidate a pending
+    // archive read by changing its model in the middle of the request.
+    if (ctx._openingTask?.previewRef === ref && ref) await ctx._openingTask.catch(() => {});
+    const draft = ctx._sessionOptions;
+    if (pendingLabels.get(ctx) !== read) return;
+    pendingLabels.delete(ctx);
+    if (ref !== ctx._ref || epoch !== ctx._viewEpoch ||
+        scope !== ctx._draftScopeEpoch || owner !== (ctx._draftOwnerScope?.() || '') ||
+        !ctx._snap?.devicePage || draft.deviceRuntimeSelected) return;
+    // Copy presentation fields only. A late badge cannot grant access or
+    // replace a choice made while this page was reading the archive.
+    const { modelSelection, previewAccessMode } = response?.ok && response.labels || {};
+    const patch = {};
+    if (previewAccessMode && !draft.accessMode) patch.previewAccessMode = previewAccessMode;
+    if (modelSelection?.name && !draft.deviceModelSelected && ctx._snap.modelSelection === initial) {
+      patch.modelSelection = modelSelection;
+      draft.archivedModelName = draft.modelName = modelSelection.name;
+      draft.modelProviderId = modelSelection.providerId || '';
+    }
+    if (Object.keys(patch).length) {
+      ctx._snap = { ...ctx._snap, ...patch };
+      ctx._rememberConversationSnapshot?.(ctx._sessionId, ctx._snap);
+    }
+    ctx._paintBar();
+  }
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
-    let checkedAt, retryable;
+    let checkedAt, retryable, catalogOnly = false, declarations = [];
     let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
     let choiceScope = null, preferenceVersion = 0, preferenceRead = null;
-    const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
+    const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice &&
+      !ctx._snap.execution.ownerHistoryPreview);
     const continuationAccess = () => {
       const saved = ctx._snap?.execution?.continuationAccess;
-      return devicePreview() && saved?.adapterId === (ctx._snap.adapterId || ctx._sessionOptions.adapterId) ? saved : null;
+      return devicePreview() && saved?.adapterId === (ctx._snap.adapterId || ctx._sessionOptions.adapterId) &&
+        ['standard', 'readonly', 'full'].includes(saved?.mode) ? saved : null;
     };
     const previewMode = () => continuationAccess()?.mode || (defaultMode === 'readonly' ? 'readonly' : 'standard');
     const active = () => !destroyed && (devicePreview() || !ctx._ref && (!ctx._sessionId || ctx._snap?.workOnly === true));
     const owner = () => ctx._draftOwnerScope?.() || '';
-    const scope = () => ({epoch:ctx._viewEpoch, sessionId:ctx._sessionId, owner:owner()});
-    const matches = value => active() && value?.epoch === ctx._viewEpoch && value.sessionId === ctx._sessionId && value.owner === owner();
+    const scope = () => ({epoch:ctx._viewEpoch, sessionId:ctx._sessionId, owner:owner(), account:ctx._draftScopeEpoch});
+    const samePage = value => value?.epoch === ctx._viewEpoch && value?.sessionId === ctx._sessionId &&
+      value?.owner === owner() && value?.account === ctx._draftScopeEpoch;
+    const matches = value => active() && samePage(value);
     const api = () => ctx._api?.() || global.soduWorkAPI?.conversationSession;
     const paint = () => { if (active()) ctx._paintBar?.(); };
     const say = message => { if (active()) global.petSay?.(message); };
@@ -57,17 +127,22 @@
       });
       return read.promise;
     }
-    async function load(force = false) {
+    async function load(force = false, residentOnly = false) {
       // A blank view can acquire a draft id during discovery. A new picker
       // must not cache the empty result of an obsolete view's request.
-      if (loading && !force && matches(loading.scope)) return loading.promise;
+      if (loading && !force && matches(loading.scope) && (residentOnly || !loading.residentOnly)) return loading.promise;
       if (force) { loaded = false; error = ''; }
       const generation = ++loadGeneration;
       const requested = scope();
-      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), loadPreference(requested, force)]).then(([runtimes]) => {
+      const query = residentOnly ? { catalogOnly: true } : force ? { force: true } : undefined;
+      // An archived permission does not depend on the new-chat preference service.
+      const inventory = global.ChatRuntimePicker?.localInventory?.(api(), query) ?? api()?.runtimes?.(query);
+      const job = Promise.all([inventory, continuationAccess() || loadPreference(requested, force)]).then(([runtimes]) => {
         if (generation !== loadGeneration || !matches(requested)) return;
         if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
         const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
+        declarations = declared;
+        catalogOnly = residentOnly;
         // New bridges expose an explicit availableRuntimes list. Older
         // declaration-only responses cannot prove that a Runner is installed,
         // so keep only the resident Pi fallback in the conversation picker.
@@ -82,22 +157,34 @@
         loaded = true; error = '';
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading?.promise === job) { loading = null; paint(); } });
-      loading = {scope:requested, promise:job};
+      loading = {scope:requested, promise:job, residentOnly};
       return job;
     }
-    const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
+    const offRuntimes = api()?.onRuntimesChanged?.(() => {
+      if (!active()) return;
+      if (ctx._snap?.devicePage && (loading ? loading.residentOnly : !loaded || catalogOnly)) return;
+      void load(true);
+    });
     function runtimeAccess(runtime) {
       if (!loaded || error || !runtime) return null;
       // Resident Pi runs in the desktop and is also available during Runner discovery.
-      const access = runtime.id === 'pi' && !runtime.availability && runtime.accessControl?.supported === true
-        ? runtime.accessControl : runtime.availability?.ok ? runtime.availability.accessControl : null;
+      const health = runtime.availability;
+      if (health && !health.ok) return null;
+      const access = health?.accessControl ||
+        (runtime.id === 'pi' && runtime.accessControl?.supported === true ? runtime.accessControl : null);
       return access?.schema === 'soduwork.access-policy/v1' ? access : null;
     }
     function state() {
       discardStaleChoice();
       if (!active()) return {};
-      if (!loaded && !loading) void load();
       const previewAdapter = devicePreview() && ctx._snap.adapterId;
+      const form = ctx._snap?.workOnly === true && !ctx._ref;
+      // Read declarations only. A Runner may preview a supported default,
+      // but changing it still requires explicit discovery through the picker.
+      const catalogForm = form && ctx._snap.devicePage &&
+        ((ctx._sessionOptions.adapterId || 'pi') === 'pi' || !ctx._sessionOptions.accessMode);
+      if ((!ctx._snap?.devicePage || catalogForm) && !loaded && (!loading || !matches(loading.scope)))
+        void load(false, previewAdapter === 'pi' || catalogForm);
       // Discovery can temporarily return only Pi while the Runner starts.
       // A history snapshot or an explicit switch already identifies the selected runtime.
       if (devicePreview() && !previewAdapter && loaded && !error && catalog.some(item => item.id === 'pi') &&
@@ -107,16 +194,47 @@
         ctx._snap = { ...ctx._snap, modelSelection: null };
       }
       const adapterId = previewAdapter || ctx._sessionOptions.adapterId || 'pi', runtime = catalog.find(item => item.id === adapterId);
-      const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' :
+      const explicitAccessMode = ['standard', 'readonly', 'full'].includes(ctx._sessionOptions.accessMode)
+        ? ctx._sessionOptions.accessMode : '';
+      const mode = explicitAccessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' :
         devicePreview() ? previewMode() : defaultMode);
       const selection = ctx._snap?.modelSelection;
       const access = runtimeAccess(runtime);
-      const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
+      const saved = continuationAccess();
+      const legacyAccess = devicePreview() && !explicitAccessMode && !ctx._sessionOptions.deviceRuntimeSelected &&
+        adapterId === 'pi' && ctx._snap.execution.legacyAccess === true;
+      const accessControl = devicePreview() && !saved && Array.isArray(access?.modes)
         ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
+      const read = pendingLabels.get(ctx);
+      const pending = ctx._snap?.devicePage && !form && !explicitAccessMode && !ctx._sessionOptions.deviceRuntimeSelected &&
+        (pendingDeviceAccess.get(ctx) === ctx._ref || read && read.ref === ctx._ref && read.epoch === ctx._viewEpoch &&
+          read.scope === ctx._draftScopeEpoch && read.owner === owner());
+      let previewAccessMode;
+      if (ctx._snap?.devicePage && !form) {
+        if (explicitAccessMode && !accessControl) previewAccessMode = explicitAccessMode;
+        else if (!explicitAccessMode && !pending) previewAccessMode = ctx._snap.previewAccessMode || saved?.mode;
+      } else if (saved) {
+        // The authenticated archive already knows this session's choice.
+        // Discovery decides whether it can be edited, never what to display.
+        previewAccessMode = mode;
+      } else if (form && explicitAccessMode && !accessControl) {
+        // Offline Runner drafts still have a requested mode. A display label
+        // alone never enables a picker or grants the selected permissions.
+        previewAccessMode = explicitAccessMode;
+      } else if (catalogForm && loaded && !error && !accessControl && !runtime?.availability) {
+        const contract = declarations.find(item => item?.id === adapterId)?.accessControl;
+        if (contract?.schema === 'soduwork.access-policy/v1' && contract.supported === true &&
+            contract.modes?.includes(mode)) previewAccessMode = mode;
+      } else if (!loaded && !devicePreview()) {
+        const pref = global.AccessPreferences?.snapshot?.();
+        previewAccessMode = explicitAccessMode || (adapterId === 'pi' && pref?.loaded ? pref.mode : undefined);
+      } else if (!loaded && explicitAccessMode) previewAccessMode = explicitAccessMode;
       return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
         draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId,
         displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
-        accessPolicy:accessControl?.supported === true && accessControl.modes?.includes(mode) ? {mode} : null,
+        legacyAccess, accessPolicy:!legacyAccess && accessControl?.supported === true && accessControl.modes?.includes(mode) &&
+          (form || !ctx._snap?.devicePage || Boolean(explicitAccessMode)) ? {mode} : null,
+        previewAccessMode, accessPending: !legacyAccess && Boolean(pending || !loaded && loading),
         nextAccessPolicy:null, accessControl:accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
@@ -126,7 +244,12 @@
           ? {thinking:{level:(adapterId === 'codex' || global.SoduWorkModelChoice?.parseVendorModelRef?.(ctx._sessionOptions.modelName)
             ? ctx._sessionOptions.reasoningEffort : ctx._sessionOptions.thinkingLevel) || ''}} : {})};
     }
-    return {active, state, async runtimes(force = false) {
+    return {active, state, prepareAccess() {
+        if (active() && (ctx._snap?.devicePage || continuationAccess()) &&
+            (!loaded || error || catalogOnly && ctx._snap.adapterId !== 'pi'))
+          void load(Boolean(error), ctx._snap.adapterId === 'pi');
+      },
+      async runtimes(force = false) {
         const requested = scope();
         await load(force === true);
         if (!matches(requested)) return {ok:false, reason:'会话已切换，请重新选择 Agent'};
@@ -171,17 +294,33 @@
         if (original) {
           // Bind the normal session permission dialog to the executable handle,
           // preserving its revision and native confirmation on a new full grant.
-          const requested = scope(), previewRef = ctx._ref;
-          ctx._sessionOptions.accessMode = original.mode;
-          if (!await ctx._ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef) return false;
+          if (adapterId !== original.adapterId) return false;
+          const requested = scope(), previewRef = ctx._ref, draft = ctx._sessionOptions;
+          const previous = draft.accessMode;
+          // Preserve an explicit restriction until the native change succeeds.
+          let openingMode = original.mode;
+          if (previous === 'readonly' || previous === 'standard' && original.mode === 'full') openingMode = previous;
+          draft.accessMode = openingMode;
+          let opened;
+          try { opened = await ctx._ensure(ctx._sessionId, previewRef); }
+          finally {
+            if (ctx._ref === previewRef && ctx._sessionOptions === draft && draft.accessMode === openingMode) {
+              if (previous) draft.accessMode = previous;
+              else delete draft.accessMode;
+            }
+          }
           const ref = ctx._ref;
-          const current = () => !destroyed && ctx._viewEpoch === requested.epoch && owner() === requested.owner &&
-            ctx._sessionId === requested.sessionId && ctx._ref === ref;
-          if (!current()) return false;
+          const current = () => !destroyed && samePage(requested) && ctx._ref === ref &&
+            !ctx._snap?.localReplica && !ctx._snap?.execution?.readOnly && (!ctx._snap?.adapterId || ctx._snap.adapterId === adapterId);
+          if (!opened || !ref || ref === previewRef || !current()) return false;
           const policy = ctx._snap.nextAccessPolicy || ctx._snap.accessPolicy;
-          const result = await api().setAccessMode(ref, mode, policy?.revision || 0, { anchor });
+          if (policy?.mode !== openingMode) {
+            global.petSay?.(global.SoduWorkI18n?.translateText?.('权限状态已变化，请重新选择') || '权限状态已变化，请重新选择');
+            return false;
+          }
+          const result = await api().setAccessMode(ref, mode, policy.revision, { anchor });
           if (!current()) return false;
-          if (result?.snapshot) { ctx._snap = { ...ctx._snap, ...result.snapshot }; ctx._paintBar?.(); }
+          if (result?.snapshot || result?.accessPolicy) updateAccess(ctx, result);
           if (!result?.ok && !result?.cancelled) global.petSay?.(result?.reason || '权限更新失败，请重试');
           return !!result?.ok;
         }
@@ -193,7 +332,10 @@
         if (!accepted || !matches(requested)) return false;
         if (oldDraft) void api()?.revokeNewChatAccess?.({draftId:oldDraft});
         delete ctx._sessionOptions.accessDraftId; delete ctx._sessionOptions.accessConsentId;
-        Object.assign(ctx._sessionOptions, consent.options()); paint(); return true;
+        Object.assign(ctx._sessionOptions, consent.options());
+        ctx._choices?.pick({ accessMode: mode });
+        if (ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.();
+        paint(); return true;
       },
       async ready() {
         discardStaleChoice();
@@ -203,12 +345,13 @@
         if (devicePreview()) {
           if (ctx._snap.adapterId === 'pi') {
             // A saved resident Pi does not depend on discovery of optional Runners.
-            if (!await loadPreference(requested) || !matches(requested) || ctx._snap?.adapterId !== 'pi') return false;
+            if (!continuationAccess() && !await loadPreference(requested)) return false;
+            if (!matches(requested) || ctx._snap?.adapterId !== 'pi') return false;
           } else {
             if (!loaded) await load();
             if (!matches(requested) || error) return false;
           }
-          if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
+          if (!ctx._snap?.devicePage && (continuationAccess() || !ctx._snap?.execution?.requirementPreview))
             ctx._sessionOptions.accessMode ||= previewMode();
           return true;
         }
@@ -241,14 +384,19 @@
     const source = node.getAttribute('data-i18n') || '内容由 AI 生成，请核实重要信息';
     node.textContent = global.SoduWorkI18n?.translateText?.(source) || source;
   }
-  function _bindDisclaimerLocale(root) {
+  function _bindComposerLocale(root) {
     if (!root || root.dataset.disclaimerLocaleBound === 'true') return;
-    const refresh = () => _refreshDisclaimer(root);
+    const refresh = () => {
+      _refreshDisclaimer(root);
+      const input = root.querySelector('#nchatInput');
+      const source = input?.dataset?.placeholderSource;
+      if (source) input.placeholder = global.SoduWorkI18n?.translateText?.(source) || source;
+    };
     root.dataset.disclaimerLocaleBound = 'true';
     global.addEventListener('soduwork-locale-change', refresh);
     refresh();
   }
-function _mount() {
+function _mount({ sendingStarter = false } = {}) {
     ctx._ensureHlCss();
     // Global keyboard/outside-click behavior of the chain popover binds once; binding failure must not affect the message flow.
     try { global.ChatCrew?.bind(); } catch (error) { /* popover degrades to title */ }
@@ -256,7 +404,7 @@ function _mount() {
     const host = document.getElementById('cpChat');
     if (!host) return null;
     let el = host.querySelector('.nchat');
-    if (el) { ctx._ensureCollabView(el); _bindDisclaimerLocale(el); return el; }
+    if (el) { ctx._ensureCollabView(el); _bindComposerLocale(el); return el; }
     host.innerHTML =
       '<div class="nchat">' +
         '<div class="nchat-stage"><div class="nchat-main">' +
@@ -282,9 +430,6 @@ function _mount() {
             '<div class="nbar">' +
               '<div class="nbar-left">' +
                 '<button type="button" class="nmeta" id="nchatMeta" title="查看上下文用量" aria-label="查看上下文用量"></button>' +
-                '<span class="nwd" id="nchatWd" title="工作位置">' +
-                  '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8' +
-                    'a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>…</span></span>' +
                 '<button class="nmode" id="nchatMode" title="只读＝只让它看，不许写文件、不许跑命令">' +
                   '<span></span></button>' +
               '</div>' +
@@ -300,7 +445,7 @@ function _mount() {
       WorkComposer.upgradeChat(host.querySelector('.nbox'), {
         picker: () => ctx._pluginMention,
         onCreate: (kind, brief) => global.SoduWorkCreation.start(ctx, kind, { brief }),
-        isConnecting: () => global.SoduWorkCreation.current(ctx)?.kind === 'connector',
+        activeCreator: () => global.SoduWorkCreation.current(ctx)?.kind,
         scope: () => JSON.stringify([ctx._viewEpoch, ctx._ref, ctx._draftScopeEpoch,
           ctx._draftOwnerScope(), ctx._pluginResolveSeq]),
         state: () => ({ cloudHandoff: ctx._snap?.cloudHandoff,
@@ -320,10 +465,12 @@ function _mount() {
       dock.insertBefore(rail, dock.firstChild);
     }
     el = host.querySelector('.nchat');
-    _bindDisclaimerLocale(el);
+    _bindComposerLocale(el);
     ctx._ensureCollabView(el);
-    // Binding annotations emits input synchronously; seed the saved draft first.
-    el.querySelector('#nchatInput').value = ctx._conversationDraftText();
+    // Binding annotations emits input synchronously. The outgoing starter stays
+    // in its own draft until admission. Seeding it here would fold a long prompt
+    // into a second, unsent TXT card in the follow-up composer.
+    if (!sendingStarter) el.querySelector('#nchatInput').value = ctx._conversationDraftText();
     if (ctx._withConversationDraftRestore) ctx._withConversationDraftRestore(() => _bind(el));
     else _bind(el);
     return el;
@@ -516,7 +663,7 @@ function bindHistoryScroll(el) {
           const got = await api.snapshot(ref, { messageLimit: nextSize, toolLimit: nextSize * 2 });
           if (!current()) return;
           if (!got?.ok || !got.snapshot) throw Error(got?.reason);
-          if (ctx._snap === before) { snapshot = got.snapshot; break; }
+          if (ctx._snap === before) { snapshot = mergeDevicePageSnapshot(ctx._snap, got.snapshot); break; }
           // Prefer a newer publication if it already covers the expanded window.
           if (ctx._snap?.history?.messageLimit >= nextSize) { snapshot = ctx._snap; break; }
         }
@@ -530,7 +677,7 @@ function bindHistoryScroll(el) {
         const offset = anchor?.getBoundingClientRect().top, messageOwner = anchor?.dataset.messageOwner;
         ctx._rememberExpandedPage?.(snapshot);
         ctx._messageWindowSize = nextSize; ctx._snap = snapshot; ctx._render();
-        if (messageOwner != null) {
+        if ((messageOwner !== null && messageOwner !== undefined)) {
           const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
           if (same) scroll.scrollTop += same.getBoundingClientRect().top - offset;
         }
@@ -586,9 +733,10 @@ function _bindWorkbenchReference(el) {
 function _bind(el) {
     bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
+    const needsRelocation = () => global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap);
     // A recovered history only carries text to the fresh conversation.
     const preventHistoryFilePaste = event => {
-      if (!global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
+      if (!needsRelocation() && !global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
       const transfer = event.clipboardData || event.dataTransfer;
       if (Array.from(transfer?.types || []).includes('Files')) {
         event.preventDefault();
@@ -621,6 +769,7 @@ function _bind(el) {
         input, host: el.querySelector('.nbox'),
         formHost: () => el.querySelector('.nchat-draft'),
         formAnchor: () => el.querySelector('#nchatTaskSuggest'),
+        questionScope: () => ctx._viewEpoch,
         inputText: () => ctx._messageAttachments?.submissionText?.(input.value) ?? input.value,
         inputContext: () => ({
           attachmentNames: ctx._messageAttachments ? ctx._messageAttachments.names() : [],
@@ -655,6 +804,7 @@ function _bind(el) {
       // Modified combinations belong to ShortcutSettings; pickers may consume Enter first.
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
           !e.isComposing && !e.defaultPrevented) {
+        if (needsRelocation()) return;
         e.preventDefault();
         if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || (ctx._snap?.cloudHandoff?.workflow === true)) {
           ctx._send(); return;
@@ -663,8 +813,8 @@ function _bind(el) {
           ? global.ChatTools.composerHasPayload(el, ctx._messageAttachments)
           : Boolean(String(input.value || '').trim());
         if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
-        if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
-        if (_canStop() && !hasPayload) { ctx._cancel(); return; }
+        // Enter queues follow-ups. Only the stop button can cancel or retry a stop.
+        if (_canStop() && !hasPayload) return;
         ctx._send();
       }
     });
@@ -682,47 +832,130 @@ function _bind(el) {
       input.focus();
     });
     el.querySelector('#nchatSend').addEventListener('click', () => {
+      if (needsRelocation()) return;
       if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
         ctx._send(); return;
       }
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
-      if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
       if (_canStop()) { ctx._cancel(); return; }
       ctx._send();
     });
-    const mic = el.querySelector('#nchatMic');
-    if (mic) mic.addEventListener('click', _toggleChatMic);
     const draftControls = createDraftControls(ctx);
+    // A protected archive is a passive view. Reopen the owner's native
+    // session on an explicit picker click before accepting any changes.
+    const needsOwnerModel = () => Boolean(ctx._snap?.execution?.ownerHistoryPreview &&
+      ctx._snap.execution.canContinueOnDevice && (ctx._sessionOptions.ownerModelUnavailable ||
+        ctx._snap.modelSelection?.model?.missing));
+    let pickerRequest = 0, showingPageOptions = false;
+    async function activatePicker(event) {
+      // A text-only page has a badge but no authenticated policy. Reuse an
+      // in-flight detail read, or ask for the same passive preview on click.
+      const accessPage = !showingPageOptions && event.currentTarget === el.querySelector('#nchatMode') &&
+        ctx._snap?.devicePage && !ctx._snap.deviceLive && !ctx._sessionOptions.deviceRuntimeSelected &&
+        ctx._snap.execution?.canContinueOnDevice && ctx._ref;
+      if (!accessPage && !ctx._snap?.execution?.ownerHistoryPreview && !needsRelocation()) return;
+      const modelButton = event.currentTarget === el.querySelector('#nchatModel .nmodel-button');
+      if (modelButton && needsOwnerModel() && !needsRelocation()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (needsRelocation() || !ctx._ref || !ctx._snap.execution.canContinueOnDevice) return;
+      const button = event.currentTarget, ref = ctx._ref, id = ctx._sessionId;
+      const request = ++pickerRequest, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch, owner = ctx._draftOwnerScope?.();
+      let opened;
+      if (accessPage) {
+        const current = ctx._openingTask;
+        if (current && (current.previewRef !== ref || !current.previewOnly)) return;
+        opened = await (current || ctx._ensure(id, ref, '', '', { previewOnly: true })).catch(() => false);
+      } else opened = await ctx._ensure(id, ref);
+      if (request !== pickerRequest || epoch !== ctx._viewEpoch || scope !== ctx._draftScopeEpoch ||
+          owner !== ctx._draftOwnerScope?.() || id !== ctx._sessionId || !button.isConnected) return;
+      if (accessPage) {
+        // A refusal leaves only the restricted page choices available.
+        if (!ctx._ref || !ctx._snap?.execution?.canContinueOnDevice || needsRelocation() ||
+            (!opened && ctx._ref !== ref)) return;
+        showingPageOptions = true;
+        try { button.click(); } finally { showingPageOptions = false; }
+      } else if (modelButton && ctx._ref === ref && needsOwnerModel()) button.click();
+      else if (opened && ctx._ref && ctx._ref !== ref && !ctx._snap?.localReplica &&
+          !ctx._snap?.execution?.readOnly && !ctx._snap?.execution?.ownerHistoryPreview) button.click();
+    }
+    for (const selector of ['#nchatMode', '#nchatRuntime', '#nchatModel .nmodel-button'])
+      el.querySelector(selector)?.addEventListener('click', activatePicker, true);
+    // The access picker can be opened with a keyboard or pointer. Do not probe
+    // installed agents just because the transcript or its footer is visible.
+    el.querySelector('#nchatMode')?.addEventListener('click', () => draftControls.prepareAccess());
     if (global.ChatComposerControls) ctx._composerControls = ChatComposerControls.create(el, {
       draft: draftControls,
-      state: () => ({ ref: ctx._ref, restoringHistory: Boolean(ctx._sessionId && !ctx._ref && !ctx._snap?.workOnly && !ctx._snap?.openBlocked),
-        readOnlyHistory: !!ctx._snap?.localReplica && !ctx._snap.execution?.canContinueOnDevice,
-        adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || 'pi', displayName: ctx._snap?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
-        mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl,
-        selection: ctx._snap && ctx._snap.modelSelection, thinking: ctx._snap && ctx._snap.thinking,
-        taskRuntime: ctx._activeCollabTaskId && !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) &&
-          global.RequirementSessionContext?.executionRuntime(ctx._collabTasks?.get(ctx._activeCollabTaskId)?.task ||
-            (ctx._collaborationTask?.id === ctx._activeCollabTaskId ? ctx._collaborationTask : null),
-          ctx._sessionId, ctx._snap?.execution?.taskExecutions),
-        cloudHandoff: ctx._snap?.cloudHandoff, busy: ctx._runtimeBusy(), runtimeSwitching: ctx._snap?.runtimeSwitching,
-        recoveryRequired: ctx._snap?.execution?.recoveryRequired, recoveryReason: ctx._snap?.statusText, ...draftControls.state() }),
+      async recoverOwnerModel(name, providerId) {
+        if (!needsOwnerModel() || !ctx._ref || !name) return false;
+        const options = ctx._sessionOptions;
+        options.ownerModelPick = { name, providerId };
+        try { return await ctx._ensure(ctx._sessionId, ctx._ref); }
+        finally { delete options.ownerModelPick; }
+      },
+      state: () => {
+        const snapshot = ctx._snap, execution = snapshot?.execution;
+        const ownerHistory = Boolean(ctx._ref && execution?.ownerHistoryPreview);
+        const saved = ownerHistory && execution.continuationAccess;
+        const adapterId = snapshot?.adapterId || ctx._sessionOptions.adapterId || 'pi';
+        // Cached transcripts have no handle. Owner previews carry only a
+        // verified display mode and cannot acquire a draft policy by default.
+        const current = ctx._ref && !ownerHistory ? snapshot : null;
+        const state = {
+          ownerHistory, ownerModelRecovery: needsOwnerModel(),
+          deviceModelSelected: !!ctx._sessionOptions.deviceModelSelected,
+          ref: ctx._ref, devicePage: snapshot?.devicePage === true || ownerHistory,
+          restoringHistory: Boolean(ctx._sessionId && !ctx._ref && !snapshot?.workOnly && !snapshot?.openBlocked),
+          readOnlyHistory: !!snapshot?.localReplica && !execution?.canContinueOnDevice,
+          adapterId, displayName: snapshot?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
+          mode: ctx._mode, accessPolicy: current?.accessPolicy, nextAccessPolicy: current?.nextAccessPolicy, accessControl: current?.accessControl,
+          previewAccessMode: saved?.adapterId === adapterId ? saved.mode : undefined,
+          legacyAccess: ownerHistory && adapterId === 'pi' && execution.legacyAccess === true,
+          selection: snapshot?.modelSelection, thinking: snapshot?.thinking,
+          taskRuntime: ctx._activeCollabTaskId && !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) &&
+            global.RequirementSessionContext?.executionRuntime(ctx._collabTasks?.get(ctx._activeCollabTaskId)?.task ||
+              (ctx._collaborationTask?.id === ctx._activeCollabTaskId ? ctx._collaborationTask : null),
+            ctx._sessionId, execution?.taskExecutions),
+          cloudHandoff: current?.cloudHandoff, busy: ctx._runtimeBusy(), runtimeSwitching: snapshot?.runtimeSwitching,
+          recoveryRequired: execution?.recoveryRequired, recoveryReason: snapshot?.statusText, ...draftControls.state(),
+        };
+        const pending = ownerHistory && ctx._sessionOptions.ownerPendingChoice;
+        if (pending) {
+          // A replacement for a removed model must come from the original
+          // runtime's catalog, even if the text page had a pending switch.
+          if (!state.ownerModelRecovery && pending.deviceRuntimeSelected) {
+            state.adapterId = pending.adapterId;
+            state.displayName = pending.displayName;
+            state.previewAccessMode = undefined;
+          }
+          if (!state.ownerModelRecovery && (pending.deviceRuntimeSelected || pending.deviceModelSelected)) {
+            state.selection = pending.selection;
+            state.deviceModelSelected = true;
+            state.thinking = undefined;
+          }
+          if (pending.accessMode && state.previewAccessMode !== 'readonly') state.previewAccessMode = pending.accessMode;
+        }
+        ctx._choices?.display(state);
+        return state;
+      },
       say: message => { if (typeof petSay === 'function') petSay(message); },
       catalogChanged: state => {
         el.dataset.modelCatalogBlocked = String(state.blocked);
         el.dataset.modelCatalogReason = state.reason || '';
         ChatTools.paintSendButton(el, ctx._runtimeBusy(), ctx._messageAttachments, ctx._stopState, _canStop(), ctx._sendState);
       },
-      accessChanged: result => {
-        const value = result.snapshot || result;
-        if (ctx._snap) ctx._snap = { ...ctx._snap, accessPolicy: value.accessPolicy, nextAccessPolicy: value.nextAccessPolicy || null,
-          ...(value.accessControl ? { accessControl: value.accessControl } : {}) };
-        ctx._paintBar();
-      },
+      accessChanged: result => updateAccess(ctx, result),
       renderQueue: () => ctx._renderQueue(el),
       updateQueue: ctx._updateQueueOrder,
       runtimeSelected: result => { const draft = draftControls.active();
+        ctx._choices?.clear();
         delete ctx._sessionOptions.archivedModelName;
         if (result.snapshot) ctx._snap = result.snapshot;
+        if (ctx._snap?.devicePage && ctx._ref) {
+          ctx._sessionOptions.deviceRuntimeSelected = true;
+          delete ctx._sessionOptions.deviceModelSelected;
+          delete ctx._snap.previewAccessMode;
+        }
         ctx._sessionOptions.adapterId = result.snapshot?.adapterId || result.adapterId;
         ctx._sessionOptions.displayName = result.snapshot?.displayName || result.displayName;
         ctx._sessionOptions.modelName = result.snapshot?.modelSelection?.name || '';
@@ -735,7 +968,13 @@ function _bind(el) {
         }
         ctx._model = result.snapshot?.modelSelection?.model || null;
         if (draft && ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
-      modelSelected: selection => { const draft = draftControls.active();
+      modelSelected: (selection, manual) => { const draft = draftControls.active();
+        if (manual) {
+          if (draft) ctx._choices?.pick({ selection, effort: '', removed: null });
+          else ctx._choices?.clear();
+        }
+        if (ctx._snap?.devicePage && ctx._ref || manual && ctx._snap?.execution?.canContinueOnDevice)
+          ctx._sessionOptions.deviceModelSelected = true;
         const providerId = selection.providerId || selection.model?.providerId || '';
         if (draft && (ctx._sessionOptions.modelName !== selection.name || (ctx._sessionOptions.modelProviderId || '') !== providerId)) {
           ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
@@ -751,7 +990,9 @@ function _bind(el) {
       modelAvailabilityChanged: (selection, confirmedHubLabel) => {
         if (ctx._snap) {
           ctx._snap = { ...ctx._snap, modelSelection: selection };
-          if (confirmedHubLabel) ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap, true);
+          if (selection.model?.missing) ctx._choices?.removed(selection);
+          if (confirmedHubLabel || selection.model?.missing)
+            ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap, confirmedHubLabel);
         }
         ctx._render();
       },
@@ -759,10 +1000,14 @@ function _bind(el) {
         if (draftControls.active()) {
           if (ctx._sessionOptions.adapterId === 'codex' || global.SoduWorkModelChoice?.parseVendorModelRef?.(ctx._sessionOptions.modelName)) ctx._sessionOptions.reasoningEffort = thinking.level || '';
           else ctx._sessionOptions.thinkingLevel = thinking.level || '';
+          ctx._choices?.pick({ effort: thinking.level || '' });
           if (ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); }
         if (ctx._composerControls && typeof ctx._composerControls.render === 'function') ctx._composerControls.render(); },
     });
-    el.querySelector('[data-chat-requirement]')?.addEventListener('click', () => { void ctx._openTaskPicker(); });
+    el.querySelector('[data-chat-requirement]')?.addEventListener('click', () => {
+      if (ctx._collabState?.().picker?.open) ctx._collabAction?.('picker-close');
+      else void ctx._openTaskPicker();
+    });
     el.querySelector('#nchatQueue').addEventListener('click', (event) => {
       const rework = event.target.closest('[data-task-rework]');
       if (rework) { void ctx._collabAction('rework-task', { taskId: rework.getAttribute('data-task-rework') }); return; }
@@ -833,6 +1078,13 @@ function _bind(el) {
     if (global.ChatWorkbench) ChatWorkbench.bind(el, () => ({
       ref: ctx._ref, sessionId: ctx._sessionId || ctx._draftKey, viewEpoch: ctx._viewEpoch,
       outputsReady: Boolean(ctx._outAt), openBlocked: ctx._snap?.openBlocked,
+      // A device page owns a text reader, not an output handle. Ask the same
+      // history viewer used by "load original" for an authorized artifact index.
+      prepareDeviceOutputs: ctx._snap?.devicePage && ctx._ref && !ctx._outAt ? async () => {
+        if (document.documentElement.classList.contains('soduwork-auth-pending') ||
+            ctx._sessionOptions?.relocateWorkspace || ctx._snap?.workOnly) return false;
+        return ctx._ensure(ctx._sessionId, ctx._ref);
+      } : undefined,
       cwd: ctx._wd?.dir, intent: ctx._sessionOptions, pending: ctx._pending,
       revealTool(id) {
         const tool = ctx._snap?.tools?.find(item => String(item.id) === id);
@@ -856,13 +1108,36 @@ function _bind(el) {
       if (!e.target.matches('[data-chat-app]') || !['Enter', ' '].includes(e.key)) return;
       e.preventDefault(); e.target.click();
     });
-    function handleMessageContent(e) {
+    function handleMessageContent(e, historyPage) {
+      if (ctx._snap?.devicePage && !historyPage) {
+        const button = e.target.closest('[data-device-expand]');
+        if (button) {
+          const ref = ctx._ref;
+          button.disabled = true;
+          const expand = async () => {
+            const result = await ctx._api().snapshot(ref, { expandMessage: Number(button.dataset.deviceExpand) });
+            if (ctx._ref !== ref || !button.isConnected) return;
+            if (!result?.ok || result.message?.historyDisplayTruncated)
+              throw Error(global.SoduWorkI18n?.translateText?.('消息暂时无法完整展开') || '消息暂时无法完整展开');
+            const text = document.createElement('pre');
+            text.className = 'nchat-device-text';
+            text.dataset.userContent = '';
+            text.textContent = result.message.text;
+            button.replaceWith(text);
+          };
+          void expand().catch(error => {
+            if (button.isConnected && ctx._ref === ref) global.petSay?.(error.message);
+          }).finally(() => { if (button.isConnected) button.disabled = false; });
+          return true;
+        }
+      }
       const attachmentImage = e.target.closest('[data-catt-message-image]');
       const attachmentFile = e.target.closest('[data-catt-message-file]');
       if (attachmentImage || attachmentFile) {
         if (!global.ConversationAttachments) return true;
-        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
-        const isCurrent = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner;
+        const ref = historyPage?.ref || ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
+        const isCurrent = () => ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner &&
+          (historyPage ? e.target.isConnected && global.LocalChatFork.pageFor(e.target) === historyPage : ctx._ref === ref);
         const options = { ref, api: ctx._api(), isCurrent, say: text => { if (isCurrent()) global.petSay?.(text); } };
         if (attachmentImage) void ConversationAttachments.openMessageImage(attachmentImage, options);
         else void ConversationAttachments.openMessageFile(attachmentFile, options);
@@ -916,7 +1191,8 @@ function _bind(el) {
             typeof global.soduWorkAPI.openExternal === 'function') {
           global.soduWorkAPI.openExternal(href);
         } else if (!opened && global.ChatOutputLinks?.markdownPath(href)) {
-          global.petSay?.('这条会话中没有可打开的对应文件');
+          const previous = link.closest('.nmsg.ai[data-delivery-current="false"]') || ctx._snap?.localReplica;
+          global.petSay?.(previous ? '找不到可核验的历史原件，无法还原当时的版本' : '这条会话中没有可打开的对应文件');
         }
         return true;
       }
@@ -939,6 +1215,42 @@ function _bind(el) {
     // Archived pages expose reading actions. Live task and session commands
     // stay delegated to the active message list.
     el.querySelector('#nchatScroll').addEventListener('click', event => {
+      const page = global.LocalChatFork?.pageFor?.(event.target);
+      if (page) {
+        if (handleMessageContent(event, page)) return;
+        if (handleLibraryAction(event.target)) return;
+        if (global.ChatTools.toggleGroup(event.target, page.groups)) return;
+        const link = event.target.closest('.nmd a[href],.nmd a[data-output-href]');
+        if (link) {
+          event.preventDefault();
+          const href = link.getAttribute('data-output-href') || link.getAttribute('href');
+          if (/^https?:\/\//i.test(href)) {
+            if (!global.ChatWorkbench?.openLink(href)) global.soduWorkAPI?.openExternal?.(href);
+          } else global.petSay?.('找不到可核验的历史原件，无法还原当时的版本');
+          return;
+        }
+        const preview = outputPreviewButton(event.target);
+        if (preview) return global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
+        const thinking = event.target.closest('[data-think]');
+        if (thinking) return thinking.setAttribute('aria-expanded', String(thinking.closest('.nthink').classList.toggle('open')));
+        const tool = event.target.closest('[data-tool]');
+        if (tool) {
+          const item = page.snapshot.tools.find(t => String(t.id) === tool.dataset.tool);
+          const box = tool.closest('.ntool');
+          if (item?.name === 'write' && typeof item.args?.content === 'string' && global.LocalChatFork.openWrite(item)) return;
+          const kind = item && global.ChatTools?.render(item);
+          if (kind?.readSnapshot && global.ChatTools.openSide(item)) return;
+          const body = box?.querySelector('.ntool-body');
+          if (body && !body.hasChildNodes()) {
+            if (kind?.body) body.append(global.ChatDomPatch.htmlFragment(kind.body));
+            else body.textContent = item?.result || '这一步没有可显示的详细内容。';
+          }
+          box?.classList.toggle('open');
+        }
+        const action = event.target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry]');
+        if (action) void global.ChatDeliveries?.handle(action, ctx._api(), page.ref);
+        return;
+      }
       if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (handleLibraryAction(event.target)) return;
       if (handleDeliveryAction(event.target)) return;
@@ -972,6 +1284,8 @@ function _bind(el) {
         }
         return;
       }
+      const localBranch = e.target.closest('[data-local-fork]');
+      if (localBranch) { global.LocalChatFork?.reply(ctx, localBranch); return; }
       const branchButton = e.target.closest('[data-branch-conversation]');
       if (branchButton) {
         if (ctx._ref) void global.ChatCloudHandoff?.branch?.(ctx._ref);
@@ -1033,10 +1347,24 @@ function _bind(el) {
       const pluginNewSession = e.target.closest('[data-plugin-new-session]');
       const sessionRetry = e.target.closest('[data-session-retry]');
       const modelRetry = e.target.closest('[data-model-retry]');
+      const modelCatalogRetry = e.target.closest('[data-model-catalog-retry]');
       if (sessionRetry) { sessionRetry.disabled = true; void Promise.resolve(ctx._retryOpenChat?.()).finally(() => {
         if (sessionRetry.isConnected) sessionRetry.disabled = false;
       }); return; }
       if (modelRetry) { void ctx._queueAction('retry-model', modelRetry.dataset.modelRetry); return; }
+      if (modelCatalogRetry) {
+        modelCatalogRetry.disabled = true;
+        void Promise.resolve(ctx._composerControls?.retryModelCatalog?.()).then(ok => {
+          if (ok) ctx._restoreRetryDraft();
+          else ctx._render();
+        }).catch(error => {
+          global.petSay?.(String(error?.message || error));
+          ctx._render();
+        }).finally(() => {
+          if (modelCatalogRetry.isConnected) modelCatalogRetry.disabled = false;
+        });
+        return;
+      }
       if (pluginNewSession) { void ctx._openPluginAuthRecovery(); return; }
       if (pluginRetry) {
         ctx._restoreRetryDraft();
@@ -1053,17 +1381,16 @@ function _bind(el) {
           global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
+      if (global.SoduWorkCreationDialogue?.openTarget(ctx, e.target)) return;
       const preview = outputPreviewButton(e.target);
       const connectorDraft = e.target.closest('[data-open-connector-draft]');
       if (connectorDraft) {
-        if (global.SoduWorkCreationDialogue?.open(ctx, connectorDraft)) return;
         void global.openConversationConnectorDraft?.(connectorDraft.dataset.connectorDraftRef,
           connectorDraft.dataset.openConnectorDraft, connectorDraft);
         return;
       }
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {
-        if (global.SoduWorkCreationDialogue?.open(ctx, pluginDraft)) return;
         if (typeof global.openConversationPluginDraft === 'function') {
           void global.openConversationPluginDraft(pluginDraft.dataset.pluginDraftRef,
             pluginDraft.dataset.installPluginDraft, pluginDraft);
@@ -1123,27 +1450,8 @@ function _bind(el) {
     });
   }
 
-function _toggleChatMic() {
-    const button = document.getElementById('nchatMic');
-    const SR = global.SpeechRecognition || global.webkitSpeechRecognition;
-    if (!SR) { if (typeof petSay === 'function') petSay('这台机器上没有可用的语音识别'); return; }
-    if (ctx._speech) { try { ctx._speech.stop(); } catch (e) {} ctx._speech = null; if (button) button.classList.remove('on'); return; }
-    try {
-      const rec = new SR();
-      const input = document.getElementById('nchatInput');
-      const base = input ? input.value : '';
-      rec.lang = 'zh-CN'; rec.interimResults = true; rec.continuous = true;
-      rec.onresult = (event) => {
-        let text = ''; for (let i = 0; i < event.results.length; i += 1) text += event.results[i][0].transcript;
-        if (input) { input.value = base + text; input.dispatchEvent(new Event('input', { bubbles: true })); }
-      };
-      rec.onerror = () => { if (typeof petSay === 'function') petSay('语音识别没有连上，请改用键盘输入'); };
-      rec.onend = () => { ctx._speech = null; if (button) button.classList.remove('on'); };
-      ctx._speech = rec; rec.start(); if (button) button.classList.add('on');
-    } catch (error) { ctx._speech = null; if (button) button.classList.remove('on'); }
+  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder };
   }
-
-  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
-  }
-  global.ChatComposerBindings = { create, createDraftControls, outputPreviewButton, _nextMessageWindowSize: nextMessageWindowSize };
+  global.ChatComposerBindings = { create, createDraftControls, beginDeviceAccess, finishDeviceAccess, refreshDeviceLabels,
+    outputPreviewButton, _nextMessageWindowSize: nextMessageWindowSize };
 })(window);

@@ -310,7 +310,7 @@ app.whenReady().then(async()=>{
   await until('!!document.querySelector("#rqDetailTitle")');
   assert.notEqual(await js('document.querySelector("#rqDetailTitle").textContent'),'');
   assert.equal(await js('document.querySelector(".rq-detail-eyebrow").textContent'),'需求详情');
-  assert.equal(await js('document.querySelectorAll("#detailPanel,#progInput").length'),0);
+  assert.equal(await js('document.querySelectorAll("#detailPanel,#progInput,#dksInput").length'),0);
    await click('.rq-detail-more summary');
    await click('[data-rq-comments-open]');
    await until('!!document.querySelector("[data-rq-evidence-modal]:not([hidden])")&&document.querySelector("[data-rq-comment-list]").textContent!=="正在加载活动记录…"');

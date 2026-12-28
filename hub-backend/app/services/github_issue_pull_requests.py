@@ -18,6 +18,7 @@ from . import (
     task_events,
 )
 from .repo_urls import remote_fingerprint, valid_commit_oid
+from .workflow_contracts import WorkflowContractError
 
 
 def requires_pull(task, run):
@@ -77,6 +78,19 @@ class ReviewUnavailable(ValueError):
         super().__init__("暂时无法确认合并请求，稍后将重新核对")
 
 
+class ReviewAuthorizationError(WorkflowContractError):
+    """The verified commit can be reused after repository access is restored."""
+
+    failure_kind = "authorization"
+    code = "ISSUE_REVIEW_FORBIDDEN"
+
+    def __init__(self, provider: str, status: int, artifact_id: str):
+        self.artifact_id = artifact_id
+        platform = "GitHub" if provider == "github" else "GitLab"
+        super().__init__(f"{platform} 拒绝访问合并请求（HTTP {status}）。"
+                         "请检查仓库集成的代码读取和合并请求读写权限，再重试当前关口。")
+
+
 async def issue_open(session, task):
     repo = await task_code_targets.repo_view(session, task)
     catalog, config, link = await source(session, task, repo)
@@ -112,6 +126,8 @@ async def request_review(session, task, artifact):
     except (GitHubHTTPError, GitLabHTTPError) as exc:
         if exc.code in {408, 429} or exc.code >= 500 or getattr(exc, "rate_limited", False):
             raise ReviewUnavailable(getattr(exc, "retry_after", 0)) from exc
+        if exc.code in {401, 403}:
+            raise ReviewAuthorizationError(catalog.provider, exc.code, current.id) from exc
         raise
     except (GitHubConnectionError, GitLabConnectionError, OSError) as exc:
         raise ReviewUnavailable() from exc

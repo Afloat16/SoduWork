@@ -29,6 +29,7 @@ if TYPE_CHECKING or __package__:
         acp_model_options,
         codex_acp_outcome,
         codex_generated_image,
+        dsh_runtime,
         opencode_model_selection,
         opencode_runtime_config,
         opencode_session_migration,
@@ -40,12 +41,18 @@ if TYPE_CHECKING or __package__:
     )
     from .access_scope import protected
     from .acp_access import AccessError, BridgeAccess
-    from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from .acp_process import (
+        OwnedProcessGroup,
+        ProcessCleanupError,
+        close_process,
+        create_windows_job,
+    )
     from .acp_transition import Transition
 else:  # direct script entry used by source Runner
     import acp_model_options
     import codex_acp_outcome
     import codex_generated_image
+    import dsh_runtime
     import opencode_model_selection
     import opencode_runtime_config
     import opencode_session_migration
@@ -56,7 +63,12 @@ else:  # direct script entry used by source Runner
     import zeroclaw_enterprise
     from access_scope import protected
     from acp_access import AccessError, BridgeAccess
-    from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from acp_process import (
+        OwnedProcessGroup,
+        ProcessCleanupError,
+        close_process,
+        create_windows_job,
+    )
     from acp_transition import Transition
 
 if __package__:
@@ -234,7 +246,8 @@ class _Terminal:
         except OSError as exc:
             raise BridgeError("Terminal command failed to start: %s" %
                               type(exc).__name__) from exc
-        self.process_group = OwnedProcessGroup(self.proc.pid) if os.name != "nt" else None
+        self.process_group = (OwnedProcessGroup(self.proc.pid) if os.name != "nt"
+                              else create_windows_job(self.proc))
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -295,6 +308,7 @@ class AcpBridge:
         if not os.path.isdir(self.cwd):
             raise BridgeError("Task workspace does not exist")
         self.agent_name = agent_name
+        self._dsh_lease = None
         self.access = BridgeAccess(agent_name=agent_name)
         # A probe or unattended job has no human to authorize host mutations.
         if permission == "request":
@@ -388,6 +402,10 @@ class AcpBridge:
             self.outcome.on_usage = _emit_usage
             agent_env = self.outcome.environment(agent_env)
         try:
+            if self.agent_name == "dsh" and (host := agent_env.get("DSH_PATH")):
+                # Standalone adapters can run without a managed runtime directory.
+                if os.path.isdir(os.path.dirname(host)):
+                    self._dsh_lease = dsh_runtime.lock_host(host)
             self.proc = subprocess.Popen(
                 self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, cwd=self.cwd, env=agent_env,
@@ -396,7 +414,8 @@ class AcpBridge:
         except OSError as exc:
             raise BridgeError("ACP Agent failed to start: %s" %
                               type(exc).__name__) from exc
-        self.process_group = OwnedProcessGroup(self.proc.pid) if os.name != "nt" else None
+        self.process_group = (OwnedProcessGroup(self.proc.pid) if os.name != "nt"
+                              else create_windows_job(self.proc))
         self.readers = [
             threading.Thread(target=self._read_stdout, daemon=True, name="acp-stdout"),
             threading.Thread(target=self._read_stderr, daemon=True, name="acp-stderr"),
@@ -819,17 +838,12 @@ class AcpBridge:
                        for item in raw_options)
                 or len({item["optionId"] for item in raw_options}) != len(raw_options)):
             return cancelled
-        kimi_approval = {"approve_once": "allow_once", "approve_always": "allow_always",
-                         "reject": "reject_once"}
-        # Kimi can also request permission to *run* AskUserQuestion. Its
-        # canonical approval options must remain on the ordinary grant path.
-        canonical_approval = (isinstance(raw_options, list) and len(raw_options) == len(kimi_approval)
-                              and all(isinstance(item, dict) and isinstance(item.get("optionId"), str)
-                                      and kimi_approval.get(item["optionId"]) == item.get("kind")
-                                      and item["optionId"] in kimi_approval for item in raw_options)
-                              and len({item["optionId"] for item in raw_options}) == len(kimi_approval))
-        if self.agent_name == "kimi" and call.get("title") == "AskUserQuestion" and not canonical_approval:
-            # This reviewed Kimi fallback asks for an answer, not permission.
+        if self.access.has_question_choices(params):
+            # An incomplete answer request must not fall through to automatic
+            # one-time approval under full access. Kimi supports a lone choice.
+            if self.agent_name != "kimi" and (len(raw_options) < 2 or not self.session_id
+                                               or params.get("sessionId") != self.session_id):
+                return cancelled
             # Full access and legacy workspace mode must never choose for users.
             choice = None
             if not self.transition.permission_blocked(params):
@@ -842,7 +856,7 @@ class AcpBridge:
             # The human answer is a fresh input in this native prompt. Only
             # its own terminal acknowledgement may follow without counting
             # as a new action. A cancelled question never resets evidence.
-            if self.prompt_active and call.get("toolCallId"):
+            if self.agent_name == "kimi" and self.prompt_active and call.get("toolCallId"):
                 self.answered_question = str(call["toolCallId"])
                 self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}
@@ -1369,9 +1383,10 @@ class AcpBridge:
                                                 if self.scratch_images and self.access.mode != "readonly" else ([], False))
                     links, issue = dialogue_delivery.assess(
                         self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
-                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests)
+                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests,
+                        published_image=published)
                     if published:
-                        links, issue = list(dict.fromkeys([*links, *scratch_links])), ""
+                        links = list(dict.fromkeys([*links, *scratch_links]))
                     if links:
                         _emit({"type": "text", "part": {"text": "\n".join(links)}})
                     if issue:
@@ -1449,6 +1464,9 @@ class AcpBridge:
                 except (OSError, BridgeError) as exc:
                     errors.append(exc)
         finally:
+            if self._dsh_lease:
+                self._dsh_lease.close()
+                self._dsh_lease = None
             self.access.close()
             if self.outcome:
                 self.outcome.close()

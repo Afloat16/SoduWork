@@ -16,26 +16,41 @@ function metadata(bytes, app) {
   return meta;
 }
 
-function read(bytes, app) {
+const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+
+// Length-independent member hashes bind both file names and contents to the reviewed tree.
+function checksumOf(hashes) {
+  return sha(JSON.stringify([...hashes.keys()].sort().map(name => [name, hashes.get(name)])));
+}
+
+function read(bytes, app, { includeEntries = false } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_BYTES) throw Error('技能包为空或超过 10MB');
-  const entries = require('../conversation/skill-cache')._entries(bytes).filter(item => !item.name.endsWith('/'));
+  const archive = require('../conversation/skill-cache')._entries(bytes, { verify: includeEntries });
+  if (includeEntries) {
+    const { portablePath } = require('../conversation/portable-workspace');
+    for (const entry of archive) portablePath(entry.name.replace(/\/$/, ''));
+  }
+  const entries = archive.filter(item => !item.name.endsWith('/'));
   if (entries.length > 300) throw Error('技能包文件过多');
   const roots = entries.filter(item => item.name === 'SKILL.md' || item.name.endsWith('/SKILL.md'));
   if (roots.length !== 1) throw Error('一个技能包必须且只能包含一个 SKILL.md');
   const prefix = roots[0].name.slice(0, -'SKILL.md'.length);
   if (entries.some(item => !item.name.startsWith(prefix))) throw Error('技能包根目录之外还有文件');
   const meta = metadata(roots[0].body, app);
-  return { ...meta, bytes, members: entries.map(item => item.name.slice(prefix.length)) };
+  const members = entries.map(item => item.name.slice(prefix.length));
+  if (includeEntries) return { ...meta, bytes, members, entries };
+  const checksum = checksumOf(new Map(members.map((name, index) => [name, sha(entries[index].body)])));
+  return { ...meta, bytes, members, checksum };
 }
 
 // Workspace-relative names of the Skill Studio build outputs. Keep the raw
 // files addressable, even when the chat represents the build with an install card.
 function deliveryPaths(relative, skill) {
   const dir = path.dirname(relative), filename = path.basename(relative);
-  const sources = skill.members.flatMap(name => [
-    path.join(dir, skill.name, name), path.join(dir, 'source', skill.name, name),
-    path.join(path.dirname(dir), skill.name, name),
-  ]);
+  // Skill Studio can export into outputs/skill-v1/ while its source stays at
+  // <skill>/ or candidate/<skill>/. Only claim actual members of the archive.
+  const roots = [...new Set([dir, path.join(dir, 'source'), path.dirname(dir), '.', 'candidate'])];
+  const sources = skill.members.flatMap(name => roots.map(root => path.join(root, skill.name, name)));
   const prefix = filename.slice(0, -'soduwork.skill'.length);
   if (!filename.endsWith('-soduwork.skill') || !prefix.startsWith(skill.name + '-')) return sources;
   return [...sources, ...['portable', 'codex', 'claude', 'copilot'].map(target => path.join(dir, prefix + target + '.zip')),
@@ -93,7 +108,7 @@ function fromLegacy(body, app, archive) {
 }
 
 function result(skill, source) {
-  return { ok: true, kind: 'skill', skillPackage: { name: skill.name + '.skill', base64: skill.bytes.toString('base64') }, source };
+  return { ok: true, kind: 'skill', checksum: skill.checksum, skillPackage: { name: skill.name + '.skill', base64: skill.bytes.toString('base64') }, source };
 }
 
-module.exports = { MAX_BYTES, read, deliveryPaths, legacy, fromLegacy, result };
+module.exports = { MAX_BYTES, read, checksumOf, deliveryPaths, legacy, fromLegacy, result };

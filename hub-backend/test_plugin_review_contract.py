@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from app.services import workflow_contracts as contract, workflow_inputs
+from public_source import is_public_snapshot
 
 
 class MissingDeliveryTests(unittest.IsolatedAsyncioTestCase):
@@ -55,8 +56,9 @@ class ReviewModeTests(unittest.TestCase):
                     self.assertTrue(any(x.get('required') and x['kind'] == 'decision' for x in node['outputs']))
 
     def test_bundled_code_delivery_reviews_remain_code_reviews(self):
-        keys = ['engineering-delivery', 'software-delivery',
-                'soduwork-bugfix-149', 'delivery-req-184', 'autonomous-dev-iterator']
+        keys = ['engineering-delivery', 'software-delivery', 'autonomous-dev-iterator']
+        if not is_public_snapshot():
+            keys.extend(['soduwork-bugfix-149', 'delivery-req-184'])
         for key in keys:
             manifest = json.loads((Path(__file__).parent/'plugins'/f'{key}.json').read_text(encoding='utf-8-sig'))
             for node in manifest['workflow']['nodes']:

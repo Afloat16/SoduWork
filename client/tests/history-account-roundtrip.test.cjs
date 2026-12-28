@@ -54,7 +54,7 @@ async function fixture(t, { accountAlias = true, protectedRow = false } = {}) {
     // Use the production authenticated mapper. A bare sourceSessionId is not
     // sufficient to make the account record an alias of the local archive.
     sync = require('../main/conversation/account-sync').create({ app,
-      identityOf: () => account === 'a' ? actor : identity('two'), store: { jobs: () => [] },
+      identityOf: () => account === 'a' ? actor : identity('two'),
       resolveNativeSource: (item, identity) => require('../main/conversation/account-native-source.cjs').resolve({
         app, identity, item, session: { archivedConversation: (_app, id) => history.resolve(id) } }),
       fetch: async () => new Response(JSON.stringify({ items: [
@@ -75,7 +75,7 @@ async function fixture(t, { accountAlias = true, protectedRow = false } = {}) {
   };
 }
 
-test('account A to B to A retains ordinary device chats while protecting task and remote account histories', async t => {
+test('account A to B to A shares device chats and tasks while protecting remote account histories', async t => {
   const f = await fixture(t, { protectedRow: true });
   const first = await f.read();
   assert.deepEqual(first.chats.map(row => row.id).sort(), ['local-second', 'protected-third', 'public-a', 'remote-a']);
@@ -83,7 +83,7 @@ test('account A to B to A retains ordinary device chats while protecting task an
     f.switch(account);
     const next = await f.read();
     assert.deepEqual(next.chats.map(row => row.id).sort(), account === 'a'
-      ? ['local-second', 'protected-third', 'public-a', 'remote-a'] : ['local-second', 'public-a', 'remote-b']);
+      ? ['local-second', 'protected-third', 'public-a', 'remote-a'] : ['local-second', 'protected-third', 'public-a', 'remote-b']);
     assert.deepEqual((await f.history.directory(0,100)).items.map(row=>row.id).sort(),
       account === 'a' ? ['local-second','protected-third','public-a'] : [],
       'A mobile directory cannot inherit same-PC sharing permissions');

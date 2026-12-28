@@ -114,7 +114,14 @@ app.whenReady().then(async()=>{
       if (!clear) await capture('project-create-selected.png','#cpProjectId');
       await click('#cpCreate'); await until(`tasks.some(t=>t.title===${JSON.stringify(title)})`);
       const id = await js(`tasks.find(t=>t.title===${JSON.stringify(title)}).id`);
-      const record = await api('/api/v1/tasks/'+id); assert.equal(record.status,200); assert.equal(record.data.projectId,value||null); assert.equal(record.data.repoId,'');
+      // The board shows the optimistic task before the queued PUT reaches the Hub.
+      const deadline = Date.now() + 12000;
+      let record = await api('/api/v1/tasks/'+id);
+      while (record.status === 404 && Date.now() < deadline) {
+        await delay(150);
+        record = await api('/api/v1/tasks/'+id);
+      }
+      assert.equal(record.status,200); assert.equal(record.data.projectId,value||null); assert.equal(record.data.repoId,'');
       created.push(id); await closeCreate();
     }
     report.checks.push('Creation with DOM project selection and native text/save input retains the board default, selects or clears an authorized Hub project, and persists through authenticated HTTP');

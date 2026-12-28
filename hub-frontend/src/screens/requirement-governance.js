@@ -1,5 +1,5 @@
 // Read projections only: Hub owns requirement and execution state.
-import { localeMap, translateText as tx } from '../i18n.js'
+import { getLocale, localeMap, translateText as tx } from '../i18n.js'
 export function requirementStage(task) {
   if (task.archivedAt || task.status === 'cancel') return 'closed'
   if (task.status === 'done') return 'delivered'
@@ -44,6 +44,15 @@ export function isOverdue(task, now = Date.now()) {
   return ['ready', 'delivering', 'reviewing'].includes(stage) && !!task.due && task.due < now
 }
 
+// Keep non-zero and incomplete shares distinguishable at the edges.
+export function requirementPercent(part, total) {
+  if (!total) return '—'
+  const pct = part * 100 / total
+  if (pct > 0 && pct < .1) return '<0.1%'
+  if (pct < 100 && pct > 99.9) return '>99.9%'
+  return pct.toLocaleString(getLocale(), { maximumFractionDigits: 1 }) + '%'
+}
+
 export function requirementSummary(tasks, now = Date.now()) {
   const active = tasks.filter((task) => requirementStage(task) !== 'closed')
   const stages = { intake: 0, clarifying: 0, ready: 0, delivering: 0, reviewing: 0, delivered: 0 }
@@ -53,5 +62,5 @@ export function requirementSummary(tasks, now = Date.now()) {
   return { active, stages, total: active.length, closed: tasks.length - active.length,
     done: stages.delivered, preparing: stages.intake + stages.clarifying,
     overdue, failed, risk: active.filter((task) => isOverdue(task, now) || hasExecutionIssue(task)).length,
-    rate: active.length ? Math.round(stages.delivered / active.length * 100) : 0 }
+    rate: active.length ? stages.delivered * 100 / active.length : 0 }
 }

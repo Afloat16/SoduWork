@@ -1,6 +1,5 @@
 /* Shared execution selector for requirement assignment and creation.
    Classic-script dependencies are declared in index.html and desk.html. */
-const _CLI_CLS = { opencode: 'cli-opencode', codex: 'cli-codex', pi: 'cli-pi' };
 let _fwdTab = 'ai';
 let _fwdTaskId = '';
 let _fwdOptions = null;
@@ -154,37 +153,6 @@ function _fillRepoPicker(options) {
     });
   }
   window.ForwardSelect?.enhance(box);
-}
-
-function _fwdScenarioHtml(result) {
-  const scenario = result.scenario || {};
-  if (!scenario.name && !scenario.reason) return '';
-  const selected = (result.selection || {}).repoId;
-  const repo = (result.repos || []).find(item => _fwdSameId(item.id, selected));
-  const chips = [];
-  if (repo) chips.push('<em>' + esc(repo.projectName || repo.name) + '</em>');
-  return "<div class=\"fwd-scenario\"><span><b" + (scenario.name ? ' data-user-content' : '') + '>' + esc(scenario.name || '已识别这项工作') + '</b>' +
-    (scenario.reason ? '<small>' + esc(scenario.reason) + '</small>' : '') +
-    '</span><span class="fwd-scenario-tags">' + chips.join('') + '</span></div>';
-}
-
-function _fwdDirectRow(item, recommended) {
-  const ready = _fwdAvailable(item);
-  const seats = Number(item.onlineSeats || 0);
-  const versions = (item.versions || []).filter(Boolean);
-  const sub = [item.note, versions.length ? '版本 ' + versions.join(' / ') : ''].filter(Boolean).join(' · ');
-  const routeLabel = item.locationLabel || (item.remote
-    ? String.fromCharCode(0x8fdc, 0x7a0b) + ' Runner'
-    : String.fromCharCode(0x672c, 0x673a));
-  const routedSub = [routeLabel, sub].filter(Boolean).join(' · ');
-  return _fwdRow({
-    id: item.key, type: 'direct', name: item.name || item.cli || 'Agent', ico: 'ai',
-    tag: 'Agent', tagCls: _CLI_CLS[item.cli] || 'cli-other', cli: item.cli || '', sub: routedSub,
-    busy: item.busySeats >= item.onlineSeats && seats > 0,
-    off: !ready, disabled: !ready,
-    isDef: _fwdSameId(recommended, item.key),
-    meta: seats ? seats + ' 个在线席位' : '未就绪',
-  });
 }
 
 async function _loadAIPickList(tid, repoId) {
@@ -736,8 +704,7 @@ async function _tpiStart(taskId, request, values) {
     inputs: values || {},
     instruction: String(request.instruction || '').trim(),
   });
-  let run;
-  try { run = await SoduWorkAPI.startTaskPlugin(taskId, body); }
+  try { await SoduWorkAPI.startTaskPlugin(taskId, body); }
   catch (error) {
     const message = typeof _humanErr === 'function'
       ? _humanErr(error, '\u6d41\u7a0b\u6ca1\u6709\u542f\u52a8') : (error && error.message);

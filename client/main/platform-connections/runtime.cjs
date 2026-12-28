@@ -27,11 +27,20 @@ function entry(app,key){
   try{fs.writeFileSync(target,file.data,{flag:'wx',mode:0o600})}
   catch(error){if(error.code!=='EEXIST')throw error;assertNoLinks(root,target);if(!fs.readFileSync(target).equals(file.data))throw Error('连接启动文件已被修改，请检查本机运行环境');}
  }
- return path.join(root,'scripts/runtime.mjs');
+ // Node resolves import.meta.url to the real path. Pass the same path as argv[1]
+ // so an adapter under a macOS /var alias actually runs its command.
+ return fs.realpathSync(path.join(root,'scripts/runtime.mjs'));
 }
 async function adapter(key){provider(key);return import(pathToFileURL(path.join(__dirname,'providers',key,'scripts/runtime.mjs')).href);}
 function node(){return nodeRuntime.resolve().node;}
-function env(selected=nodeRuntime.resolve()){const next={...selected.env};for(const k of ['NODE_OPTIONS','SODUWORK_PROXY_KEY','SODUWORK_MCP_KEY','SODUWORK_MCP_SERVERS','SODUWORK_MCP_SERVERS_JSON','APP_ID','APP_SECRET','USER_ACCESS_TOKEN'])delete next[k];return next;}
+function env(selected = nodeRuntime.resolve()) {
+  const next = { ...selected.env };
+  for (const key of Object.keys(next)) {
+    if (/^(?:CONNECTOR_|SODUWORK_MCP_|SODUWORK_RUNNER_(?:TOKEN|KEY)$|SODUWORK_(?:DEVICE_SECRET|PROXY_KEY|PRIVATE_PATHS)$|AUTH_SECRET$|ADMIN_PASS$|DATABASE_URL$|NODE_OPTIONS$|APP_ID$|APP_SECRET$|USER_ACCESS_TOKEN$)/i.test(key))
+      delete next[key];
+  }
+  return next;
+}
 function stop(child){
  if(!child||!child.pid||child.exitCode!==null||child.signalCode!=null||stoppedChildren.has(child))return true;
  if(process.platform==='win32'){

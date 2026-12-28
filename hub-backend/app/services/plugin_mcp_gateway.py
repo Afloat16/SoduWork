@@ -14,9 +14,21 @@ import time
 
 from sqlalchemy import select
 
-from .. import automation_models as am, models
-from . import (mcp_http, mcp_servers, plugin_audience, plugin_builtin,
-               plugin_mcp_limits, plugin_runtime, rbac, video_generation)
+from .. import automation_models as am
+from .. import models
+from . import (
+    audit,
+    connector_broker,
+    connector_model_policy,
+    mcp_company_write,
+    mcp_servers,
+    plugin_audience,
+    plugin_builtin,
+    plugin_mcp_limits,
+    plugin_runtime,
+    rbac,
+    video_generation,
+)
 
 MAX_TOOLS = 200
 MAX_SCHEMA_CHARS = 30_000
@@ -141,11 +153,7 @@ def tool_risk(name: str, description: str = "") -> str:
 
 
 def _allowed(spec: dict, tool: str) -> bool:
-    name = str(tool or "")
-    if ("allowedTools" in spec
-            and name not in {str(item) for item in spec.get("allowedTools") or []}):
-        return False
-    return mcp_servers.tool_allowed(spec, name)
+    return connector_broker.allowed(spec, tool)
 
 
 def _tools(value, spec: dict | None = None) -> list[dict]:
@@ -154,13 +162,12 @@ def _tools(value, spec: dict | None = None) -> list[dict]:
         if not isinstance(raw, dict):
             continue
         name = str(raw.get("name") or "").strip()[:200]
-        if not name or (spec is not None and not _allowed(spec, name)):
+        if not _allowed(spec or {}, name):
             continue
         description = str(raw.get("description") or "")[:1000]
-        item = {
+        item: dict = {
             "name": name,
             "description": description,
-            "riskLevel": tool_risk(name, description),
             "inputSchema": _schema(raw.get("inputSchema")),
         }
         if raw.get("title"):
@@ -177,6 +184,9 @@ def _tools(value, spec: dict | None = None) -> list[dict]:
         out.append(item)
         if len(out) >= MAX_TOOLS:
             break
+    connector_model_policy.check_output(spec or {}, out, tool_list=True)
+    for item in out:
+        item["riskLevel"] = tool_risk(item["name"], item["description"])
     return out
 
 
@@ -301,6 +311,11 @@ async def authorized_servers(session, client: models.Client, claims: dict) -> di
     remote = await _remote_grants(session, client, claims)
     installed = await _installed_names(session, client, claims)
     personal = sorted(set(_names(claims.get("pmcp"))) | set(installed))
+    selection = claims.get("connectorSelection")
+    if selection is not None and (not isinstance(selection, dict) or not selection.get("revision")
+                                  or remote or installed or personal != [selection.get("name")]
+                                  or plugin_builtin.is_virtual_mcp(selection["name"])):
+        raise ValueError("本轮连接选择无效，请重新确认")
     merged: dict[str, dict] = {}
     virtual_names = {
         name for name in set(remote) | set(personal)
@@ -324,14 +339,12 @@ async def authorized_servers(session, client: models.Client, claims: dict) -> di
             merged[name] = item
     real_personal = [name for name in personal if not plugin_builtin.is_virtual_mcp(name)]
     if real_personal:
-        selection = claims.get("connectorSelection")
-        if selection is not None and (not isinstance(selection, dict) or not selection.get("revision")
-                                      or remote or installed or personal != [selection.get("name")]):
-            raise ValueError("本轮连接选择无效，请重新确认")
         _, payload = await mcp_servers.runtime_for_dispatch(
             session, real_personal, client=client, materialize=False,
             connector_selection=selection)
         if selection:
+            if selection.get("mode") == "confirm" and payload["connectorSelection"] != selection:
+                raise ValueError("本轮写入目标或授权已变更")
             # An unselected company connection can share a personal endpoint's
             # name. Derive placement from the same row checked for this ticket.
             company_names = set() if payload["connectorSelection"]["personal"] else set(real_personal)
@@ -341,7 +354,7 @@ async def authorized_servers(session, client: models.Client, claims: dict) -> di
             item = dict(spec or {})
             # Personal endpoints may address an employee LAN; company HTTP uses
             # the same Hub route as its administrator/client connection test.
-            if name not in company_names or item.get("type") != "http":
+            if "managedInstance" not in item and (name not in company_names or item.get("type") != "http"):
                 item["soduWorkRunOn"] = "runner"
             merged.setdefault(name, item)
     return merged
@@ -408,16 +421,14 @@ async def _runner_connector(client: models.Client | None, operation: str,
 
 async def _connector_list(name: str, spec: dict, timeout: int,
                           client: models.Client | None = None):
+    if "managedInstance" in spec:
+        return spec["managedTools"]
     if plugin_builtin.is_virtual_mcp(name):
         return plugin_builtin.virtual_tools(name)
     if spec.get("soduWorkRunOn", spec.get("soduworkRunOn")) == "runner":
         data = await _runner_connector(client, "mcp.list", name, spec, timeout)
         return list((data or {}).get("tools") or [])
-    if spec.get("type") == "http":
-        pending = asyncio.to_thread(mcp_http.list_tools, spec, timeout)
-    else:
-        pending = asyncio.to_thread(
-            mcp_servers.bridge_list_sync, name, spec, timeout=timeout)
+    pending = asyncio.to_thread(connector_broker.discover, name, spec, timeout)
     return await asyncio.wait_for(pending, timeout=timeout + 2)
 
 
@@ -425,6 +436,9 @@ async def _connector_call(name: str, spec: dict, tool: str,
                           arguments: dict, timeout: int,
                           client: models.Client | None = None,
                           session=None, claims: dict | None = None):
+    if "managedInstance" in spec:
+        from . import managed_execution
+        return await managed_execution.call(session, client, spec, tool, arguments, timeout)
     if plugin_builtin.is_virtual_mcp(name):
         if tool not in {"generate_video", "generate_image"}:
             raise ValueError("当前 SoduWork 媒体能力不支持这个工具")
@@ -440,14 +454,19 @@ async def _connector_call(name: str, spec: dict, tool: str,
             client, "mcp.call", name, spec, timeout,
             tool=tool, arguments=arguments)
         return (data or {}).get("result")
-    if spec.get("type") == "http":
-        pending = asyncio.to_thread(
-            mcp_http.call, spec, tool, arguments, timeout)
-    else:
-        pending = asyncio.to_thread(
-            mcp_servers.bridge_call_sync, name, spec, tool, arguments,
-            timeout=timeout)
+    pending = asyncio.to_thread(connector_broker.invoke, name, spec, tool, arguments, timeout)
     return await asyncio.wait_for(pending, timeout=timeout + 2)
+
+
+async def _checked(spec, pending):
+    try:
+        return await pending
+    except Exception as exc:
+        try:
+            connector_model_policy.check_output(spec, str(exc))
+        except ValueError:
+            raise ValueError("连接请求失败，请在连接器中检查配置") from None
+        raise
 
 
 async def list_tools(session, client: models.Client, claims: dict, server: str) -> dict:
@@ -460,17 +479,108 @@ async def list_tools(session, client: models.Client, claims: dict, server: str) 
         timeout = min(
             limits["timeoutSeconds"],
             int(spec.get("startupTimeoutSeconds") or 10))
-        tools = await _connector_list(
-            name, spec, timeout, client)
+        tools = await _checked(spec, _connector_list(name, spec, timeout, client))
     normalized = _tools(tools, spec)
     _list_cache_put(cache_key, normalized, claims)
     return {"server": name, "tools": normalized}
 
 
+_UNKNOWN = "写入结果待核对，请先检查目标记录，不要重复执行"
+
+
+async def _claim_write(session, client, claims, selection, arguments):
+    """Use the append-only audit primary key as the atomic, cross-worker dispatch fence."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    from . import connector_write_approval
+    if (claims.get("typ") != "plugin-mcp" or claims.get("uid") != client.user_ref
+            or claims.get("cid") != client.id or not claims.get("jti")):
+        raise ValueError("本轮写入授权无效")
+    actor = await session.get(models.User, client.user_ref)
+    if not actor or not actor.is_active or actor.account_deleted_at:
+        raise ValueError("账号已停用")
+    connector_write_approval.require(claims, arguments)
+    # The operation survives ticket renewal, signing-key rotation, and changes to
+    # the arguments or selected account. Only the owning user/device partition it.
+    key = json.dumps(["connector-write-v1", client.id, client.user_ref, selection["operationId"]])
+    operation = hashlib.sha256(key.encode()).hexdigest()
+    detail = {"ticketDigest": _ticket_key(claims), "revision": selection["revision"],
+              "requestDigest": mcp_company_write.revision([selection, arguments]),
+              "tool": selection["writeTool"]}
+    table = models.AuditLog
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    statement = insert(table).values(
+        id=operation[:36], actor_id=actor.id, actor_name=actor.display_name or actor.username,
+        actor_org_id=actor.org_id, action="plugin.mcp_write_started", target_type="connector_write",
+        target_id=operation, target_label=selection["writeTool"], detail={**detail, "state": "unknown"},
+    ).on_conflict_do_nothing(index_elements=[table.id]).returning(table.id)
+    try:
+        acquired = await session.scalar(statement)
+        if not acquired:
+            complete = await session.scalar(select(table.detail).where(
+                table.action == "plugin.mcp_write_completed", table.target_id == operation).limit(1))
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise ValueError("无法保存写入记录，本次未执行") from None
+    if not acquired:
+        if complete and complete.get("requestDigest") != detail["requestDigest"]:
+            raise ValueError("本轮已提交其他写入，未执行新请求，请先核对目标记录")
+        raise ValueError("本次写入已完成，未重复执行" if complete else _UNKNOWN)
+    return actor, operation, detail
+
+
+def _confirmed_result(provider, arguments, result):
+    return connector_broker.confirmed_result(provider, arguments, result)
+
+
+async def _confirmed_call(session, client, claims, name, spec, tool, arguments):
+    provider = spec["args"][0]
+    if tool == "database_change":
+        from .connector_database_change import validate_proposal
+        validate_proposal(spec, arguments)
+    if tool == "insert_row":
+        from .connector_insert_schema import authorize
+        if not isinstance(arguments.get("table"), str) or not isinstance(arguments.get("values"), dict) or (
+                "schema" in arguments and (provider != "postgres" or not isinstance(arguments["schema"], str))):
+            raise ValueError("新增记录的目标或字段无效")
+        authorize(provider, spec["env"], arguments)
+    # Count every attempt against this ticket, but a duplicate rejected on the
+    # Hub must not trip or reset the upstream connector's circuit breaker.
+    lease = await plugin_mcp_limits.acquire(claims, name, "call")
+    outcome = None
+    try:
+        timeout = min(lease.policy["timeoutSeconds"], int(spec.get("toolTimeoutSeconds") or 60))
+        actor, operation, detail = await _claim_write(session, client, claims, claims["connectorSelection"], arguments)
+        try:
+            if spec.get("_databasePreview") is True:
+                spec = {**spec, "_databaseApproved": True}
+            if provider == "gmail" and tool == "send_message" and "reply" in arguments:
+                spec = {**spec, "_threadApproved": True}
+            result = await _connector_call(name, spec, tool, arguments, timeout, client, session, claims)
+            if not _confirmed_result(provider, arguments, result):
+                raise ValueError(_UNKNOWN)
+            outcome = True
+            audit.add(session, actor, "plugin.mcp_write_completed", "connector_write",
+                      operation, tool, {**detail, "state": "completed"})
+            await session.commit()
+            return result, lease.policy
+        except Exception:
+            # A disconnected Runner or a failed receipt commit cannot prove
+            # that the provider did not act. Keep the committed fence intact.
+            if outcome is None:
+                outcome = False
+            await session.rollback()
+            raise ValueError(_UNKNOWN) from None
+    finally:
+        await plugin_mcp_limits.release(lease, outcome)
+
+
 async def call_tool(session, client: models.Client, claims: dict, server: str,
                     tool: str, arguments: dict | None = None):
     name, spec = await _server(session, client, claims, server)
-    tool_name = str(tool or "").strip()[:200]
+    tool_name = str(tool or "")
     if not tool_name:
         raise ValueError("MCP 工具名不能为空")
     if not _allowed(spec, tool_name):
@@ -479,17 +589,22 @@ async def call_tool(session, client: models.Client, claims: dict, server: str,
         raise ValueError("MCP 工具参数必须是对象")
     if len(json.dumps(arguments or {}, ensure_ascii=False, default=str)) > MAX_ARGUMENT_CHARS:
         raise ValueError("MCP 工具参数过大，请缩小输入或改用文件引用")
-    async with plugin_mcp_limits.governed(claims, name, "call") as limits:
-        timeout = min(
-            limits["timeoutSeconds"],
-            int(spec.get("toolTimeoutSeconds") or 60))
-        result = await _connector_call(
-            name, spec, tool_name, arguments or {}, timeout,
-            client, session, claims)
+    selection = claims.get("connectorSelection") or {}
+    confirm = selection.get("mode") == "confirm"
+    if (confirm or "managedInstance" in spec) and (server != name or tool != tool_name):
+        raise ValueError("本轮授权目标或工具名称不匹配")
+    if confirm and tool_name == selection["writeTool"]:
+        result, limits = await _confirmed_call(session, client, claims, name, spec, tool_name,
+                                               copy.deepcopy(arguments or {}))
+    else:
+        async with plugin_mcp_limits.governed(claims, name, "call") as limits:
+            timeout = min(limits["timeoutSeconds"], int(spec.get("toolTimeoutSeconds") or 60))
+            result = await _checked(spec, _connector_call(
+                name, spec, tool_name, arguments or {}, timeout, client, session, claims))
     return {
         "server": name,
         "tool": tool_name,
-        "result": _bounded_result(result, limits["maxResultChars"]),
+        "result": _bounded_result(connector_model_policy.check_output(spec, result), limits["maxResultChars"]),
     }
 
 

@@ -115,6 +115,22 @@ test('visual-only regions survive revision replay without becoming input regions
   assert.equal(h.sent.at(-1)[3], undefined, 'a legacy report cannot reuse stale visual regions');
 });
 
+test('keyboard regions survive navigation replay and distinguish pointer-only from legacy reports', async () => {
+  const h = bridgeHarness();
+  const input = [{ x: 10, y: 10, width: 40, height: 90 }];
+  const menu = { x: 150, y: 60, width: 200, height: 300 };
+  h.bridge.setOverlayShape([...input, menu], undefined, input, [menu]);
+  menu.width = 900;
+  const query = h.bridge.getOverlayShape();
+  h.replies.shift()({ revision: 2, awaitingShape: false });
+  await query;
+  assert.equal(h.sent.at(-1)[5][0].width, 200);
+  h.bridge.setOverlayShape(input, input, input, []);
+  assert.equal(h.sent.at(-1)[5].length, 0);
+  h.bridge.setOverlayShape(input);
+  assert.equal(h.sent.at(-1)[5], undefined);
+});
+
 test('exact pet priority is independently cached through navigation revision replay and cleared by legacy reports', async () => {
   const h = bridgeHarness();
   const input = [{ x: 10, y: 10, width: 300, height: 300 }], visual = [...input];

@@ -48,7 +48,6 @@ export default function QuotaMembers({ config, onConfig, revision }) {
         <option value="disabled">{tx('已停用')}</option>
         <option value="">{tx('全部状态')}</option>
       </FilterSelect>
-      <button className="btn btn-ghost" disabled={loading} onClick={() => setRefresh(value => value + 1)}><Icon name="refresh" />{tx('刷新')}</button>
     </div>
     <p className="qm-help">{tx('按账号统一计量；切换套餐、增加额度或更换设备不会清空当前周期用量。')}</p>
     {error && <div className="qm-feedback" role="alert"><span>{error}</span><button className="btn btn-ghost" onClick={() => setRefresh(value => value + 1)}>{tx('重试')}</button></div>}
@@ -59,12 +58,13 @@ export default function QuotaMembers({ config, onConfig, revision }) {
           {!loading && !error && !page.items.length && <tr><td colSpan={6}><div className="empty">{tx('没有匹配的成员')}</div></td></tr>}
           {!loading && !error && page.items.map(member => {
             const quota = member.quota, limited = quota.totalLimited
+            const percent = usagePercent(quota)
             return <tr key={member.id}>
               <td><div className="qm-table-stack"><b>{member.displayName || member.username}</b><span>{member.username}</span></div></td>
               <td><div className="qm-table-stack"><b>{member.assignment.mode === 'plan' ? quota.planName : member.assignment.mode === 'custom' ? tx('个人自定义') : tx('原有规则')}</b>
                 <span>{quota.period === 'trial' ? tx('一次性试用') : tx('每自然月')}{quota.models?.length ? ' · ' + tx('{0} 个模型额度', [quota.models.length]) : ''}</span></div></td>
               <td><div className="qm-usage"><span><b>{number(quota.used)}</b> / {limited ? number(quota.limit) : tx('不限额')}</span>
-                {limited && <div className="qm-meter" role="progressbar" aria-label={tx('本期用量')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(usagePercent(quota))} aria-valuetext={tx('已使用 {0} / {1} Tokens', [number(quota.used), number(quota.limit)])}><i style={{ width: usagePercent(quota) + '%' }} /></div>}
+                {limited && <div className="qm-meter" role="progressbar" aria-label={tx('本期用量')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} data-level={percent === 100 ? 'limit' : percent >= 80 ? 'near' : 'normal'} aria-valuetext={tx('已使用 {0} / {1} Tokens', [number(quota.used), number(quota.limit)])}><i style={{ width: percent + '%' }} /></div>}
               </div></td>
               <td><span className={'qm-status ' + (quota.exceeded ? 'qm-status-limited' : '')}>{member.isActive ? statusLabel(quota) : tx('账号已停用')}</span></td>
               <td className="nowrap">{date(quota.expiresAt || quota.resetsAt)}</td>

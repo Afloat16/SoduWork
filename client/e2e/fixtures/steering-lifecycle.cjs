@@ -7,9 +7,10 @@ async function create(root, options = {}) {
   const file = path.join(f.agentDir, 'extensions/search.ts');
   const release = path.join(root, 'release-tool'), aborted = path.join(root, 'tool-aborted');
   if (options.largeTool) fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
-    // Exceed the retained context slice while staying below proactive native
-    // compaction: the following synthetic overflow owns the summary boundary.
-    .replace('Search results: fixture source verified', 'Recorded fixture evidence. '.repeat(600)));
+    // Keep about 3,240 tokens of evidence, above the 2,048-token retained
+    // slice. Leave room for interactive tool schemas so only the simulated
+    // overflow starts compaction, even after the user interrupts the summary.
+    .replace('Search results: fixture source verified', 'Recorded fixture evidence. '.repeat(480)));
   if (options.slowTool) fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
     .replace('async execute(id,args)', 'async execute(id,args,signal)')
     .replace('return {content:', `await new Promise(resolve => {

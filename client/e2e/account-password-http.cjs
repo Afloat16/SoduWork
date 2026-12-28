@@ -60,31 +60,45 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`), true,
       'Expected tab focus on ' + selector + ', focused ' + await js('document.activeElement.id || document.activeElement.className'));
   }
+  async function verifyPasswordEye() {
+    for (const [step, visible] of [false, true, false].entries()) {
+      if (step) await key(' ');
+      const eye = await js(`(() => {
+        const toggle = document.querySelector('[data-password-toggle]');
+        const mask = getComputedStyle(toggle, '::before').maskImage;
+        return { type: document.querySelector('#soduWorkAuthPassword').type,
+          pressed: toggle.getAttribute('aria-pressed'), label: toggle.getAttribute('aria-label'),
+          icon: decodeURIComponent(mask), focused: document.activeElement === toggle };
+      })()`);
+      assert.equal(eye.type, visible ? 'text' : 'password');
+      assert.equal(eye.pressed, String(visible));
+      assert.equal(eye.label, visible ? '隐藏密码' : '显示密码');
+      assert.match(eye.icon, visible ? /<circle/ : /m3 3 18 18/, 'Show the pupil for visible text and the slash for masked text');
+      assert.equal(eye.focused, true);
+    }
+  }
   async function verifyAuthKeyboardOrder() {
     await loginReady();
     await click('[data-auth-mode="register"]'); await fill('#soduWorkAuthPassword', 'Keyboard-input');
     await tabTo('#acConfirmPassword'); await tabTo('[data-password-toggle]');
-    await key(' '); assert.equal(await js('document.querySelector("#soduWorkAuthPassword").type'), 'text');
-    await key(' '); assert.equal(await js('document.querySelector("#soduWorkAuthPassword").type'), 'password');
+    await verifyPasswordEye();
     await tabTo('#acConsent'); await tabTo('[data-password-toggle]', true);
     await tabTo('#acConfirmPassword', true); await tabTo('#soduWorkAuthPassword', true);
     record('registration tabs directly to confirmation and keeps password visibility keyboard-accessible in both directions');
     await click('.ac-auth-back'); await click('[data-auth-mode="resetPassword"]');
     await fill('#soduWorkAuthPassword', 'Keyboard-input');
-    const retryVisible = await js('document.querySelector(".soduwork-auth-retry").getClientRects().length > 0');
     await tabTo('#acConfirmPassword'); await tabTo('[data-password-toggle]');
-    if (retryVisible) await tabTo('.soduwork-auth-retry');
+    await verifyPasswordEye();
     await tabTo('.soduwork-auth-submit'); await tabTo('.ac-auth-back'); await tabTo('.soduwork-auth-submit', true);
-    if (retryVisible) await tabTo('.soduwork-auth-retry', true);
     await tabTo('[data-password-toggle]', true);
     await tabTo('#acConfirmPassword', true); await tabTo('#soduWorkAuthPassword', true);
     record('password recovery keeps confirmation first and permits tabbing out of the form');
     await click('.ac-auth-back'); await fill('#soduWorkAuthPassword', 'Keyboard-input');
-    await tabTo('[data-password-toggle]'); await tabTo('#soduWorkRememberAccount');
-    await tabTo('#soduWorkAutoLogin');
-    if (await js('document.querySelector(".soduwork-auth-retry").getClientRects().length > 0')) await tabTo('.soduwork-auth-retry');
+    await tabTo('[data-password-toggle]');
+    await verifyPasswordEye();
     await tabTo('.soduwork-auth-submit');
-    record('password login exposes both sign-in preferences in keyboard order');
+    await tabTo('[data-auth-mode="resetPassword"]');
+    record('password login goes directly from password visibility to submit and recovery');
   }
   async function deliveredCode(challengeId) {
     const deadline = Date.now() + 15000;
@@ -115,12 +129,17 @@ if (typeof electron === 'string') {
     assert.ok([401, 403].includes(response.status), scheme + ' session issued before change must be invalid');
   }
   async function passwordLogin(account, value, id) {
-    await click('[data-auth-mode="password"]'); await fill('#soduWorkAuthAccount', account); await fill('#soduWorkAuthPassword', value); await submitAndReload();
+    await fill('#soduWorkAuthAccount', account); await fill('#soduWorkAuthPassword', value); await submitAndReload();
     await until('ClientAuth.snapshot().user?.id === ' + JSON.stringify(id));
   }
-  async function codeLogin(account, id) {
-    await click('[data-auth-mode="emailCode"]'); await fill('#soduWorkAuthAccount', account); await click('[data-send-code]'); await until('!!lastChallenge');
-    await fill('#acEmailCode', await deliveredCode(await js('lastChallenge'))); await submitAndReload();
+  // A pre-existing passwordless session can still set a first password.
+  // Establish it via the actual legacy API, which has no login-page control.
+  async function restorePasswordlessSession(email, id) {
+    const challenge = await js(`SoduWorkAPI.clientAccountAction("emailChallenge",{purpose:"login",email:${JSON.stringify(email)}})`);
+    assert.equal(challenge.ok, true);
+    const payload = { email, challengeId: challenge.challengeId, code: await deliveredCode(challenge.challengeId) };
+    assert.equal(await js(`SoduWorkAPI.clientAccountAction("emailCode",${JSON.stringify(payload)}).then(r=>r.ok)`), true);
+    const loaded = armReload(); win.reload(); await loaded;
     await until('ClientAuth.snapshot().user?.id === ' + JSON.stringify(id));
   }
   async function emailProof({ wrongFirst = false } = {}) {
@@ -171,7 +190,7 @@ if (typeof electron === 'string') {
       assert.equal(await js('document.querySelector("#soduWorkAuthAccount").value'), 'password-e2e@example.test');
       assert.equal(await js('document.querySelector("#soduWorkAuthPassword").value'), '');
       assert.doesNotMatch(await js('document.querySelector(".soduwork-auth-status").textContent'), /重新打开这条对话/);
-      await click('[data-auth-mode="password"]'); await fill('#soduWorkAuthPassword', password); await click('.soduwork-auth-submit');
+      await fill('#soduWorkAuthPassword', password); await click('.soduwork-auth-submit');
       await until('!document.querySelector(".soduwork-auth-submit").disabled && !!document.querySelector(".soduwork-auth-status").textContent');
       assert.match(await js('document.querySelector(".soduwork-auth-status").textContent'), /退出|稍后|重试/);
       assert.equal(await js('document.querySelector("#soduWorkAuthPassword").value'), '');
@@ -216,19 +235,20 @@ if (typeof electron === 'string') {
     process.stdout.write('Fixture document loaded\n');
     await until('ClientAuth.snapshot().policy?.mailReady===true && !document.querySelector(".soduwork-auth-submit").disabled');
     for (const [locale, welcome, register, recover] of [
-      ['ja-JP', 'おかえりなさい', 'アカウントを作成', 'パスワードを再設定'],
-      ['ko-KR', '다시 오신 것을 환영합니다', '계정 만들기', '비밀번호 재설정'],
-      ['en-US', 'Welcome back', 'Create your account', 'Reset password'],
-      ['zh-CN', '欢迎回来', '创建你的账号', '找回密码'],
+      ['ja-JP', 'SoduWork にサインイン', 'アカウントを作成', 'パスワードを再設定'],
+      ['ko-KR', 'SoduWork 로그인', '계정 만들기', '비밀번호 재설정'],
+      ['en-US', 'Sign in to SoduWork', 'Create your account', 'Reset password'],
+      ['zh-CN', '登录 SoduWork', '创建你的账号', '找回密码'],
     ]) {
       await fill('#soduWorkAuthAccount', 'input-preserved@example.test'); await fill('#soduWorkAuthPassword', 'Untranslated-input');
-      await js(`(()=>{const select=document.querySelector('[data-auth-language]');select.value=${JSON.stringify(locale)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await js(`SoduWorkI18n.setLocale(${JSON.stringify(locale)});void 0;`);
       await delay(150);
       assert.equal(await js('document.querySelector("h1").textContent'), welcome);
       assert.equal(await js('document.querySelector("#soduWorkAuthAccount").value'), 'input-preserved@example.test');
       assert.equal(await js('document.querySelector("#soduWorkAuthPassword").value'), 'Untranslated-input');
       await shot('login-' + locale);
-      await click('[data-auth-mode="emailCode"]'); assert.equal(await js('document.querySelector("h1").textContent'), welcome);
+      assert.equal(await js('document.querySelector("[data-auth-language], [data-auth-mode=emailCode]")'), null);
+      assert.equal(await js('document.querySelector("[data-auth-code]").hidden'), true);
       await click('[data-auth-mode="register"]'); assert.equal(await js('document.querySelector("h1").textContent'), register);
       await shot('registration-' + locale);
       await click('.ac-auth-back'); await click('[data-auth-mode="resetPassword"]');
@@ -236,7 +256,7 @@ if (typeof electron === 'string') {
       const reloaded = armReload(); win.reload(); await reloaded; await loginReady();
       assert.equal(await js('SoduWorkI18n.getLocale()'), locale);
       assert.equal(await js('document.querySelector("h1").textContent'), welcome);
-      record(locale + ' login, code login, registration and recovery localize; input stays unchanged and reload preserves locale');
+      record(locale + ' password login, registration and recovery localize; input stays unchanged and reload preserves locale');
     }
     await click('[data-auth-mode="register"]'); await fill('#soduWorkAuthAccount', 'password-e2e@example.test'); await click('[data-send-code]');
     await until('!!lastChallenge'); await fill('#acEmailCode', await deliveredCode(await js('lastChallenge')));
@@ -244,13 +264,12 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#acPasswordRequirements").hidden'), false);
     await fill('#soduWorkAuthPassword', 'short12'); await fill('#acConfirmPassword', 'short12'); await click('#acConsent');
     await click('.soduwork-auth-submit');
-    assert.match(await js('document.querySelector(".soduwork-auth-status").textContent'), /8.*128/);
+    assert.match(await js('document.querySelector("#acPasswordError:not([hidden])").textContent'), /8.*128/);
     assert.equal(await js('document.activeElement.id'), 'soduWorkAuthPassword');
     assert.equal(report.requests.some(row => row.path.endsWith('/register')), false);
     await shot('registration-password-guidance');
     record('registration shows the password range and rejects seven characters before sending a registration request');
     const password = 'Register'; await fill('#soduWorkAuthPassword', password); await fill('#acConfirmPassword', password);
-    await click('#soduWorkRememberAccount');
     await submitAndReload();
     await until('ClientAuth.snapshot().user?.email === "password-e2e@example.test"');
     assert.equal(await js('ClientAuth.snapshot().user.hasPassword'), true); record('actual registration creates a verified email account with a password');
@@ -259,15 +278,13 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#soduWorkAuthAccount").value'), 'password-e2e@example.test');
     assert.equal(await js('document.querySelector("#soduWorkAuthPassword").value'), '');
     record('logout remembers the successful account without retaining its password');
-    await click('[data-auth-mode="emailCode"]'); await fill('#soduWorkAuthAccount', 'password-e2e@example.test'); await click('[data-send-code]'); await until('!!lastChallenge');
-    await fill('#acEmailCode', await deliveredCode(await js('lastChallenge')));
-    await submitAndReload();
-    await until('ClientAuth.snapshot().user?.email === "password-e2e@example.test"'); record('same password-bearing account signs in through actual delivered email code');
+    await passwordLogin('password-e2e@example.test', password, userId);
+    record('the registered account signs back in with its password');
     await openPassword();
-    await shot('email-code-set-password');
+    await shot('email-set-password');
     assert.equal(await js('!!document.querySelector("#soduworkPwdCurrent") && !!document.querySelector("#soduworkPwdCurrent").getClientRects().length'), false,
-      'Verified email-code account must set a new password without an original-password field');
-    record('verified email-code account opens production password dialog without an old-password field');
+      'Verified email account must set a new password without an original-password field');
+    record('verified email account opens production password dialog without an old-password field');
     if (baseline) throw Error('Baseline unexpectedly contains the password change fix');
     const probes = await fixtureRequest('POST', 'account/' + userId + '/session-probes');
     const oldSession = require('../main/device-auth').session(app);
@@ -290,7 +307,7 @@ if (typeof electron === 'string') {
     assert.match(await js('document.body.innerText'), /密码不正确/);
     assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user'), null); record('old password is rejected after the email-authorized change');
     await passwordLogin('password-e2e@example.test', 'Changed-password-2026', userId); record('newly set password signs in to the same account');
-    await logout(); await codeLogin('passwordless@example.test', 'fixture-passwordless-user');
+    await logout(); await restorePasswordlessSession('passwordless@example.test', 'fixture-passwordless-user');
     assert.equal(await js('ClientAuth.snapshot().user.hasPassword'), false); await openPassword();
     assert.equal(await js('!!document.querySelector("#soduworkPwdCurrent").getClientRects().length'), false); await shot('passwordless-set-password');
     await newPassword('Passwordless-first-password-2026'); await emailProof();
@@ -316,7 +333,7 @@ if (typeof electron === 'string') {
     await fill('#acEmailCode', await deliveredCode(await js('lastChallenge')));
     await fill('#soduWorkAuthPassword', 'short12'); await fill('#acConfirmPassword', 'short12');
     await click('.soduwork-auth-submit');
-    assert.match(await js('document.querySelector(".soduwork-auth-status").textContent'), /8.*128/);
+    assert.match(await js('document.querySelector("#acPasswordError:not([hidden])").textContent'), /8.*128/);
     assert.equal(report.requests.some(row => row.path.endsWith('/password/reset')), false);
     await shot('recovery-password-guidance');
     await fill('#soduWorkAuthPassword', 'Recovery'); await fill('#acConfirmPassword', 'Recovery'); await click('.soduwork-auth-submit');

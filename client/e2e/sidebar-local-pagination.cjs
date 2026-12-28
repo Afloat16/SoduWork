@@ -16,8 +16,19 @@ if (typeof electron === 'string') {
   const report = { ok: false, cases: [], screenshots: [] }, calls = [];
   let win, revision = 1, workspace = 'pagination-fixture', discoveryUnavailable = true, unavailable = false;
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
+  const account = Promise.withResolvers();
+  const accountRows = [], accountCursors = [];
+  let accountRequests = 0;
   ipcMain.handle('pi-session-history', (_event, options) => {
-    if (options?.source === 'account') return { ok: true, chats: [] };
+    if (options?.source === 'account') {
+      accountRequests++;
+      if (!accountRows.length) return account.promise;
+      const start = options.after ? accountRows.findIndex(row => row.id === options.after.id) + 1 : 0;
+      if (options.after) accountCursors.push(options.after.id);
+      const chats = accountRows.slice(start, start + options.limit), last = chats.at(-1);
+      return { ok: true, chats, lifecycle: [{ id: 'archived-cloud', archived: true, lifecycleRevision: 1 }],
+        next: start + chats.length < accountRows.length ? { id: last.id, at: last.at } : null };
+    }
     assert.equal(options?.source, 'local'); calls.push(options);
     assert.equal(options.viewer.user, 'employee');
     if (unavailable) return { ok: false, reason: 'Local catalog unavailable', chats: [] };
@@ -28,7 +39,8 @@ if (typeof electron === 'string') {
     return { ok: true, chats, next: start + chats.length < rows.length ? { id: last.id, at: last.at } : null,
       ...(options.refresh && discoveryUnavailable ? { refreshError: 'Native inventory unavailable' } : {}),
       localCatalog: { workspace, revision,
-        ...(options.workspace === workspace && options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
+        ...(options.workspace === workspace && options.catalogRevision === revision ? {} :
+          { items: rows.map(row => ({ id: row.id, historyAliasIds: [], deviceHistory: true })) }) } };
   });
   const js = code => win.webContents.executeJavaScript(code, true);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -37,17 +49,13 @@ if (typeof electron === 'string') {
     throw Error('Timed out: ' + code);
   }
   const count = 'document.querySelectorAll("#wsChats .ws-chat-row").length';
-  const ready = '(()=>{const b=document.querySelector("#wsLocalHistoryActions button");return b&&!b.disabled})()';
-  async function clickMore(expected) {
-    await until(ready);
-    const point = await js(`(()=>{const b=document.querySelector('#wsLocalHistoryActions button');
-      b.scrollIntoView({block:'center'});if(!b.checkVisibility()||b.disabled)throw Error('Load more is unavailable');
-      const r=b.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  async function scrollMore(expected) {
+    if (await js(count + '>=' + expected)) return;
     const before = calls.length;
-    for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+    await js('(()=>{const s=document.querySelector("#wsSideScroll");s.scrollTop=s.scrollHeight;s.dispatchEvent(new Event("scroll"));return true})()');
     for (let i = 0; i < 150 && calls.length === before; i++) await delay(30);
-    assert.ok(calls.length > before, 'The visible button must issue a real preload history request');
-    await until(ready); await until(count + '===' + expected);
+    assert.ok(calls.length > before, 'Scrolling near the list end must issue a preload history request');
+    await until(count + '>=' + expected);
   }
   async function shot(name) {
     const file = path.join(output, name + '.png');
@@ -61,8 +69,13 @@ if (typeof electron === 'string') {
     await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
     await until(count + '===50');
     await until('document.querySelector("#wsLocalHistoryActions span")?.textContent === "部分会话暂时无法读取"');
-    await clickMore(100); await clickMore(123);
-    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").hidden'), true);
+    assert.equal(await js('[...document.querySelectorAll("#wsLocalHistoryActions button")].some(button => button.textContent.includes("加载更多"))'), false);
+    await scrollMore(100); await scrollMore(123);
+    assert.equal(accountRequests, 1);
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").disabled'), false);
+    account.resolve({ ok: true, chats: [] });
+    report.cases.push('A pending account request does not block local pagination or the local retry control');
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), false);
     discoveryUnavailable = false;
     await js('document.querySelector("#wsLocalHistoryActions button:last-child").click()');
     await until('document.querySelector("#wsLocalHistoryActions").hidden');
@@ -72,26 +85,29 @@ if (typeof electron === 'string') {
     for (let i = 0; i < 20; i++) rows.push({ id: 'older-' + i, title: 'Older import ' + i, at: -i - 1 });
     revision++;
     await js('WorkspaceShell.refreshConversationHistory()');
-    await clickMore(123); await clickMore(143);
+    await scrollMore(123); await scrollMore(143);
     assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), true);
-    report.cases.push('An exhausted 123-row history exposes a clickable Load more after older imports and reaches all 143 rows');
+    report.cases.push('An exhausted 123-row history auto-loads older imports and reaches all 143 rows');
     const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
-    win.reload(); await loaded; await until(count + '===50'); await clickMore(100);
+    win.reload(); await loaded; await until(count + '===50'); await scrollMore(100);
     rows.splice(25, 0, ...Array.from({ length: 20 }, (_, i) => ({ id: 'middle-' + i, title: 'Middle import ' + i, at: 98.5 - i / 100 })));
     revision++;
-    await clickMore(143);
-    assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), false,
-      'A restarted traversal remains visible even when the old final page has no next cursor');
-    await js('document.querySelector("#wsLocalHistoryActions button").scrollIntoView({block:"center"});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-    await shot('restart-button');
-    await clickMore(163);
-    assert.equal(calls.at(-1).after, undefined, 'The actual click restarts from the first page');
+    await js('WorkspaceShell.refreshConversationHistory()');
+    await scrollMore(163);
+    await shot('restart-auto-pagination');
     assert.equal(await js('new Set([...document.querySelectorAll("#wsChats .ws-chat")].map(row=>row.dataset.chatId)).size'), 163);
     assert.deepEqual(await js('errors'), []);
-    report.cases.push('A catalog revision during append keeps the restart button visible and its mouse click loads records before the old cursor');
+    report.cases.push('A catalog revision during append restarts automatically and loads records before the old cursor');
+    await js('row("saved-100").querySelector(".ws-chat-pin").click()');
+    const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.reload(); await reloaded;
+    await until(`WorkspaceShell.searchChats().length===50 && !!document.querySelector('#wsPinnedChats [data-chat-id="saved-100"]')`);
+    assert.equal(await js('WorkspaceShell.searchChats().some(item => item.id === "saved-100")'), false);
+    assert.equal(await js('WorkspaceShell.isDeviceHistory("saved-100")'), true);
+    report.cases.push('An older pin retains the device reading route before its page loads');
     unavailable = true;
     await js('WorkspaceShell.refreshConversationHistory()');
-    const reload = 'document.querySelector("#wsLocalHistoryActions button:last-child")';
+    const reload = 'document.querySelector("#wsLocalHistoryActions button")';
     await until(reload + '?.checkVisibility() && !' + reload + '.disabled');
     const beforeReload = calls.length;
     unavailable = false;
@@ -140,6 +156,28 @@ if (typeof electron === 'string') {
       assert.equal(reopened.options.chatTitle, chatA.title);
       report.cases.push('A remains in history and sends its original ID to the chat host after navigating to ' + view);
     }
+    accountRows.push(...Array.from({ length: 63 }, (_, i) => ({
+      id: 'cloud-' + i, title: 'Cloud ' + i, at: 200 - i, accountConversation: true, state: 'idle',
+    })));
+    const signedIn = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.reload(); await signedIn;
+    await until('row("cloud-49") && !row("cloud-50")');
+    await until('!document.querySelector("#wsHistoryLoadSentinel").hidden');
+    await js('WorkspaceShell.upsertChat({ id: "cloud-0", title: "Updated", at: 201, accountConversation: true, state: "running" })');
+    await js('document.querySelector("#wsSideScroll").scrollTop = document.querySelector("#wsSideScroll").scrollHeight');
+    await until('row("cloud-62")');
+    assert.deepEqual(accountCursors, ['cloud-49']);
+    assert.equal(await js('WorkspaceShell.searchChats().find(item => item.id === "cloud-0").state'), 'running');
+    await js('WorkspaceShell.upsertChat({ id: "cloud-0", title: "Updated", at: 202, accountConversation: true, state: "completed" })');
+    await js('WorkspaceShell.upsertChat({ localId: "draft-test", title: "New draft", at: 203, pending: true })');
+    await js('WorkspaceShell.removeChat("draft-test")');
+    assert.equal(await js('WorkspaceShell.searchChats().filter(item => item.id.startsWith("cloud-")).length'), 63);
+    await js('document.querySelector("#wsSideScroll").scrollTop = 0; WorkspaceShell.refreshConversationHistory()');
+    assert.ok(await js('!!row("new-chat-a") && !!row("cloud-62")'));
+    report.cases.push('Loaded account pages survive live updates, draft removal and first-page refresh');
+    await js('window.dispatchEvent(new Event("soduwork-history-workspace-changed"))');
+    await until('row("cloud-49") && !row("cloud-50") && !document.querySelector("#wsHistoryLoadSentinel").hidden');
+    report.cases.push('Workspace recovery restarts account pagination even when the first page carries archive records');
     assert.deepEqual(await js('errors'), []);
     report.ok = true;
   }).catch(async error => {

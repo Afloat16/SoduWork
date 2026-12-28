@@ -94,6 +94,33 @@ test('local capability discovery exposes policy while Pi is still warming', { ti
   } finally { releaseWarmup(); }
 });
 
+test('only the selected local managed Runner model warms on a picker change, without blocking policy', async () => {
+  const handlers = new Map(), calls = [];
+  const environment = loadEnvironment({
+    electron: { shell: {} },
+    '../conversation/capabilities': { inspect: async () => ({ policyOk: true, items: [] }) },
+    './model-config': { fetchModel: (...args) => { calls.push(args); return new Promise(() => {}); } },
+  });
+  const app = {}, user = identity();
+  environment.install({ app, ipcMain: { handle: (key, fn) => handlers.set(key, fn) }, session: {},
+    identityOf: async () => user, workDir: () => '', _conf: () => ({}) });
+  const load = handlers.get('conversation-capabilities');
+  const selection = { adapterId: 'opencode', modelName: 'chosen', modelProviderId: 'managed', executionLocation: 'local' };
+  for (const patch of [{}, { executionLocation: 'cloud' }, { adapterId: 'codex' },
+    { modelName: 'vendor::opencode::private' }, { adapterId: 'unknown' }]) {
+    assert.equal((await load({}, { ...selection, ...patch })).ok, true);
+  }
+  assert.equal(calls.length, 1);
+  const [id, name, , , force, agent, options] = calls[0];
+  assert.equal(id, user);
+  assert.equal(name, 'chosen');
+  assert.equal(force, false);
+  assert.equal(agent, 'opencode');
+  assert.equal(options.app, app);
+  assert.equal(options.allowLocal, true);
+  assert.equal(options.providerId, 'managed');
+});
+
 test('cloud or non-Pi capability menus do not wait for local Pi warmup', async () => {
   const handlers = new Map();
   let prewarmCalls = 0;

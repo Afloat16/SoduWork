@@ -3,6 +3,14 @@
 const { epoch } = require('../conversation/message-time');
 const ENTRY_TYPE = 'soduwork.turn.outcome';
 
+// Older archive projections omit content. Only an explicit blank reply is evidence.
+function emptyAssistantStop(message) {
+  if (message?.role !== 'assistant' || message.stopReason !== 'stop') return false;
+  const content = message.content;
+  return typeof content === 'string' ? !content.trim() : Array.isArray(content) &&
+    content.every(block => block?.type === 'text' && typeof block.text === 'string' && !block.text.trim());
+}
+
 function record(state, data) {
   if (!['stopped', 'interrupted'].includes(data?.kind)) return false;
   const user = state.messages.findLast(message => message.role === 'user') || state.leadingTurn;
@@ -53,4 +61,4 @@ function historyState(snapshot) {
   return last?.outcome || '';
 }
 
-module.exports = { ENTRY_TYPE, record, userStopped, restore, historyState };
+module.exports = { ENTRY_TYPE, emptyAssistantStop, record, userStopped, restore, historyState };

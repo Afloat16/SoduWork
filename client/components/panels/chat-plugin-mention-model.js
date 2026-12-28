@@ -105,6 +105,11 @@
   const CONVERSATION_INPUT_TOKENS = new Set([
     ...CONVERSATION_INPUT_KEYS, 'intent', 'need', 'purpose', 'outcome', 'problem',
   ]);
+  // Match whole payload keys only. A token match would include storyTitle and recipientText.
+  const CONVERSATION_TEXT_KEYS = new Set([
+    'text', 'body', 'story', 'storytext', 'sourcetext', 'inputtext', 'originaltext', 'articletext',
+  ]);
+  const CONVERSATION_TEXT_LABEL = /^(?:故事文本|故事正文|正文|原文|story text|source text)$/i;
   const CONVERSATION_INPUT_LABEL = /(?:\u76ee\u6807|\u9700\u6c42|\u8bc9\u6c42|\u8981\u6c42|\u610f\u56fe|\u76ee\u7684|\u671f\u671b|\u4efb\u52a1|\u95ee\u9898|\u4e3b\u9898|\u8bf4\u660e|\u63cf\u8ff0|\u80cc\u666f|\u5185\u5bb9|\u6307\u4ee4|\u6210\u679c|\u4ea7\u51fa|\u8981\u505a\u4ec0\u4e48)/;
 
   function hasInputValue(field, value) {
@@ -118,11 +123,9 @@
   function conversationInputRank(field) {
     if (!field || !['text', 'textarea'].includes(field.type)) return 0;
     const rawKey = String(field.key || '').trim();
-    const exactKey = rawKey.toLowerCase();
-    const compactKey = exactKey.replace(/[-_]/g, '');
-    // A plain text payload is a conversation input, not every field ending in Text.
-    if (exactKey === 'text') return 3;
-    if (CONVERSATION_INPUT_KEYS.has(exactKey) || CONVERSATION_INPUT_KEYS.has(compactKey)) return 3;
+    const compactKey = rawKey.toLowerCase().replace(/[-_]/g, '');
+    if (CONVERSATION_TEXT_KEYS.has(compactKey) || CONVERSATION_INPUT_KEYS.has(compactKey)) return 3;
+    if (field.type === 'textarea' && CONVERSATION_TEXT_LABEL.test(field.label)) return 3;
     const tokens = rawKey.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
       .split(/[^a-z0-9]+/).filter(Boolean);
     if (tokens.some((token) => CONVERSATION_INPUT_TOKENS.has(token))) return 2;

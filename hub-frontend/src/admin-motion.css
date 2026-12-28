@@ -1,0 +1,296 @@
+/* Navigation uses the natural height of each group, including wrapped translations. */
+.app[data-screen] .sidebar .nav {
+  padding-inline: 12px;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+  --hub-ease: cubic-bezier(.22, .8, .2, 1);
+}
+.app[data-screen] .nav-search { padding-block: 8px 10px; z-index: 2; }
+.app[data-screen] .nav-search input.f-in {
+  background: var(--surface);
+  border-radius: 11px;
+  min-height: calc(38px * var(--scale-space, 1));
+  box-shadow: var(--hub-shadow);
+}
+.app[data-screen] .nav .nav-group { flex: none; gap: 0; margin: 4px 0; }
+.app[data-screen] .nav .nav-label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 12px;
+  min-height: calc(39px * var(--scale-space, 1));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--surface-2) 76%, var(--sidebar));
+  color: var(--ink);
+  font-size: calc(15px * var(--scale-display, 1));
+  letter-spacing: .015em;
+  line-height: 1.45;
+  font-weight: 700;
+  text-transform: none;
+  transition: color 180ms, background-color 180ms;
+}
+.app[data-screen] .nav-label::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  position: absolute;
+  right: 9px;
+  top: calc(50% - 11px);
+  background: var(--hub-cloud);
+  transition: background-color 200ms;
+}
+.app[data-screen] .nav .nav-label::after {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 7px 0 auto;
+  border-width: 0 2px 2px 0;
+  color: var(--ink-2);
+  transform: translateX(-1px) rotate(-45deg);
+  transition: transform 380ms var(--hub-ease), color 180ms;
+}
+.app[data-screen] .nav .nav-label[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
+.app[data-screen] .nav .nav-label:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--accent-2);
+  background: var(--surface-3);
+}
+.app[data-screen] .nav .nav-label:hover::after { color: var(--accent); }
+.app[data-screen] .nav .nav-label:disabled::before { display: none; }
+.app[data-screen] .nav-group:has(.nav-item.active) .nav-label { color: var(--accent-2); background: var(--accent-soft); }
+.app[data-screen] .nav .nav-label:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nav-fold { display: grid; grid-template-rows: 1fr; }
+.nav-fold[aria-hidden="true"] { grid-template-rows: 0fr; visibility: hidden; pointer-events: none; }
+.nav-links {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: 16px 1px;
+}
+.nav-links::before {
+  position: absolute;
+  content: "";
+  inset: 6px auto 6px 8px;
+  width: 1px;
+  background: var(--line-2);
+}
+.app[data-screen] .nav .nav-item {
+  min-height: calc(36px * var(--scale-space, 1));
+  width: 100%;
+  gap: 10px;
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-weight: 500;
+  line-height: 1.38;
+  padding: 7px 9px;
+  transition: background-color 150ms;
+}
+.app[data-screen] .nav .nav-item:first-child { margin-top: 5px; }
+.app[data-screen] .nav .nav-item:last-child { margin-bottom: 3px; }
+.app[data-screen] .nav .nav-item:hover { color: var(--accent-2); background-color: var(--surface-2); }
+.app[data-screen] .nav .nav-item.active {
+  color: white;
+  font-weight: 650;
+  background: var(--hub-active);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 #ffffff26, 0 3px 9px #345df31f;
+}
+.app[data-screen] .nav .nav-item.active :is(svg, .ico, .nav-copy) { color: inherit; }
+.app[data-screen] .nav .nav-item.active:focus-visible { outline-color: white; outline-offset: -3px; }
+
+/* The group retains its original background and button positions. Paint the
+   travelling lens between that background and the labels, including in portals. */
+[data-hub-anchor] { position: relative; }
+[data-hub-motion] { isolation: isolate; }
+[data-hub-motion] > .hub-glider {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  overflow: hidden;
+  contain: paint;
+  will-change: transform;
+  background: linear-gradient(145deg, rgba(255,255,255,.68) 0%, rgba(255,255,255,.24) 38%, rgba(255,255,255,.06) 70%),
+    color-mix(in srgb, var(--raised, var(--surface)) 58%, transparent);
+  -webkit-backdrop-filter: blur(8px) saturate(1.06);
+  backdrop-filter: blur(8px) saturate(1.06);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.78), inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, var(--line)), 0 3px 10px rgba(21,38,68,.08);
+}
+[data-hub-motion="solid"] > .hub-glider {
+  background: linear-gradient(145deg, rgba(255,255,255,.68) 0%, rgba(255,255,255,.22) 38%, rgba(255,255,255,.05) 70%),
+    color-mix(in srgb, var(--accent) 35%, transparent);
+  -webkit-backdrop-filter: blur(8px) saturate(1.06);
+  backdrop-filter: blur(8px) saturate(1.06);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.74), inset 0 -1px 0 rgba(196,223,255,.14), inset 0 0 0 1px rgba(183,217,255,.28), 0 4px 12px rgba(52,93,243,.09);
+}
+.hub-glider::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 10%, #ffffff58 34%, #d5f9ff2b 48%, transparent 72%);
+  mix-blend-mode: screen;
+  animation: hub-glint 480ms ease-out both;
+}
+@keyframes hub-glint {
+  from { transform: translateX(-95%) skewX(-12deg); opacity: .15; }
+  38% { opacity: .9; }
+  to { transform: translateX(105%) skewX(-12deg); opacity: .08; }
+}
+.app[data-screen] .nav[data-hub-motion] .nav-item,
+[data-hub-motion] > button {
+  background: transparent !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+[data-hub-motion] > .hub-glider { z-index: 0; }
+[data-hub-motion] > button { position: relative; z-index: 1; }
+.app[data-screen] .nav[data-hub-motion] > .nav-group,
+.app[data-screen] .nav[data-hub-motion] > .side-foot-wrap { position: relative; z-index: 1; }
+[data-hub-motion] > button::before { visibility: hidden; }
+/* Apply the same light nonlinear entrance to generic expandable panels. */
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-screen] main.content details > summary { transition: color 180ms, translate 380ms cubic-bezier(.22,.8,.2,1); }
+  .app[data-screen] main.content details[open] > :not(summary) { animation: hub-appear 340ms cubic-bezier(.22,.8,.2,1) both; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-screen] .nav .nav-item:not(.active):hover {
+    background-image: linear-gradient(115deg, #88d7ff1a, #8485ff14);
+    box-shadow: inset 0 1px 0 #ffffff26;
+  }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
+  [data-hub-motion] > .hub-glider {
+    -webkit-backdrop-filter: blur(8px) saturate(1.08);
+    backdrop-filter: blur(8px) saturate(1.08);
+  }
+  [data-hub-motion] > .hub-glider::after { display: none; }
+}
+
+/* The selected tab is an independent layer. Labels and hit areas never travel. */
+.app[data-screen] main.content :is(.plugin-catalog-type-tabs, .cap-admin-tabs, .cap-admin-access,
+  .hubtabs, .en-tabs, .qm-tabs, .ugc-detail-tabs, .ugc-chart-tabs, .oi-trend-tabs, .at-counts, .legal-switch, .legal-tabs) {
+  align-self: center;
+  width: fit-content;
+  max-width: 100%;
+  gap: 3px;
+  padding: 4px;
+  background: color-mix(in srgb, var(--surface-2) 72%, var(--surface));
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  box-shadow: none;
+}
+.app[data-screen] main.content :is(.plugin-catalog-type-tabs, .cap-admin-tabs, .cap-admin-access,
+  .hubtabs, .en-tabs, .qm-tabs, .ugc-detail-tabs, .ugc-chart-tabs, .oi-trend-tabs, .at-counts, .legal-switch, .legal-tabs) > button {
+  position: relative;
+  isolation: isolate;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  margin: 0;
+  box-shadow: none;
+  min-height: calc(32px * var(--scale-space, 1));
+  padding: 6px 12px;
+  font-weight: 560;
+  border-radius: 9px;
+  transition: color 180ms;
+  cursor: pointer;
+}
+.app[data-screen] main.content :is(.plugin-catalog-type-tabs, .cap-admin-tabs, .cap-admin-access,
+  .hubtabs, .en-tabs, .qm-tabs, .ugc-detail-tabs, .ugc-chart-tabs, .oi-trend-tabs, .at-counts, .legal-switch, .legal-tabs)
+  > button:is(:hover, [aria-selected="true"], [aria-pressed="true"]) { color: var(--accent); }
+.app[data-screen] main.content :is(.plugin-catalog-type-tabs, .cap-admin-tabs, .cap-admin-access,
+  .hubtabs, .en-tabs, .qm-tabs, .ugc-detail-tabs, .ugc-chart-tabs, .oi-trend-tabs, .at-counts, .legal-switch, .legal-tabs)
+  > button:is([aria-selected="true"], [aria-pressed="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 5px #1526440e;
+  border-radius: inherit;
+}
+.app[data-screen] .content .cap-admin-bar { padding-bottom: 10px; border-color: var(--line); }
+.app[data-screen] .content .cap-admin-actions { padding-bottom: 0; }
+.app[data-screen] .content .cap-admin-tabs button { min-height: 34px; }
+.app[data-screen] .content .plugin-catalog-action-row { align-items: center; }
+.app[data-screen] .content .legal-tabs { margin-bottom: 12px; }
+.app[data-screen] main.content .legal-heading .legal-switch > button[aria-pressed="true"] { color: white; }
+.app[data-screen] main.content .legal-heading .legal-switch > button[aria-pressed="true"]::before {
+  background: var(--hub-active);
+  border: 0;
+  box-shadow: 0 3px 8px #2456d225;
+}
+.app[data-screen] main.content .legal-switch > button:disabled { cursor: default; }
+@media (max-width: 760px) {
+  .app[data-screen] main.content :is(.en-tabs, .hubtabs, .qm-tabs, .cap-admin-access, .oi-trend-tabs, .ugc-detail-tabs) {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .app[data-screen] main.content :is(.en-tabs, .hubtabs, .qm-tabs, .cap-admin-access, .oi-trend-tabs, .ugc-detail-tabs) > button {
+    padding-inline: 7px;
+    white-space: normal;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-screen] .og-tree-node { overflow: clip; overflow-clip-margin: 2px; }
+  .app[data-screen] .og-tree-toggle svg { transition: transform 380ms cubic-bezier(.22, .8, .2, 1); }
+  .nav-label:enabled + .nav-fold {
+    transition: grid-template-rows 470ms var(--hub-ease), visibility 0s;
+  }
+  .nav-label:enabled + .nav-fold[aria-hidden="true"] {
+    transition: grid-template-rows 280ms cubic-bezier(.4, 0, .24, 1), visibility 0s 280ms;
+  }
+  .nav-label:enabled + .nav-fold .nav-item {
+    transition: opacity 295ms var(--hub-ease) var(--delay, 24ms), translate 405ms var(--hub-ease) var(--delay, 24ms),
+      background-color 150ms;
+  }
+  .nav-links .nav-item:nth-child(2) { --delay: 43ms; }
+  .nav-links .nav-item:nth-child(3) { --delay: 62ms; }
+  .nav-links .nav-item:nth-child(4) { --delay: 81ms; }
+  .nav-links .nav-item:nth-child(5) { --delay: 100ms; }
+  .nav-links .nav-item:nth-child(n+6) { --delay: 116ms; }
+  .nav-label:enabled + .nav-fold[aria-hidden="true"] .nav-item {
+    opacity: 0;
+    translate: 0 -6px;
+    transition: opacity 160ms ease-out, translate 215ms ease-in;
+  }
+  .app[data-screen] .content > :not(.loading, .modal-mask) { animation: hub-fade 280ms cubic-bezier(.22, .8, .2, 1); }
+  .app[data-screen] .profile-menu,
+  .app[data-screen] .env[open] .env-details,
+  .app[data-screen] .select-menu-popover,
+  .app[data-screen] .plugin-admin-more[open] .plugin-admin-more-menu,
+  .app[data-screen] .nav.is-open {
+    animation: hub-appear 300ms cubic-bezier(.22, .8, .2, 1);
+  }
+  .app[data-screen] .content :is(.oi-err-list, .cr-notes, .cap-admin-templates, .om-auto-entry)[open] > :not(summary) {
+    animation: hub-appear 350ms cubic-bezier(.22, .8, .2, 1);
+  }
+}
+@keyframes hub-fade {
+  from { opacity: .92; translate: 0 2px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes hub-appear {
+  from { opacity: .46; translate: 0 -6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app[data-screen] .og-tree-toggle svg, .app[data-screen] .nav :is(.nav-label, .nav-item), .app[data-screen] .nav .nav-label::after { transition: none; }
+}
+
+
+/* Light glass resting state for the active navigation item. */
+.app[data-screen] .nav .nav-item.active {
+  color: var(--accent-2);
+  background: linear-gradient(145deg, rgba(255,255,255,.68) 0%, rgba(255,255,255,.28) 42%, rgba(255,255,255,.1) 74%), color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.76), 0 4px 12px rgba(52,93,243,.06);
+}
+[data-hub-motion="solid"] > .hub-glider {
+  background: linear-gradient(145deg, rgba(255,255,255,.68) 0%, rgba(255,255,255,.26) 42%, rgba(255,255,255,.08) 74%), color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.76), inset 0 -1px 0 rgba(196,223,255,.1), inset 0 0 0 1px rgba(183,217,255,.22), 0 4px 12px rgba(52,93,243,.06);
+}

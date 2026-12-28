@@ -24,7 +24,7 @@ import uuid
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from app.services import connector_database as db, mcp_servers
+from app.services import connector_database as db, connector_model_policy, mcp_servers
 
 PASSWORD = "isolated-connector-fixture-password"
 ENGINES = {
@@ -157,6 +157,7 @@ def seed_sql(kind, port):
         cursor.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, title VARCHAR(80), payload " + binary + ", day DATE)")
         for index in range(1, 5):
             cursor.execute("INSERT INTO sample VALUES (%s,%s,%s,%s)", (index, "fixture-中文-" + str(index), b"\xff\x01", date(2026, 1, index)))
+        cursor.execute("CREATE VIEW sample_summary AS SELECT id FROM sample")
         cursor.execute("CREATE USER reader " + ("WITH PASSWORD '" if kind == "postgres" else "IDENTIFIED BY '") + PASSWORD + "'")
         cursor.execute("GRANT SELECT ON " + ("ALL TABLES IN SCHEMA public" if kind == "postgres" else "fixture.*") + " TO reader")
         if kind == "postgres":
@@ -175,7 +176,7 @@ def seed(kind, port, identifier):
     if kind in {"postgres", "mysql"}:
         return seed_sql(kind, port)
     if kind == "redis":
-        spec = target(kind, REDIS_HOST="127.0.0.1", REDIS_PORT=str(port), REDIS_TLS="false", REDIS_PASSWORD=PASSWORD)
+        spec = target(kind, REDIS_HOST="127.0.0.1", REDIS_PORT=str(port), REDIS_DB="0", REDIS_TLS="false", REDIS_PASSWORD=PASSWORD)
         ready(spec)
         import redis
         with redis.Redis(host="127.0.0.1", port=port, password=PASSWORD) as connection:
@@ -201,6 +202,7 @@ def seed(kind, port, identifier):
         ready(spec)
         for sql in ["CREATE TABLE fixture.sample (id UInt32, title String) ENGINE=MergeTree ORDER BY id",
                     "INSERT INTO fixture.sample VALUES (1,'fixture-1'),(2,'fixture-2'),(3,'fixture-3'),(4,'fixture-4')",
+                    "CREATE VIEW fixture.sample_summary AS SELECT id FROM fixture.sample",
                     "CREATE USER reader IDENTIFIED BY '" + PASSWORD + "'", "GRANT SELECT ON fixture.* TO reader"]:
             command(["docker", "exec", "-i", identifier, "clickhouse-client", "--user", "fixture", "--password", PASSWORD], stdin=sql)
         spec["env"]["CH_USER"] = "reader"
@@ -220,14 +222,43 @@ def seed(kind, port, identifier):
 def verify(spec):
     kind = spec["args"][0]
     status = health(spec)
-    assert status.get("ok") and status["connectionState"] == "verified", status
+    assert status.get("ok") and status["connectivityTested"], status
+    assert status["authenticationTested"] is (kind != "sqlite"), status
+    assert status["connectionState"] == ("configured" if kind == "sqlite" else "verified"), status
     tools = mcp_servers.bridge_list_sync("fixture", spec)
     expected = {t["name"] for t in db.definition(kind)["tools"] if t["readOnly"]}
     assert {t["name"] for t in tools} == expected
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    # Transport success alone does not guarantee the model can discover or use a directory.
+    connector_model_policy.check_output(spec, tools, tool_list=True)
     if kind in {"postgres", "mysql", "sqlite", "clickhouse"}:
+        targeted = copy.deepcopy(spec)
+        targeted["env"]["VERIFY_TABLE"] = "sample"
+        assert health(targeted)["verificationScope"] == "table_read"
+        targeted["env"]["VERIFY_TABLE"] = "unavailable"
+        assert not health(targeted)["ok"]
+        targeted["env"].update(READ_TABLES="sample_summary", VERIFY_TABLE="sample_summary")
+        assert health(targeted)["verificationScope"] == "table_read"
+        approved = call(targeted, "list_tables")["rows"]
+        assert len(approved) == 1 and "sample_summary" in json.dumps(approved)
+        columns = call(targeted, "describe_table", {"table": "sample_summary"})["rows"]
+        assert len(columns) == 1 and "title" not in json.dumps(columns)
+        assert call(targeted, "read_rows", {"table": "sample_summary", "limit": 1})["columns"] == ["id"]
+        for operation in ("describe_table", "read_rows"):
+            try:
+                call(targeted, operation, {"table": "sample"})
+            except ValueError as exc:
+                assert "未授权" in str(exc)
+            else:
+                raise AssertionError("Base table remained readable outside the allowed view")
+        targeted["env"]["VERIFY_TABLE"] = "sample"
+        assert not health(targeted)["ok"]
         tables = call(spec, "list_tables", {"limit": 1})
         assert "sample" in json.dumps(tables)
+        if kind == "mysql":
+            assert tables["columns"] == ["table_name"] and tables["rows"] == [["sample"]]
+            assert approved == [["sample_summary"]]
+        connector_model_policy.check_output(spec, tables)
         columns = call(spec, "describe_table", {"table": "sample"})
         assert "title" in json.dumps(columns)
         rows = call(spec, "read_rows", {"table": "sample", "limit": 1})
@@ -240,7 +271,9 @@ def verify(spec):
             assert first["rows"][0][2] == {"encoding": "base64", "value": "/wE="}
     elif kind == "redis":
         assert call(spec, "ping")["reply"] == "PONG"
-        assert "sample" in call(spec, "scan_keys", {"count": 100})["keys"]
+        page = call(spec, "scan_keys", {"count": 100})
+        assert "sample" in page["keys"]
+        connector_model_policy.check_output(spec, page)
         assert call(spec, "get_type", {"key": "sample"})["type"] == "string"
         assert call(spec, "get_value", {"key": "sample"})["value"] == "fixture-中文"
         assert call(spec, "get_value", {"key": "binary"})["value"] == "/wE="
@@ -258,7 +291,9 @@ def verify(spec):
         assert call(spec, "get_value", {"key": request["key"]})["value"] == "支付回归已通过"
     elif kind == "mongodb":
         assert call(spec, "ping")["ok"]
-        assert "sample" in call(spec, "list_collections")["collections"]
+        page = call(spec, "list_collections")
+        assert "sample" in page["collections"]
+        connector_model_policy.check_output(spec, page)
         rows = call(spec, "find_documents", {"collection": "sample", "filter": {"_id": {"$gte": 2}}, "limit": 1, "skip": 1})
         assert rows["documents"][0]["_id"] == 3
         writer = copy.deepcopy(spec)
@@ -281,7 +316,9 @@ def verify(spec):
         assert [row["value"] for row in rows["documents"]] == ["偏热"]
     else:
         assert call(spec, "ping")["ok"]
-        assert "sample" in json.dumps(call(spec, "list_indices"))
+        page = call(spec, "list_indices")
+        assert "sample" in json.dumps(page)
+        connector_model_policy.check_output(spec, page)
         rows = call(spec, "search_documents", {"index": "sample", "size": 1, "from": 1})
         assert len(rows["documents"]) == 1 and rows["total"]["value"] == 4
         assert call(spec, "get_document", {"index": "sample", "id": "1"})["document"]["title"] == "fixture-中文-1"
@@ -303,6 +340,7 @@ def sqlite_fixture():
         connection = sqlite3.connect(file)
         try:
             connection.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, title TEXT)")
+            connection.execute("CREATE VIEW sample_summary AS SELECT id FROM sample")
             connection.execute("CREATE TABLE write_product (id INTEGER PRIMARY KEY, title VARCHAR(30) NOT NULL, "
                                "price DECIMAL(8,2) NOT NULL, stock INTEGER DEFAULT 0)")
             connection.executemany("INSERT INTO sample VALUES (?,?)", [(n, "fixture-中文-" + str(n)) for n in range(1, 5)])
@@ -313,6 +351,7 @@ def sqlite_fixture():
         report = verify(target("sqlite", SQLITE_PATH=str(file)))
         assert before == file.read_bytes()
         report["singleRowInsert"] = verify_product_insert(target("sqlite", SQLITE_PATH=str(file)))
+        report["confirmedChanges"] = verify_changes(target("sqlite", SQLITE_PATH=str(file)))
         return report
 
 
@@ -344,6 +383,85 @@ def verify_product_insert(spec):
     return True
 
 
+def verify_changes(spec):
+    """Use only disposable fixture identities. Check state after each change via the broker."""
+    from app.services import connector_broker, conversation_reads, plugin_mcp_gateway
+
+    kind = spec["args"][0]
+    writer = copy.deepcopy(spec)
+    env = writer["env"]
+    env.update({"postgres": {"PG_USER": "fixture"}, "mysql": {"MYSQL_USER": "root"},
+                "clickhouse": {"CH_USER": "fixture"}, "redis": {"REDIS_USER": "default"},
+                "mongodb": {"MONGO_USER": "fixture", "MONGO_AUTH_DB": "admin"},
+                "elasticsearch": {"ES_USERNAME": "elastic"}}.get(kind, {}))
+    env.update(ALLOW_WRITES="true", DATA_WRITE_SCOPE="demo:" if kind == "redis" else "demo")
+    if kind != "redis":
+        env["SCHEMA_WRITE_SCOPE"] = "demo"
+    writer.update(templateKey="connector-" + kind, enabled=True)
+    assert conversation_reads.write_tool(writer) == "database_change"
+    conversation_reads.restrict(writer, writer, "database_change")
+    probe = mcp_servers.probe_sync(writer)
+    assert probe["ok"] and "database_change" in probe["tools"], probe.get("missingEnabledTools")
+    assert "database_change" in {t["name"] for t in connector_broker.discover("fixture", writer, 15)}
+
+    def read(tool, **kwargs):
+        return connector_broker.invoke("fixture", writer, tool, kwargs, 15)
+
+    def change(operation, **kwargs):
+        payload = dict(operation=operation, **kwargs)
+        approved = {**writer, "_databaseApproved": True}
+        receipt = connector_broker.invoke("fixture", approved, "database_change", payload, 15)
+        assert plugin_mcp_gateway._confirmed_result(kind, payload, receipt), operation
+
+    if kind == "redis":
+        key = "demo:one"
+        change("insert", key=key, text="before", ttl_seconds=600)
+        assert read("get_value", key=key)["value"] == "before"
+        change("update", key=key, text="after")
+        assert read("get_value", key=key)["value"] == "after"
+        change("delete", key=key)
+        assert not read("get_value", key=key)["exists"]
+    elif kind == "mongodb":
+        change("create_collection", collection="demo")
+        change("create_index", collection="demo", column="title")
+        change("insert", collection="demo", values={"_id": 7, "title": "before"})
+        assert read("find_documents", collection="demo")["documents"][0]["title"] == "before"
+        change("update", collection="demo", where={"_id": 7}, values={"title": "after"})
+        assert read("find_documents", collection="demo")["documents"][0]["title"] == "after"
+        change("delete", collection="demo", where={"_id": 7})
+        assert not read("find_documents", collection="demo")["documents"]
+        change("drop_index", collection="demo", column="title")
+        change("drop_collection", collection="demo")
+        assert "demo" not in read("list_collections")["collections"]
+    elif kind == "elasticsearch":
+        change("create_index", index="demo", columns={"title": "text"})
+        change("add_column", index="demo", columns={"quantity": "integer"})
+        change("insert", index="demo", id="one", values={"title": "before"})
+        assert read("get_document", index="demo", id="one")["document"]["title"] == "before"
+        change("update", index="demo", id="one", values={"quantity": 3})
+        assert read("get_document", index="demo", id="one")["document"]["quantity"] == 3
+        change("delete", index="demo", id="one")
+        assert not read("get_document", index="demo", id="one")["found"]
+        change("drop_index", index="demo")
+        assert "demo" not in {item["index"] for item in read("list_indices")["indices"]}
+    else:
+        change("create_table", table="demo", columns={"id": "integer", "title": "text"}, primary_key="id")
+        change("add_column", table="demo", columns={"quantity": "integer"})
+        assert "quantity" in str(read("describe_table", table="demo"))
+        change("insert", table="demo", values={"id": 7, "title": "before", "quantity": 3})
+        assert "before" in str(read("read_rows", table="demo", where={"id": 7}, columns=["title"]))
+        assert not read("read_rows", table="demo", where={"id": 8})["rows"]
+        change("update", table="demo", where={"id": 7}, values={"title": "after'中文"})
+        assert "after'中文" in str(read("read_rows", table="demo", where={"id": 7}))
+        change("delete", table="demo", where={"id": 7})
+        assert not read("read_rows", table="demo")["rows"]
+        change("drop_column", table="demo", column="quantity")
+        assert "quantity" not in str(read("describe_table", table="demo"))
+        change("drop_table", table="demo")
+        assert "demo" not in str(read("list_tables"))
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=[*ENGINES, "sqlite"], action="append")
@@ -360,6 +478,7 @@ def main():
                 report = verify(spec)
                 if kind == "postgres":
                     report["singleRowInsert"] = verify_product_insert(spec)
+                report["confirmedChanges"] = verify_changes(spec)
                 report["imageDigest"] = digest
         report["seconds"] = round(time.monotonic() - started, 3)
         reports.append(report)

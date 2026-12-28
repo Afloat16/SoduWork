@@ -269,6 +269,19 @@ test('remembered account is saved before interactive login is announced and surv
   assert.equal(f.events.find(event => event.type === 'soduwork-device-auth' && event.detail.state === 'active').detail.interactiveLogin, true);
 });
 
+test('a successful interactive login replaces a legacy blank account preference without saving passwords', async () => {
+  const f = runtime(signedIn('fixture-session'));
+  await f.api.clientLogin({account: 'previous', rememberAccount: false});
+  const reopened = runtime(signedIn('next-session'), {values: f.values});
+  assert.equal(reopened.api.rememberedLoginAccount(), '');
+  await reopened.api.clientLogin({account: 'next', password: 'never-persist-password'});
+  assert.equal(reopened.api.rememberedLoginAccount(), 'next');
+  assert.equal(reopened.api.loginPreferences().autoLogin, true);
+  await reopened.api.clientAccountAction('password', {email: 'another@example.test', password: 'never-persist-password'});
+  assert.equal(reopened.api.rememberedLoginAccount(), 'another@example.test');
+  assert.equal(JSON.stringify([...f.values]).includes('never-persist-password'), false);
+});
+
 test('remembering an account is independent of auto sign-in and an opt-out survives bootstrap', async () => {
   const result = signedIn('fixture-session');
   const f = runtime(result);

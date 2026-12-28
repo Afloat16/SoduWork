@@ -285,6 +285,31 @@ def matches(s, run) -> bool:
     return current["every"] != "weekly" or len(current["weekdays"]) <= 1
 
 
+def missed_window(instant: datetime, admitted: datetime) -> bool:
+    """Allow one complete polling cycle plus short scheduling jitter."""
+    from ..config import get_settings
+    gap = max(60, int(getattr(get_settings(), "delivery_sweep_seconds", 120)))
+    return (utc(admitted) - utc(instant)).total_seconds() > gap + 30
+
+
+def record_skip(plan, run, scheduled_at, code):
+    """Consume this slot without going through failure, notification or retry."""
+    instant = utc(scheduled_at or run.started_at)
+    run.finished_at = datetime.now(timezone.utc)
+    run.error = ""
+    run.receipt = {**dict(run.receipt or {}), "skipReason": code,
+                   "scheduledAt": instant.isoformat(), "conversationTitle": ""}
+    if plan is None or not matches(plan, run):
+        return
+    if plan.last_run_at is None or utc(plan.last_run_at) < instant:
+        # As for a withdrawn occurrence, this is the scheduler cursor.
+        plan.last_run_at = instant
+        plan.last_error = ""
+    plan.retry_count, plan.next_retry_at = 0, None
+    if plan.every == "once":
+        plan.once_fired, plan.enabled = True, False
+
+
 def consume_withdrawn_occurrence(plan, run):
     """Advance only the timer or retry that owned this cancelled receipt."""
     if not matches(plan, run):

@@ -48,7 +48,7 @@ test('local image resolution stays on-device and uses the trusted runtime host w
   assert.equal(virtual.ok, true); assert.equal(virtual.model.modelRef, f.ref);
 });
 
-test('real native image transcripts project to account sync and on-demand remote pages without even opaque model references', async t => {
+test('real native image transcripts stay local and on-demand remote pages omit opaque model references', async t => {
   const f = fixture(t), archive = path.join(f.root, 'history.jsonl'), native = [], ui = { messages: [], tools: [] };
   const resolved = await image.resolve(null, f.key);
   const ctx = { shared: { attachmentContract: { augment: text => text }, messageTime: { epoch: value => value || 0 }, _presenceState: value => value,
@@ -72,15 +72,12 @@ test('real native image transcripts project to account sync and on-demand remote
   assert.ok(native.some(row => row.model === f.ref), 'native structured model metadata exercises the projection boundary');
   const now = Math.floor(Date.now() / 1000), identity = { hub: 'https://fixture.invalid', clientId: 'device', session:
     Buffer.from(JSON.stringify({ typ: 'device', uid: 'owner', cid: 'device', iat: now - 1, exp: now + 3600 })).toString('base64url') + '.' + 'a'.repeat(64) };
-  const queued = new Map(), sent = [], sessions = new Map();
-  const sync = require('../main/conversation/account-sync').create({ app: {}, identityOf: async () => identity,
-    store: { session: key => sessions.get(key), setSession: (key, value) => sessions.set(key, value),
-      enqueue: job => queued.set(job.id, job), jobs: () => [...queued.values()], ack: id => queued.delete(id), fail() {} },
-    fetch: async (_identity, _url, options) => { const body = JSON.parse(options.body); sent.push(body);
-      return Response.json({ ok: true, conversationId: 'account-image', sourceRevision: body.sourceRevision }); } });
-  t.after(() => sync.close()); sync.bind(handle, identity); await sync.flush();
-  assert.ok(sent.length); assert.match(JSON.stringify(sent), /图片已生成/);
-  assert.doesNotMatch(JSON.stringify(sent), /local:model-|private-wire|synthetic-private-key|127\.0\.0\.1|image::/);
+  const sent = [];
+  const history = require('../main/conversation/account-sync').create({ app: {}, legacyOnly: true,
+    identityOf: async () => identity, fetch: async (...args) => { sent.push(args); throw Error('Unexpected network request'); } });
+  t.after(() => history.close());
+  assert.equal(await history.openProjection(handle.sessionId), null);
+  assert.deepEqual(sent, []);
   const reader = require('../main/conversation/native-transcript-pages.cjs').create();
   const remote = require('../main/pi-session/local-history-remote.cjs').create({ app: {}, session: {}, identityOf: async () => identity,
     history: { resolve: async () => ({ id: 'image-native', revision: 1 }), read: async (_id, options) => {

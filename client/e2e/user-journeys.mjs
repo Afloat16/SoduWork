@@ -1,4 +1,4 @@
-import { briefsJourney, requirementsJourney, catalogJourney } from './user-journeys-catalog.mjs';
+import { requirementsJourney, catalogJourney } from './user-journeys-catalog.mjs';
 import {
   CdpPage,
   delay,
@@ -30,10 +30,10 @@ let requirementTaskId = '';
 let addTarget = null;
 let detailTarget = null;
 let journeyStep = '';
-// Reopening verifies a previously started task. The assignment picker uses the
+// Progress and recovery verify a previously started task. The assignment picker uses the
 // confirmed conversation requirement. Include those setup journeys in focused runs.
 const selected = options.only ? new Set(options.only.split(',')) : null;
-if (selected?.has('UJ-09') || selected?.has('DATA')) selected.add('UJ-04');
+if (selected?.has('UJ-06') || selected?.has('UJ-09') || selected?.has('DATA')) selected.add('UJ-04');
 if (selected?.has('UJ-05')) selected.add('UJ-03');
 
 function assert(condition, message, evidence) {
@@ -316,8 +316,7 @@ async function run() {
         title: document.title,
         blankHidden: !visible(document.querySelector('#deskBlank')),
         shellVisible: visible(document.querySelector('.workspace-shell')),
-        hub: document.querySelector('#wsHubState') &&
-          document.querySelector('#wsHubState').textContent.trim(),
+        connected: document.querySelector('#wsHubState')?.hidden && window.SoduWorkAPI?.online === true,
         nav: Array.from(document.querySelectorAll('.ws-nav-item')).map((node) => {
           const label = node.querySelector(':scope > span');
           return (label ? label.textContent : node.textContent).trim();
@@ -329,10 +328,9 @@ async function run() {
     const expected = ['新对话', '自动化', '插件', '资料库', '通知', '需求池'];
     assert(state.title.startsWith('SoduWork'), '窗口品牌不正确', state);
     assert(state.blankHidden && state.shellVisible, '主界面仍停在加载底板', state);
-    assert(state.hub.includes('已连接'), '用户看不到明确的服务连接状态', state);
+    assert(state.connected, '服务未连接或连接异常提示未隐藏', state);
     assert(JSON.stringify(state.nav.slice(0, expected.length)) === JSON.stringify(expected),
       '常用菜单顺序或命名不符合产品约定', state.nav);
-    assert(!state.nav.includes('AI 团队'), 'AI team must remain hidden from navigation', state.nav);
     assert(!state.horizontalOverflow, '主窗口出现了横向溢出', state);
     assert(!state.errorVisible, '客户端错误框可见', state);
   });
@@ -659,7 +657,27 @@ async function run() {
     }
   });
 
-  await briefsJourney(journeyContext);
+  await journey('UJ-06', '需求详情展示已开始任务的执行记录和进度', async () => {
+    await navigate('history');
+    await openRequirementJourney(taskId, taskTitle);
+    try {
+      await main.run(() => document.querySelector('[data-rq-execution] summary').click());
+      const progress = await main.waitFor(() => {
+        const detail = document.querySelector('.rq-detail-content');
+        const trace = detail?.querySelector('[data-rq-execution][open] [data-rq-trace] .tfd-shell');
+        if (!trace?.checkVisibility()) return false;
+        return {
+          taskId: detail.dataset.taskId,
+          status: trace.querySelector('.tfd-hero h3')?.textContent.trim(),
+          lane: document.querySelector('.rq-card[data-hbid="' + detail.dataset.taskId + '"]')?.closest('[data-rq-lane]')?.dataset.rqLane,
+        };
+      }, null, 10000);
+      assert(progress.taskId === taskId && progress.status && progress.lane === 'delivering',
+        '需求详情未显示对应任务的执行状态', progress);
+    } finally {
+      await main.run(() => document.querySelector('[data-rq-dismiss]')?.click());
+    }
+  });
 
   await journey('UJ-09', '重开主工作窗后任务和执行阶段不丢失', async () => {
     const before = await findTaskOnServer(taskTitle);
@@ -692,25 +710,6 @@ async function run() {
 
   await journey('DATA', '测试任务按客户端优先顺序清理', async () => {
     await cleanupTask();
-  });
-
-  await journey('UJ-06', 'AI 办公区展示真实执行入口和状态', async () => {
-    assert(!(await main.run(() => !!document.querySelector('.ws-nav-item[data-view="aidesk"]'))),
-      'AI team must remain hidden from navigation');
-    await main.run(() => WorkspaceHost.open('aidesk'));
-    const office = await main.waitFor(() => {
-      const panel = document.querySelector('#aiDeskPanel');
-      if (!panel || !panel.classList.contains('show')) return false;
-      return {
-        text: panel.textContent.split(String.fromCharCode(10)).join(' ').replace(/ +/g, ' ').trim(),
-        loading: !!panel.querySelector('.loading, .skeleton'),
-      };
-    }, null, 5000);
-    assert(!office.loading, 'AI 办公区一直停在加载态', office);
-    assert(office.text.includes('AI') &&
-      ['任务', '工作', '干活', '里程碑'].some((word) => office.text.includes(word)),
-      'AI 办公区没有说明用户正在看什么', office.text.slice(0, 240));
-
   });
 
   await journey('UJ-07', '待确认入口回到需求池和原对话，不再打开旧门禁页', async () => {

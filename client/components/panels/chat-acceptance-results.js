@@ -75,6 +75,12 @@
     let epoch = 0;
     const acceptanceKey = (taskId, approvalId) => String(taskId || '') + ':' + String(approvalId || '');
     const hasReviewedTask = entry => Boolean(entry.task?.reviewedAt || entry.task?.reviewed_at);
+    function previewReviewBlocked(entry) {
+      if (!entry?.passive) return false;
+      const task = global.ChatSendQueue?.receiptTask?.(entry) || entry.receipt?.task;
+      return entry.receipt?.unavailable || task?.reviewedAt || task?.canReview === false ||
+        task?.canViewExecution === false || task?.reviewRejected && task.requirementStage !== 'reviewing';
+    }
     const isDecision = result => Boolean(result && !result.handoff);
     const currentReviewer = () => String(global.SoduWorkAPI?.clientAuthSnapshot?.()?.user?.id || global.__teamCap?.meId || '');
     const reviewerKey = (taskId, approvalId) => JSON.stringify([ctx._ref, ctx._sessionId,
@@ -213,7 +219,7 @@
       return results;
     }
     function savedHandoff(entry, approval) {
-      if (hasReviewedTask(entry) || approval.action !== 'review' ||
+      if (hasReviewedTask(entry) || previewReviewBlocked(entry) || approval.action !== 'review' ||
           approval.status !== 'pending' || approval.myDecision || !approval.artifactVersionId) return null;
       return saved().rows.find(card => card.taskId === entry.taskId && card.id === approval.id && !card.inline &&
         card.result?.handoff === true && card.result.artifactVersionId === approval.artifactVersionId)?.result || null;
@@ -384,7 +390,8 @@
           for (const card of saved().rows) {
             if (card.taskId !== entry.taskId || card.inline) continue;
             const settled = isDecision(card.result);
-            if (!settled && (!canRefresh || hasReviewedTask(entry) || !(card.pending || card.result?.handoff))) continue;
+            if (!settled && (!canRefresh || hasReviewedTask(entry) || previewReviewBlocked(entry) ||
+                !(card.pending || card.result?.handoff))) continue;
             const index = card.messageKey ? messages.findIndex(message => message.taskOutputKey === card.messageKey) :
               messages.findIndex((message, i) => owner(i) === card.after);
             if (index < start - 1 || index < 0 && !(card.after === -1 && owner(0) === 0)) continue;
@@ -506,14 +513,22 @@
       const api = global.SoduWorkAPI;
       if (!scope || !api?.taskTrace || !messages.length || reviewReads.has(entry)) return;
       // The Hub can open another review without changing the local transcript revision.
-      const generation = epoch;
-      const current = () => generation === epoch && scope === historyKey() && ctx._collabTasks?.get(taskId) === entry && !entry.trace;
+      const generation = epoch, view = ctx._viewEpoch, loadSeq = entry.loadSeq;
+      const current = () => generation === epoch && view === ctx._viewEpoch && scope === historyKey() &&
+        ctx._collabTasks?.get(taskId) === entry && loadSeq === entry.loadSeq && !entry.trace;
       reviewReads.set(entry, 'loading');
       Promise.resolve().then(() => current() && api.taskTrace(taskId)).then(reply => {
         if (!current()) return;
         if (reply?.ok === false || Number(reply?.statusCode || reply?.status) >= 400) throw reply;
         const trace = reply?.trace || reply;
         if (trace?.task?.id !== taskId || !Array.isArray(trace.approvals)) throw Error('Invalid task trace');
+        // The preview also needs the completed task's brief, verdict and timing.
+        // Keep them out of the live approval/execution model. A direct detail
+        // read may already have returned while this cached trace was in flight.
+        if (entry.passive && !ctx._snap?.sharedOnDevice && !entry.receipt?.unavailable) {
+          const receipt = entry.receipt || { task: trace.task, fromTrace: true };
+          entry.receipt = { ...receipt, execution: trace.execution };
+        }
         const approvals = trace.approvals.filter(review => {
           const origin = review.confirmation?.lockedArtifact?.sourceRef;
           if (origin?.startsWith('conversation:')) return origin === 'conversation:' + ctx._sessionId;
@@ -525,7 +540,8 @@
         if (results.size) timeline([record], ctx._snap?.messages || [], 0);
         // An outstanding review still has a live card after the execution turn
         // ends. Use the current account's business response for its controls.
-        const reviewable = !hasReviewedTask(trace) && !hasReviewedTask(entry) && trace.task.canReview !== false;
+        const reviewable = !hasReviewedTask(trace) && !hasReviewedTask(entry) &&
+          !previewReviewBlocked(entry) && trace.task.canReview !== false;
         const pending = reviewable ? approvals.filter(review => review.action === 'review' && review.status === 'pending' &&
           !review.myDecision && !isDecision(results.get(review.id))) : [];
         prunePending(taskId, pending);
@@ -600,7 +616,8 @@
       const reviewAt = Number(review?.createdAt || 0);
       // Historical analysis must never acquire a later round's approval controls.
       const verified = !snapshot?.execution?.requirementPreview || (taskEntry?.verifiedPreviewReview && review?.status === 'pending');
-      const actionable = !historicalPage && verified && analysis && boundReview && taskId && !task.reviewedAt && task.canReview !== false &&
+      const actionable = !historicalPage && verified && !previewReviewBlocked(taskEntry) &&
+        analysis && boundReview && taskId && !task.reviewedAt && task.canReview !== false &&
         (review ? review.status === 'pending' && !review.myDecision && approvalId === review.id : task.status === 'done') &&
         !(messageAt && reviewAt && messageAt < reviewAt) &&
         resultApprovals.get(resultKey) === subject && Number.isInteger(messageIndex) && messageIndex > latestUser &&
@@ -779,7 +796,8 @@
         return acceptanceHandoffs.has(key) && (!receipt?.handoff || Boolean(savedHandoff(entry, approval)));
       };
       return cloudConversation || taskReviewed ? [] : (entry.trace.approvals || []).filter(a =>
-        a.status === 'pending' && !a.myDecision && !activeReview(a) && !savedHandoff(entry, a) && !coveredByAnalysis(a) && !handedOff(a));
+        a.status === 'pending' && !(a.action === 'review' && previewReviewBlocked(entry)) &&
+        !a.myDecision && !activeReview(a) && !savedHandoff(entry, a) && !coveredByAnalysis(a) && !handedOff(a));
     }
 
     function bind(list) {

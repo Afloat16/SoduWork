@@ -12,7 +12,7 @@ for (const [adapterId, connectors] of [
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-change-'));
   const capability = { schema: rules.SCHEMA, supported: true, modes: [...rules.MODES], canChangeDuringSession: true };
   let policy = null, pending = null, status = 'done', permission = [], approvalRevision, release;
-  const calls = [];
+  const calls = [], connectorModes = [];
   const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime(adapterId),
     modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
     runnerRuntime: { async rpc(op, payload) {
@@ -38,7 +38,10 @@ for (const [adapterId, connectors] of [
     } } });
   const session = await adapter.resumeSession({ native: { runner: { openOptions: {
     ref: 'change-test', resumePath: 'same-run', cwd: root,
-    ...(connectors ? { resolveConnectors: async () => ({ guide: 'CONNECTOR-CONTEXT', servers: [] }) } : {}),
+    ...(connectors ? { resolveConnectors: async ({ readOnly }) => {
+      connectorModes.push(readOnly);
+      return { guide: 'CONNECTOR-CONTEXT', servers: [] };
+    } } : {}),
   } } } });
   const handle = getRunnerSessionDetails(session).handle;
   t.after(async () => { await session.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -55,7 +58,9 @@ for (const [adapterId, connectors] of [
   assert.equal((await handle.answerUi({ ...request, policyRevision: 2, decision: 'once' })).ok, false);
   assert.equal((await handle.answerUi({ ...request, decision: 'deny' })).ok, true); await turn.completion;
   assert.equal(handle.snapshot().accessPolicy.mode, 'standard');
-  await session.send({ text: 'readonly turn' }).completion;
+  await session.send(connectors
+    ? { text: 'Read #fixture', options: { interactiveConnectors: true, submissionId: 'readonly-read' } }
+    : { text: 'readonly turn' }).completion;
   assert.ok(calls.filter(row => row.op === 'job.comment').at(-1).payload.promptText.includes(
     require('../main/conversation/agent-contract').READ_ONLY), 'conversation rules follow the effective next-turn permission');
   if (connectors) assert.match(calls.filter(row => row.op === 'job.comment').at(-1).payload.promptText, /CONNECTOR-CONTEXT/);
@@ -71,6 +76,7 @@ for (const [adapterId, connectors] of [
   assert.equal(calls.filter(row => row.op === 'job.comment').at(-1).payload.promptText.includes(
     require('../main/conversation/agent-contract').READ_ONLY), false, 'upgrading permission removes the old read-only instruction');
   assert.equal(calls.filter(row => row.op === 'job.comment').every(row => row.payload.ref === 'same-run'), true);
+  assert.deepEqual(connectorModes, connectors ? [true] : []);
 });
 
 test('old Runner sessions still execute but cannot advertise mid-session permission changes', async t => {

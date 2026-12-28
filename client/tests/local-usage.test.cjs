@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createLocalUsage } = require('../main/agent-runtime/local-usage.cjs');
+const { createLocalUsage, createDesktopUsage } = require('../main/agent-runtime/local-usage.cjs');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'device-usage-'));
@@ -155,7 +155,7 @@ test('Hub 100, device 40, Hub 60 retain separate totals across replay', async t 
   assert.equal(local.summary.tokens + posted.at(-1).usage.total, 200);
 });
 
-test('recovers owned first-dispatch Kimi receipts before reopening a chat', t => {
+test('recovers owned first-dispatch Kimi receipts before reopening a chat', async t => {
   const { root, app, identity } = fixture(t);
   const crypto = require('node:crypto');
   function archive(owner, hub, agent, localOnly, tokens) {
@@ -175,12 +175,93 @@ test('recovers owned first-dispatch Kimi receipts before reopening a chat', t =>
   archive('different-owner', identity.hub, 'kimi', true, 200);
   archive(identity.accountScope, 'https://other.invalid', 'kimi', true, 300);
   archive(identity.accountScope, identity.hub, 'kimi', false, 400);
+  const desktop = createDesktopUsage(app);
+  t.after(() => desktop.close());
+  // A credential or any other unrelated property must never enter workerData.
+  const first = desktop.read({ ...identity, session: () => assert.fail('unexpected credential use') }, 7);
+  const second = desktop.read({ ...identity, accountScope: 'different-owner' }, 1);
+  assert.equal((await first).summary.tokens, 120);
+  assert.equal((await second).summary.tokens, 200);
+  await desktop.close();
+  // A fresh worker should not repeat an already successful archive scan.
+  archive(identity.accountScope, identity.hub, 'kimi', true, 10);
+  assert.equal((await desktop.read(identity, 7)).summary.tokens, 120);
+  await desktop.close();
   for (let i = 0; i < 2; i++) {
     const reopened = createLocalUsage(app);
     const report = reopened.read(identity, 7);
-    assert.equal(report.summary.tokens, 120);
+    assert.equal(report.summary.tokens, 130);
     assert.equal(report.byAgent[0].agent, 'kimi');
     reopened.observe({ sessionId: ref, usageIdentity: identity }, { usageReceipts: [receipt] });
-    assert.equal(reopened.read(identity, 7).summary.tokens, 120);
+    assert.equal(reopened.read(identity, 7).summary.tokens, 130);
   }
+});
+
+test('desktop scans archives and queries SQLite outside the main thread and sees new writes', async t => {
+  const { root, app, identity, handle, store } = fixture(t);
+  const desktop = createDesktopUsage(app);
+  t.after(() => desktop.close());
+  const receipts = Array.from({ length: 520 }, (_, i) => ({
+    agent: 'pi', at: Date.now() - i, localOnly: true, usage: { total: 3, quality: 'estimated', currency: 'EUR' },
+  }));
+  desktop.observe(handle, { usageReceipts: receipts });
+  const expected = store.read(identity, 7);
+  const mainReads = [];
+  for (const method of ['readdirSync', 'mkdirSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (file, ...args) => {
+      if (String(file).startsWith(root)) mainReads.push(file);
+      return original(file, ...args);
+    });
+  }
+  const report = await desktop.read(identity, 7);
+  assert.deepEqual(report, expected);
+  assert.equal(report.recent.length, 520);
+  assert.equal(report.quality.estimated, 520);
+  assert.equal(report.costQuality.otherCurrency, 520);
+  assert.deepEqual(mainReads, []);
+  t.mock.restoreAll();
+  const db = new (require('node:sqlite').DatabaseSync)(path.join(root, 'device-model-usage', 'usage.sqlite'));
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    assert.equal((await desktop.read(identity, 7)).summary.tokens, 520 * 3);
+  } finally { db.close(); }
+  desktop.observe({ ...handle, sessionId: 'live' }, { usageReceipts: receipts.slice(0, 1) });
+  assert.equal((await desktop.read(identity, 7)).summary.tokens, 521 * 3);
+});
+
+test('recent work limits operations before receipts, preserving separate checks at the same time', t => {
+  const { handle, store, identity } = fixture(t);
+  const at = Date.now();
+  const record = (sessionId, tokens, offset = 0) => store.observe(
+    { ...handle, sessionId, usageSourceType:'model_check' },
+    { usageReceipts: tokens.map((total, i) => ({
+      localOnly:true, agent:'app-ai', at:at + offset, requestId:String(i),
+      usage:total === null ? {requests:1, quality:'unknown'} : {total, requests:1},
+    })) });
+  record('probe', [143,291,277,118,150]);
+  record('other', [100,null]);
+  for (let i = 1; i <= 30; i++) record('old' + i, [1,1], -i);
+  const report = store.read(identity, 7);
+  const { recentWork } = require('../core/usage-metrics');
+  const works = recentWork(report.recent, 'local', report.recentByWork);
+  assert.equal(works.length, 30);
+  assert.equal(report.summary.tokens, 1139);
+  const probe = works.find(row => row.requests === 5);
+  assert.equal(probe.tokens, 979);
+  assert.equal(probe.parts.length, 5);
+  assert.equal(works.find(row => row.incomplete).tokens, 100);
+  assert.equal(works.reduce((sum,row) => sum + row.tokens, 0), report.summary.tokens - 4);
+  assert.equal(recentWork(report.recent, 'local', false).length, 63);
+});
+
+test('Hub work groups by event and source, retaining model changes and unkeyed history', () => {
+  const { recentWork } = require('../core/usage-metrics');
+  const row = { eventId:'one', sourceType:'chat', model:'A', requests:2, tokens:9 };
+  const rows = [row, {...row, model:'B'}, {...row, sourceType:'task'}, {tokens:1}, {tokens:2}];
+  const work = recentWork(rows, 'hub', true);
+  assert.deepEqual(work.map(item => item.tokens), [18,9,1,2]);
+  assert.equal(work[0].multipleModels, true);
+  assert.equal(work[0].requests, 4);
+  assert.equal(recentWork(rows, 'hub', false).length, 5);
 });

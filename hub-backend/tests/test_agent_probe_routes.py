@@ -18,6 +18,26 @@ class AgentProbeRouteTests(unittest.IsolatedAsyncioTestCase):
         self.managed = {"base": "https://fixture.invalid/v1", "key": "fixture-key",
                         "model": "glm-fixture", "keyFrom": "mine", "fellBackFrom": "removed"}
 
+    async def test_runner_probe_failure_preserves_code_and_retry_metadata(self):
+        runner = SimpleNamespace(id="fixture-runner", call=AsyncMock(return_value={
+            "ok": False, "code": "RUNNER_ACK_TIMEOUT", "error": "runner timed out", "uncertain": True,
+        }))
+        with self.assertRaises(HTTPException) as raised:
+            await agents._runner_call(runner, "agent.setup", {}, timeout=1)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(raised.exception.detail["code"], "RUNNER_ACK_TIMEOUT")
+        self.assertTrue(raised.exception.detail["retryable"])
+        self.assertTrue(raised.exception.detail["uncertain"])
+
+    async def test_runner_retryable_flag_is_preserved_for_unknown_transient_codes(self):
+        runner = SimpleNamespace(id="fixture-runner", call=AsyncMock(return_value={
+            "ok": False, "code": "RUNNER_QUEUE_FULL", "error": "queue full", "retryable": True,
+        }))
+        with self.assertRaises(HTTPException) as raised:
+            await agents._runner_call(runner, "agent.probe", {}, timeout=1)
+        self.assertEqual(raised.exception.detail["code"], "RUNNER_QUEUE_FULL")
+        self.assertTrue(raised.exception.detail["retryable"])
+
     async def test_native_backend_probe_omits_managed_credentials_and_model_claims(self):
         with (patch.object(agents.bus, "enabled", False),
               patch.object(agents.runner_hub, "for_client", return_value=None),

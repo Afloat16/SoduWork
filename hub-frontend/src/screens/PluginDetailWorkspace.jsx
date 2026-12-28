@@ -10,12 +10,14 @@ import { PluginCatalogPolicy } from './PluginCatalogPolicy.jsx'
 import { NoticeList } from './PluginDialogParts.jsx'
 import PluginAccessPolicy from './PluginAccessPolicy.jsx'
 import { PluginDistributionStatus } from './PluginDistributionStatus.jsx'
+import { audienceText } from './plugin-distribution-state.js'
 import PluginLifecycleRail from './PluginLifecycleRail.jsx'
 import PluginInstallContract from './PluginInstallContract.jsx'
 import { pluginKind } from './plugin-catalog-model.js'
 import PluginAppTag from './PluginAppTag.jsx'
 import PluginRecommendButton from './PluginRecommendButton.jsx'
 import PluginCoverPreview from './PluginCoverPreview.jsx'
+import { recommendationTarget } from './plugin-cover.js'
 
 const WorkflowContractPanel = lazy(() => import('./PluginAuthoring.jsx')
   .then((module) => ({ default: module.WorkflowContractPanel })))
@@ -36,6 +38,7 @@ export default function PluginDetailWorkspace({
   const uiLocale = useLocale();
   plugin = catalogPlugin(plugin, uiLocale, version);
   version = { ...version, manifest: presentPlugin(version.manifest, uiLocale) };
+  const { isApp, manifestCover } = recommendationTarget(plugin)
   const capabilities = version.capabilities || {}
   const hasWorkflow = capabilities.hasWorkflow !== false &&
     (capabilities.executionMode === 'workflow' || (((version.workflow || {}).nodes || []).length > 0))
@@ -45,6 +48,9 @@ export default function PluginDetailWorkspace({
   const activeBindings = bindings.filter((item) => item.enabled && item.versionId === version.id)
   const approved = Boolean(plugin.enabled && version.trustState === 'approved' && version.enabled)
   const canManage = can('plugin.manage')
+  const [scope, setScope] = React.useState(null)
+  const useMode = canManage && scope?.pluginId === plugin.id ? scope.mode : undefined
+  const showCover = plugin.catalogPolicy?.featured && plugin.catalogPolicy.coverImage
   const internalReview = Boolean(plugin.orgId)
   const canRun = can('plugin.run') && approved
   const primary = section === 'versions' && version.trustState === 'quarantined' ? null : version.trustState === 'quarantined' && canManage
@@ -52,7 +58,7 @@ export default function PluginDetailWorkspace({
     : approved && hasWorkflow && activeBindings.length === 0
       ? { label: tx("配置使用范围"), icon: 'link', run: () => actions.selectSection('settings') }
       : canRun ? { label: tx("用于需求"), icon: 'send', run: actions.startRun } : null
-  const releaseState = pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview })
+  const releaseState = pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview, useMode })
 
   return <>
     <PluginLocalesReview manifest={version.manifest} />
@@ -63,16 +69,17 @@ export default function PluginDetailWorkspace({
         <h3 className="plugin-app-heading">{plugin.name}<PluginAppTag version={version} /></h3><p>{plugin.description || tx("尚未补充用途说明。")}</p>
         <div className="plugin-title-meta">
           {(version.process || {}).enterprise && <span className="enterprise-flow">{version.process.label || tx("企业流程")}</span>}
-          <span>{audienceText(version)}</span>
+          <span>{useMode ? tx('使用权限') : tx('版本发布范围')} · {audienceText(version, audienceData, useMode)}</span>
           {version.manifest?.template === 'app' && <>
             <span>{tx('开发者')} · {version.manifest.author || tx('未填写')}</span>
             <span>{tx('即用分类')} · {APP_CATEGORY[version.manifest.appCategory] || APP_CATEGORY.other}</span>
           </>}
         </div>
       </div>
-      {(plugin.catalogPolicy?.featured || canManage) && <div className={'plugin-title-cover' + (plugin.catalogPolicy?.featured ? ' plugin-featured-cover' : '')}>
-        {plugin.catalogPolicy?.featured && <PluginCoverPreview url={plugin.catalogPolicy.coverUrl || version.manifest?.coverUrl || plugin.latestVersion?.manifest?.coverUrl || ''} />}
-        {canManage && <div className="plugin-cover-actions"><PluginRecommendButton plugin={plugin} version={version} disabled={Boolean(busy)}
+      {(showCover || canManage) && <div className={'plugin-title-cover' + (showCover ? ' plugin-featured-cover' : '')}>
+        {showCover && <PluginCoverPreview image={plugin.catalogPolicy.coverImage} />}
+        {canManage && <div className="plugin-cover-actions"><PluginRecommendButton key={plugin.id + ':' + isApp}
+          plugin={plugin} version={version} isApp={isApp} manifestCover={manifestCover} disabled={Boolean(busy)}
           onChanged={(_id, policy) => actions.catalogPolicyChanged?.(policy)} onOpenChanged={actions.recommendationOpenChanged} /></div>}
       </div>}
       <div className="plugin-title-aside">
@@ -110,7 +117,7 @@ export default function PluginDetailWorkspace({
 
     {section === 'versions' && <div className="plugin-detail-panel plugin-release-panel">
       {!internalReview && <PluginLifecycleRail version={version} evaluationData={evaluationData} bindings={bindings}
-        runs={runs || []} onNavigate={(target) => actions.selectSection(['bindings', 'blueprint'].includes(target) ? 'settings' : target)} />}
+        runs={runs || []} onNavigate={(target) => actions.selectSection(target === 'bindings' ? 'settings' : target)} />}
       {version.trustState === 'quarantined' && canManage && <ReviewCallout plugin={plugin} version={version}
         provenance={provenance} busy={busy} actions={actions} />}
       <PluginInstallContract version={version} />
@@ -137,8 +144,9 @@ export default function PluginDetailWorkspace({
       <section className="plugin-settings-intro">
         <span><Icon name="link" /></span><div><b>{tx("员工使用与需求执行分别配置")}</b><p>{tx("普通插件审核后按目录策略供员工安装；企业工作流需要执行时，再关联项目、环境和执行配置。")}</p></div>
       </section>
-      {canManage && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} disabled={Boolean(busy)} />}
-      <PluginCatalogPolicy pluginId={plugin.id} value={plugin.catalogPolicy} capabilities={capabilities}
+      {canManage && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} disabled={Boolean(busy)} onScopeChange={setScope} />}
+      <PluginCatalogPolicy pluginId={plugin.id} isApp={isApp} value={plugin.catalogPolicy} capabilities={capabilities}
+        manifestCover={manifestCover}
         canManage={canManage} disabled={Boolean(busy)} categoryRevision={categoryRevision}
         onChanged={actions.catalogPolicyChanged} />
       <BindingList bindings={bindings} versions={plugin.versions || []} canManage={canManage}
@@ -153,7 +161,7 @@ export default function PluginDetailWorkspace({
         </div>
       </details>
       <details className="plugin-contract-disclosure"><summary>{tx("查看上架与需求开放状态")}</summary><div className="plugin-contract-disclosure-body">
-        <PluginDistributionStatus plugin={plugin} version={version} evaluationData={evaluationData} audienceData={audienceData} lightweight={internalReview} />
+        <PluginDistributionStatus plugin={plugin} version={version} evaluationData={evaluationData} audienceData={audienceData} lightweight={internalReview} useMode={useMode} />
       </div></details>
     </div>}
 
@@ -168,7 +176,7 @@ export default function PluginDetailWorkspace({
 }
 
 function PluginDescription({ plugin, version, entrypoints, approved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const cap = version.capabilities || {}
   const nodes = version.workflow?.nodes || []
   const entries = [
@@ -194,7 +202,7 @@ function PluginDescription({ plugin, version, entrypoints, approved }) {
   </>
 }
 
-function pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview }) {
+function pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview, useMode }) {
   const gate = (evaluationData && evaluationData.gate) || version.capabilities?.qualitySummary || {}
   const runs = (evaluationData && evaluationData.items) || []
   const validating = runs.some((item) =>
@@ -203,6 +211,9 @@ function pluginReleaseState({ plugin, version, evaluationData, approved, activeB
   const ready = Boolean(gate.ok || gate.readyForApproval)
   if (version.trustState === 'revoked') {
     return { tone: 'danger', label: tx("版本已撤销"), detail: tx("员工使用和需求执行都不能再发起调用") }
+  }
+  if (approved && useMode === 'none') {
+    return { tone: 'neutral', label: tx("版本已审核"), detail: tx('已禁止成员使用') }
   }
   if (approved && activeBindings.length) {
     return { tone: 'ready', label: tx("版本已审核"), detail: tx("{0} 个需求范围正在使用这个版本；员工安装按目录策略开放", [activeBindings.length]) }
@@ -233,16 +244,16 @@ function pluginReleaseState({ plugin, version, evaluationData, approved, activeB
   return { tone: 'neutral', label: tx("等待补齐验证"), detail: tx("先声明代表性场景，再进入企业发布审查") }
 }
 
-function DetailTab({ value, current, icon, label, count, onSelect }) {
-  const uiLocale = useLocale();
+function DetailTab({ value, current, icon, label, onSelect }) {
+  useLocale();
   return <button type="button" className={current === value ? 'on' : ''}
     aria-current={current === value ? 'page' : undefined} onClick={() => onSelect(value)}>
-    <Icon name={icon} /><span>{label}</span>{count != null && <b>{count}</b>}
+    <Icon name={icon} /><span>{label}</span>
   </button>
 }
 
 function CapabilitySummary({ version, hasWorkflow }) {
-  const uiLocale = useLocale();
+  useLocale();
   const cap = version.capabilities || {}
   const provenance = version.provenance || {}
   const sourceProof = provenance.signatureState === 'platform' ? tx("平台来源")
@@ -265,7 +276,7 @@ function CapabilitySummary({ version, hasWorkflow }) {
 }
 
 function ReviewCallout({ plugin, version, provenance, busy, actions }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <section className="plugin-review-callout">
     <span><Icon name="shield" /></span><div><b>{plugin.orgId ? tx("审核并上架") : tx("平台发布审查")}<PluginAppTag version={version} /></b><p>{provenance.signatureState === 'unknown-key'
       ? tx("先核对发布者指纹并登记可信身份，再完成本次审核。无需让作者重新上传。")
@@ -283,7 +294,7 @@ function ReviewCallout({ plugin, version, provenance, busy, actions }) {
 }
 
 function Blueprint({ version, hasWorkflow, entrypoints, capabilities }) {
-  const uiLocale = useLocale();
+  useLocale();
   const nodes = (version.workflow || {}).nodes || []
   if (!hasWorkflow) return <section className="workflow-map workflow-map-v2 direct-package-map plugin-detail-card">
     <div className="auto-section-head"><div><span className="eyebrow">{tx("调用方式")}</span><h3>{tx("直接能力")}</h3><p>{tx("运行时按需求生成可恢复执行计划，不额外套用固定业务流程。")}</p></div></div>
@@ -299,7 +310,7 @@ function Blueprint({ version, hasWorkflow, entrypoints, capabilities }) {
 }
 
 function BindingList({ bindings, versions, canManage, busy, onOpen, onToggle }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <section className="binding-zone plugin-detail-card"><div className="auto-section-head"><div><span className="eyebrow">{tx("使用范围")}</span><h3>{tx("项目与组织绑定")}</h3><p>{tx("决定这个插件在哪里生效，以及使用哪一版运行配置。")}</p></div>{canManage && <button onClick={() => onOpen()}>{tx("+ 新建绑定")}</button>}</div>
     {!bindings.length && <div className="mini-empty">{tx("还没有绑定。发布完成后，把插件开放给指定项目或组织。")}</div>}
     {bindings.map((binding) => {
@@ -313,7 +324,7 @@ function BindingList({ bindings, versions, canManage, busy, onOpen, onToggle }) 
 }
 
 function RunList({ runs, onOpen }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <section className="plugin-runs plugin-detail-card"><div className="auto-section-head"><div><span className="eyebrow">{tx("最近执行")}</span><h3>{tx("运行记录")}</h3><p>{tx("只展示真实发生的运行、等待、返修和交付证据。")}</p></div></div>
     {!runs.length && <div className="mini-empty">{tx("还没有运行记录。需求执行或自动化调用插件后会出现在这里。")}</div>}
     {runs.slice(0, 20).map((run) => <button className="plugin-run-row" key={run.id} onClick={() => onOpen(run)}><span className={'run-dot state-' + run.state} /><span><b>{RUN[run.state] || run.state}</b><small>{(run.currentNodes || []).length ? tx("当前：") + run.currentNodes.join('、') : fmt(run.finishedAt || run.createdAt)}</small></span><Icon name="chevron" /></button>)}
@@ -321,7 +332,7 @@ function RunList({ runs, onOpen }) {
 }
 
 export function WorkflowGraph({ nodes }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <div className="workflow-graph workflow-graph-v2" tabIndex={0} role="region" aria-label={tx("工作流")}>{nodes.map((node, index) => <React.Fragment key={node.key}>{index > 0 && <i className="workflow-arrow"><span>›</span></i>}<div className={'workflow-node type-' + node.type}><span className="node-index">{String(index + 1).padStart(2, '0')}</span><span className="node-icon"><Icon name={nodeIcon(node.type)} /></span><b>{node.name || node.key}</b><small>{NODE[node.type] || node.type}</small></div></React.Fragment>)}</div>
 }
 
@@ -331,10 +342,4 @@ function nodeIcon(type) {
   if (['spec', 'human_review', 'approval'].includes(type)) return 'shield'
   if (type === 'merge') return 'sitemap'
   return 'check'
-}
-
-function audienceText(version) {
-  if (version.visibility === 'users') return tx("指定 {0} 人", [version.audienceCount || 0])
-  if (version.visibility === 'org_units') return tx("指定 {0} 个团队", [version.audienceCount || 0])
-  return tx("全公司可见")
 }

@@ -5,7 +5,6 @@ unassigned devices. Client.user_ref determines device ownership.
 import logging
 import re
 import uuid
-from datetime import date as calendar_date
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
@@ -20,7 +19,14 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import AwareDatetime, HttpUrl, ValidationError
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    ValidationError,
+)
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,7 +83,6 @@ from ..services.desktop_login_policy import DESKTOP_PLATFORMS
 from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 from ..services.task_access import publish_owner
 from ..timestamps import iso_utc
-from .first_chat import REPORT_KEY
 from .input_validation import parse_integer
 from .scope import integration_target_org, require_integration_org
 from .scope import require_existing_org as _require_existing_org
@@ -86,12 +91,18 @@ log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 settings = get_settings()
 
-# Device-private settings stay out of generic administrative reads and patches.
-_CLIENT_PRIVATE_CONFIG_KEYS = frozenset(("modelProviders", REPORT_KEY, MCP_COMPANY_TAGS))
+# Keep legacy device reports and leases private alongside current device-only settings.
+_CLIENT_PRIVATE_CONFIG_KEYS = frozenset((
+    "modelProviders", "firstChatReadiness", "personalConversationRelay", MCP_COMPANY_TAGS,
+))
+# These preferences still sync through the device's own /config endpoint.
+_PERSONAL_APPEARANCE_AND_REMINDER_KEYS = frozenset((
+    "character", "theme", "tube", "_lastSkinId", "_defaultLogoVersion", "remind",
+))
 
 
 def _admin_client_config(value) -> dict:
-    """Return the administrative configuration view without client-local model data."""
+    """Return the administrative configuration view without device-private fields."""
     config = dict(value or {}) if isinstance(value, dict) else {}
     for key in _CLIENT_PRIVATE_CONFIG_KEYS:
         config.pop(key, None)
@@ -267,13 +278,11 @@ async def delete_org(
     except rbac.OrgMutationError as exc:
         raise _org_mutation_error(exc) from exc
     if not r["ok"]:
-        # Actionable messages: the count plus where and what to do, so the user can
-        # fix the blocking reference and retry without support.
         templates = {
             "has_children": "该部门下还有 {count} 个子部门，请先删除或移动子部门后再删除该部门",
             "has_users": "该部门下还有 {count} 个用户，请先在“用户管理”页把用户调整到其他部门后再删除",
             "has_positions": "该部门下还有 {count} 个岗位（职业画像）。请先转移或删除这些岗位，再删除该部门。",
-            "has_scenarios": "该部门下还有 {count} 个工作场景。请先转移或删除这些工作场景，再删除该部门。",
+            "has_scenarios": "仍有 {count} 个历史工作场景关联该部门，请先迁移相关场景。",
             "has_projects": "该部门下还有 {count} 个项目，请先在“项目治理”页把项目转移到其他部门后再删除",
             "has_repos": "该部门下还有 {count} 个工程仓库（跟随所属项目），请先在“项目治理”页处理所属项目后再删除",
             "has_default_org": "有 {count} 个登录接入方式把该部门设为新用户默认部门，请先在“接入策略”页更换默认部门后再删除",
@@ -289,6 +298,36 @@ async def delete_org(
     await audit.log(session, user, "org.delete", "org", oid, r.get("name", ""),
                     {"parent_id": r.get("parent_id"), "sort": r.get("sort")})
     return r
+
+
+_CatalogId = Annotated[str, Field(min_length=1, max_length=36, pattern=r"^\S(?:.*\S)?$")]
+
+
+class ScenarioReferenceMove(BaseModel):
+    # Trimming keys would silently merge distinct entries in positionReplacements.
+    model_config = ConfigDict(extra="forbid")
+    scenarioId: _CatalogId
+    targetOrgId: _CatalogId
+    positionReplacements: dict[_CatalogId, _CatalogId] = Field(default_factory=dict, max_length=100)
+
+
+@router.get("/orgs/{oid}/scenario-references", dependencies=[Depends(require_perm("org.manage"))])
+async def list_scenario_references(
+    oid: str, user: User = Depends(require_perm("work.catalog.manage")),
+    session: AsyncSession = Depends(get_session),
+    position_id: Annotated[str | None, Query(alias="positionId", min_length=1, max_length=36)] = None,
+):
+    return {"items": await work_catalog.scenario_references(session, user, oid, position_id)}
+
+
+@router.post("/orgs/{oid}/scenario-references/move", dependencies=[Depends(require_perm("org.manage"))])
+async def move_scenario_reference(
+    oid: str, body: ScenarioReferenceMove, user: User = Depends(require_perm("work.catalog.manage")),
+    session: AsyncSession = Depends(get_session),
+):
+    await rbac.lock_org_tree(session)
+    return await work_catalog.move_scenario_reference(
+        session, user, oid, body.scenarioId, body.targetOrgId, body.positionReplacements)
 
 
 # Roles.
@@ -593,10 +632,23 @@ async def list_positions(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     org_id: Annotated[str, Query(alias="orgId")] = "",
+    includeManaged: bool = False,
 ):
+    if includeManaged:
+        if not has_perm(user, "work.catalog.manage"):
+            raise HTTPException(403, "无该操作权限")
+        if not org_id:
+            raise HTTPException(400, "请指定需要维护的部门")
     if org_id:
         await _assert_org_in_scope(session, user, org_id)
         await _require_existing_org(session, org_id)
+        if includeManaged:
+            # List only this department's own records, including archived and test profiles.
+            position = models.Position
+            rows = await session.scalars(select(position).where(
+                position.org_id == org_id, position.is_system.is_(False)
+            ).order_by(position.sort, position.name, position.id))
+            return [work_catalog.profession_api(row) for row in rows]
         return [work_catalog.profession_api(row, inherited=row.org_id != org_id)
                 for row in await work_catalog.profession_rows(session, org_id)]
     return await rbac.list_positions(
@@ -632,22 +684,22 @@ async def update_position(
     user: User = Depends(require_perm("work.catalog.manage")),
     session: AsyncSession = Depends(get_session),
 ):
-    await rbac.lock_org_tree(session, shared=True)
+    await rbac.lock_org_tree(session, shared="orgId" not in body)
     row = await session.get(models.Position, pid)
     if row is None:
         raise HTTPException(status_code=404, detail="职业画像不存在")
     if row.is_system or row.org_id is None:
         raise HTTPException(status_code=400, detail="平台职业是只读基线，请新建企业职业")
     await _assert_org_in_scope(session, user, row.org_id)
+    org_id = body.get("orgId", row.org_id)
+    if not isinstance(org_id, str) or not org_id.strip() or len(org_id.strip()) > 36:
+        raise HTTPException(status_code=400, detail="请指定有效的所属部门")
     try:
         row = await work_catalog.save_profession(
-            session, body, row.org_id, row, actor=user)
+            session, body, org_id.strip(), row, actor=user)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    result = work_catalog.profession_api(row)
-    await audit.log(session, user, "profession.update", "position",
-                    pid, row.name, {"fields": sorted(body)})
-    return result
+    return work_catalog.profession_api(row)
 
 
 @router.delete("/positions/{pid}")
@@ -656,6 +708,7 @@ async def delete_position(
     user: User = Depends(require_perm("work.catalog.manage")),
     session: AsyncSession = Depends(get_session),
 ):
+    await rbac.lock_org_tree(session)
     row = await session.get(models.Position, pid)
     if row is None:
         raise HTTPException(status_code=404, detail="职业画像不存在")
@@ -1143,106 +1196,6 @@ async def _assert_task_in_scope(session: AsyncSession, user: User, tid: str) -> 
 # Direct assignments use /users/{uid}/tasks with ordinary tasks and completion receipts.
 
 
-@router.get("/daily-reports")
-async def list_daily_reports(
-    date: str = "", user_id: str = "",
-    org_id: str = Query(default="", alias="orgId"),
-    user: User = Depends(require_perm("task.view")), session: AsyncSession = Depends(get_session)
-):
-    """Return the current team's overview, with drill-down into direct subteams and individual
-    facts.
-    """
-    from ..services import daily_report as dr, team_daily_report as tdr
-    day = (date or "").strip() or dr.today_str()
-    try:
-        parsed_date = calendar_date.fromisoformat(day)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式") from None
-    if parsed_date > calendar_date.today():
-        raise HTTPException(status_code=400, detail="日报只能查询今天或之前的日期")
-    try:
-        data = await tdr.overview(session, user, day, org_id)
-    except PermissionError as error:
-        raise HTTPException(status_code=403, detail=str(error)) from error
-    if user_id:
-        data["reports"] = [row for row in data.get("reports") or []
-                           if row.get("userId") == user_id]
-        data["members"] = [row for row in data.get("members") or []
-                           if row.get("userId") == user_id]
-    return data
-
-
-@router.post("/daily-reports/generate")
-async def generate_daily_reports(
-    body: dict = Body(default_factory=dict),
-    user: User = Depends(require_perm("task.view")), session: AsyncSession = Depends(get_session)
-):
-    """Generate today's reports on demand for scoped members, or one specified userId. Skip members
-    without tasks; report inactive ongoing work accurately. notify=False prevents repeated
-    desktop notifications.
-    """
-    from ..services import daily_report as dr, team_daily_report as tdr
-    day = (body.get("date") or "").strip() or dr.today_str()
-    try:
-        parsed_date = calendar_date.fromisoformat(day)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式") from None
-    if parsed_date > calendar_date.today():
-        raise HTTPException(status_code=400, detail="不允许为未来日期生成日报")
-    uid = (body.get("userId") or "").strip()
-
-    scope = await rbac.scope_org_ids(session, user)
-    uids = await rbac.scoped_user_ids(session, scope)          # None leaves superusers unrestricted.
-    q = select(User).where(User.is_active.is_(True))
-    if uid:
-        q = q.where(User.id == uid)
-    targets = (await session.execute(q)).scalars().all()
-    if uids is not None:
-        targets = [u for u in targets if u.id in uids or u.id == user.id]
-    if uid and not targets:
-        raise HTTPException(status_code=403, detail="该用户不在你的管理范围内")
-
-    made, skipped = 0, 0
-    for t in targets:
-        try:
-            if await dr.generate_for(session, t, day, notify=False):
-                made += 1
-            else:
-                skipped += 1
-        except Exception:                                       # noqa: BLE001  Keep one member's failure from affecting other reports.
-            await session.rollback()
-            skipped += 1
-    teams = await tdr.generate_scope(session, day, scope, force=True)
-    await audit.log(session, user, "report.generate", "report", uid or None, day,
-                    {"made": made, "skipped": skipped, "teams": len(teams), "date": day})
-    return {"date": day, "made": made, "skipped": skipped,
-            "total": len(targets), "teamReports": len(teams),
-            "details": [tdr.to_api(report) for report in teams]}
-
-
-@router.post("/team-daily-reports/{report_id}/confirm")
-async def confirm_team_daily_report(
-    report_id: str, body: dict = Body(default_factory=dict),
-    user: User = Depends(require_perm("task.view")), session: AsyncSession = Depends(get_session)
-):
-    """Confirm current team facts; source changes invalidate prior confirmation and require a new
-    summary.
-    """
-    from ..models import TeamDailyReport
-    from ..services import team_daily_report as tdr
-    report = await session.get(TeamDailyReport, report_id)
-    if report is None:
-        raise HTTPException(status_code=404, detail="团队日报不存在")
-    await _assert_org_in_scope(session, user, report.org_id)
-    try:
-        report = await tdr.confirm(session, user, report_id, str(body.get("note") or ""))
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    await audit.log(session, user, "report.team_confirm", "team_daily_report",
-                    report.id, report.org_name, {"date": report.date})
-    return tdr.to_api(report)
-
-
 @router.get("/tasks/{tid}/attachments")
 async def task_attachments(
     tid: str, user: User = Depends(require_perm("task.view")), session: AsyncSession = Depends(get_session)
@@ -1528,20 +1481,8 @@ def _mcp_mask(r: dict) -> dict:
 
 def _mcp_restore(r: dict, prev: dict) -> dict:
     """Preserve stored values for masked fields so unrelated edits cannot erase credentials."""
-    def merge(cur: dict, old: dict) -> dict:
-        return {k: (old.get(k, "") if str(v) == "••••" else v) for k, v in (cur or {}).items()}
-    out = dict(r)
-    out["env"] = merge(r.get("env") if isinstance(r.get("env"), dict) else {},
-                       prev.get("env") or {})
-    out["headers"] = merge(r.get("headers") if isinstance(r.get("headers"), dict) else {},
-                           prev.get("headers") or {})
-    kc = dict(r.get("keycloak") or {})
-    old_kc = dict(prev.get("keycloak") or {})
-    for k in ("clientSecret", "password"):
-        if str(kc.get(k) or "") == "••••":
-            kc[k] = old_kc.get(k, "")
-    out["keycloak"] = kc
-    return out
+    from ..services import mcp_company_write
+    return mcp_company_write.restore(r, prev)
 
 
 @router.get("/mcp-servers")
@@ -2128,7 +2069,7 @@ async def assign_inbox_task(
     return r
 
 
-# Administrative inbox views; employees use desktop inbox, report, and board views.
+# Employees use the desktop inbox to claim or assign requirements.
 
 @router.get("/me/inbox")
 async def my_inbox(user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
@@ -2196,7 +2137,7 @@ async def dispatch(
     return {"dispatched": len(created), "skipped": skipped, "tasks": created}
 
 
-# LLM settings for report generation; credentials are write-only.
+# Organization model defaults. Credentials are write-only.
 
 _LLM_KEYS = ("llm_base_url", "llm_model", "llm_api_key", "llm_models")
 
@@ -2211,29 +2152,6 @@ def _llm_models(raw: str) -> list:
     except Exception:  # noqa: BLE001
         return []
     return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
-
-
-@router.get("/team-module-scope", dependencies=[Depends(require_perm("org.manage"))])
-async def get_team_module_scope(session: AsyncSession = Depends(get_session)):
-    """Control team-view visibility: managers by default, or everyone."""
-    from ..services import team as team_svc
-    return {"scope": await team_svc.team_module_scope(session)}
-
-
-@router.put("/team-module-scope")
-async def put_team_module_scope(
-    body: dict = Body(default_factory=dict),
-    user: User = Depends(require_perm("org.manage")),
-    session: AsyncSession = Depends(get_session),
-):
-    from ..services import team as team_svc
-    requested_scope = body.get("scope")
-    if not isinstance(requested_scope, str) or requested_scope.strip().lower() not in ("everyone", "managers"):
-        raise HTTPException(status_code=422, detail="团队模块可见范围仅支持 everyone 或 managers")
-    scope = await team_svc.set_team_module_scope(session, requested_scope)
-    await audit.log(session, user, "team.module_scope", "setting", None,
-                    "团队模块可见范围", {"scope": scope})
-    return {"ok": True, "scope": scope}
 
 
 # Older consoles put the GET result back unchanged when saving the form.
@@ -2385,7 +2303,7 @@ async def list_ai_assignees(
         select(Client))).scalars().all()) if c.name}
     r = await _aio.to_thread(ai_exec.list_assignees_sync, ctx)
     r["provider"] = ai_exec.provider_name(ctx)
-    r["default"] = ai_exec.default_assignee(ctx)
+    r["default"] = ai_exec.default_assignee(ctx, roster=r)
     # Workflow stages select an agent type and model, not a machine-specific instance.
     r["kinds"] = ai_exec.agent_kinds()
     legacy_models = ai_exec.model_choices(ctx)
@@ -2396,7 +2314,7 @@ async def list_ai_assignees(
     r["modelOptions"] = mc["items"]
     if not r["agents"] and not r["squads"]:
         r["reason"] = ("尚未配置托管底座，也没有检测到本机 CLI 或在线 Runner"
-                       if not ai_exec.available(ctx) else "当前没有可安排执行的 AI 或小队")
+                       if not await ai_exec.available_async(ctx) else "当前没有可安排执行的 AI 或小队")
     return r
 
 
@@ -2832,6 +2750,8 @@ async def client_push(
         raise HTTPException(status_code=404, detail="客户端不存在")
     await _assert_client_in_scope(session, user, c)
     typ = body.get("type")
+    if typ == "command" and body.get("action") == "set-skin":
+        raise HTTPException(status_code=403, detail="皮肤由用户自行设置")
     # Hot-update dispatch additionally requires client.update.
     if typ == "command" and body.get("action") == "apply-update" and "client.update" not in getattr(user, "_perms", set()):
         raise HTTPException(status_code=403, detail="无推送热更新权限")
@@ -2841,13 +2761,15 @@ async def client_push(
             patch = {}
         if not isinstance(patch, dict):
             raise HTTPException(status_code=400, detail="config.patch 必须是对象")
+        if not _PERSONAL_APPEARANCE_AND_REMINDER_KEYS.isdisjoint(patch):
+            raise HTTPException(status_code=403, detail="皮肤和提醒强度由用户自行设置")
         forbidden = sorted(_CLIENT_PRIVATE_CONFIG_KEYS.intersection(patch))
         if MCP_COMPANY_TAGS in forbidden:
             raise HTTPException(status_code=403, detail="个人连接标签只能由当前用户管理")
         if forbidden:
             raise HTTPException(status_code=403,
                                 detail="本地模型配置由客户端管理，后台不能读取或修改" if "modelProviders" in forbidden
-                                else "首聊状态由客户端报告")
+                                else "后台不能修改此设备的历史配置")
         from ..services import model_config_guard
         await model_config_guard.personal(session, c, allow_patch=True)
         c.config = {**(c.config or {}), **patch}

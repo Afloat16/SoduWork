@@ -71,11 +71,9 @@ class NoticeAudienceRegressionTests(unittest.IsolatedAsyncioTestCase):
                                                ("r1", "requester"), ("l1", "leader"))])
         await self.session.commit()
         self.publish = AsyncMock()
-        for target, value in (("app.realtime.hub.publish", self.publish),
-                              ("app.services.team.direct_leaders", AsyncMock(return_value=["leader"]))):
-            guard = patch(target, value)
-            guard.start()
-            self.addCleanup(guard.stop)
+        guard = patch("app.realtime.hub.publish", self.publish)
+        guard.start()
+        self.addCleanup(guard.stop)
 
     async def close(self, **fields):
         task = models.Task(id="completed", title="Participant task", status="done",

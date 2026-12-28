@@ -11,6 +11,11 @@ This public guide supplements [CONTRIBUTING.md](CONTRIBUTING.md). Read the relev
 
 From the root, run `sh start.sh --desktop` on macOS/Linux, `.\start.cmd --desktop` in Windows PowerShell, or `start.cmd --desktop` in Command Prompt. Follow the [startup guide](docs/getting-started.en.md) for prerequisites and isolated data directories. Use synthetic data and test accounts for validation.
 
+## Desktop themes
+
+- For new or changed renderer UI, follow the [desktop theme guide](client/README.md#desktop-themes) ([中文](client/README.zh-CN.md#桌面主题)). Use shared theme tokens and `.sw-btn` variants. Keep global palette definitions out of feature styles.
+- Run `npm run check:theme` in `client/` and verify theme switching, including the multicolor gradient and keyboard focus. Explain deliberate status, chart or brand colors beside the declaration.
+
 ## Changes and checks
 
 - **Mandatory Git naming rule:** Do not prepend `Codex/` or `codex/` to feature branch names or pull request titles. Use the feature or fix name directly, such as `media-cards-20261116` or `fix: ...`.

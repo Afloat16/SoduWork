@@ -54,7 +54,7 @@ function noSdkInMain() {
 }
 function assertWorker() {
   const diagnostics = runtime.diagnostics(app);
-  assert.equal(diagnostics.transport, 'utilityProcess');
+  assert.equal(diagnostics.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess');
   assert.ok(Number.isInteger(diagnostics.pid) && diagnostics.pid > 0);
   assert.notEqual(diagnostics.pid, process.pid);
   return diagnostics;
@@ -176,7 +176,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(dispatched[0][turnSkills], [{ name: 'fixture-skill', description: 'Trusted fixture multiline description', path: skillDir }]);
   assert.match(dispatched[0].promptText, /SKILL\.md/);
   const skillWorker = skillRuntime.diagnostics(app);
-  assert.equal(skillWorker.transport, 'utilityProcess'); assert.notEqual(skillWorker.pid, process.pid);
+  assert.equal(skillWorker.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess'); assert.notEqual(skillWorker.pid, process.pid);
   assert.equal(skillWorker.auths, 0);
   noSdkInMain();
   report.skillWorker = skillWorker;

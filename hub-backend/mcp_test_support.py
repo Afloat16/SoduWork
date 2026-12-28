@@ -4,7 +4,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-def protocol_server():
+def protocol_server(*, declare_read=False):
     seen = []
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -22,7 +22,8 @@ def protocol_server():
                           "serverInfo": {"name": "isolated-business", "version": "1.0"}}
             elif method == "tools/list":
                 result = {"tools": [
-                    {"name": "read_status", "description": "Read status", "inputSchema": {"type": "object", "properties": {}}},
+                    {"name": "read_status", "description": "Read status",
+                     **({"annotations": {"readOnlyHint": True}} if declare_read else {}), "inputSchema": {"type": "object", "properties": {}}},
                     {"name": "delete_item", "description": "Delete item", "inputSchema": {"type": "object", "properties": {}}}]}
             elif method == "tools/call":
                 result = {"content": [{"type": "text", "text": "BUSINESS_OK:" + str(body["params"]["name"])}]}

@@ -77,14 +77,20 @@ if (typeof electron === 'string') {
     assert.ok([401, 403].includes(response.status), scheme + ' session issued before change must be invalid');
   }
   async function passwordLogin(account, value, id) {
-    await click('[data-auth-mode="password"]'); await fill('#soduWorkAuthAccount', account); await fill('#soduWorkAuthPassword', value); await click('.soduwork-auth-submit');
+    await fill('#soduWorkAuthAccount', account); await fill('#soduWorkAuthPassword', value);
+    const loaded = armReload(); await click('.soduwork-auth-submit'); await loaded;
     await until('ClientAuth.snapshot().user?.id === ' + JSON.stringify(id));
   }
-  async function codeLogin(account, id) {
-    await click('[data-auth-mode="emailCode"]'); await fill('#soduWorkAuthAccount', account);
-    await until('!document.querySelector("[data-send-code]").disabled', 70000);
-    await click('[data-send-code]'); await until('!!lastChallenge');
-    await fill('#acEmailCode', await deliveredCode(await js('lastChallenge'))); await click('.soduwork-auth-submit');
+  // The UI offers password sign-in only. Verify legacy mailbox ownership via IPC.
+  async function requestLoginCode(email) {
+    return js(`SoduWorkAPI.clientAccountAction("emailChallenge",{purpose:"login",email:${JSON.stringify(email)}})`);
+  }
+  async function restoreEmailSession(email, id) {
+    const challenge = await requestLoginCode(email);
+    assert.equal(challenge.ok, true);
+    const payload = { email, challengeId: challenge.challengeId, code: await deliveredCode(challenge.challengeId) };
+    assert.equal(await js(`SoduWorkAPI.clientAccountAction("emailCode",${JSON.stringify(payload)}).then(r=>r.ok)`), true);
+    const loaded = armReload(); win.reload(); await loaded;
     await until('ClientAuth.snapshot().user?.id === ' + JSON.stringify(id));
   }
   function armReload() {
@@ -123,7 +129,8 @@ if (typeof electron === 'string') {
     const oldEmail = 'email-change-old@example.test', newEmail = 'email-change-new@example.test', password = 'Original-password-2026';
     await click('[data-auth-mode="register"]'); await fill('#soduWorkAuthAccount', oldEmail); await click('[data-send-code]');
     await until('!!lastChallenge'); await fill('#acEmailCode', await deliveredCode(await js('lastChallenge')));
-    await fill('#soduWorkAuthPassword', password); await fill('#acConfirmPassword', password); await click('#acConsent'); await click('.soduwork-auth-submit');
+    await fill('#soduWorkAuthPassword', password); await fill('#acConfirmPassword', password); await click('#acConsent');
+    const registered = armReload(); await click('.soduwork-auth-submit'); await registered;
     await until('ClientAuth.snapshot().user?.email === ' + JSON.stringify(oldEmail));
     const userId = await js('ClientAuth.snapshot().user.id');
     const avatar = execFileSync(python, ['-c',
@@ -156,23 +163,24 @@ if (typeof electron === 'string') {
     await assertSessionRevoked(oldSession); await assertSessionRevoked(probes.deviceSession); await assertSessionRevoked(probes.bearer, 'Bearer');
     record('successful email replacement clears local secure session and revokes current, secondary and bearer sessions');
     await fill('#soduWorkAuthAccount', oldEmail); await fill('#soduWorkAuthPassword', password); await click('.soduwork-auth-submit');
-    await until('document.querySelector(".soduwork-auth-status").classList.contains("is-error") && !document.querySelector(".soduwork-auth-submit").disabled');
+    await until('document.querySelector("#soduWorkAuthAccount").getAttribute("aria-invalid") === "true" && !document.querySelector(".soduwork-auth-submit").disabled');
     assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user'), null); record('the old mailbox and existing password cannot log into the former account');
-    await click('[data-auth-mode="emailCode"]'); await fill('#soduWorkAuthAccount', oldEmail); await js('lastChallenge=null;void 0;');
-    const mailBeforeOldAddress = await fixtureRequest('GET', 'mail-counts'); await click('[data-send-code]');
-    await until("document.querySelector('.soduwork-auth-status').textContent.includes('原密码') && !document.querySelector('[data-send-code]').disabled");
-    assert.equal(await js('lastChallenge'), null);
+    assert.equal(await js('document.querySelector("[data-auth-mode=emailCode]")'), null);
+    const mailBeforeOldAddress = await fixtureRequest('GET', 'mail-counts');
+    const rejected = await requestLoginCode(oldEmail);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.code, 'LEGACY_EMAIL_BINDING_REQUIRED');
+    assert.equal(rejected.challengeId, undefined);
     assert.equal(await js("document.querySelector('#soduWorkAuthAccount').value"), oldEmail);
     assert.deepEqual(await fixtureRequest('GET', 'mail-counts'), mailBeforeOldAddress);
     assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user'), null);
     record('the old mailbox requests no login code and cannot recover the former account after email replacement');
-    assert.equal(await js("document.querySelector('.ac-auth-tabs').hidden"), false);
-    await js('lastChallenge=null;void 0;'); await codeLogin(newEmail, userId);
+    await restoreEmailSession(newEmail, userId);
     const after = await js('SoduWorkAPI.clientAuthMe().then(r=>r.user)');
     for (const field of ['id','username','displayName','orgId','roleId','isActive','hasPassword','avatarUrl']) assert.deepEqual(after[field], before[field], 'Retain account field ' + field);
     assert.equal(after.email, newEmail); assert.equal(after.emailVerified, true);
     assert.deepEqual(await js('SoduWorkAPI.clientAccountRequest("privacy",{}).then(r=>r.consents)'), consents);
-    record('new-mailbox code logs into the same user with unchanged profile, organization, role and consent records');
+    record('legacy email verification via IPC restores the same user with unchanged profile, organization, role and consent records');
     await logout(); await passwordLogin(newEmail, password, userId);
     assert.equal(await js('SoduWorkAPI.clientAuthMe().then(r=>r.user.email)'), newEmail); record('new mailbox and the unchanged password log into the same account');
     const reloaded = armReload(); await js('location.reload();void 0;'); await reloaded;

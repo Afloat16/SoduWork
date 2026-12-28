@@ -8,7 +8,7 @@
 
 ## 1. Overview & Prerequisites
 
-- **What It Does**: An open-source, enterprise-grade AI-native collaboration desktop client.
+- **What It Does**: The desktop client for the SoduWork enterprise AI collaboration platform. Source is available under [MITNC-1.0](../LICENSE).
 - **Supported Systems**: Windows 10 / 11, Linux (such as Ubuntu), and macOS (Apple Silicon and Intel).
 - **Recommended Disk Space**: At least 20 GB of free disk space is recommended for installation and daily use.
 - **Network & Account Preparation**: Ensure your network can access GitHub and your target SoduWork server. The default public service endpoint is `https://service.soduwork.ai`. If you are connecting to a self-hosted enterprise instance, obtain the Hub URL from your administrator in advance.

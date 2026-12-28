@@ -41,6 +41,22 @@ async function fixture(t, targetAgents = ['pi', 'opencode', 'qwen']) {
     set lose(v) { lose = v; }, set resolveGate(v) { resolveGate = v; }, set identity(v) { identity = v; } };
 }
 
+test('a dispatch starting while validating a model blocks changing the active selection', async t => {
+  const record = { phase: 'committed', adapterId: 'pi', options: { model: 'a' } };
+  t.mock.method(models, 'fetchModel', async () => {
+    record.remoteState = 'dispatching';
+    return { ok: true, model: { id: 'b' } };
+  });
+  const selection = require('../main/conversation/cloud-execution-selection').create({
+    busy: (_, job) => job(), guard: () => record, view: () => ({ status: 'idle' }),
+    identity: async () => account('alice'), read: () => record,
+    save: () => assert.fail('must not replace a model during dispatch'),
+  });
+  const result = await selection.selectExecution({ snapshot: () => ({}) }, { modelName: 'b' });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /会话已开始执行/);
+});
+
 test('cloud selection is committed with its message and survives reopen in the same conversation', async t => {
   const f = await fixture(t), id = f.handle.sessionId;
   for (const agentId of ['opencode', 'qwen', 'pi']) {

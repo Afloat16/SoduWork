@@ -49,6 +49,7 @@ function fixture(t, fileSystem = fs, platform = process.platform) {
   return { temporary, app, picker, owner, config, install, sessions, opened, sender, shell,
     open: (ref, event = { sender, senderFrame: sender.mainFrame }) => handlers.get('pi-session-open-session-workdir')(event, ref),
     draft: ref => handlers.get('pi-session-open-session-workdir')({ sender, senderFrame: sender.mainFrame }, ref, 'new-chat'),
+    dialogue: ref => handlers.get('pi-session-open-session-workdir')({ sender, senderFrame: sender.mainFrame }, ref, 'device-dialogue'),
     reopen: () => module.exports.createConfiguration(() => app),
     select: options => handlers.get('pi-session-pick-workdir')({ sender: {} }, options),
     save: dir => handlers.get('pi-session-save-workdir')({ sender: {} }, dir) };
@@ -408,4 +409,25 @@ test('live chats open their working directory while remote history never materia
   delete live.passiveCloudView; f.sessions.remote = live.sessionId;
   assert.equal((await f.open('live')).ok, false);
   assert.equal(attempts, 0);
+});
+
+test('a fresh device dialogue carries displayed text only and rechecks local ownership at send time', async t => {
+  const f = historyFixture(t);
+  const snap = { execution: { canForkOnDevice: true }, messages: [
+    { role: 'user', text: 'Original question', attachments: [{ path: 'sensitive-attachment' }] },
+    { role: 'assistant', text: 'Progress so far' }, { role: 'system', text: 'hidden instruction' },
+  ], tools: [{ name: 'write', state: 'done', result: 'private receipt' }] };
+  f.handle.snapshot = () => snap;
+  const response = await f.dialogue('view');
+  assert.equal(response.ok, true, response.reason);
+  assert.match(response.contextPrompt, /Original question/);
+  assert.match(response.contextPrompt, /Progress so far/);
+  assert.doesNotMatch(response.contextPrompt, /sensitive-attachment|hidden instruction|private receipt/);
+  assert.equal(response.cwd, undefined);
+  f.sessions.indexedHistoryRow = async () => ({ ...f.row, cloud: true });
+  assert.equal((await f.dialogue('view')).ok, false);
+  f.sessions.indexedHistoryRow = async () => ({ ...f.row, deleted: true });
+  assert.equal((await f.dialogue('view')).ok, false);
+  f.sessions.indexedHistoryRow = async () => { f.switchUser(); return f.row; };
+  assert.equal((await f.dialogue('view')).ok, false);
 });

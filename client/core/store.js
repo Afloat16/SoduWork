@@ -9,9 +9,6 @@ const LS_TASK_OPS=()=>_taskStorageKey('ops','soduwork_work_task_ops_v1');
 const LS_TASK_SHADOW=()=>_taskStorageKey('shadow','soduwork_work_task_shadow_v1');
 const {stripServerOwned,safeParseCfg}=SoduWorkStoreLifecycle;
 const STATUS={todo:'待办',doing:'进行中',done:'已完成',cancel:'搁置'};
-/* Match theme --s-* tokens when computed styles cannot provide them. */
-const STATUS_RAW={todo:'#5b93f0',doing:'#f5a524',done:'#22c197',cancel:'#a2abbb'};
-const statusRaw=k=>{const m={todo:'--s-todo',doing:'--s-doing',done:'--s-done',cancel:'--s-cancel'};return getComputedStyle(document.documentElement).getPropertyValue(m[k]).trim()||STATUS_RAW[k]};
 const uid=()=>'t'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -36,11 +33,10 @@ function openExternalTask(t){
   if(window.soduWorkAPI&&soduWorkAPI.openExternal){ soduWorkAPI.openExternal(url); }
   else{ try{ window.open(url,'_blank','noopener'); }catch(e){} }
 }
-const repChar=t=>{if(!t)return'？';return[...t].find(c=>/[\u4e00-\u9fa5a-zA-Z0-9]/.test(c))||[...t][0]};
 const Store={
   _tasks:[],
   /* Preserve existing settings, tolerate malformed startup data, and remove server-owned fields. */
-  _cfg:stripServerOwned(Object.assign({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
+  _cfg:stripServerOwned(SoduWorkStoreLifecycle.mergeCfg({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',visualStyle:'minimal',titlebarMotion:true,_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
   _syncT:null,_syncC:null,_wsOff:null,_taskRetryT:null,_taskFlushPromise:null,
   _taskInFlight:Object.create(null),
   _taskPriorityFlushPromise:null,
@@ -490,6 +486,13 @@ const Store={
     return canonical;
   },
   /* Merge WebSocket and integration events into local state without echoing them back to the server. */
+  scheduleRecommendationRefresh(){
+    if(this._recommendationTimer)return;
+    this._recommendationTimer=setTimeout(()=>{
+      this._recommendationTimer=null;
+      window.dispatchEvent(new CustomEvent('soduwork-recommendations-changed'));
+    },150);
+  },
   applyServerEvent(ev){
     if(!ev||!ev.type)return;
     if(ev.task && (ev.type==='task.created'||ev.type==='task.updated')) {
@@ -501,6 +504,10 @@ const Store={
       ev=Object.assign({},ev,{task:canonical,saveReceipt:true});
     }
     /* Remote configuration, notification, and command channel. */
+    if(ev.type==='plugins.recommendations'){
+      this.scheduleRecommendationRefresh();
+      return;
+    }
     if(ev.type==='plugins.policy'){
       try{window.dispatchEvent(new CustomEvent('soduwork-plugin-policy',{detail:ev}));}catch(e){}
       return;
@@ -543,7 +550,7 @@ const Store={
       if(window.MateNoticeSync)void MateNoticeSync.present(ev).then(notice=>{if(notice?.isCurrent())this._alertIncoming();}).catch(()=>{});
       return;
     }
-    if(ev.type==='command'){ this._applyCommand(ev.action,ev.payload); return; }
+    if(ev.type==='command'){ this._applyCommand(ev.action); return; }
     if(ev.type==='task.comment'){
       window.dispatchEvent(new CustomEvent('soduwork-requirement-comment', {detail:ev.comment}));
       return;
@@ -684,12 +691,11 @@ const Store={
     if(typeof playOpenBox==='function')playOpenBox();
   },
   /* Remote commands. */
-  _applyCommand(action,payload){
+  _applyCommand(action){
     if(action==='reload'){ if(typeof petSay==='function')petSay('管理员触发了刷新～'); setTimeout(()=>location.reload(),400); }
     else if(action==='toggle-tasks'){ if(typeof _toggleTasks==='function')_toggleTasks(); }
     /* Route settings through Entry into the workspace so the desktop overlay retains its stacking behavior. */
     else if(action==='open-settings'){ if(typeof openSettingsEntry==='function')openSettingsEntry(); }
-    else if(action==='set-skin'){ if(payload&&payload.skinId&&typeof applySkin==='function')applySkin(payload.skinId); }
     else if(action==='apply-update'){ if(typeof _otaUpdate==='function')_otaUpdate(); }
   }
 };
@@ -701,7 +707,12 @@ SoduWorkStoreLifecycle.install(Store,{
     else if(typeof applyTheme==='function')applyTheme();
     if(typeof applyRemind==='function')applyRemind();
     if(patch.uiScale&&typeof applyScale==='function')applyScale(patch.uiScale);
-    if(!skinChanged){if(typeof render==='function')render();if(typeof updatePet==='function')updatePet();}
+    if(patch.ganttDensity) window.RequirementsBoard?.syncGanttDensity();
+    if(!skinChanged&&typeof render==='function')render();
+    if (('petStyleId' in patch || 'petVisible' in patch || 'petBehavior' in patch) && typeof refreshPetAppearance === 'function') {
+      refreshPetAppearance();
+      if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
+    } else if(!skinChanged&&typeof updatePet==='function')updatePet();
   },
   syncBindings:()=>{tasks=Store.tasks;cfg=Store.cfg;},
   scopeChanged:()=>{
@@ -755,7 +766,7 @@ let cfg=Store.cfg;
  */
 let pet=document.getElementById('pet');
 const save=()=>Store.save();
-const saveCfg=()=>Store.saveCfg();
+const saveCfg=(...editedFields)=>Store.saveCfg(...editedFields);
 
 /*
  * Centralize task status changes and timeline entries here. Empty text records a status
@@ -783,30 +794,6 @@ function markStatus(t, ns, text) {
   t.progress.push({ at: Date.now(), status: ns, text: txt });
   return true;
 }
-
-/* Use the latest done progress entry as completion time; missing entries represent historical completion.
-   The active set contains unfinished tasks and tasks completed today. Older completions remain in task history. */
-function taskDoneAt(t){
-  if(!t||t.status!=='done')return null;
-  let at=null;
-  (t.progress||[]).forEach(p=>{ if(p&&p.status==='done'&&p.at)at=p.at; });
-  return at;   // Treat a missing legacy completion timestamp as historical completion.
-}
-function isMyActionableTask(t){
-  if(!t)return false;
-  const roles=Array.isArray(t.myRoles)?t.myRoles:[];
-  if(roles.length)return roles.includes('executor')||roles.includes('assignee');
-  return !t.readOnly;
-}
-function isActiveTask(t){
-  if(!isMyActionableTask(t))return false;
-  if(t.status!=='done')return true;
-  const at=taskDoneAt(t);
-  if(!at)return false;
-  const d0=new Date();d0.setHours(0,0,0,0);
-  return at>=d0.getTime();
-}
-function activeTasks(){ return tasks.filter(isActiveTask); }
 
 /* Retain remote history and the latest 100 local transient notifications. */
 const LS_NOTICES=()=>_taskStorageKey('notices','soduwork_work_notices_v1');
@@ -978,19 +965,11 @@ function _fireReminder(t){
  */
 const applyTheme=()=>{
   const el=document.documentElement;
-  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateDefaultLogo?.(cfg)){
+  const previousFontScale=cfg.fontScale;
+  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateSkin?.(cfg)){
+    if(cfg.fontScale!==previousFontScale && typeof applyFontScale==='function') applyFontScale(cfg.fontScale);
     saveCfg();
   }
-  /* Retire the removed bunny skin without leaving existing installations in a dead state. */
-  if(cfg._lastSkinId==='bunny-cream' || (cfg.character==='bunny' && !cfg._lastSkinId)){
-    cfg.character='bear'; cfg.theme='vivid'; cfg.tube='glass'; cfg._lastSkinId='bear-vivid';
-    if(typeof saveCfg==='function'){ try{ saveCfg(); }catch(e){} }
-  }
-  /*
-   * Migrate retired flatcube configurations to the matching glass orb while preserving other
-   * settings.
-   */
-  if(cfg.character==='flatcube'){ cfg.character='bear'; if(typeof saveCfg==='function'){ try{ saveCfg(); }catch(e){} } }
   el.setAttribute('data-theme',cfg.theme||'vivid');
   el.setAttribute('data-tube',cfg.tube||'glass');
   /*
@@ -1007,6 +986,7 @@ const applyTheme=()=>{
     }
   }catch(e){}
   el.setAttribute('data-skin', mat || (cfg.character==='box'?'box':'glass'));
+  globalThis.SkinFlow?.sync();
   reportNativeAppearance();
 };
 function reportNativeAppearance() {

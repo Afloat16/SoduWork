@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am, models
+from app import memory_record_models, project_context_models  # noqa: F401 - register workflow context tables
 from app.db import Base
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueSync
 from app.services import (
@@ -109,13 +110,85 @@ class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):
             initiated_by="owner", context={"issueDeliveryOwner": {"userId": "owner", "clientId": "recent"},
                                            "issueExecutionAccess": grant})
         check = workflow_engine._claimed_issue_access
-        self.assertEqual(await check(self.session, run, self.task, "ai", "local:codex"), grant)
-        self.assertEqual(await check(self.session, run, self.task, "ai_review", "local:codex"), {})
+        access, device = await check(self.session, run, self.task, "ai", "local:codex")
+        self.assertEqual((access, device.id), (grant, "recent"))
+        self.assertEqual(await check(self.session, run, self.task, "ai_review", "local:codex"), ({}, None))
         with self.assertRaises(workflow_contracts.WorkflowConfigurationError):
             await check(self.session, run, self.task, "ai", "local:pi")
         self.task.owner_client_id = "other"
         with self.assertRaises(workflow_contracts.WorkflowConfigurationError):
             await check(self.session, run, self.task, "ai", "local:codex")
+
+    async def _claimed_pi(self):
+        self.task.owner_client_id = "recent"
+        self.task.owner_user_id = self.task.assignee_user_id = "owner"
+        self.task.triage_stage = "ready"
+        device = await self.session.get(models.Client, "recent")
+        device.config = {"modelProviders": [{"id": "own", "personal": True,
+                                            "baseUrl": "https://fixture.invalid/v1"}]}
+        device.model_keys = {"own": "fixture-credential"}
+        device.models = [{"name": "account-model", "providerId": "own"}]
+        device.agent_models = {}
+        runner = self.runners["recent"]
+        runner.agents = [{"key": "pi", "auth": "authed"}]
+        runner.caps = [access_policy.ISSUE_CAP]
+        version = await self.session.get(am.PluginVersion, "v1")
+        node = next(row for row in version.workflow["nodes"] if row["key"] == "implement")
+        execution = {"agentKind": "local:pi", "fallbackMode": "strict"}
+        run = am.WorkflowRun(id=issue_auto_dispatch.execution_run_id(self.task.id), task_id=self.task.id,
+            initiated_by="owner", plugin_id="plugin", plugin_version_id="v1", binding_id="binding",
+            context={"issueDeliveryOwner": {"userId": "owner", "clientId": "recent"},
+                     "issueExecutionAccess": {"mode": "full", "agentId": "pi", "clientId": "recent"},
+                     "execution": execution, "executionOverrides": {"implement": execution}})
+        nr = am.NodeRun(run_id=run.id, node_key="implement", node_type="ai", idempotency_key="impl")
+        self.session.add_all([run, nr])
+        await self.session.commit()
+        return device, run, nr, node, version
+
+    async def test_claimed_pi_resolves_owners_account_model_only_for_the_bound_runner(self):
+        _, run, nr, node, version = await self._claimed_pi()
+        self.assertEqual(await self.session.scalar(select(func.count()).select_from(models.ModelDef)), 0)
+        with patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc:
+            await workflow_engine._execute_ai(self.session, run, nr, node, self.task, version, instruction="")
+        runner, operation, data = rpc.call_args.args
+        self.assertIs(runner, self.runners["recent"])
+        self.assertEqual((operation, data["cli"]), ("job.dispatch", "pi"))
+        llm = data["cfg"].get("llm") or {}
+        self.assertEqual(llm.get("model"), "account-model")
+        self.assertEqual(llm.get("base"), "https://fixture.invalid/v1")
+        self.assertEqual(llm.get("key"), "fixture-credential")
+        self.assertEqual(nr.executor["resolved"]["model"], "account-model")
+        events = (await self.session.scalars(select(models.TaskEvent))).all()
+        audit = str([run.context, nr.input, nr.executor, data["ctx"], *(vars(event) for event in events)])
+        self.assertNotIn("fixture-credential", audit)
+        self.assertNotIn("fixture.invalid", audit)
+
+    async def test_removed_claimant_model_cannot_silently_use_another_account_model(self):
+        device, run, nr, node, version = await self._claimed_pi()
+        device.agent_models = {"pi": {"name": "removed", "providerId": "own"}}
+        await self.session.commit()
+        with patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc:
+            with self.assertRaises(workflow_contracts.WorkflowConfigurationError):
+                await workflow_engine._execute_ai(self.session, run, nr, node, self.task, version, instruction="")
+        rpc.assert_not_called()
+
+    async def test_claimed_pi_retains_configured_workflow_model(self):
+        _, run, nr, node, version = await self._claimed_pi()
+        settings = {"llm_base_url": "https://company.invalid/v1", "llm_api_key": "company-credential",
+                    "llm_model": "company-default"}
+        self.session.add_all([models.AppSetting(key=key, value=value) for key, value in settings.items()])
+        await self.session.commit()
+        with patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc:
+            await workflow_engine._execute_ai(self.session, run, nr, node, self.task, version, instruction="")
+        llm = rpc.call_args.args[2]["cfg"]["llm"]
+        self.assertEqual((llm["model"], llm["key"]), ("company-default", "company-credential"))
+
+    async def test_project_triggered_workflow_does_not_inherit_personal_credentials(self):
+        _, run, nr, node, version = await self._claimed_pi()
+        run.context = {k: v for k, v in run.context.items() if k != "issueExecutionAccess"}
+        with patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc:
+            await workflow_engine._execute_ai(self.session, run, nr, node, self.task, version, instruction="")
+        self.assertNotIn("llm", rpc.call_args.args[2]["cfg"])
 
     async def test_unpinned_issue_uses_other_device_when_preferred_runner_is_full(self):
         for node in self.runners.values():

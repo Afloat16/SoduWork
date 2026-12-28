@@ -157,7 +157,7 @@ test('cancellation during CLI launch also stops the child when launch completes'
 });
 test('external launchers are immutable real files outside the Electron application', async t => {
  const app=temporary(t),entry=runtime.entry(app,'dingtalk');
- assert.ok(entry.startsWith(app.getPath()+path.sep));
+ assert.ok(entry.startsWith(fs.realpathSync(app.getPath())+path.sep));
  assert.ok(fs.existsSync(path.join(path.dirname(entry),'prepare-dingtalk.py')));
  const result=await runtime.execute(runtime.node(),[entry,'info'],{cwd:app.getPath()}).completion;
  assert.equal(result.code,0);assert.equal(JSON.parse(result.output).version,'1.0.61');
@@ -253,7 +253,7 @@ test('ordinary native platform guidance reuses only the owning connected account
   assert.equal(launches, 0);
   await service.refresh('wecom');
   const guide = await service.conversationGuide(owner);
-  assert.match(guide, /CLI/); assert.match(guide, /--state/); assert.match(guide, /审批/);
+  assert.match(guide, /CLI/); assert.doesNotMatch(guide, /--state|platform-connections/); assert.match(guide, /--config/); assert.match(guide, /审批/);
   assert.equal(launches, 1, 'chat guidance must not call auth or business APIs');
   assert.doesNotMatch(guide, /钉钉/);
   current = identity('two');

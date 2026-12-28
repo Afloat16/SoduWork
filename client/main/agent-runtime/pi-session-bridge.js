@@ -4,6 +4,7 @@ const path = require('path');
 const { CAPABILITIES, RuntimeContractError } = require('./contract');
 const { AgentRuntimeRegistry } = require('./registry');
 const { createCordisHost } = require('./cordis-host');
+const { createDshAdapter, installDsh } = require('./dsh-adapter.cjs');
 const defaultRuntimeCatalog = require('./runtime-catalog');
 const {
   createPiRuntimeAdapter,
@@ -59,11 +60,13 @@ function createPiSessionBridge(options) {
   });
   const runnerAdapters = Array.isArray(opts.runnerAdapters) ? opts.runnerAdapters.slice()
     : opts.runnerAdapter ? [opts.runnerAdapter]
-      : runtimeCatalog.runnerRuntimes().map((runtimeSpec) =>
-        createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec }));
-  const runtimeHost = createCordisHost(registry);
+      : runtimeCatalog.runnerRuntimes().map(runtimeSpec => {
+        const create = runtimeSpec.id === 'dsh' ? createDshAdapter : createRunnerRuntimeAdapter;
+        return create({ app: opts.app, runtimeSpec });
+      });
+  const runtimeHost = createCordisHost(registry, opts.context);
   runtimeHost.register(piAdapter);
-  runnerAdapters.forEach((adapter) => runtimeHost.register(adapter));
+  runnerAdapters.forEach(adapter => runtimeHost.register(adapter, adapter.id === 'dsh' ? installDsh : undefined));
 
   // Archive providers survive catalog removal without registering execution.
   const retiredHistory = Array.isArray(opts.historyAdapters) ? opts.historyAdapters
@@ -262,7 +265,7 @@ function createPiSessionBridge(options) {
   }
   async function openRegisteredSession(openOptions) {
     let record = null, workId = '', workCommitted = false;
-    let legacyOptions = { ...openOptions, app: openOptions?.app || opts.app }, restored;
+    let legacyOptions = { ...openOptions, app: openOptions?.app || opts.app }, restored, replaceModel;
     try {
       await Promise.allSettled([...pendingDisposals]);
       // A process exit leaves a readable projection, not a reusable runtime.
@@ -277,7 +280,7 @@ function createPiSessionBridge(options) {
         if (indexed) legacyOptions.retainedExecutionFailure =
           (require('../conversation/execution-outcome.cjs').recover(indexed) || indexed).state === 'failed';
       }
-      ({ options: legacyOptions, row: restored } = switchable.resumeOptions(legacyOptions));
+      ({ options: legacyOptions, row: restored, replaceModel } = switchable.resumeOptions(legacyOptions));
       if (legacyOptions.workConversation || legacyOptions.workConversationId) {
         workId = legacyOptions.workConversation?.id || legacyOptions.workConversationId;
         if (restored || workOpenings.has(workId) || bySessionId.has(workId)) { workId = ''; throw Error('此工作表单会话正在接入执行底座，请稍候'); }
@@ -290,13 +293,16 @@ function createPiSessionBridge(options) {
       const deviceContinuation = legacyOptions.deviceContinuationGrant
         ? require('../conversation/device-local-continuation.cjs').assert(legacyOptions.deviceContinuationGrant,
           legacyOptions.app, legacyOptions.identity, historyRecovery?.row?.id || restored?.id) : null;
+      // Keep account-bound task references out of the new actor's prompt and
+      // persisted recovery context. The original transcript stays intact.
+      const handover = deviceContinuation && historyRecovery ? { id: historyRecovery.row.id } : historyRecovery?.row;
       if (historyRecovery) {
         if (legacyOptions.resumePath || restored || !historyRecovery.row?.id || !historyRecovery.prefix?.messages)
           throw Error('本机历史恢复状态无效');
         if (bySessionId.has(historyRecovery.row.id)) throw Error('会话已有执行进程，请重新打开会话');
         legacyOptions = { ...legacyOptions, contextPrompts: [...(legacyOptions.contextPrompts || []),
           require('../conversation/device-history-handover.cjs').brief(historyRecovery.prefix, {
-            row: historyRecovery.row, cwd: legacyOptions.cwd, attachments: historyRecovery.historyRecovery?.attachments || [] })] };
+            row: handover, cwd: legacyOptions.cwd, attachments: historyRecovery.historyRecovery?.attachments || [] })] };
       }
       if (!registry.get(adapterId)) {
         // Removed runtimes can expose their authenticated transcript, but never
@@ -371,7 +377,7 @@ function createPiSessionBridge(options) {
         const previous = manifest && (manifest.deviceTransferId || '') === (row.deviceTransferId || '') ? manifest : null;
         if (historyRecovery.savedCopy && manifest) throw Error('会话已接入本机，请重新打开');
         if (previous && !deviceContinuation) runtimeSegments.assertOwner(legacyOptions.app, previous, legacyOptions.identity);
-        for (const binding of row.taskBindings || (row.taskId ? [{ taskId: row.taskId, title: row.taskTitle }] : [])) {
+        for (const binding of handover.taskBindings || (handover.taskId ? [{ taskId: handover.taskId, title: handover.taskTitle }] : [])) {
           const bound = await raw.bindTask?.(binding.taskId, binding.title || binding.taskTitle || '');
           if (bound?.ok === false) throw Error(bound.reason || '无法恢复需求关联');
         }
@@ -384,7 +390,8 @@ function createPiSessionBridge(options) {
         }
         const savedCopy = historyRecovery.savedCopy || previous?.savedCopy;
         restored = { version: 1, id: row.id, owner: deviceContinuation?.original || runtimeSegments.scope(legacyOptions.identity),
-          ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner } : {}),
+          ...(deviceContinuation ? { deviceShared: true, executionOwner: deviceContinuation.executionOwner,
+            executionHub: deviceContinuation.executionHub } : {}),
           title: row.title || '', cwd: legacyOptions.cwd, originAdapter: previous?.originAdapter || row.adapterId || adapterId,
           at: Date.now(), prefix: historyRecovery.prefix, usedHarnesses: row.usedHarnesses,
           artifactHistory: require('../conversation/runtime-artifacts.cjs').forContinuation(
@@ -394,7 +401,7 @@ function createPiSessionBridge(options) {
           ...(savedCopy ? { savedCopy, hub: savedCopy.hub, savedCopyRunRef: historyRecovery.savedCopyRunRef || previous?.savedCopyRunRef } : {}),
           deviceHistoryComplete: true,
           deviceTransferId: row.deviceTransferId || '',
-          deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(row, historyRecovery.historyRecovery?.attachments || []),
+          deviceHistoryContext: require('../conversation/device-history-handover.cjs').context(handover, historyRecovery.historyRecovery?.attachments || []),
           historyRecovery: historyRecovery.historyRecovery, readOnly: legacyOptions.readOnly,
           accessPolicy: legacyOptions.accessPolicy, activePluginIds: [],
           active: { sessionId: raw.sessionId, adapterId, ref: raw.ref,
@@ -413,11 +420,19 @@ function createPiSessionBridge(options) {
         await runtimeSegments.save(legacyOptions.app, restored); workCommitted = true;
         await legacyOptions.validateWorkConversation();
       }
-      // Runner archives may have been opened with a retired model and then
-      // recovered to the current default. Keep the public manifest aligned
-      // with the live native segment so the next reopen does not keep offering
-      // the dead model name.
-      if (restored && raw.adapterId !== 'pi' && typeof raw.snapshot === 'function') {
+      // Commit a verified replacement before exposing either native runtime.
+      // Keep the same segment and its permissions, and discard the old effort.
+      if (replaceModel) {
+        const selection = raw.snapshot()?.modelSelection;
+        if (!selection?.name || selection.model?.unavailable) throw Error('所选模型不可用，请重新选择模型');
+        const active = { ...restored.active, ...runtimeSegments.modelChoice(selection, legacyOptions) };
+        delete active.reasoningEffort;
+        restored = { ...restored, active };
+        await runtimeSegments.save(legacyOptions.app, restored, undefined, current => {
+          if (current?.owner !== restored.owner || current.deviceShared || current.active.sessionId !== active.sessionId)
+            throw Error('会话的执行段已变化，请重新打开');
+        });
+      } else if (restored && raw.adapterId !== 'pi' && typeof raw.snapshot === 'function') {
         const selected = runtimeSegments.modelChoice(raw.snapshot()?.modelSelection, restored.active);
         if (selected.modelName !== restored.active?.modelName || selected.modelProviderId !== restored.active?.modelProviderId) {
           restored = { ...restored, active: { ...restored.active, ...selected } };
@@ -514,8 +529,10 @@ function createPiSessionBridge(options) {
     // A remote receipt may contain the renderer's local replay cache path.
     // Keep that path private to the passive view; history consumers must not
     // use it as a local project/workspace directory.
-    return { ...value, cwd: '', workDir: '', workspaceDir: '', workspaceName: '云端环境', workspaceLabel: '云端环境',
-      locationMode: 'remote', location: 'cloud', cloud: true };
+    const label = value.location === 'work-computer' && typeof value.workspaceLabel === 'string' &&
+      !/[\\/\r\n]/.test(value.workspaceLabel) ? value.workspaceLabel.trim() : '';
+    const place = require('../conversation/remote-history.cjs').locationFields({ runnerKind: value.location, runnerName: label });
+    return { ...value, ...place, workDir: '', workspaceDir: '' };
   }
   function historyPriority(row) {
     if (normalizeHistoryRow(row).cloud) return 4;
@@ -1065,7 +1082,7 @@ function createPiSessionBridge(options) {
   // The catalog is only a declaration of what this build knows about. UI
   // pickers must use a health-checked projection so an installed-but-offline
   // Runner cannot be selected and leave the conversation on a dead path.
-  const availabilityCache = { app: null, at: 0, value: null, flight: null, generation: 0 };
+  const availabilityCache = { app: null, scope: '', at: 0, value: null, flight: null, generation: 0 };
   const activeRunnerProbes = new Set();
   function invalidateRuntimes() {
     availabilityCache.generation++; availabilityCache.value = null; availabilityCache.at = 0; availabilityCache.flight = null;
@@ -1074,11 +1091,16 @@ function createPiSessionBridge(options) {
   async function availableRuntimes(app, options = {}) {
     const owner = app || opts.app || null;
     const force = options && options.force === true;
-    if (availabilityCache.flight && availabilityCache.app === owner) {
-      return availabilityCache.flight;
+    const scope = owner ? require('../device-auth').localOwner(owner) : '';
+    if (availabilityCache.app !== owner || availabilityCache.scope !== scope) {
+      invalidateRuntimes();
+      availabilityCache.app = owner; availabilityCache.scope = scope;
     }
-    if (!force && availabilityCache.value && availabilityCache.app === owner &&
-        Date.now() >= availabilityCache.at && Date.now() - availabilityCache.at < AVAILABILITY_TTL_MS) {
+    if (availabilityCache.flight) return availabilityCache.flight;
+    // Pickers display the last discovery until a configuration change. Other
+    // callers (such as device transfers) retain their bounded freshness check.
+    const age = Date.now() - availabilityCache.at;
+    if (!force && availabilityCache.value && (options?.picker === true || age >= 0 && age < AVAILABILITY_TTL_MS)) {
       return availabilityCache.value;
     }
     const generation = ++availabilityCache.generation;
@@ -1129,16 +1151,17 @@ function createPiSessionBridge(options) {
       }));
       const value = { ok: true, runtimes: catalogRows, availableRuntimes: ready, missing,
         checkedAt: Date.now() };
-      // A warmup may reach the Runner before its process is ready. Retry on the
-      // next user read instead of caching 30 seconds of false unavailability.
-      if (queued.length && queued.every(([index]) => results[index].health.state === 'error')) {
+      // Unsupported adapters (e.g. FreeHand on Windows) never contacted the
+      // Runner. They cannot prove it was ready during a startup probe.
+      const contacted = queued.filter(([index]) => results[index].health.state !== 'unsupported');
+      if (contacted.length && contacted.every(([index]) => results[index].health.state === 'error')) {
         availabilityCache.value = null;
         return { ...value, retryable: true };
       }
-      availabilityCache.app = owner; availabilityCache.at = value.checkedAt; availabilityCache.value = value;
+      availabilityCache.at = value.checkedAt; availabilityCache.value = value;
       return value;
     }).catch(error => ({ ok: false, reason: _reason(error), runtimes: [], availableRuntimes: [], missing: catalogRows }));
-    availabilityCache.app = owner; availabilityCache.flight = job;
+    availabilityCache.flight = job;
     return job.finally(() => { if (availabilityCache.flight === job) availabilityCache.flight = null; });
   }
 
@@ -1151,8 +1174,9 @@ function createPiSessionBridge(options) {
       throw new RuntimeContractError('DUPLICATE_ADAPTER', 'Agent already registered: ' + spec.id);
     }
     if (typeof runtimeCatalog.addRuntime !== 'function') throw new RuntimeContractError('INVALID_RUNTIME_CATALOG', 'Runtime catalog is read-only');
-    const adapter = createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec: spec, ...(opts.dynamicRunnerOptions || {}) });
-    const unregister = runtimeHost.register(adapter);
+    const create = spec.id === 'dsh' ? createDshAdapter : createRunnerRuntimeAdapter;
+    const adapter = create({ app: opts.app, runtimeSpec: spec, ...(opts.dynamicRunnerOptions || {}) });
+    const unregister = runtimeHost.register(adapter, spec.id === 'dsh' ? installDsh : undefined);
     try { runtimeCatalog.addRuntime(spec); }
     catch (error) { unregister(); throw error; }
     runnerAdapters.push(adapter);
@@ -1218,6 +1242,7 @@ function createPiSessionBridge(options) {
     deviceTransfer() { return deviceTransfer; },
     setDeviceTransfer(controller) { deviceTransfer = controller; },
     setReplicaHistory(source) { replicaHistory = source; },
+    desktopHistoryStore: () => replicaHistory?.store,
     indexedHistoryRow(id) { return replicaHistory?.indexedRow(id) || null; },
     readIndexedHistory(id, options) { return replicaHistory?.read(id, options) || null; },
     setExternalHistory(source) { externalHistory = source; },
@@ -1279,7 +1304,7 @@ function createPiSessionBridge(options) {
     availableRuntimes,
     invalidateRuntimes,
     addRuntime,
-    history,
+    history, refreshLocalHistory,
     archivedHistory,
     archiveHistory,
     restoreHistory,
@@ -1305,6 +1330,7 @@ function createPiSessionBridge(options) {
 
 const bridge = createPiSessionBridge({
   sessionModule: require('./process-session'),
+  context: require('../desktop-host.cjs').desktop.context,
 });
 
 module.exports = Object.assign({}, bridge, {

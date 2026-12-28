@@ -10,11 +10,11 @@ const { scope } = require('./cloud-execution-sync');
 const { directoryTitle, pageTitle } = require('./cloud-title.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const OUTPUT_PROJECTION_VERSION = 1;
-const TERMINAL_OUTPUT_STATES = new Set(['done', 'completed', 'failed', 'stopped', 'interrupted', 'cancelled', 'canceled', 'error']);
+const remoteHistory = require('./remote-history.cjs');
 class CacheRecovery extends Error {}
 
 function outputDrained(page, cursor, hasMore = page?.hasMore) {
-  return TERMINAL_OUTPUT_STATES.has(page?.status) && !hasMore && !page.historyGap &&
+  return remoteHistory.isTerminal(page?.status) && !hasMore && !page.historyGap &&
     (page.persistedThrough === undefined || cursor === page.persistedThrough);
 }
 
@@ -263,8 +263,8 @@ function create({ app, root, read, save, materialize, directory }) {
           throw error;
         }
       },
-      presence() { const current = read(sessionId); return { id: sessionId, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
-        workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
+      presence() { const current = read(sessionId); return { id: sessionId, title: current.title, titleFromContent: current.titleFromContent === true,
+        ...remoteHistory.locationFields(current.target),
         adapterId: current.adapterId, taskId: current.taskId, taskIds: [current.taskId], at: current.at,
         state: current.cloudApprovals?.length || current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap || current.syncArtifactsPending ? 'waiting' : current.remoteState,
         needsAttention: Boolean(current.cloudApprovals?.length || current.syncSnapshot?.historyGap || current.syncRecovery?.historyGap || current.syncArtifactsPending),

@@ -8,8 +8,7 @@ const vm = require('node:vm');
 function harness(enter) {
   const calls = { opened: [], toasts: [] };
   const panel = { classList: { add() {} }, dataset: {}, querySelector: () => null };
-  const context = { window: null, document: { getElementById: () => null }, setTimeout: fn => fn(),
-    ComposeSurface: { create: () => ({ _panel: () => panel, _rememberComposeDraft() {} }) },
+  const context = { window: null, document: { documentElement: { dataset: {} }, getElementById: () => null }, setTimeout: fn => fn(),
     petSay: message => calls.toasts.push(message),
     ComposeModelPicker: { value: () => ({ modelName: 'unsent-draft-model' }) },
     NativeChat: { refreshHistory() {}, enter: (...args) => { calls.opened.push(args); return enter(...args); },
@@ -17,9 +16,22 @@ function harness(enter) {
   };
   context.window = context;
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), context);
+  context.ComposeSurface.create = () => ({ _panel: () => panel, _rememberComposeDraft() {} });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose.js'), 'utf8'), context);
   return { context, calls };
 }
+
+test('switching between history entries does not rewrite the workspace stage', async () => {
+  const { context } = harness(async () => true);
+  const writes = [];
+  context.document.documentElement.dataset = new Proxy({}, {
+    set(target, key, value) { writes.push([key, value]); return Reflect.set(target, key, value); },
+  });
+  await context.openComposePanel({ chatId: 'first' });
+  await context.openComposePanel({ chatId: 'second' });
+  assert.deepEqual(writes, [['composeStage', 'chat']]);
+});
 
 test('history resumes without the unsent composer model, Skills, attachments or workspace', async () => {
   const { context, calls } = harness(async () => true);

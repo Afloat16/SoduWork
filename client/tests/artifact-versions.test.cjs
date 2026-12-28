@@ -11,6 +11,18 @@ const history = require('../main/conversation/device-history-artifacts.cjs');
 const storage = require('../main/conversation/device-artifact-archive.cjs');
 const versions = require('../main/conversation/artifact-versions.cjs');
 
+test('a plain conversation has no artifact versions and still checks access', async () => {
+  let closed = false;
+  const provider = versions.createReaderProvider('', 'text-only', undefined, () => {
+    if (closed) throw Error('closed');
+  });
+  assert.deepEqual(await provider('list'), []);
+  assert.deepEqual(await provider(), []);
+  assert.deepEqual(await provider(new Set(['missing'])), []);
+  closed = true;
+  assert.throws(() => provider('list'), /closed/);
+});
+
 function fixture(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-version-')));
   const profile = path.join(root, 'profile'), workspace = path.join(root, 'project'), id = 'chat-1';
@@ -297,7 +309,8 @@ test('an ordinary image ID checks both recorded locations without examining othe
   await f.deliver('turn', { 'one.png': 'one', 'other.png': 'two', 'page.md': 'text' });
   let allowed = true;
   const authorize = async () => { if (!allowed) throw Error('closed'); };
-  const view = history.archivedView(f.profile, f.id, f.cwd, f.saved, f.guard, authorize);
+  const guard = t.mock.fn(() => { if (!allowed) throw Error('closed'); });
+  const view = history.archivedView(f.profile, f.id, f.cwd, f.saved, guard, authorize);
   const entries = (await view.snapshotAsync()).items;
   const original = entries.find(item => item.relative === 'one.png');
   assert.ok(original);
@@ -308,10 +321,15 @@ test('an ordinary image ID checks both recorded locations without examining othe
     return stat.call(this, target, ...args);
   });
   assert.equal((await view.findImage(original.artifactId)).path, original.path);
+  guard.mock.resetCalls();
+  assert.equal(await view.prepare(original.path), true);
+  assert.equal(guard.mock.callCount(), 1, 'routing an archived path does not repeat the same guard');
   fs.unlinkSync(original.path);
   const workspaceCopy = await view.findImage(original.artifactId);
   assert.equal(workspaceCopy.path, path.join(f.cwd, 'one.png'));
+  assert.equal(await view.prepare(workspaceCopy.path), true);
   fs.writeFileSync(workspaceCopy.path, 'changed bytes');
+  assert.equal(await view.prepare(workspaceCopy.path), false);
   assert.equal(await view.findImage(original.artifactId), undefined);
   assert.equal(await view.findImage('unknown-id'), undefined);
   const text = entries.find(item => item.relative === 'page.md');
@@ -322,6 +340,7 @@ test('an ordinary image ID checks both recorded locations without examining othe
   assert.equal(others, 0);
   allowed = false;
   await assert.rejects(view.findImage(original.artifactId), /closed/);
+  await assert.rejects(view.prepare(original.path), /closed/);
 });
 
 test('same-name replacement images and archive-only IDs match the complete visible list', async t => {
@@ -381,6 +400,63 @@ test('cold and warm gallery reads verify just the requested version while packag
   assert.throws(() => provider(ids), /closed/);
 });
 
+test('concurrent gallery lookups share only the next version query and keep independent results', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('gallery', { 'day.png': 'day', 'night.png': 'night', 'gone.png': 'gone' });
+  const runtime = require('../main/conversation/artifact-runtime');
+  const view = { sessionId: f.id, localReplica: true };
+  const id = name => 'version:' + archive.versions.find(file => file.relative === name + '.png').versionId;
+  let allowed = true;
+  const guard = () => { if (!allowed) throw Error('closed'); };
+  const provider = versions.createReaderProvider(f.profile, f.id, archive, guard, guard);
+  const [turn] = await provider('list');
+  fs.unlinkSync(turn.reader.snapshot().items.find(file => file.relative === 'gone.png').path);
+  const queries = [];
+  runtime.bindTurnArchives(view, scope => { queries.push([...scope]); return provider(scope); });
+  const read = name => runtime.action(view, 'gallery', id(name), 'image', {});
+  const results = await Promise.all(['night', 'gone', 'day', 'night'].map(read));
+  assert.deepEqual(results.map(item => item.ok ? Buffer.from(item.data, 'base64').toString() : null),
+    ['night', null, 'day', 'night']);
+  assert.deepEqual(queries, [['night', 'gone', 'day'].map(name => id(name).slice('version:'.length))]);
+  allowed = false;
+  await assert.rejects(read('day'), /closed/);
+  assert.equal(queries.length, 2);
+});
+
+test('an archive replacement cancels pending image lookups before touching the new reader', async t => {
+  const runtime = require('../main/conversation/artifact-runtime');
+  const view = { sessionId: 'one', localReplica: true };
+  const old = t.mock.fn(() => []), replacement = t.mock.fn(() => []);
+  runtime.bindTurnArchives(view, old);
+  const pending = runtime.action(view, 'gallery', 'version:' + 'f'.repeat(64), 'image', {});
+  runtime.bindTurnArchives(view, replacement);
+  await assert.rejects(pending, { code: 'ARTIFACT_SOURCE_CHANGED' });
+  assert.equal(replacement.mock.callCount(), 0);
+});
+
+test('reading one gallery image does not inspect sibling app manifests or resolve a website root', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('gallery', { 'shot.png': 'picture', 'app/soduwork-plugin-draft.json': '{}' });
+  const target = archive.versions.find(row => row.relative === 'shot.png');
+  const runtime = require('../main/conversation/artifact-runtime'), view = { sessionId: f.id, localReplica: true };
+  let allowed = true, checks = 0;
+  const guard = () => { checks++; if (!allowed) throw Error('closed'); };
+  const provider = versions.createReaderProvider(f.profile, f.id, archive, guard, guard);
+  const [turn] = await provider('list');
+  const root = t.mock.method(turn.reader, 'rootFor');
+  const annotate = t.mock.method(require('../main/conversation/draft-page-preview.cjs'), 'annotateFrozen');
+  runtime.bindTurnArchives(view, provider);
+  const read = () => runtime.action(view, 'gallery', 'version:' + target.versionId, 'image', {});
+  checks = 0;
+  const result = await read();
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(annotate.mock.callCount(), 0);
+  assert.equal(root.mock.callCount(), 0);
+  assert.ok(checks <= 7, 'authorization and descriptor checks are not repeated by wrapper readers');
+  allowed = false;
+  await assert.rejects(read(), /closed/);
+});
+
 test('reopened cards reveal and package their own turn after the workspace is removed', async t => {
   const f = fixture(t);
   await f.deliver('first', { 'one.md': 'original one', 'two.md': 'original two' });
@@ -416,13 +492,40 @@ test('reopened cards reveal and package their own turn after the workspace is re
   assert.equal(calls[0][0], 'reveal');
   assert.ok(calls[0][1].startsWith(path.join(f.profile, 'delivery-archives') + path.sep));
   assert.deepEqual(fs.readFileSync(calls[0][1]), single.bytes);
+  assert.deepEqual(await click('open-local', [ids[0]], { locationOnly: true }), { ok: true, path: calls[0][1] });
+  assert.equal(calls.length, 1);
   assert.deepEqual(await click('open-archive', ids, { revision: bundle.manifest.revision }), { ok: true });
   assert.equal(calls[1][0], 'open');
   assert.deepEqual(fs.readFileSync(calls[1][1]), bundle.bytes);
   assert.equal((await click('open-archive', [ids[0]])).ok, false);
   allowed = false;
   assert.equal((await click('open-local', ids)).ok, false);
+  assert.equal((await click('open-local', [ids[0]], { locationOnly: true })).ok, false);
   assert.equal(calls.length, 2);
+});
+
+test('native media toolbar opens only a verified copy of the selected version', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const archive = await f.deliver('movie', { 'photo.png': 'original', 'clip.mp4': 'clip', 'app.html': '<b>app</b>' });
+  const view = { sessionId: f.id, localReplica: true };
+  let authorized = true;
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, () => {
+    if (!authorized) throw Error('Expired');
+  }));
+  const opened = [];
+  require('../main/attachment-files').install({
+    app: { getPath: () => f.root, once: (_event, cleanup) => t.after(cleanup) }, ipcMain: { handle() {} },
+    shell: { openPath: async target => { opened.push(target); return ''; } },
+  });
+  const open = name => runtime.action(view, 'media', 'version:' + versions.list(archive).find(row => row.relative === name).versionId, 'open-media-copy', {});
+  fs.writeFileSync(path.join(f.cwd, 'photo.png'), 'different');
+  assert.equal((await open('photo.png')).external, true);
+  assert.equal(fs.readFileSync(opened[0], 'utf8'), 'original');
+  assert.equal((await open('clip.mp4')).external, true);
+  assert.equal((await open('app.html')).ok, false);
+  authorized = false;
+  await assert.rejects(open('photo.png'), /Expired/);
+  assert.equal(opened.length, 2);
 });
 
 test('native document viewers receive an independent copy of the clicked turn', async t => {
@@ -574,6 +677,64 @@ test('a Pi backup without turn receipts remains addressable after an empty or sa
   assert.equal(fs.readFileSync(current.path, 'utf8'), '<h1>replacement</h1>');
 });
 
+test('a Pi retry that changed only CSS restores its entry without changing the original website', async t => {
+  const f = fixture(t), row = { id: f.id, cwd: f.cwd, adapterId: 'pi' };
+  const before = await journal.snapshot(f.cwd), page = path.join(f.cwd, 'index.html'), css = path.join(f.cwd, 'page.css');
+  const html = '<link rel="stylesheet" href="page.css"><h1>Page</h1>';
+  fs.writeFileSync(page, html);
+  fs.writeFileSync(css, 'body{color:red}');
+  const started = Date.now() - 5000;
+  fs.utimesSync(page, started / 1000, started / 1000);
+  const intermediate = await journal.snapshot(f.cwd);
+  const initial = await history.capture({ row, journal: journal.compare(before, intermediate, { turnId: 'first' }) });
+  const backup = await storage.preserve(f.profile, f.id, initial, null, f.guard, { pinLegacyDeliveries: true });
+  const [old] = versions.list(backup.archive);
+  assert.match(old.turnId, /^pi-archive:/);
+
+  // Give the archived copy and the later edit distinct timestamps even on Windows.
+  const copied = Math.ceil(Number(backup.archive.versions[0].stamp[3]) / 1e6);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, copied - Date.now()) + 30));
+  fs.writeFileSync(css, 'body{color:blue}');
+  fs.utimesSync(css, (copied + 5) / 1000, (copied + 5) / 1000);
+  const changes = journal.compare(intermediate, await journal.snapshot(f.cwd), { turnId: 'retry' });
+  changes.userMessageIndex = 0;
+  const final = await history.capture({ row, previous: backup, journal: changes, verifiedTurn: true });
+  const saved = await storage.preserve(f.profile, f.id, final, backup, f.guard, { pinLegacyDeliveries: true });
+  const snapshot = { messages: [{ role: 'user', sentAt: started - 100, submissionId: 'first' },
+    { role: 'assistant', stopReason: 'aborted', completedAt: started + 100 },
+    { role: 'assistant', stopReason: 'stop', completedAt: copied + 10 }] };
+  const pin = (data, state = snapshot) => versions.pinLegacyDeliveries(f.profile, f.id, data, f.guard, state);
+  const original = structuredClone(saved);
+  assert.equal(await pin(saved, { messages: [snapshot.messages[0], { role: 'user', sentAt: copied }, ...snapshot.messages.slice(1)] }), saved);
+  for (const change of [
+    data => { data.archive.versions.at(-1).source.sessionId = 'other'; },
+    data => { data.archive.versions.at(-1).source.userMessageIndex = 2; },
+    data => { data.archive.versions.at(-1).generation = old.turnId; },
+    data => { data.archive.versions.at(-1).source.completedTurn = false; },
+    data => { data.items[0].stamp[1] = data.archive.files.find(file => file.relative === 'index.html').sourceStamp[1] = '999'; },
+  ]) {
+    const changed = structuredClone(saved);
+    change(changed);
+    assert.equal(await pin(changed), changed);
+  }
+  fs.rmSync(f.cwd, { recursive: true });
+  const restored = await pin(saved);
+  assert.deepEqual(original, saved);
+  assert.deepEqual(restored.archive.versions.slice(0, -1), saved.archive.versions);
+  assert.equal(await pin(restored), restored);
+  const runtime = require('../main/conversation/artifact-runtime'), view = { sessionId: f.id, snapshot: () => snapshot };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, restored.archive, f.guard));
+  const visible = (await runtime.viewSnapshotAsync(view)).items.filter(file => file.versionId);
+  assert.deepEqual(visible.map(file => file.turnId), ['retry']);
+  for (const [id, color] of [[old.versionId, 'red'], [visible[0].versionId, 'blue']]) {
+    const { reader, items } = await runtime.resolveVersionGroup(view, ['version:' + id]);
+    const files = reader.packageFiles(items[0]);
+    assert.equal(fs.readFileSync(items[0].path, 'utf8'), html);
+    const style = files.find(file => file.relative === 'page.css');
+    assert.equal(fs.readFileSync(path.join(style.root, style.relative), 'utf8'), 'body{color:' + color + '}');
+  }
+});
+
 test('an existing native replay duplicate stays readable by ID and appears once in its own turn', async t => {
   const f = fixture(t);
   const html = '<h1>first page</h1>', revised = '<h1>updated page</h1>';
@@ -590,6 +751,7 @@ test('an existing native replay duplicate stays readable by ID and appears once 
     return { ...original, turnId, versionId, source: { ...original.source, sessionId, turnId, userMessageIndex: index } };
   }
   const duplicate = receipt(first, f.id, 0, 'first');
+  duplicate.metadata = { ...duplicate.metadata, at: first.metadata.at + 1 };
   const later = receipt(first, f.id, 4, 'same-bytes-later');
   const otherSession = receipt(first, 'other', 0, 'first');
   archive.versions.push(duplicate, later, otherSession);

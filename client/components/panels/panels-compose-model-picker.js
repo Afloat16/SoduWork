@@ -53,7 +53,8 @@
 
   const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
   const directoryMode = row => row.modelMode === 'managed' || !cloud() && row.vendorModels === true;
-  const sharedEffort = row => !cloud() && (row.vendorModels === true || row.managedProvider || Array.isArray(row.managedReasoning) ||
+  // A managed provider defines the model protocol, not support for effort levels.
+  const sharedEffort = row => !cloud() && (row.vendorModels === true || (Array.isArray(row.managedReasoning) && row.managedReasoning.length > 0) ||
     row.id === 'pi' && Boolean(piEffortLevels(pickedModel(state(row.id))).length));
 
   function sourceLabel(row, item, remote) {
@@ -131,7 +132,11 @@
 
   function effortModel(row, model) {
     if (!model) return null;
-    if (row.id === 'pi') return { ...model, reasoningLevels: piEffortLevels(model), defaultReasoning: 'off' };
+    if (row.id === 'pi') {
+      const profile = thinkingProfile(model);
+      return { ...model, reasoningLevels: piEffortLevels(model, profile),
+        defaultReasoning: 'off', piDefaultLevel: profile.canDisable ? 'off' : profile.onLevel };
+    }
     return model.modelSource === 'vendor' ? model : { ...model,
       reasoningLevels: global.SoduWorkModelChoice?.managedEfforts?.(model, row.managedReasoning, row.managedReasoningModels) || [] };
   }
@@ -256,6 +261,7 @@
 
   function defaultEffort(model) {
     const levels = effortChoices(model);
+    if (levels.includes(model?.piDefaultLevel)) return model.piDefaultLevel;
     if (model?.modelSource === 'vendor' && levels.includes(model.defaultReasoning)) return model.defaultReasoning;
     if (model?.defaultReasoning === 'off' && levels.includes('off')) return 'off';
     return levels.includes('medium') ? 'medium'
@@ -425,24 +431,30 @@
     const value = item || {};
     const config = value.config && typeof value.config === 'object' ? value.config : {};
     const mode = String(value.thinkingMode || config.thinkingMode || '').trim().toLowerCase();
-    const key = String(value.wireModelId || value.modelName || value.name || value.id || '').toLowerCase();
+    const key = String(value.wireModelId || value.modelName || value.name || value.id || '').trim().toLowerCase();
     const fixedGlm = /(?:^|\/)glm[-_]?5[._]3(?:[-_]?flash)?$/i.test(key);
     const reasoning = typeof value.reasoning === 'boolean' ? value.reasoning
       : (typeof config.reasoning === 'boolean' ? config.reasoning : null);
     if (mode === 'none' || fixedGlm && reasoning === false) return { supported: false, canDisable: false };
-    const format = value.thinkingFormat || config.thinkingFormat || value.reasoningFormat || value.format;
-    const hinted = Boolean(format) || /(?:deepseek|glm|zhipu|qwen|qwq|think|thinking|reason|reasoner|\br1\b|\bo[134]\b|gpt-5)/.test(key);
+    const format = String(value.thinkingFormat || config.thinkingFormat || value.reasoningFormat || value.format || '').trim().toLowerCase();
+    // Mirror the Pi wire profile. Display names and provider labels do not establish effort support.
+    const fixedMiniMax = /(?:^|\/)minimax-(?:m4(?:-highspeed)?|m3\.1-flash)$/.test(key) && reasoning !== false &&
+      (!value.providerKind || ['openai-compat', 'openai', 'openrouter'].includes(value.providerKind)) &&
+      (value.supportsReasoningEffort ?? config.supportsReasoningEffort) !== false && ['', 'openai', 'openrouter'].includes(format);
+    const hinted = fixedMiniMax || Boolean(format) || /(?:deepseek|glm|zhipu|qwen|qwq|think|thinking|reason|reasoner|\br1\b|\bo[134]\b|gpt-5)/.test(key);
     const declared = value.thinkingLevels || config.thinkingLevels || value.reasoningLevels || config.reasoningLevels;
     const supported = reasoning !== false && (['always', 'controllable'].includes(mode) || reasoning === true || hinted ||
       Array.isArray(declared) && declared.some(level => level !== 'off'));
     const map = { ...(fixedGlm ? { minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: 'max' } : {}),
+      ...(fixedMiniMax ? { xhigh: 'xhigh', max: 'max' } : {}),
       ...(value.thinkingLevelMap || config.thinkingLevelMap || {}) };
+    if (fixedMiniMax) Object.assign(map, { off: null, minimal: null });
     if (fixedGlm || mode === 'always' || value.thinkingAlwaysOn || config.thinkingAlwaysOn) map.off = null;
     const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].filter(level => map[level] !== null &&
       (Array.isArray(declared) ? declared.includes(level) : !['xhigh', 'max'].includes(level) || map[level] !== undefined));
     if (!levels.some(level => level !== 'off')) return { supported: false, canDisable: false, levels: [] };
     return { supported, canDisable: supported && levels.includes('off'), levels,
-      onLevel: levels.includes('medium') ? 'medium' : levels.find(level => level !== 'off') || 'low',
+      onLevel: !fixedMiniMax && levels.includes('medium') ? 'medium' : levels.find(level => level !== 'off') || 'low',
       unknown: !supported && reasoning === null };
   }
 
@@ -453,9 +465,9 @@
       : { supported: false, canDisable: false, runtimeManaged: true };
   }
 
-  function piEffortLevels(model) {
+  function piEffortLevels(model, profile = thinkingProfile(model)) {
     if (!model) return [];
-    const details = { ...model.config, ...model }, profile = thinkingProfile(model);
+    const details = { ...model.config, ...model };
     const declared = details.thinkingLevels || details.reasoningLevels;
     if (!profile.supported || details.supportsReasoningEffort === false) return [];
     // Account for explicit declarations, including models whose wire id is an
@@ -749,7 +761,7 @@
       } finally {
         global.clearTimeout(timer);
       }
-      global.FirstChatReadiness?.checked();
+      global.FirstChatReadiness?.paint();
       render();
       notify();
       return;
@@ -793,7 +805,7 @@
         nativeModels = []; nativeCatalogAvailable = false; nativeDefaultAvailable = false; nativeRetryable = true;
         nativeReason = '本机 Codex 模型目录暂时无法读取，请刷新重试。';
       }
-      global.FirstChatReadiness?.checked();
+      global.FirstChatReadiness?.paint();
       nativeLoading = false;
       render();
       notify();

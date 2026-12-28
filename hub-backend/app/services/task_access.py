@@ -169,7 +169,7 @@ async def publish_owner(session: AsyncSession, task: models.Task, event: dict) -
     return True
 
 
-async def reserve_task_write(session: AsyncSession, tid: str, owner_id: str) -> None:
+async def reserve_task_write(session: AsyncSession, tid: str, owner_id: str | None) -> None:
     """Match row-lock serialization on SQLite before authorizing a task write."""
     if session.get_bind().dialect.name != "sqlite":
         return
@@ -352,8 +352,3 @@ async def publish_task(session: AsyncSession, task: models.Task, event_type: str
                                        arrival=arrival, by=by,
                                        notification_id=notification_id)
     await publish_events(events)
-
-
-async def publish_deleted(clients: Iterable[models.Client], tid: str) -> None:
-    for client in clients:
-        await hub.publish(client.id, {"type": "task.deleted", "id": tid}, user_id=client.user_ref or "")

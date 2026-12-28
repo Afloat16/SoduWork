@@ -131,7 +131,9 @@ function createProcessSession(options = {}) {
       if (failed.length) throw new AggregateError(failed, 'Agent Runtime shutdown failed');
     },
     async reserveArchive(app, cwd, title, owner) { return (await host(app)).call('storage', ['plan', [cwd, title, owner]]); },
-    async commitArchive(app, plan) { return (await host(app)).call('storage', ['commit', [plan]]); },
+    async commitArchive(app, plan, turns, preferences) {
+      return (await host(app)).call('storage', ['commit', turns === undefined ? [plan] : [plan, turns, preferences]]);
+    },
     async abandonArchive(app, plan) { return (await host(app)).call('storage', ['abandon', [plan]]); },
     async prepareSkills(app, request) { return (await host(app)).call('prepareSkills', [request], { timeoutMs: 30000 }); },
     installLifecycle(app, powerMonitor) {

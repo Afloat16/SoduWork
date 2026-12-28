@@ -52,7 +52,7 @@ def isolated_hub():
     global BASE, DATA_ROOT
     keys = (
         "DATABASE_URL", "DB_MIGRATION_MODE", "ADMIN_USER", "ADMIN_PASS",
-        "AUTH_SECRET", "SODUWORK_DATA_ROOT", "REPORT_AUTO",
+        "AUTH_SECRET", "SODUWORK_DATA_ROOT",
         "POLL_INTERVAL_SECONDS", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
         "MINIO_SECRET_KEY",
     )
@@ -71,7 +71,6 @@ def isolated_hub():
             "ADMIN_PASS": secrets.token_urlsafe(24),
             "AUTH_SECRET": secrets.token_urlsafe(36),
             "SODUWORK_DATA_ROOT": str(root / "data"),
-            "REPORT_AUTO": "false",
             "POLL_INTERVAL_SECONDS": "0",
             "MINIO_ENDPOINT": "",
             "MINIO_ACCESS_KEY": "",

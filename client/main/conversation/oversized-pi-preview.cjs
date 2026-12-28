@@ -31,11 +31,10 @@ function originalGuard(app, row, actor, cause, lifetime) {
     if (lifetime.closed) throw Error('会话已关闭，请重新打开历史');
     if (nativeRow) evidence = mergeNativeEvidence(evidence, nativeRow);
     const current = actor();
-    if (!current.readScope || !localRow(evidence) || evidence.workOnly || nativeRow?.workOnly ||
-        evidence.historyProtection || (evidence.adapterId || 'pi') !== 'pi') throw cause;
+    if (!localRow(evidence) || evidence.workOnly || nativeRow?.workOnly || (evidence.adapterId || 'pi') !== 'pi') throw cause;
     const local = access.classifyLocal(app, row.id, evidence);
-    if (local.kind !== 'ordinary' || local.ids.length !== 1) throw cause;
-    const proof = access.assertOriginalPreviewReadable(app, row.id, current, evidence, local);
+    if (!access.isDeviceChat(evidence, local) || local.ids.length !== 1) throw cause;
+    const proof = access.assertDeviceReadable(app, row.id, current, evidence, local);
     const record = segments.read(app, row.id, true);
     if (record && (record.deviceHistoryComplete || record.deviceShared || record.deviceTransferId ||
         record.segments.length || record.active.adapterId !== 'pi' || record.active.sessionId !== row.id)) throw cause;
@@ -81,7 +80,7 @@ async function open({ app, session, row, resolve, actor, cause, cache }) {
     guard(latest);
   }
   const view = await require('./local-history-view.cjs').create({
-    row: { ...row, historyContentState: 'partial' }, historyPreview: true, previewReasonCode: 'HISTORY_TOO_LARGE',
+    row: { ...row, historyContentState: 'partial' }, historyPreview: true, canForkOnDevice: true, previewReasonCode: 'HISTORY_TOO_LARGE',
     previewReason: '这条会话的历史超过完整保存上限，当前可分页查看对话文字。请新建会话继续工作。',
     async readWindow(limit, end) {
       const page = await readWindow(limit, end);
@@ -101,7 +100,7 @@ async function open({ app, session, row, resolve, actor, cause, cache }) {
     assertCurrent();
     return page;
   };
-  if (guard()?.retiredRegistration) view.verifyIndependentDraft = async () => { await checkRow(); assertCurrent(); };
+  if (guard()?.sharedOnDevice) view.verifyIndependentDraft = async () => { await checkRow(); assertCurrent(); };
   const close = view.close;
   view.close = async () => { lifetime.closed = true; return close(); };
   return view;

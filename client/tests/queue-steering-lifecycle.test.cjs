@@ -17,15 +17,18 @@ async function fixture(t, options = {}) {
   return f;
 }
 
-test('steering interrupts real native compaction and delivers the original queued message once', { timeout: 15000 }, async t => {
+for (const interactiveQuestions of [false, true]) test(
+  'steering interrupts real native compaction and delivers the original queued message once' +
+    (interactiveQuestions ? ' with AskUserQuestion active' : ''), { timeout: 15000 }, async t => {
   const f = await fixture(t, { largeTool: true });
   await f.runtime.setModel({ ...f.runtime.model, contextWindow: 8192, maxTokens: 1024 });
   const summaryClosed = require('../e2e/fixtures/steering-lifecycle.cjs').holdCompaction(f);
-  const first = f.handle.submit('检索这个隔离样本。');
+  const first = f.handle.submit('检索这个隔离样本。', [], { interactiveQuestions });
   await until(() => f.requests.length === 3);
+  assert.equal(f.requests[0].tools.some(tool => tool.function?.name === 'AskUserQuestion'), interactiveQuestions);
   assert.equal(f.runtime.isCompacting, true, 'the held HTTP request must be a native summary');
-  const selected = f.handle.submit('使用已有结果，交付标准可以直接发布。');
-  const later = f.handle.submit('页面风格保持原主题。');
+  const selected = f.handle.submit('使用已有结果，交付标准可以直接发布。', [], { interactiveQuestions });
+  const later = f.handle.submit('页面风格保持原主题。', [], { interactiveQuestions });
   const steering = f.handle.updateQueue(selected.queueId, 'send-now');
   const result = await Promise.race([steering, delay(1500).then(() => ({ timedOut: true }))]);
   assert.equal(result.timedOut, undefined, 'steering must abort the summarizer, not wait for its model response');

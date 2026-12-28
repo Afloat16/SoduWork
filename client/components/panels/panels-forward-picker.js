@@ -269,10 +269,6 @@ function _fwdChooseNoPlugin(tid) {
     _fwdModel = model; _fwdSyncConfirm(tid);
   }
 }
-function _fwdNoPluginRow() {
-  return _fwdRow({id:'no-plugin', type:'no-plugin', name:'不用插件 · 直接执行', ico:'ai',
-    sub:'使用下方选择的 Agent，需求和材料会一并带过去', meta:'默认方式'});
-}
 function _fwdPaintSelection(box) {
   if (!box) return;
   const choice = _fwdSelection[_fwdTab];

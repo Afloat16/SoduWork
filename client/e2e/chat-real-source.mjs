@@ -93,8 +93,9 @@ try {
         visibleText: [...document.querySelectorAll('.nmsg.ai > .ntext')].filter(visible).map(e => e.innerText),
         hiddenPreambles: [...document.querySelectorAll('.nmsg.ai > .ntext')].filter(e => e.textContent.includes('我先核对需求和验收标准') && !visible(e)).length,
         outputs: [...document.querySelectorAll('.ndelivery [data-open-app]')].filter(visible).map(e => e.innerText),
-        sidebarIcons: [...document.querySelectorAll('.ws-chat-runtime [data-agent-brand]')].map(e => e.dataset.agentBrand),
-        imageErrors: [...document.querySelectorAll('.nchat-crew img,.ws-chat-runtime img')].filter(e => !e.complete || !e.naturalWidth).length,
+        sidebarIcons: document.querySelectorAll('.ws-chat [data-agent-brand]').length,
+        headerIcons: [...document.querySelectorAll('.nchat-head-title .nchat-runtimes [data-agent-brand]')].filter(visible).map(e => e.dataset.agentBrand),
+        imageErrors: [...document.querySelectorAll('.nchat-crew img,.nchat-runtimes img')].filter(e => !e.complete || !e.naturalWidth).length,
       };
     });
     assert.ok(state.users > 0);
@@ -105,7 +106,8 @@ try {
     assert.equal(state.hiddenPreambles, state.users);
     assert.ok(state.visibleText.every(value => value.includes('已完成本次需求')));
     assert.ok(state.outputs.length > 0);
-    assert.deepEqual(state.sidebarIcons, ['pi'], 'Repeated use is deduplicated over the conversation');
+    assert.equal(state.sidebarIcons, 0);
+    assert.deepEqual(state.headerIcons, ['pi'], 'Repeated use is deduplicated over the conversation');
     assert.equal(state.imageErrors, 0);
     const filename = state.markers.at(-1) + '.md';
     const artifact = path.join(state.session.cwd, filename);

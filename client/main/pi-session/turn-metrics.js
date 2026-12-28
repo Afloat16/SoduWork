@@ -51,11 +51,33 @@ function addAssistant(turn, message, complete) {
 function collector(state, cache, start, end = state.messages.length) {
   const messages = state.messages, tail = messages[messages.length - 1];
   const previous = cache.turnMetrics;
+  // Live updates alternate between a full snapshot and a small UI window.
+  // A complete aggregation already contains every turn that intersects a
+  // page, including turns cut by either edge. Keep just the last slice.
   const unchanged = previous && previous.messages === messages && previous.count === messages.length &&
-    previous.start === start && previous.end === end && previous.revision === state.usageRevision &&
+    previous.revision === state.usageRevision && previous.leadingTurn === state.leadingTurn &&
     previous.tail === tail && previous.tailDone === tail?.done && previous.tailAt === tail?.completedAt &&
     previous.pending.every(message => message.done !== true);
-  if (unchanged) return { visit() {}, finish: () => previous.rows };
+  if (unchanged && previous.start === start && previous.end === end) {
+    return { visit() {}, finish: () => previous.rows };
+  }
+  if (unchanged && previous.start === 0 && previous.end === messages.length) {
+    if (previous.page?.start !== start || previous.page.end !== end) {
+      const rows = previous.rows;
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (rows[mid].toMessage < start) low = mid + 1;
+        else high = mid;
+      }
+      let until = low;
+      while (until < rows.length && rows[until].fromMessage < end) until++;
+      previous.page = { start, end, rows: end > start ? rows.slice(low, until) : [] };
+    }
+    const page = previous.page;
+    return { visit() {}, finish: () => page.rows };
+  }
+
   const rows = [], pending = [];
   let turn = state.leadingTurn?.metrics ? { ...state.leadingTurn.metrics, outcome: state.leadingTurn.turnOutcome } :
     state.leadingTurn?.turnOutcome ? { fromMessage: 0, sentAt: 0, endedAt: 0,
@@ -101,7 +123,7 @@ function collector(state, cache, start, end = state.messages.length) {
       finishTurn(next - 1);
     }
     cache.turnMetrics = { messages, count: messages.length, start, end, revision: state.usageRevision,
-      tail, tailDone: tail?.done, tailAt: tail?.completedAt, pending, rows };
+      leadingTurn: state.leadingTurn, tail, tailDone: tail?.done, tailAt: tail?.completedAt, pending, rows };
     return rows;
   }
   return { visit, finish };

@@ -1,0 +1,58 @@
+/* The native dialog and the runtime choice prompt share this layout. */
+dialog.ask-user-question {
+  position:fixed;inset:auto;margin:0;padding:0;border:0;border-radius:20px;
+  max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);box-sizing:border-box;
+  color:var(--ink);background:var(--bg-0);overflow:auto;overscroll-behavior:contain;
+  box-shadow:0 3px 14px color-mix(in srgb,var(--ink) 3%,transparent);-webkit-app-region:no-drag;
+}
+.ask-user-question::backdrop{background:transparent}
+/* The starter heading occupies the same space as the first question.
+   Keep its layout slot so opening and closing never moves the composer. */
+body:has(>dialog.ask-user-question[open]) #cpTask :is(.cp-hero,.cp-hero-note){visibility:hidden}
+.access-request.ask-panel{width:100%;border-radius:20px;border:1px solid var(--line);background:var(--bg-0);
+  color:var(--ink);box-shadow:none;overflow:auto;overscroll-behavior:contain;container-type:inline-size;
+  font:var(--ui-font-13-5,13.5px)/1.5 var(--font-ui)}
+.ask-panel .access-body{padding:11px 8px 0;min-height:0;overflow:auto;flex-shrink:1}
+.ask-panel .access-target{padding:0 8px;margin:0;max-height:none;overflow:visible;overflow-wrap:anywhere;
+  white-space:pre-wrap;color:var(--ink);font:600 var(--ui-font-13-5,13.5px)/20px var(--font-ui)}
+.ask-panel .ask-count{float:right;padding:0 8px;background:transparent;color:var(--ink-3);font-size:inherit}
+.ask-panel .ask-description{margin:4px 8px 0;color:var(--ink-3);overflow-wrap:anywhere;white-space:pre-wrap}
+.ask-panel .access-question-options{display:flex;flex-direction:column;gap:4px;padding:0;margin-top:11px}
+.ask-panel .access-question-options>.nask-btn{display:flex;align-items:center;justify-content:flex-start;min-height:32px;
+  gap:8px;padding:6px 8px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;font:500 var(--ui-font-14,14px)/20px var(--font-ui);
+  color:var(--ink);border:0;border-radius:12px;background:transparent}
+.ask-panel .ask-option-key{flex:none;display:grid;place-items:center;min-width:20px;height:20px;box-sizing:border-box;
+  padding:0 2px;border-radius:4px;border:1px solid var(--line);background:color-mix(in srgb,var(--ink) 5%,transparent);
+  color:var(--ink-3);font:500 var(--ui-font-12,12px)/1 var(--font-latin);font-variant-numeric:tabular-nums}
+.ask-panel .ask-option-label{min-width:0}
+.ask-panel .ask-option-description{display:block;font-size:var(--ui-font-12,12px);font-weight:400;color:var(--ink-3)}
+.ask-panel .ask-option-arrow{margin-left:auto;flex:none;opacity:var(--ask-arrow,0);color:var(--ink-3);font:300 17px/1 var(--font-ui)}
+/* Show a single arrow. A deliberate keyboard move wins over a stationary pointer. */
+.ask-panel .access-question-options>.nask-btn:hover:not(:disabled){background:transparent}
+.ask-panel .access-question-options:not([data-keyboard]:focus-within)>.nask-btn:hover:not(:disabled),
+.ask-panel .access-question-options[data-keyboard]:focus-within>.nask-btn[tabindex="0"],
+.ask-panel .access-question-options:not(:has(.nask-btn:hover))>.nask-btn:focus-visible,
+.ask-panel .access-question-options:not([data-keyboard]:focus-within,:has(.nask-btn:hover,.nask-btn:focus-visible))>.nask-btn[aria-pressed=true]{
+  --ask-arrow:1;background:color-mix(in srgb,var(--ink) 5%,var(--bg-0))}
+.ask-panel .nask-btn:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+.ask-panel .access-question-options:not([data-keyboard]):has(.nask-btn:hover)>.nask-btn:focus-visible:not(:hover){outline:none}
+.ask-panel footer{padding:10px 16px 14px;border:0;background:transparent}
+.ask-panel .ask-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px}
+.ask-panel .ask-actions .sw-btn,.ask-panel .ask-close{box-sizing:border-box;min-height:28px;max-width:100%;overflow-wrap:anywhere;
+  font:500 var(--ui-font-13,13px)/18px var(--font-ui);border-radius:999px;padding:4px 9px}
+.ask-panel .ask-actions .sw-btn-primary:disabled{opacity:1;background:color-mix(in srgb,var(--ink) 37%,var(--bg-0));
+  color:var(--bg-0);border-color:transparent}
+.ask-panel [data-ask-action=back]{margin-right:auto}
+.ask-panel .ask-close{background:none;color:var(--ink-3);border:none;min-width:28px;padding:0;
+  font-size:var(--ui-font-18,18px);cursor:pointer}
+.ask-panel .ask-close:hover{background:var(--bg-2)}
+.ask-panel .ask-close:focus-visible{outline:2px solid var(--accent)}
+.ask-panel .ask-reply{display:flex;align-items:center;gap:8px;flex:1 1 160px;min-width:0;cursor:text;border-radius:8px}
+.ask-panel .ask-reply svg{width:18px;height:18px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.45;stroke-linejoin:round}
+.ask-panel .ask-input{display:block;min-width:0;flex:1;padding:3px 0;box-sizing:border-box;border:none;outline:none;resize:vertical;
+  font:500 var(--ui-font-14,14px)/1.5 var(--font-ui);color:var(--ink);background:transparent}
+.ask-panel .ask-input::placeholder{color:var(--ink-4)}
+.ask-panel .ask-reply:focus-within svg{stroke:var(--accent)}
+.ask-panel .ask-input[aria-invalid=true]{outline:1px solid var(--access-risk)}
+.ask-panel .access-error{margin:0 0 8px;color:var(--access-risk)}
+@container (max-width:420px){.ask-panel .ask-reply{flex-basis:100%;order:-1}.ask-panel .ask-actions{gap:6px}}

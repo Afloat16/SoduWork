@@ -24,13 +24,14 @@ test('own app MCP stays local, grants one turn, redacts and cleans credentials; 
       identityOf: async () => { throw Error('Own app must not request remote Hub credentials'); },
       fetchImpl: async () => { throw Error('Own app must not fetch remote Hub'); } };
     const resolved = await grant.resolve(options), file = resolved.grant.configFile;
-    const spec = JSON.parse(fs.readFileSync(file)).servers['fixture-app-service'];
+    const leases = grant.leaseFiles(app);
+    const spec = leases.load(file).servers['fixture-app-service'];
     assert.equal(spec.appLease, true);
     assert.match(spec.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     assert.notEqual(spec.headers.Authorization, 'Bearer ' + params.token);
     assert.equal(resolved.grant.redact(spec.headers.Authorization.slice(7)), '[已隐藏凭据]');
     assert.equal(resolved.grant.redact(params.token), '[已隐藏凭据]'); assert.ok(!resolved.grant.guide.includes(params.token));
-    resolved.grant.cleanup(); assert.equal(fs.existsSync(file), false);
+    resolved.grant.cleanup(); assert.equal(fs.existsSync(leases.location(file)), false);
     await assert.rejects(grant.resolve({ ...options, appContext: { ...options.appContext, connection: { ...item.appConnection, expiresAt: 1 } } }), /已失效/);
     await assert.rejects(grant.resolve({ ...options, appContext: { ...options.appContext, connection: null } }), /先从即用/);
     await assert.rejects(grant.resolve({ ...options, appContext: { ...options.appContext, connection: { ...item.appConnection, pluginId: 'local:another' } } }), /已失效/);

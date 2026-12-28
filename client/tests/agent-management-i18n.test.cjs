@@ -23,6 +23,9 @@ const sources = [
   '尚未配置 SoduWork 模型。需要企业模型的底座可在「我的模型」中配置。',
   '请用底座安装工具在「{runner}」（执行机 ID：{runnerId}）安装 {agent}（底座 ID：{agentKey}）。请先检查运行环境，安装后带我完成配置和测试。',
   '无适用安装包', '平台说明', '配置服务', '待配置', '待实测', '重新安装', '作业记录已失效',
+  '检查内置组件', '找不到内置 Pi，请更新或重新安装 SoduWork。', '内置 Pi 启动检查超时，请重新检查。',
+  '内置 Pi 启动检查未通过，请更新或重新安装 SoduWork 后重新检查。',
+  '操作未获授权，未执行。', '正在核对作业状态…', '未取得最终结果。',
   '当前执行机没有适用的一键安装包。', '请重新探测此执行机，确认当前安装状态。',
   '账号型助手使用厂商账号，共享模型可在详情中选择。',
   '已发现执行程序。在此执行机完成厂商账号配置后，点击「测一下」验证。',
@@ -74,5 +77,16 @@ test('agent management card blurbs are localized in every shipped non-Chinese lo
       assert.notEqual(translated, source, `${locale} missing Agent blurb: ${source}`);
       assert.ok(translated.length > 0);
     }
+  }
+});
+
+test('bundled Pi checks retain the reported runtime name and optional version in each locale', () => {
+  const i18n = loadI18n();
+  for (const label of ['Pi', 'Pi 1.10.0', 'Pi 1.12.5-beta.2']) {
+    const source = `内置 ${label} 启动检查通过。升级 SoduWork 时会一起升级。`;
+    const variants = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => i18n.translateText(source, locale));
+    assert.equal(variants[0], source);
+    assert.equal(new Set(variants).size, 4);
+    for (const text of variants) assert.ok(text.includes(label) && text.includes('SoduWork'), text);
   }
 });

@@ -46,10 +46,6 @@
 }
 .ntool-batch.has-reasoning .nthink-head {min-height:28px;padding-block:1px}
 .ntool-batch.has-reasoning .nthink-caret {opacity:1}
-/* Expanded commands use conversation typography and wrapping; do not duplicate the payload in hover content. */
-.ntool-cmd-line{font-family:var(--mono,ui-monospace,Consolas,monospace);
-  font-size:max(var(--font-min-readable,14.5px),12px);line-height:1.6;color:var(--ink-3);
-  white-space:pre-wrap;word-break:break-all}
 .ntool-batch-body>.ntool .ntool-head{min-height:28px;padding:1px 7px 1px 0}
 @media(max-width:620px){.ntool-batch-detail{display:none}}
 @media(prefers-reduced-motion:reduce){
@@ -90,35 +86,22 @@
 .ntool,.ntool-batch{font:400 var(--ui-font-14, 14px)/1.6 var(--font-ui);align-self:flex-start}
 .ntool-batch.open,.ntool.open{align-self:stretch}
 
-/* Keep write/edit cards collapsed in the conversation and display code changes in the side pane. */
-.ntool-drawer-mask{position:fixed;inset:0;z-index:86;background:color-mix(in srgb,var(--ink) 18%,transparent);
-  opacity:0;transition:opacity .18s ease}
-.ntool-drawer-mask.show{opacity:1}
 .ntool-drawer{position:fixed;top:0;right:0;bottom:0;z-index:87;width:min(680px,92vw);box-sizing:border-box;
   display:flex;flex-direction:column;background:var(--bg-0);border-left:1px solid color-mix(in srgb,var(--line) 80%,transparent);
   box-shadow:-18px 0 48px -28px rgba(15,23,42,.4);transform:translateX(24px);opacity:0;
   transition:transform .18s ease,opacity .18s ease}
 .ntool-drawer.show{transform:translateX(0);opacity:1}
-.ntool-drawer-head{flex:none;height:50px;box-sizing:border-box;display:flex;align-items:center;gap:10px;
-  padding:0 10px 0 16px;border-bottom:1px solid color-mix(in srgb,var(--line) 66%,transparent)}
-.ntool-drawer-head>svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--ink-4);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.ntool-drawer-title{min-width:0;flex:1 1 auto;display:flex;align-items:baseline;gap:8px}
-.ntool-drawer-title b{font-size:max(var(--font-min-readable, 12px), var(--ui-font-12-5, 12.5px));font-weight:560;color:var(--ink-2);white-space:nowrap}
-.ntool-drawer-title small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:max(var(--font-min-readable, 12px), 11px);color:var(--ink-5);font-family:var(--mono,ui-monospace,Consolas,monospace)}
-.ntool-drawer-close{appearance:none;border:0;background:transparent;width:30px;height:30px;flex:none;border-radius:8px;
-  display:grid;place-items:center;color:var(--ink-4);cursor:pointer}
-.ntool-drawer-close:hover{background:var(--bg-2);color:var(--ink-2)}
-.ntool-drawer-close:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:-2px}
-.ntool-drawer-close svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
-.ntool-drawer-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 14px;overscroll-behavior:contain}
-/* The drawer owns scrolling; its code/diff content is not limited to the inline card's 260 px height. */
-.ntool-drawer-body .ntool-pre{max-height:none;margin:0 0 10px;border-radius:8px}
-.ntool-drawer-body .d2h-wrapper,.ntool-drawer-body .d2h-file-wrapper{margin:0 0 10px;max-height:none}
-.ntool-drawer-body .nd-hunk{margin:2px 0 6px}
-.ntool-drawer-body .nd-skip{margin:0 0 10px}
 
-.nchat-runtime-pop .nchat-runtime-name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ui-font-13, 13px); }
 .nchat-runtime-pop [role="status"] { padding: 8px 12px; font-size: var(--ui-font-12, 12px); color: var(--text-secondary); }
 button.wc-agent-badge { border: 0; background: transparent; font: inherit; cursor: pointer; }
 button.wc-agent-badge:disabled { opacity: .5; cursor: default; }
+
+/* Keep the selected target and the latest Runner activity visible on narrow screens. */
+.ntool.ntool-setup{width:min(540px,100%);max-width:100%;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:12px;background:var(--bg-0);overflow:hidden}
+.ntool.ntool-setup .ntool-head{display:flex;width:100%;max-width:100%;align-items:baseline;
+  padding:12px 14px;gap:10px;box-sizing:border-box;text-align:left;white-space:normal}
+.ntool.ntool-setup .ntool-head:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.ntool.ntool-setup .ntool-name{flex:none;color:var(--ink)}
+.ntool.ntool-setup .ntool-args{flex:1;min-width:0;white-space:pre-line;overflow-wrap:anywhere;line-height:1.6;color:var(--ink-2)}
+.ntool.ntool-setup .ntool-body{padding:0 14px 12px}

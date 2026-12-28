@@ -5,6 +5,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('requirement picker search and association labels follow the active locale', () => {
+  const c = client();
+  for (const phrase of ['搜索需求名称或项目名称', '关联项目：', '关联工程：']) {
+    const variants = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(phrase, locale));
+    assert.equal(new Set(variants).size, 4, phrase);
+  }
+});
+
+test('local shared work card actions and notices follow the active chat locale', () => {
+  const c = client();
+  for (const phrase of ['查看需求', '复制到新对话', '上次提交尚未确认',
+    '已在当前账号的新会话中打开草稿，原会话已保留', '新对话已有草稿，请先处理草稿再复制工作记录']) {
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR'])
+      assert.notEqual(c.api.translateText(phrase, locale), phrase, locale + ' ' + phrase);
+  }
+});
+
 test('archive recovery status and actions follow the active chat locale', () => {
   const c = client();
   for (const phrase of ['仍在打开对话…', '已取消打开对话', '取消', '重试']) {
@@ -466,13 +483,10 @@ test('conversation lifecycle status and retry copy follow renderer locales and p
     '无法核对账号会话状态，请稍后重试',
     '这条会话还在执行，完成或停止后再操作',
     '账号会话状态未保存，请重试',
-    '该会话将从当前账号的会话列表中删除，其他设备也会同步；需求和成果文件不会删除。',
+    '该会话将从当前账号的会话列表中删除。需求和成果文件会保留。',
+    '未找到可用于创建分支的历史会话',
     '删除未完成',
     '删除没有完成。账号会话已归档，请在归档会话中重试。',
-    '本地会话尚未同步成功，本次操作未完成，请联网后重试',
-    '无法确认账号会话状态，请稍后重试',
-    '账号会话来源不匹配，请刷新后重试',
-    '本地会话同步尚未确认，本次操作未完成，请稍后重试',
     '无法读取账号会话状态，本次操作未完成，请联网后重试',
     '请先登录 SoduWork 后操作会话',
     '会话操作无效',
@@ -486,11 +500,9 @@ test('conversation lifecycle status and retry copy follow renderer locales and p
     for (const source of phrases) {
       assert.equal(c.api.translateText(source), catalog ? catalog[source] : source, id + ': ' + source);
     }
-    for (const source of ['删除没有完成：{reason}', '本地会话尚未同步，请重试后再操作：{reason}']) {
-      const reason = 'EBUSY: D:/work/保存.jsonl';
-      const text = source.replace('{reason}', reason);
-      assert.equal(c.api.translateText(text), catalog ? catalog[source].replace('{reason}', reason) : text, id);
-    }
+    const source = '删除没有完成：{reason}', reason = 'EBUSY: D:/work/保存.jsonl';
+    const text = source.replace('{reason}', reason);
+    assert.equal(c.api.translateText(text), catalog ? catalog[source].replace('{reason}', reason) : text, id);
   }
 });
 
@@ -514,7 +526,7 @@ test('ja-JP and ko-KR translate gap pages, localized templates and Issue terms',
   c.api.setLocale('ja-JP');
   assert.equal(c.api.translateText('文件已保存'), 'ファイルを保存しました');
   assert.equal(c.api.translateText('打开需求失败：网络超时'), '課題を開けませんでした：网络超时');
-  assert.equal('claude' + c.api.translateText(' · 第 2 段') + c.api.translateText(' · 排队 3'), 'claude · 第 2 セグメント · 待機 3');
+  assert.equal('claude' + c.api.translateText(' · 第 2 段会话'), 'claude · 会話セグメント 2');
   assert.equal(c.api.translateText('每周一 09:00'), '毎週月曜日 09:00');
   assert.equal(c.api.translateText('· 已归档 · 5 条'), '· アーカイブ済み · 5 件');
   assert.equal(c.api.translateText('专业方法'), '専門手法');
@@ -748,12 +760,12 @@ test('accepted remote configuration updates the reload mirror without saving bac
 test('native window titles follow locale while retaining the full user task title', () => {
   const c = client();
   c.api.setLocale('zh-CN');
-  c.api.setWindowTitle('控制台', '保存 · （有会话）');
-  assert.equal(c.context.document.title, 'SoduWork · 控制台 · 保存 · （有会话）');
+  c.api.setWindowTitle('控制台', '保存 · 删除');
+  assert.equal(c.context.document.title, 'SoduWork · 控制台 · 保存 · 删除');
   c.api.setLocale('en-US');
-  assert.equal(c.context.document.title, 'SoduWork · Console · 保存 · （有会话）');
+  assert.equal(c.context.document.title, 'SoduWork · Console · 保存 · 删除');
   c.api.setLocale('zh-CN');
-  assert.equal(c.context.document.title, 'SoduWork · 控制台 · 保存 · （有会话）');
+  assert.equal(c.context.document.title, 'SoduWork · 控制台 · 保存 · 删除');
 });
 test('only complete UI messages translate and whitespace is retained', () => {
   const c = client();
@@ -811,9 +823,10 @@ test('a cached two-language registry cannot hide newer shipped locale packs', ()
 test('settings exposes language choices through one native select', () => {
   const html = fs.readFileSync(path.join(__dirname, '../desk.html'), 'utf8');
   const settings = fs.readFileSync(path.join(__dirname, '../components/settings/settings.js'), 'utf8');
-  assert.match(html, /<select id="localeSelect"/);
-  assert.match(html, /data-i18n="languageJa"/);
-  assert.match(html, /data-i18n="languageKo"/);
+  const picker = html.match(/<select id="localeSelect"[\s\S]*?<\/select>/)?.[0] || '';
+  assert.match(picker, /translate="no"/);
+  const options = [...picker.matchAll(/<option value="([^"]+)" lang="\1">([^<]+)<\/option>/g)];
+  assert.deepEqual(options.map(([, value, label]) => [value, label]), Object.entries(client().api.LOCALES));
   assert.doesNotMatch(html, /id="localeSeg"/);
   assert.match(settings, /_syncLocaleSelect/);
   assert.match(settings, /localeSelect\.addEventListener\('change'/);

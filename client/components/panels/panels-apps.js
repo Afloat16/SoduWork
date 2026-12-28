@@ -5,8 +5,9 @@
  * catalog, and isolated web views receive only manifest-authorized bridge capabilities.
  */
 
-const APPS_GLYPH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" d="M5 4.75h5.5v5.5H5zM13.5 4.75H19v5.5h-5.5zM5 13.75h5.5v5.5H5zM13.5 13.75H19v5.5h-5.5z"/></svg>';
+const APPS_GLYPH = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect x="8" y="19" width="24" height="13" rx="2"/><rect x="6" y="13" width="28" height="6" rx="2"/><path d="M19 19v13M11 9h.01M20 6h.01M29 10h.01"/></svg>';
 const APPS_ICONS = {
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l4 4M4 20l4.5-1L20 7.5a2.8 2.8 0 0 0-4-4L4.5 15Z"/></svg>',
   gift: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><g stroke="none"><rect x="5" y="12.75" width="14" height="7.5" rx="1.5" fill="#7c5cf0"/><rect x="3.75" y="9.5" width="16.5" height="3.9" rx="1.4" fill="#4f8df7"/><path d="M11.25 13.4v7.4a.75.75 0 0 0 1.5 0v-7.4Z" fill="#ffffff" opacity=".85"/><rect x="5.35" y="4.35" width="3.2" height="3.2" rx=".9" fill="#f59e0b"/><rect x="10.55" y="2.6" width="2.9" height="2.9" rx=".8" fill="#ec4899"/><circle cx="17.35" cy="5.6" r="1.6" fill="#22d3ee"/></g><path d="M12 7.25V5.9" stroke="#7c5cf0" stroke-width="1.5" stroke-linecap="round"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16.2 16.2 4.3 4.3"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 3.5V8h-4.5"/></svg>',
@@ -49,7 +50,6 @@ function removeFavoriteApp(key) {
 }
 
 /* Creation still selects an app type; catalog cards identify only the local installation source. */
-const APP_KIND_LABELS = { web: '网页即用', desktop: '桌面客户端', lite: '轻即用' };
 function appSourceTagHtml(app) {
   return app.item.personal ? '<span class="appsx-source-tag">本机</span>' : '';
 }
@@ -102,7 +102,7 @@ function openAppsPanel() {
     window.addEventListener('soduwork-plugin-policy', function () {
       ++_appsRenderSeq; _appsCache = null;
       if (p.classList.contains('show')) renderAppsCatalog(true);
-      else p.querySelector('#appsBody').textContent = '';
+      else { disposeAppsRail?.(); p.querySelector('#appsBody').textContent = ''; }
     });
     window.addEventListener('soduwork-locale-change', function () {
       _appsCache = null;
@@ -170,7 +170,8 @@ async function loadAppsCatalog() {
   const apps = [];
   items.forEach(function (item) {
     if (!item || item.enabled === false) return;
-    if (!item.personal && item.permissions && item.permissions.canUse === false) return;
+    const editOnly = !item.personal && (item.permissions?.canUse === false || (!item.installed && item.listed === false));
+    if (editOnly && item.permissions?.canEdit !== true) return;
     const rows = item.ui && Array.isArray(item.ui.contributions) ? item.ui.contributions : [];
     let row = null;
     for (let i = 0; i < rows.length; i++) {
@@ -178,7 +179,7 @@ async function loadAppsCatalog() {
     }
     if (!row) return;
     apps.push({
-      item,
+      item, editOnly,
       row,
       title: String(item.name || row.title || '即用'),
       desc: String(item.description || row.description || ''),
@@ -214,6 +215,7 @@ async function renderAppsCatalog(force) {
     return;
   }
   const ticket = ++_appsRenderSeq;
+  if (!_appsCache) disposeAppsRail?.();
   if (!_appsCache) body.innerHTML = '<div class="appsx-loading">正在载入即用…</div>';
   let apps;
   try { apps = await loadAppsCatalog(); }
@@ -254,15 +256,15 @@ function appsRefreshNotice(body, error) {
 }
 
 function appsSectionsFor(list) {
-  const installed = list.filter(app => app.item.personal || app.item.installed);
-  const market = list.filter(app => !app.item.personal && app.item.listed !== false);
+  const installed = list.filter(app => !app.editOnly && (app.item.personal || app.item.installed));
+  const market = list.filter(app => !app.editOnly && !app.item.personal && app.item.listed !== false);
   const query = _appsUi.query.trim().toLowerCase();
-  const recommendations = (_appsCache || []).filter(app => !app.item.personal && app.item.marketPolicy?.featured && app.item.listed !== false)
+  const recommendations = (_appsCache || []).filter(app => !app.editOnly && !app.item.personal && app.item.marketPolicy?.featured && app.item.listed !== false)
     .map(app => {
       const local = installed.find(candidate => candidate.item.personal && (
         candidate.item.sourcePluginId === app.item.pluginId ||
         (candidate.item.key && candidate.item.key === app.item.key && /^https?:/.test(candidate.row.source?.url || '') && candidate.row.source.url === app.row.source?.url)));
-      return local ? { ...local, item: { ...local.item, coverUrl: app.item.coverUrl || local.item.coverUrl } } : app;
+      return local ? { ...local, recommendation: app.item } : app;
     }).filter(app => !query || (app.title + ' ' + app.desc).toLowerCase().includes(query));
   // Recommendations are independent exposure groups and may include a favorited installed application.
   // Favorites and the remaining personal list are mutually exclusive to avoid duplicates.
@@ -270,6 +272,7 @@ function appsSectionsFor(list) {
   const favorites = installed.filter(app => ids.indexOf(appKeyOf(app.item)) >= 0)
     .sort((a, b) => ids.indexOf(appKeyOf(b.item)) - ids.indexOf(appKeyOf(a.item)));
   const remaining = installed.filter(app => ids.indexOf(appKeyOf(app.item)) < 0);
+  remaining.push(...list.filter(app => app.editOnly));
   return [
     ...(recommendations.length ? [{ key: 'recommended', label: '推荐', items: recommendations }] : []),
     ...(favorites.length ? [{ key: 'favorites', label: '常用', items: favorites }] : []),
@@ -288,22 +291,22 @@ function appsEmptyHtml(query, section, allInFavorites) {
     return '<p class="appsx-section-empty">' + (query ? '常用即用中没有匹配结果。' : '点击即用卡片上的 ★，将常用即用固定在这里。') + '</p>';
   }
   if (query) {
-    return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_ICONS.search + '</span>' +
-      '<b>没有找到「' + escapeAppsHtml(query) + '」</b>' +
-      '<span>换个关键词，或浏览下方的市场即用。</span></div>';
+    return '<div class="appsx-empty sw-empty-state"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_ICONS.search + '</span>' +
+      '<b class="sw-empty-state-title">没有找到「' + escapeAppsHtml(query) + '」</b>' +
+      '<span class="sw-empty-state-description">换个关键词，或浏览下方的市场即用。</span></div>';
   }
   if (section === 'mine') {
-    return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_GLYPH + '</span>' +
-      '<b>还没有我的即用</b>' +
-      '<span>从市场添加远端即用，或导入本机的 .soduwork-plugin 即用包。</span>' +
-      '<button class="appsx-pill small" id="appsEmptyInstall" type="button">安装即用包</button></div>';
+    return '<div class="appsx-empty sw-empty-state sw-empty-state--compact"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_GLYPH + '</span>' +
+      '<b class="sw-empty-state-title">还没有我的即用</b>' +
+      '<span class="sw-empty-state-description">从市场添加远端即用，或导入本机的即用包。</span></div>';
   }
-  return '<div class="appsx-empty"><span class="appsx-empty-ico">' + APPS_GLYPH + '</span>' +
-    '<b>市场暂无即用</b>' +
-    '<span>这里展示远端发布并向你开放的即用。</span></div>';
+  return '<div class="appsx-empty sw-empty-state"><span class="appsx-empty-ico sw-empty-state-icon">' + APPS_GLYPH + '</span>' +
+    '<b class="sw-empty-state-title">市场暂无即用</b>' +
+    '<span class="sw-empty-state-description">这里展示远端发布并向你开放的即用。</span></div>';
 }
 
 function renderAppsError(body, error) {
+  disposeAppsRail?.();
   body.innerHTML = '<div class="appsx-empty" role="status"><b>即用目录暂时无法加载</b><span>' +
     escapeAppsHtml(String(error && error.message || error)) + '</span><button class="appsx-pill small" data-apps-retry>重试</button></div>';
   body.querySelector('[data-apps-retry]').addEventListener('click', () => renderAppsCatalog(true));
@@ -316,14 +319,18 @@ function appsCardHtml(app, index, recommended, conversation) {
   const favorite = '<button class="appsx-act appsx-fav' + (faved ? ' is-fav' : '') + '" type="button" aria-pressed="' + faved + '" title="' +
     (faved ? '取消常用' : '收藏为常用') + '" aria-label="' + (faved ? '取消常用' : '收藏为常用') + '">' + APPS_ICONS.star + '</button>';
   const needsSync = !app.item.personal && (!app.item.installed || app.item.updateAvailable);
-  let cover = '';
-  try { const url = new URL(app.item.coverUrl || app.item.marketPolicy?.coverUrl || ''); if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) cover = url.href; } catch (_) {}
+  const edit = !conversation && !app.item.personal && app.item.permissions?.canEdit === true
+    ? '<button class="appsx-act appsx-edit" type="button" title="修改即用" aria-label="修改即用">' + APPS_ICONS.edit + '</button>' : '';
+  if (app.editOnly) return '<div class="appsx-card" data-app-index="' + index + '" role="button" tabindex="0" title="修改即用">' +
+    '<span class="appsx-app-ico' + (customIcon ? ' has-img' : '') + '">' + (customIcon || APPS_GLYPH) + '</span>' +
+    '<span class="appsx-card-txt"><b data-user-content>' + escapeAppsHtml(app.title) + '</b><small>仅可编辑</small></span>' + edit + '</div>';
+  const cover = recommended && window.SoduWorkPluginCatalogFormat?.marketCover(app.recommendation || app.item);
   if (recommended) return '<div class="appsx-card appsx-cover-card" data-app-index="' + index + '" role="button" tabindex="0" aria-label="' + escapeAppsHtml(app.title) + '">' +
     '<div class="appsx-cover">' + (cover ? '<img src="' + escapeAppsHtml(cover) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span>' + APPS_GLYPH + '</span>') +
     '</div><div class="appsx-cover-info"><div class="appsx-cover-copy"><div class="appsx-cover-meta"><span class="appsx-app-ico' + (customIcon ? ' has-img' : '') + '">' + (customIcon || APPS_GLYPH) + '</span>' +
     '<span class="appsx-card-txt"><span class="appsx-card-headline"><b data-user-content>' + escapeAppsHtml(app.title) + '</b>' + appVersionTagHtml(app) + '</span></span></div>' +
     '<p class="appsx-cover-desc"' + (app.desc ? ' data-user-content' : '') + '>' + escapeAppsHtml(app.desc || '打开即用工作界面') + '</p></div>' +
-    '<div class="appsx-cover-actions"><div class="appsx-cover-tools">' + favorite +
+    '<div class="appsx-cover-actions"><div class="appsx-cover-tools">' + edit + favorite +
     (!needsSync ? '<button class="appsx-act appsx-set" type="button" title="即用设置" aria-label="即用设置">' + APPS_ICONS.gear + '</button>' : '') + '</div>' +
     '<button class="appsx-card-open" type="button" aria-label="打开即用">打开即用</button></div></div></div>';
   return '<div class="appsx-card' + (conversation ? ' nmessage-app-card' : '') + '" ' +
@@ -332,12 +339,22 @@ function appsCardHtml(app, index, recommended, conversation) {
     '<span class="appsx-card-txt"><span class="appsx-card-headline"><b data-user-content>' + escapeAppsHtml(app.title) + '</b>' + appVersionTagHtml(app) + '</span>' +
     '<small class="appsx-card-description">' + appSourceTagHtml(app) + '<span class="appsx-description-text"' + (app.desc ? ' data-user-content' : '') + '>' + (app.desc ? escapeAppsHtml(app.desc) : '打开即用工作界面') + '</span></small></span>' +
     (needsSync ? '<span class="appsx-card-add" aria-hidden="true">' + APPS_ICONS.plus + '</span>' : '') +
-    '<span class="appsx-card-acts">' +
+    '<span class="appsx-card-acts">' + edit +
     (!needsSync ? '<button class="appsx-act appsx-set" type="button" title="即用设置" aria-label="即用设置">' + APPS_ICONS.gear + '</button>' : '') +
     favorite + (conversation ? '<button type="button" class="appsx-card-open" data-chat-open-app="' + escapeAppsHtml(key) + '">打开即用</button>' : '') + '</span></div>';
 }
 
+// Keep the existing card nodes, handlers and catalog order across viewport changes.
+let disposeAppsRail;
+function mountAppsRail(body) {
+  const section = body.querySelector('[data-apps-section="recommended"]');
+  const grid = section?.querySelector('.appsx-grid');
+  if (!grid || grid.children.length <= 3) return;
+  disposeAppsRail = window.SoduWorkRecommendationRail?.mount(grid);
+}
+
 function renderAppsInto(body, all) {
+  disposeAppsRail?.();
   const list = [], visible = appsMatchingQuery(all);
   let html = '';
   if (all.remoteError) {
@@ -352,6 +369,7 @@ function renderAppsInto(body, all) {
           visible.some(app => app.item.personal || app.item.installed)))) + '</section>';
   }).join('');
   body.innerHTML = html;
+  mountAppsRail(body);
   body.querySelector('[data-apps-retry]')?.addEventListener('click', () => renderAppsCatalog(true));
   body.querySelectorAll('.appsx-cover img').forEach(img => img.addEventListener('error', () => { img.hidden = true; img.parentElement.classList.add('is-fallback'); }));
 
@@ -360,13 +378,31 @@ function renderAppsInto(body, all) {
     const app = list[Number(card.dataset.appIndex)];
     if (!app) return;
     const key = appKeyOf(app.item);
+    const edit = card.querySelector('.appsx-edit');
+    const activate = () => app.editOnly ? edit?.click() : openAppsCard(app, card);
+    if (edit) edit.addEventListener('click', async function () {
+      const revision = _appsRenderSeq;
+      const current = () => revision === _appsRenderSeq && card.isConnected;
+      this.disabled = true;
+      try {
+        if (app.item.template === 'app') {
+          await window.PluginBuilderEntry.editApp(app.item.pluginId, app.item, current);
+        } else {
+          // Legacy navigation contributions use the regular plugin editor.
+          await window.SoduWorkPluginAccess.assertEditable({ sourcePluginId: app.item.pluginId });
+          if (current()) await window.openCapabilityPlugin(app.item.pluginId);
+        }
+      } catch (error) {
+        if (current()) sayAppsMessage(error.message || '当前没有编辑改进权限，请联系管理员');
+      } finally { this.disabled = false; }
+    });
     card.addEventListener('click', function (event) {
       if (event.target.closest('.appsx-act')) return; /* Badge actions must not also open the application. */
-      openAppsCard(app, card);
+      activate();
     });
     card.addEventListener('keydown', function (event) {
       if (event.target !== card) return;
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openAppsCard(app, card); }
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); }
     });
     const fav = card.querySelector('.appsx-fav');
     if (fav) fav.addEventListener('click', function () {
@@ -376,8 +412,6 @@ function renderAppsInto(body, all) {
     const set = card.querySelector('.appsx-set');
     if (set) set.addEventListener('click', function () { openAppSettings(app); });
   });
-  const emptyInstall = body.querySelector('#appsEmptyInstall');
-  if (emptyInstall) emptyInstall.addEventListener('click', installAppPackage);
 }
 
 /* Application settings and H5 settings.get/update share main-process secure storage. */
@@ -589,6 +623,7 @@ async function openAppFromItem(item, options = {}) {
   if (!item || !window.PluginUIHost || typeof window.PluginUIHost.openContribution !== 'function') {
     throw Error('即用页面暂时不可用，请刷新即用目录后重试');
   }
+  if (!item.personal && item.permissions?.canUse === false) throw Error('你没有这个插件的使用权限，或权限已被管理员收回');
   const key = appKeyOf(item);
   const navRow = (item.ui && Array.isArray(item.ui.contributions) ? item.ui.contributions : [])
     .find(row => row && row.slot === 'workspace.navigation') || null;
@@ -629,7 +664,7 @@ async function conversationApplication(pluginId) {
   const scope = window.SoduWorkAPI?.taskStorageKey?.('plugins');
   const apps = await loadAppsCatalog();
   if (scope !== window.SoduWorkAPI?.taskStorageKey?.('plugins')) throw Error('账号已变化，请重新打开即用');
-  const app = apps.find(row => row.item.pluginId === pluginId);
+  const app = apps.find(row => !row.editOnly && row.item.pluginId === pluginId);
   if (!app) throw Error('即用已停用或不可用，请检查即用列表');
   return app;
 }
@@ -637,21 +672,6 @@ async function openConversationApplication(pluginId) { return openAppFromItem((a
 async function settingsConversationApplication(pluginId) { return openAppSettings(await conversationApplication(pluginId)); }
 function conversationCardHtml(item) {
   return appsCardHtml({ item, title: String(item.name || '即用'), desc: String(item.description || '') }, 0, false, true);
-}
-
-/*
- * Route plugin management through workspace navigation to update sidebar selection;
- * standalone windows fall back to the plugin panel.
- */
-function openAppsPluginsPage() {
-  if (document.documentElement.getAttribute('data-desk-panel') === 'workspace' &&
-      window.WorkspaceHost && typeof window.WorkspaceHost.open === 'function') {
-    window.WorkspaceHost.open('skills');
-    return;
-  }
-  if (typeof openSkillPanel !== 'function') { sayAppsMessage('插件页暂时不可用，请更新客户端'); return; }
-  closeAppsPanel();
-  openSkillPanel();
 }
 
 /* Local installation uses the personal-plugin package selection, preflight, and save flow. */

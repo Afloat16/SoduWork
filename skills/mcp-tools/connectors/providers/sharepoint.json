@@ -1,9 +1,14 @@
 {
   "schemaVersion": 1,
   "id": "sharepoint",
+  "accountLogin": {
+    "family": "microsoft",
+    "scopes": ["User.Read", "Sites.Read.All"],
+    "pinned": false
+  },
   "name": "SharePoint Online",
   "category": "云存储",
-  "description": "SharePoint Online 通用连接器：站点列表、站点驱动器、文档库文件列表。基于 Microsoft Graph v1.0 sites 资源，委托式令牌由用户安全填入。",
+  "description": "SharePoint Online 通用连接器：站点列表、站点驱动器、文档库文件列表。基于 Microsoft Graph v1.0 sites 资源，支持浏览器登录只读访问或手动填写访问令牌。",
   "officialDocs": [
     "https://learn.microsoft.com/graph/api/site-list",
     "https://learn.microsoft.com/graph/api/site-list-drives",
@@ -106,7 +111,7 @@
   "limitations": [
     "静态定义并经格式与来源核验，未做真实连接实测。",
     "按委托权限建模；应用权限访问站点需管理员同意，未覆盖。",
-    "访问令牌约 1 小时过期，需用户安全填入并手动更新；自动续期为宿主侧适配项，本连接器未实现。",
+    "浏览器登录仅支持读取，由 Hub 自动续期。手动填写的访问令牌过期后须自行更新。",
     "本连接器为纯只读集合（站点/文档库/目录遍历），无写入工具；文件上传需按目标库策略单独评估后扩展。"
   ]
 }

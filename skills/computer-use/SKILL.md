@@ -32,7 +32,7 @@ powershell -File $s key '^s'
 
 ## SoduWork 控制层
 
-保留运行时注入的 `SODUWORK_DESKTOP_CONTROL_ENDPOINT` 和轮次标识。首次输入会等待真实的提示层就绪；截图和窗口查询不启动提示层。独立 Runner 没有本机提示层，不能假设存在彩虹边框或鼠标光环。
+保留运行时注入的 `SODUWORK_DESKTOP_CONTROL_ENDPOINT` 和轮次标识。首次输入会等待真实的提示层就绪。截图和窗口查询不启动提示层。独立 Runner 没有本机提示层，不能假设存在彩虹边框、操作指针或点击反馈。
 
 ## 交付与验证
 

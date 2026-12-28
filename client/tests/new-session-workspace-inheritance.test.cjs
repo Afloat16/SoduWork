@@ -6,7 +6,7 @@
  * renderer overrides cannot relocate it; missing-path recovery remains intact.
  * Existing migrated archives retain their persisted location on reopen.
  */
-const { test } = require('node:test');
+const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('./renderer-source.cjs');
 const path = require('node:path');
@@ -15,10 +15,10 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
 
-function fakeElement() {
+function fakeElement(parentElement = null) {
   const cache = {};
   const node = {
-    style: {}, dataset: {}, hidden: false, textContent: '', innerHTML: '', children: [],
+    parentElement, style: {}, dataset: {}, hidden: false, textContent: '', innerHTML: '', children: [],
     classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); },
       toggle() {}, contains(c) { return node.classList._s.has(c); } },
     setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: () => false,
@@ -26,7 +26,7 @@ function fakeElement() {
     focus() {}, blur() {}, closest: () => null, contains: () => false,
     appendChild(child) { node.children.push(child); return child; },
     insertBefore(child) { node.children.push(child); return child; },
-    querySelector: (selector) => cache[selector] || (cache[selector] = fakeElement()),
+    querySelector: (selector) => cache[selector] || (cache[selector] = fakeElement(node)),
     querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
   };
@@ -34,7 +34,7 @@ function fakeElement() {
 }
 function bootShell({ recent = { ok: true, dir: '', name: '' } } = {}) {
   const bridge = {
-    get: async () => ({ ...recent }),
+    get: mock.fn(async () => ({ ...recent })),
     set: async () => ({ ok: true }),
     clear: async () => ({ ok: true }),
   };
@@ -95,29 +95,29 @@ test('云端会话的目录不延续（远端缓存路径不得串进本地草�
 });
 
 test('云端会话和最近手选目录均不污染新会话', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: 'D:/work/local', name: 'local' } });
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: 'D:/work/local', name: 'local' } });
   shell.setChats([{ id: 'c2', cloud: true, cwd: 'C:/cache/remote-only', workspaceName: '云端' }]);
   shell.setActiveChat('c2');
-  shell.refreshRecentWorkspace();
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   const payload = shell.newSessionPayload();
   assert.equal(payload.cwd, undefined);
   assert.equal(payload.workspaceSource, undefined);
 });
 
 test('冷启动不自动沿用最近一次手选目录', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: 'D:/work/soduwork', name: 'soduwork' } });
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: 'D:/work/soduwork', name: 'soduwork' } });
   shell.setActiveChat('');
-  shell.refreshRecentWorkspace();
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   assert.deepEqual(JSON.parse(JSON.stringify(shell.newSessionPayload())),
     { newSession: true });
 });
 
 test('最近目录已失效（主进程返回空）时不兜底，回落默认工作区', async () => {
-  const { shell } = bootShell({ recent: { ok: true, dir: '', name: '' } });
-  shell.refreshRecentWorkspace();
+  const { shell, bridge } = bootShell({ recent: { ok: true, dir: '', name: '' } });
   await flush();
+  assert.equal(bridge.get.mock.callCount(), 0);
   assert.deepEqual(JSON.parse(JSON.stringify(shell.newSessionPayload())), { newSession: true });
 });
 
@@ -185,7 +185,7 @@ test('archived conversations ignore removed workspace overrides and retain remot
   assert.doesNotMatch(ipc, /resumeWorkspace|resumeOverride|workspaceMoved/);
   assert.match(ipc, /workspaces\.resolve\(app, opts\.chatId, resume\.cwd,/);
   assert.match(ipc, /fallback: opts\.nativeRelay \? null/);
-  assert.match(ipc, /choose: desktopContinuation \?/);
+  assert.match(ipc, /choose: desktopContinuation && !viewingHistory \?/);
   assert.match(ipc, /resumeCwd: resume && !startDeviceSegment \? cwd : '',/,
     'Only an existing native session receives its archived working directory as a resume override');
   const sessionOpen = read('main/pi-session/session-open.js');
@@ -209,17 +209,16 @@ test('retained workspace wins over stale renderer paths and a missing explicit w
   await assert.rejects(workspaces.resolve(app, 'chat', picked, options), {code:'WORKSPACE_RELOCATION_REQUIRED'});
 });
 
-test('conversation composer omits the removed workspace-switch action and its private handler', () => {
+test('only the new-draft composer shows a workspace picker and the chat header retains folder access', () => {
   const composer = read('components/panels/work-composer.js');
-  assert.doesNotMatch(composer, /nchatWdPick|wc-wd-pick/);
+  assert.doesNotMatch(composer, /nchatWd|wc-wd-pick/);
   const bindings = read('components/panels/chat-composer-bindings.js');
-  assert.doesNotMatch(bindings, /nchatWdPick|_changeConversationWorkspace/);
+  assert.doesNotMatch(bindings, /nchatWd|_changeConversationWorkspace/);
   const chat = read('components/panels/panels-chat.js');
-  assert.doesNotMatch(chat, /_changeConversationWorkspace/);
+  assert.doesNotMatch(chat, /nchatWd|_changeConversationWorkspace/);
   const css = read('components/panels/work-composer.css');
-  assert.doesNotMatch(css, /\.wc-wd-pick/);
-  assert.doesNotMatch(bindings, /querySelector\('#nchatWd'\)\.addEventListener/);
-  assert.match(composer, /id: 'nchatWd',[\s\S]{0,160}readOnly: true/);
+  assert.doesNotMatch(css, /nchatWd|\.wc-wd-pick/);
+  assert.match(read('components/panels/compose-surface.js'), /id: 'cpWorkspace',[\s\S]{0,160}popup: true/);
   assert.match(read('components/panels/panels-chat-chrome.js'), /data-chat-open-location/,
     'the independent header action still opens the existing directory');
 });

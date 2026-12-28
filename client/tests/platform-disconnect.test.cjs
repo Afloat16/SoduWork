@@ -2,6 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const runtime = require('../main/platform-connections/runtime.cjs');
+const profiles = require('../main/platform-connections/profiles.cjs');
 const life = require('../main/platform-connections/account-lifecycle.cjs');
 const connections = require('../main/platform-connections/index.cjs');
 const feishu = require('../main/platform-connections/feishu.cjs');
@@ -154,6 +155,7 @@ test('failure to persist the fence cannot report a successful disconnect', async
   assert.deepEqual(fs.readdirSync(account), [life.MARKER]);
   const before = f.state.calls.length;
   assert.equal((await f.service.refresh('wecom')).connected, false);
+  assert.equal((await f.service.prepare('wecom')).connected, false);
   assert.equal((await f.service.status('wecom')).state, 'error');
   assert.equal(f.state.calls.length, before);
   assert.equal(await f.service.conversationGuide(runtime.scope(f.state.identity)), '');
@@ -298,7 +300,7 @@ test('native Feishu registration disable is an exact incremental update and neve
   assert.deepEqual(calls.map(call => call.options.method), ['GET', 'PATCH']);
   assert.deepEqual(JSON.parse(calls[1].options.body), { changes: [{ kind: 'personal', id: owned, enabled: false }] });
 });
-test('disconnect IPC only accepts trusted app frames and fixed providers, never a renderer path', async t => {
+test('disconnect and uninstall IPC only accept trusted app frames and fixed providers, never a renderer path', async t => {
   const f = fixture(t), handlers = new Map();
   f.app.on = () => {}; f.app.whenReady = () => new Promise(() => {});
   const service = connections.install({ ...f.options, ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
@@ -310,6 +312,175 @@ test('disconnect IPC only accepts trusted app frames and fixed providers, never 
   assert.equal((await invoke(local, '../escape')).ok, false);
   const result = await invoke(local, 'dingtalk', { path: f.root });
   assert.equal(result.ok, true); assert.equal(result.disconnected, true); assert.equal(fs.existsSync(f.root), true);
+  const uninstall = handlers.get('platform-connection-uninstall');
+  const input = { connectionId: 'default', removalToken: result.removalToken, path: f.root };
+  assert.equal((await uninstall(evil, 'dingtalk', input)).ok, false);
+  assert.equal((await uninstall(local, '../escape', input)).ok, false);
+  assert.equal((await uninstall(local, 'dingtalk', { connectionId: 'default' })).ok, false);
+  assert.equal((await uninstall(local, 'dingtalk', { removalToken: input.removalToken })).ok, false);
+  assert.equal((await uninstall(local, 'dingtalk', input)).removed, true);
+  assert.equal(fs.existsSync(f.root), true);
+});
+
+for (const key of ['wecom', 'dingtalk']) test(key + ': uninstall targets a single generation and keeps sibling profiles and runtime', async t => {
+  const f = fixture(t), owner = f.state.identity;
+  const add = async tag => {
+    const item = await f.service.create(key, { tags: [tag] });
+    await f.service.connect(key, item); await turn(); await turn();
+    const row = await f.service.status(key, { connectionId: item.connectionId });
+    assert.equal(row.connected, true);
+    assert.equal(row.draft, false);
+    assert.ok(row.removalToken);
+    const profile = profiles.resolve(f.app, owner, key, row);
+    return { ...row, ...runtime.paths(f.app, key, profile.scope) };
+  };
+  const first = await add('alpha'), second = await add('beta');
+  const installed = path.join(first.prefix, 'installed.fixture'); fs.writeFileSync(installed, 'runtime');
+  const input = ({ connectionId, removalToken }) => ({ connectionId, removalToken });
+  assert.equal(first.connectionId, 'default');
+  assert.notEqual(first.removalToken, second.removalToken);
+  assert.equal((await f.service.refresh(key, input(second))).removalToken, second.removalToken);
+  await assert.rejects(f.service.uninstall(key, { ...input(first), removalToken: second.removalToken }), /刷新/);
+  f.state.identity = identity('two');
+  await assert.rejects(f.service.uninstall(key, input(first)), /刷新/);
+  f.state.identity = owner;
+  assert.equal((await f.service.uninstall(key, input(first))).removed, true);
+  assert.deepEqual(fs.readdirSync(first.account), []);
+  assert.equal(profiles.resolve(f.app, owner, key).recorded, false);
+  assert.equal((await f.service.status(key)).added, false);
+  assert.equal(fs.readFileSync(path.join(second.account, 'auth.fixture'), 'utf8'), 'new-auth');
+  assert.deepEqual((await f.service.status(key, input(second))).tags, ['beta']);
+  const replacement = await add('gamma');
+  assert.equal(replacement.connectionId, 'default');
+  assert.notEqual(first.removalToken, replacement.removalToken);
+  await assert.rejects(f.service.uninstall(key, input(first)), /刷新/);
+  assert.equal((await f.service.uninstall(key, input(second))).removed, true);
+  assert.deepEqual(fs.readdirSync(second.account), []);
+  assert.deepEqual(profiles.ids(f.app, owner, key), ['default']);
+  assert.deepEqual((await f.service.list(key)).items.map(row => row.tags), [['gamma']]);
+  assert.equal(fs.readFileSync(installed, 'utf8'), 'runtime');
+  assert.equal(fs.readFileSync(path.join(replacement.account, 'auth.fixture'), 'utf8'), 'new-auth');
+});
+
+test('only registered or damaged drafts can be uninstalled and profile cleanup can be retried', async t => {
+  const f = fixture(t), key = 'wecom';
+  const draft = await f.service.create(key, { tags: ['pending'] });
+  assert.equal(draft.removalToken, undefined);
+  await assert.rejects(f.service.uninstall(key, { ...draft, removalToken: draft.draftToken }), /刷新/);
+  const scope = runtime.platformScope(f.app, f.state.identity, key);
+  const account = runtime.paths(f.app, key, scope).account;
+  fs.writeFileSync(path.join(account, life.MARKER), '{broken');
+  const damaged = await f.service.status(key);
+  assert.ok(damaged.removalToken);
+  assert.equal(damaged.recoveryRequired, true);
+  assert.equal((await f.service.refresh(key)).recoveryRequired, true);
+  assert.deepEqual(f.state.calls, []);
+  await assert.rejects(f.service.discard(key, draft), /已授权账号/);
+  const unlink = fs.unlinkSync;
+  let deny = true;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (deny && path.basename(file) === 'default.json') throw Error('private path');
+    return unlink(file);
+  });
+  const failed = await f.service.uninstall(key, damaged);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.disconnected, true);
+  assert.ok(failed.removalToken);
+  assert.doesNotMatch(failed.reason, /private path/);
+  assert.equal(life.read(f.app, key, scope).cleanupPending, true);
+  deny = false;
+  assert.equal((await f.service.uninstall(key, failed)).removed, true);
+  assert.equal((await f.service.status(key)).added, false);
+});
+
+test('Feishu uninstall keeps a retryable fence while offline and conditionally deletes only its own registration', async t => {
+  const f = fixture(t), key = 'feishu', owner = f.state.identity;
+  await f.service.create(key, { tags: ['first'] });
+  const second = await f.service.create(key, { tags: ['second'] });
+  const profile = profiles.resolve(f.app, owner, key, second), { scope, connectionId } = profile;
+  const row = { id: feishu.registrationId(scope), name: profiles.registrationName(scope, profile), type: 'http',
+    url: 'http://127.0.0.1:20201/mcp', enabled: false, headers: { Authorization: '••••' }, deletionRevision: 'fixture' };
+  const first = { id: 'other', name: 'feishu', type: 'http', url: 'http://127.0.0.1:20202/mcp', enabled: true };
+  const state = life.begin(f.app, key, scope, false);
+  life.bindRegistration(f.app, scope, row.id, row.url); life.finish(f.app, key, scope, state.revision);
+  const auth = path.join(runtime.paths(f.app, key, scope).account, 'auth.fixture'); fs.writeFileSync(auth, 'fake');
+  let ready = false, remote = [first, { ...row, url: first.url }];
+  const deletes = [];
+  t.mock.method(global, 'fetch', async (target, options) => {
+    if (!ready) throw Error('offline');
+    if (options.method === 'GET') assert.equal(options.headers['X-SoduWork-Deletion-Revision'], '1');
+    if (options.method === 'DELETE') {
+      deletes.push([target, JSON.parse(options.body)]);
+      remote = [first];
+    }
+    return { ok: true, json: async () => ({ ok: true, personal: remote }) };
+  });
+  const previous = await f.service.status(key, { connectionId });
+  assert.equal(previous.draft, true);
+  assert.ok(previous.removalToken);
+  await assert.rejects(f.service.discard(key, previous), /已授权账号/);
+  const failed = await f.service.uninstall(key, previous);
+  assert.equal(failed.ok, false); assert.equal(failed.disconnected, true);
+  assert.equal(failed.recoveryRequired, undefined);
+  assert.equal(fs.existsSync(auth), false);
+  assert.equal(life.read(f.app, key, scope).cleanupPending, true);
+  assert.notEqual(previous.removalToken, failed.removalToken);
+  assert.deepEqual(failed.tags, ['second']);
+  const restarted = connections.create(f.options); t.after(() => restarted.close());
+  ready = true;
+  const blocked = await restarted.uninstall(key, await restarted.status(key, { connectionId }));
+  assert.equal(blocked.ok, false); assert.match(blocked.reason, /原飞书登记/);
+  assert.equal(blocked.recoveryRequired, true);
+  const retry = connections.create(f.options); t.after(() => retry.close());
+  assert.equal((await retry.status(key, { connectionId })).recoveryRequired, true);
+  assert.deepEqual(deletes, []);
+  remote = [first, row];
+  assert.equal((await retry.uninstall(key, blocked)).removed, true);
+  assert.deepEqual(deletes, [[owner.hub + '/api/v1/mcp-servers/' + row.id, { original: row }]]);
+  assert.deepEqual(profiles.ids(f.app, owner, key), ['default']);
+  assert.deepEqual((await restarted.status(key)).tags, ['first']);
+  assert.equal(profiles.hasAccountData(f.app, key, scope), false);
+});
+
+test('Feishu uninstall stops on account switch and accepts a confirmed missing registration on retry', async t => {
+  const f = fixture(t), key = 'feishu', owner = f.state.identity;
+  const scope = runtime.platformScope(f.app, owner, key);
+  const row = { id: feishu.registrationId(scope), name: 'feishu', type: 'http',
+    url: 'http://127.0.0.1:20201/mcp', enabled: true, deletionRevision: 'fixture' };
+  const fence = life.begin(f.app, key, scope, false);
+  life.bindRegistration(f.app, scope, row.id, row.url);
+  life.finish(f.app, key, scope, fence.revision);
+  const methods = [];
+  t.mock.method(global, 'fetch', async (_target, options) => {
+    methods.push(options.method);
+    if (methods.length === 1) f.state.identity = identity('two');
+    return { ok: true, json: async () => ({ personal: methods.length === 1 ? [row] : [] }) };
+  });
+  const failed = await f.service.uninstall(key, await f.service.status(key));
+  assert.equal(failed.ok, false);
+  assert.equal(failed.removalToken, undefined);
+  assert.equal(life.read(f.app, key, scope).cleanupPending, true);
+  assert.equal((await f.service.status(key)).added, false);
+  f.state.identity = owner;
+  assert.equal((await f.service.uninstall(key, await f.service.status(key))).removed, true);
+  assert.deepEqual(methods, ['GET', 'GET']);
+  assert.equal((await f.service.status(key)).added, false);
+});
+
+test('Feishu uninstall never sends an unconditional delete and surfaces Hub revision conflicts', async t => {
+  const owner = identity(), scope = runtime.scope(owner);
+  const row = { id: feishu.registrationId(scope), name: 'feishu', type: 'http', url: 'http://127.0.0.1:20201/mcp' };
+  const methods = [];
+  t.mock.method(global, 'fetch', async (_target, options) => {
+    methods.push(options.method);
+    return options.method === 'GET' ? { ok: true, json: async () => ({ personal: [row] }) }
+      : { ok: false, status: 409, json: async () => ({}) };
+  });
+  const remove = () => feishu.removeRegistration(owner, scope, async () => {}, { id: row.id, url: row.url });
+  await assert.rejects(remove(), /升级 Hub/);
+  row.deletionRevision = 'fixture';
+  await assert.rejects(remove(), error => error.registrationConflict === true);
+  assert.deepEqual(methods, ['GET', 'GET', 'DELETE']);
 });
 
 test('failed authorization remains an error until an explicit retry', async t => {

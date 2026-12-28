@@ -11,6 +11,7 @@ import logging
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,9 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
+from typing import NamedTuple
 
 from ..agent_catalog import AGENTS, install_specs, managed_provider
 from . import (
@@ -54,6 +57,7 @@ from .agent_setup_runtime import (
     _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
     _codex_native_version,
     _short,
+    bundled_pi_issue,
 )
 from .agent_version_probe import probe as _cached_version_probe
 from .cli_account_auth import probe as _account_auth_probe
@@ -206,8 +210,8 @@ def _verified_version_issue(key: str, actual: str) -> str:
     return ""
 
 
-def _verified_cli_issue(key: str, reported: str) -> str:
-    expected = _verified_version(key)
+def _verified_cli_issue(key: str, reported: str, *, expected: str = "") -> str:
+    expected = expected or _verified_version(key)
     if not expected:
         return ""
     package = str((_SPECS.get(key) or {}).get("pkg") or "")
@@ -225,27 +229,75 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None) -> str:
-    if executable is None:
-        executable = _bin_of(key)
+class _SelectedRuntimeError(RuntimeError):
+    """A user-facing runtime issue for the selected command, before activation."""
+
+
+def _cli_command(key: str, executable: str, *, require_runtime: bool = False) -> list[str]:
     if not executable:
-        return ""
-    entry = executable
+        return []
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     if (_PROFILES.get(key) or {}).get('acp_key'):
         from .acp_agents import executable_command
         try:
             command = executable_command(key, executable)
-        except RuntimeError:
-            return ''
+        except RuntimeError as exc:
+            if require_runtime:
+                raise _SelectedRuntimeError(str(exc)) from exc
+            return []
         executable, prefix = command[0], [*command[1:], *prefix]
+    return [executable, *prefix]
+
+
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None, probe=None) -> str:
+    entry = _bin_of(key) if executable is None else executable
+    command = _cli_command(key, entry)
+    if not command:
+        return ""
+    executable, *prefix = command
     if not cached:
-        return _short(executable, [*prefix, "--version"])
+        return (probe or _short)(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
                                  files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
 
 
-def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
+class _InstallCommands(NamedTuple):
+    entry: str
+    staged: list[str]
+    selected: list[str]
+    identities: tuple
+
+
+def _install_commands(key: str, node: str) -> _InstallCommands:
+    """Bind verification to the staged prefix even when selection uses an override."""
+    from .agent_installation import selected_manifest
+    from .agent_version_probe import _file_identity
+
+    package = _SPECS[key]["pkg"]
+    root = Path(agent_npm_runtime.private_root(key=key))
+    manifest = root.joinpath(*package.split("/"), "package.json")
+    selected = _bin_of(key)
+    current = _cli_command(key, selected, require_runtime=True)
+    if not current or (key == "pi" and not all(current[1:])):
+        raise RuntimeError("找不到当前选中的执行程序，请检查底座路径配置。")
+    if key == "pi":
+        entry = agent_npm_runtime.package_entry(package, "pi", key=key)
+        candidate = [node, entry]
+    else:
+        entry = agent_npm_runtime.isolated_bin(key, acp_agents.CATALOG[key]["bins"])
+        candidate = _cli_command(key, entry)
+    if (not entry or not candidate or manifest.resolve() != manifest
+            or not Path(entry).resolve().is_relative_to(agent_environments.prefix(key))
+            or Path(selected_manifest(package, entry)) != manifest):
+        raise RuntimeError("找不到本次安装包对应的启动入口，请重新安装。")
+    files = (str(manifest), entry, selected, *candidate, *current)
+    identities = tuple(_file_identity(p) for p in dict.fromkeys(files) if os.path.isabs(p))
+    return _InstallCommands(entry, candidate, current, identities)
+
+
+def _runtime_issue(key: str, *, package_version: str | None = None, native_probe=None) -> str:
+    if key == "pi":
+        return bundled_pi_issue()
     if _verified_version(key):
         if package_version is None:
             package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
@@ -273,7 +325,7 @@ def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
         expected = ("（需要 " + codex_version + "）") if codex_version else ""
         return ("Codex Harness 安装不完整：缺少与适配器匹配的官方执行包 "
                 + native + expected + "。请点一次“更新”自动补齐。")
-    reported = _cached_version_probe(_codex_native_binary(), ["--version"], run=_short, timeout=8)
+    reported = _cached_version_probe(_codex_native_binary(), ["--version"], run=native_probe or _short, timeout=8)
     if not reported or reported.split()[-1] != codex_version:
         return "Codex Harness 原生执行包启动自检失败，请检查系统运行库、目录权限或重新安装。"
     return ""
@@ -738,6 +790,8 @@ def _new_job(key: str, action: str, *, private: bool = False) -> str:
         _JOBS[jid] = {"id": jid, "key": key, "action": action, "state": "running",
                       "lines": [], "ok": None, "detail": "", "code": None,
                       "startedAt": time.time(), "endedAt": None, "_private": private}
+        if action in {"install", "update"} and not private:
+            _JOBS[jid].update(phase="prepare", _activity=_JOBS[jid]["startedAt"])
         # Retain active jobs so a live login can always be cancelled by its ID.
         if len(_JOBS) > 30:
             finished = [j for j in _JOBS.values() if j["state"] == "done"]
@@ -746,17 +800,26 @@ def _new_job(key: str, action: str, *, private: bool = False) -> str:
     return jid
 
 
+def _phase(jid: str, phase: str) -> None:
+    with _JOB_LOCK:
+        j = _JOBS.get(jid)
+        if j and "phase" in j and j["state"] == "running":
+            j.update(phase=phase, _activity=time.time())
+
+
 def _say(jid: str, line: str) -> None:
     with _JOB_LOCK:
         j = _JOBS.get(jid)
         if j is None or j.get("_private"):
             return
         j["lines"].append(line[:400])
+        if "phase" in j:
+            j["_activity"] = time.time()
         if len(j["lines"]) > _LOG_CAP:
             del j["lines"][:len(j["lines"]) - _LOG_CAP]
 
 
-def _done(jid: str, ok: bool, detail: str, code: int | None = None) -> None:
+def _done(jid: str, ok: bool, detail: str, code: int | None = None, *, failure: str = "") -> None:
     with _JOB_LOCK:
         j = _JOBS.get(jid)
         if j is None:
@@ -764,6 +827,8 @@ def _done(jid: str, ok: bool, detail: str, code: int | None = None) -> None:
         if j.get("_private"):
             detail = "本地 Agent 实际测试通过" if ok else "本地 Agent 实际测试失败，请检查本机模型和执行底座"
         j.update(state="done", ok=ok, detail=detail, code=code, endedAt=time.time())
+        if not ok and failure and "phase" in j:
+            j["failureKind"] = failure
 
 
 def job(jid: str, *, owner_id: str | None = None, include_private: bool = False) -> dict | None:
@@ -778,7 +843,14 @@ def job(jid: str, *, owner_id: str | None = None, include_private: bool = False)
         if (j and owner_id is not None and j.get("action") in {"login", "login-reuse", "login-isolated"}
                 and j.get("_owner", "") != owner_id):
             return None
-        return {k: v for k, v in j.items() if not k.startswith("_")} if j else None
+        if not j:
+            return None
+        result = {k: v for k, v in j.items() if not k.startswith("_")}
+        if "phase" in j and j["state"] == "running":
+            now = time.time()
+            result.update(elapsedSeconds=max(0, int(now - j["startedAt"])),
+                          idleSeconds=max(0, int(now - j["_activity"])))
+        return result
 
 
 def _spawn(jid: str, fn, *args) -> None:
@@ -872,6 +944,37 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
 
 
 # ---- Install / uninstall / update ----
+_SHARED_NPM_AGENTS = {"codex", "codex-harness", "kimi", "qwen", "dsh"}
+
+
+def _shared_npm_targets(key: str) -> tuple[Path, ...]:
+    """Capture only the package names and shims owned by this shared-prefix operation."""
+    spec = _SPECS[key]
+    root = Path(agent_npm_runtime.private_root(shared=True))
+    directory = Path(agent_npm_runtime.private_bin_dir(agent_npm_runtime.private_prefix(shared=True)))
+    names = ["codex"] if key == "codex" else acp_agents.CATALOG[key]["bins"]
+    commands = {Path(name).stem for name in names}
+    suffixes = ("", ".cmd", ".ps1", ".exe") if _WIN else ("",)
+    packages = [root / pkg for pkg in (spec["pkg"], *spec.get("previousPackages", ()))]
+    shims = [directory / (command + suffix) for command in commands for suffix in suffixes]
+    return tuple(packages + shims)
+
+
+def _shared_npm_present(key: str, targets: tuple[Path, ...]) -> bool:
+    for target in targets:
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            continue
+        # Removing the personal Codex wrapper can leave an empty directory beside the shared native package.
+        if key == "codex" and stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+            with os.scandir(target) as entries:
+                if next(entries, None) is None:
+                    continue
+        return True
+    return False
+
+
 def can_uninstall(key: str) -> bool:
     """Pi is required even when its bundled payload is absent or being repaired."""
     spec = _SPECS.get(key) or {}
@@ -879,12 +982,27 @@ def can_uninstall(key: str) -> bool:
         return agent_python_packages.owns_install(key)
     if spec.get("nativeRelease"):
         return acp_native_packages.owns_install(key)
+    if key in _SHARED_NPM_AGENTS:
+        try:
+            return agent_environments.owns_npm(key) or _shared_npm_present(key, _shared_npm_targets(key))
+        except OSError:
+            return False
     if spec.get("installer") == "npm" and spec.get("probe") == "acp":
         return _private_acp_package(key)
     return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
 
 
-def start_install(key: str, action: str, *, owner_id: str = "") -> str:
+def _check_bundled_pi(jid: str) -> None:
+    issue = bundled_pi_issue(refresh=True)
+    if issue:
+        _done(jid, False, issue, 2)
+        return
+    version = _version_of("pi")[0]
+    label = f"Pi {version}" if version else "Pi"
+    _done(jid, True, f"内置 {label} 启动检查通过。升级 SoduWork 时会一起升级。")
+
+
+def start_install(key: str, action: str, *, owner_id: str = "", repair: bool = False) -> str:
     """Start an explicit lifecycle or account-login job and return its polling ID."""
     if key not in _SPECS:
         if key == agent_python_packages.RETIRED_QWENPAW and action == "uninstall" and can_uninstall(key):
@@ -901,7 +1019,8 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
         _done(jid, False, issue)
         return jid
     if action == "uninstall" and not can_uninstall(key):
-        detail = ("请通过原安装渠道卸载此外部底座。" if _SPECS[key].get("probe") == "acp"
+        external = key in _SHARED_NPM_AGENTS or _SPECS[key].get("probe") == "acp"
+        detail = ("未确认受管安装，外部底座请通过原安装渠道卸载。" if external
                   else "该底座是 SoduWork 必需组件，不能单独卸载。")
         _done(jid, False, detail)
         return jid
@@ -917,14 +1036,7 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
         _spawn(jid, _run_codex_login)
         return jid
     if is_bundled(key):
-        version = _version_of(key)[0]
-        name = str((_PROFILES.get(key) or {}).get("name") or key)
-        if action == "uninstall":
-            _done(jid, False, name + " 是 SoduWork 内置组件，不能单独卸载。")
-        else:
-            label = f"{name} {version}" if version else name
-            _done(jid, True, f"{label} 已随 SoduWork 内置；"
-                  "无需单独安装，升级 SoduWork 时会一起升级。")
+        _spawn(jid, _check_bundled_pi)
         return jid
     spec = _SPECS.get(key) or {}
     if acp_native_packages.asset_for(spec) or (spec.get("nativeRelease") and action == "uninstall"):
@@ -938,6 +1050,8 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
 
     if spec.get("installer") == "managed":
         _spawn(jid, _run_managed, key, action)
+    elif key == "codex" and action == "update" and repair:
+        _spawn(jid, _run_npm_installation, key, action, True)
     else:
         _spawn(jid, _run_npm_installation, key, action)
     return jid
@@ -972,11 +1086,13 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
 
 def _run_managed(jid: str, key: str, action: str) -> None:
     try:
+        _phase(jid, "install")
         def say(line):
             _say(jid, line)
         spec = _SPECS[key]
         if spec.get("nativeRelease") or spec.get("pythonPackage"):
             def verify(exe):
+                _phase(jid, "verify")
                 return _acp_install_issue(jid, key, exe)
             if spec.get("pythonPackage"):
                 ok, detail = agent_python_packages.manage(key, spec, action, say,
@@ -1009,9 +1125,19 @@ def _acp_install_issue(jid: str, key: str, executable: str) -> str:
     try:
         with tempfile.TemporaryDirectory(prefix="soduwork-acp-install-") as workspace:
             prof = _PROFILES[key]
-            cfg = {"local_cli": key, "local_workspace_root": workspace}
+            cfg: dict = {"local_cli": key, "local_workspace_root": workspace}
+            if key == "codex":
+                cfg["accessPolicy"] = {"mode": "readonly"}
             args = prof["start"]("", "work", workspace, cfg)
-            if managed_provider(key):
+            if key == "codex":
+                from . import codex_account_acp
+                keep = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG"}
+                env = {k: v for k, v in os.environ.items() if k.upper() in keep}
+                env.update(HOME=workspace, USERPROFILE=workspace, APPDATA=workspace, LOCALAPPDATA=workspace,
+                           CODEX_HOME=workspace, TMP=workspace, TEMP=workspace, TMPDIR=workspace)
+                codex_account_acp.prepare_env(env, cfg, executable, runtime_root=workspace)
+                env.pop("OPENAI_API_KEY", None)
+            elif managed_provider(key):
                 env = _env_for(prof, cfg, require_model=False, runtime_root=workspace)
             else:
                 env = _env_for(prof, cfg, require_model=False)
@@ -1053,21 +1179,86 @@ def _openclaw_install_issue(jid: str, executable: str, version: str) -> str:
     return ""
 
 
-def _run_npm_installation(jid: str, key: str, action: str) -> None:
+def _codex_repair_cli() -> str:
+    """Pin a working external CLI only for an explicit adapter repair, before staging."""
+    from . import codex_account_acp as account
+    errors: list[Exception] = []
+    executable = _bin_of("codex", errors=errors)
+    issue = _runtime_issue("codex")
+    if errors or issue == _CODEX_LOOKUP_ISSUE:
+        raise RuntimeError(_CODEX_LOOKUP_ISSUE)
+    if executable and not issue and _selected_cli_version("codex", cached=False, executable=executable):
+        raise RuntimeError("Codex 当前已可启动，请重新探测后再决定是否更新。")
+    if not executable or issue != account.BROKEN_ADAPTER:
+        return ""
+    path = Path(executable).resolve(strict=True)
+    root = Path(agent_npm_runtime.private_prefix(shared=True)).parent.resolve()
+    if path.is_relative_to(root) or _private_codex_present():
+        return ""
+    if not _selected_cli_version("codex", cached=False, executable=executable):
+        raise RuntimeError("无法确认系统 Codex 是否可运行，请重新探测。")
+    return str(path)
+
+
+def _shared_dsh_present() -> bool:
+    root = Path(agent_npm_runtime.private_root(shared=True))
+    directory = Path(agent_npm_runtime.private_bin_dir(agent_npm_runtime.private_prefix(shared=True)))
+    names = [*acp_agents.CATALOG["dsh"]["bins"], "dsh-acp.ps1"]
+    for path in [root / _SPECS["dsh"]["pkg"], *(directory / name for name in names)]:
+        try:
+            path.lstat()
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _finish_dsh_uninstall(jid: str, *, shared: bool) -> None:
+    detail = "已卸载共享适配器。" if shared else "已卸载此底座的独立安装。"
+    try:
+        legacy = _shared_dsh_present()
+        if shared and legacy:
+            _done(jid, False, "受管目录中仍有适配器文件，请重新卸载。", 2)
+            return
+        errors: list[Exception] = []
+        if legacy or agent_environments.owns_npm("dsh") or _bin_of("dsh", errors=errors):
+            detail += "仍有其他适配器，已保留运行时。"
+        elif (errors or os.environ.get("SODUWORK_AGENT_DSH_BIN") or os.environ.get("SODUWORK_DSH_ACP_MANIFEST")
+              or os.path.lexists(agent_environments.agent_root("dsh") / "npm" / "active.json")):
+            detail += "无法核实其他适配器，已保留运行时。"
+        else:
+            detail += dsh_runtime.remove_host(_data_root())
+    except (OSError, RuntimeError):
+        _done(jid, False, "适配器卸载后无法完成运行时清理，请检查目录和权限。", 2)
+        return
+    _done(jid, True, detail)
+
+
+def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False) -> None:
     # Previous installations remain usable. Only explicit setup creates a new
     # toolchain and prefix; removing an old copy uses its original prefix.
     try:
         if action in {"install", "update"}:
             with agent_environments.install_lock(key):
+                external = _codex_repair_cli() if key == "codex" and repair else ""
                 agent_environments.ensure(key, lambda line: _say(jid, line))
                 with agent_environments.staging_npm(key) as publish:
-                    _run_npm(jid, key, action, publish=publish)
+                    _run_npm(jid, key, action, publish=publish, **({"external": external} if external else {}))
         elif action == "uninstall":
-            with agent_environments.install_lock(key):
+            with agent_environments.install_lock(key), (
+                dsh_runtime.lock_host(dsh_runtime.host_root(_data_root()), exclusive=True)
+                if key == "dsh" else nullcontext()
+            ):
                 if not agent_environments.owns_npm(key):
+                    if key == "dsh" and not _shared_dsh_present():
+                        _done(jid, False, "没有找到受管适配器，未清理运行时。", 2)
+                        return
                     _run_npm(jid, key, action)
                     return
                 agent_environments.remove_npm(key)
+                if key == "dsh":
+                    _finish_dsh_uninstall(jid, shared=False)
+                    return
                 if _SPECS[key].get("previousPackages") and _private_acp_package(key):
                     # A Runner upgraded from the shared prefix can also own a legacy launcher.
                     _run_npm(jid, key, action)
@@ -1076,12 +1267,28 @@ def _run_npm_installation(jid: str, key: str, action: str) -> None:
         else:
             _run_npm(jid, key, action)
     except Exception as exc:
-        _done(jid, False, f"准备独立依赖环境失败：{str(exc)[:220]}")
+        if action == "uninstall" and key == "dsh":
+            _done(jid, False, "卸载未完成，运行时已保留。请确认没有运行中的任务或安装，并检查目录权限。", 2)
+            return
+        phase = (job(jid) or {}).get("phase", "prepare")
+        stage = {"install": "安装软件包", "supplement": "补齐依赖", "verify": "校验安装",
+                 "activate": "启用新版本"}.get(phase, "准备独立依赖环境")
+        _done(jid, False, f"{stage}失败：{str(exc)[:220]}")
 
 
 @agent_npm_runtime.serial_install
-def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
-    if action == "uninstall" and not can_uninstall(key):
+def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "") -> None:
+    targets: tuple[Path, ...] = ()
+    if action == "uninstall" and key in _SHARED_NPM_AGENTS:
+        targets = _shared_npm_targets(key)
+        try:
+            if not _shared_npm_present(key, targets):
+                _done(jid, False, "未找到受管安装，外部程序请通过原安装渠道卸载。", 2)
+                return
+        except OSError:
+            _done(jid, False, "无法核实受管安装，请检查目录权限后重试。", 2)
+            return
+    elif action == "uninstall" and not can_uninstall(key):
         _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
         return
     spec = _SPECS.get(key) or {}
@@ -1100,10 +1307,32 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         return
     npm = [env["nodePath"], env["npmPath"]]
     process_env = agent_npm_runtime.environment(env, install=True)
+    _phase(jid, "install")
+    if publish:
+        commit = publish
+
+        def publish(**kwargs):
+            _phase(jid, "activate")
+            commit(**kwargs)
+
+    failure = ""
+
     def run(args, **kwargs):
-        return agent_npm_network.run(npm, args, env=process_env,
+        nonlocal failure
+        code, output = agent_npm_network.run(npm, args, env=process_env,
             execute=lambda argv, **opts: _stream(jid, argv, **opts),
             say=lambda line: _say(jid, line), **kwargs)
+        if code and action in {"install", "update"}:
+            failure = agent_npm_network.failure_kind(code, output)
+        return code, output
+
+    def check_install(code, step="安装"):
+        if code:
+            _done(jid, False, f"{step}失败（npm 退出码 {code}），请查看安装日志。", code, failure=failure)
+            return False
+        _phase(jid, "verify")
+        return True
+
     if action == "check":
         # Registry version checks are read-only.
         # Checking a version does not modify installed software.
@@ -1161,33 +1390,47 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
                     detail += "这台执行机仍可使用外部安装的执行程序。"
                 _done(jid, True, detail, code)
             return
+        if targets and code == 0:
+            try:
+                if _shared_npm_present(key, targets):
+                    _done(jid, False, "受管目录中仍有此底座的文件，请重新卸载。", 2)
+                    return
+            except OSError:
+                _done(jid, False, "无法核实卸载结果，请检查目录权限后重试。", 2)
+                return
         if code == 0 and key == "dsh":
             try:
-                dsh_runtime.remove_host(_data_root())
+                _finish_dsh_uninstall(jid, shared=True)
+                return
             except Exception as exc:  # noqa: BLE001
                 _done(jid, False, "适配器已卸载，但 SoduWork 运行时清理失败：" + str(exc)[:220], 2)
                 return
-        # Verify executable removal after uninstall; npm's exit code alone is insufficient.
-        # Leftover executables may remain runnable.
-        left = _bin_of(key)
-        if code == 0 and not left:
-            _done(jid, True, "卸干净了", code)
-        elif code == 0:
+        if code:
+            _done(jid, False, f"卸载失败（npm 退出码 {code}）", code)
+        elif targets:
+            detail = "已卸载受管安装。"
+            if _bin_of(key):
+                detail += "执行机上仍有其他安装的执行程序。"
+            _done(jid, True, detail, code)
+        elif left := _bin_of(key):
             _done(jid, False, "npm 说卸掉了，但可执行文件还在：" + left, code)
         else:
-            _done(jid, False, f"卸载失败（npm 退出码 {code}）", code)
+            _done(jid, True, "卸干净了", code)
         return
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
+    install_deadline = time.monotonic() + 900
     runtime_detail = ""
+    reported = ""
     options = ["--include=optional", "--engine-strict"]
     if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
         options.append("--allow-scripts=openclaw")
-    code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
-    agent_npm_runtime.activate_environment()
+    code = 0
+    if not external:
+        code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
+        agent_npm_runtime.activate_environment()
     if npm_acp:
-        if code:
-            _done(jid, False, f"安装失败（npm 退出码 {code}），请查看安装日志。", code)
+        if not check_install(code):
             return
         exe = agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"])
         if not exe or _pkg_version(pkg, executable=exe) != version:
@@ -1207,7 +1450,9 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             publish()
         _done(jid, not issue, issue or completed, 2 if issue else 0)
         return
-    if code == 0 and verified:
+    if not check_install(code):
+        return
+    if verified:
         # Inspect the tree npm was asked to install. Legacy/global metadata
         # must not hide a missing or wrong private installation, particularly
         # before DSH activates a runtime derived from that adapter.
@@ -1215,22 +1460,62 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
         if issue := _verified_version_issue(key, actual):
             _done(jid, False, issue, 2)
             return
-        if key == "dsh" and (issue := _verified_cli_issue(key, _selected_cli_version(key, cached=False))):
+        if key == "dsh" and not publish and (issue := _verified_cli_issue(key, _selected_cli_version(key, cached=False))):
             _done(jid, False, issue, 2)
             return
-    if code == 0 and key == "codex":
+    checked = None
+
+    def publish_checked():
+        if checked and checked != _install_commands(key, env["nodePath"]):
+            raise RuntimeError("校验期间底座启动入口已改变，请重新探测。")
+        if publish:
+            publish()
+
+    if publish and (verified or key == "pi"):
+        try:
+            checked = _install_commands(key, env["nodePath"])
+        except _SelectedRuntimeError as exc:
+            _done(jid, False, str(exc), 2)
+            return
+        if key == "pi" and _pkg_version(pkg, root=agent_npm_runtime.private_root(key=key)) != version:
+            _done(jid, False, "本次安装的 Pi 版本与指定版本不一致。", 2)
+            return
+        commands = [checked.selected]
+        if checked.staged != checked.selected:
+            commands.append(checked.staged)
+        for command in commands:
+            reported = _short(command[0], [*command[1:], "--version"])
+            if issue := _verified_cli_issue(key, reported, expected=version):
+                if command != checked.selected:
+                    issue = f"本次安装的 {target_pkg} 启动自检失败，请重新安装。"
+                _done(jid, False, issue, 2)
+                return
+
+        if key != "dsh":
+            if issue := _runtime_issue(key):
+                _done(jid, False, issue, 2)
+                return
+            publish_checked()
+            _done(jid, True, f"装好了：{target_pkg}", code)
+            return
+    if key == "codex":
         from .codex_account_acp import PACKAGE
+        _phase(jid, "supplement")
         _say(jid, "正在补齐 Codex 安全权限适配器，保留个人账号登录…")
         code, _ = run(["install", "-g", "--include=optional", "--engine-strict", PACKAGE], timeout=900)
         agent_npm_runtime.activate_environment()
+        if not check_install(code, "权限适配器安装"):
+            return
     if code == 0 and key == "dsh":
         stage = ""
         try:
+            adapter = checked.entry if checked else _bin_of(key)
             _say(jid, "正在校验并准备 DeepSeek Harness 固定版本运行时…")
             plan = dsh_runtime.stage_bundled_runtime(
-                _data_root(), _bin_of(key), agent_npm_runtime.private_root() or _npm_root())
+                _data_root(), adapter, agent_npm_runtime.private_root() or _npm_root())
             stage = str(plan["path"])
             for native in plan.get("nativePackages") or []:
+                _phase(jid, "supplement")
                 label = f"{native['name']}@{native['version']}"
                 _say(jid, "正在补齐当前系统原生组件：" + label)
                 pack_argv = dsh_runtime.native_pack_argv(env["npmPath"], stage, native)
@@ -1241,24 +1526,30 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
                     code = native_code
                     raise RuntimeError("原生组件下载失败：" + label)
                 dsh_runtime.install_native_pack(stage, native)
+            _phase(jid, "verify")
             _say(jid, "正在启动临时运行时，验证完整插件树…")
             # A freshly extracted Windows plugin tree can exceed 20 seconds on
             # its first boot. Keep the complete ACP handshake and a bounded
             # cold-start budget; ordinary runtime probes retain their deadline.
             stage_issue = dsh_runtime.stage_boot_issue(
-                _bin_of(key), stage, str(plan["version"]), timeout=60)
+                adapter, stage, str(plan["version"]), timeout=60)
             if stage_issue:
                 raise RuntimeError(stage_issue)
+
             def commit_adapter():
-                issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
-                if issue:
-                    raise RuntimeError(issue)
-                if publish:
-                    publish()
+                if checked:
+                    issue = dsh_runtime.boot_issue(adapter, _data_root(), str(plan["version"]), force=True)
+                    if issue:
+                        raise RuntimeError(issue)
+                if not checked or checked.selected != checked.staged:
+                    issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
+                    if issue:
+                        raise RuntimeError(issue)
+                publish_checked()
 
             dsh_runtime.activate_stage(
                 stage, _data_root(), str(plan["version"]),
-                str(plan.get("sha256") or ""), executable=_bin_of(key), commit=commit_adapter)
+                str(plan.get("sha256") or ""), executable=adapter, commit=commit_adapter)
             stage = ""
             _done(jid, True, f"已安装 {pkg}@{version} 并验证 DeepSeek Harness 执行运行时。", code)
             return
@@ -1268,21 +1559,65 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
             code = code or 2
         finally:
             dsh_runtime.discard_stage(stage)
+    recoverable = (_WIN and publish and key in {"codex", "codex-harness"}
+                   and agent_environments.installing_key() == key)
     if code == 0 and key == "codex-harness" and not _codex_native_matches(
             _codex_dependency_version(), _codex_native_version()):
         from .agent_codex_install import repair_native
+        recoverable = False
         _say(jid, "正在补齐当前平台的 Codex 官方执行包…")
+        _phase(jid, "supplement")
         code, runtime_detail = repair_native(run)
+        if not code:
+            _phase(jid, "verify")
         if runtime_detail:
             _say(jid, runtime_detail)
+    # Only the call that actually attempted CreateProcess may request a retry.
+    # In particular, cache waiters cannot infer a path error from an empty result.
+    long_paths = []
+
+    def on_launch_error(executable, exc):
+        if getattr(exc, "winerror", None) == 206:
+            long_paths.append(executable)
+
+    def probe(executable, args, **kwargs):
+        return _short(executable, args, on_launch_error=on_launch_error, **kwargs)
+
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
-    issue = _verified_version_issue(key, ver) or _runtime_issue(key)
+    issue = _verified_version_issue(key, ver)
+    if not issue:
+        issue = (_runtime_issue(key, native_probe=probe) if recoverable and key == "codex-harness"
+                 else _runtime_issue(key))
     if code == 0 and not issue:
-        reported = _selected_cli_version(key, cached=False)
+        if recoverable and key == "codex":
+            reported = _selected_cli_version(key, cached=False, probe=probe)
+        else:
+            reported = _selected_cli_version(key, cached=False)
+    if code == 0 and long_paths:
+        from .agent_codex_paths import recover
+        _say(jid, "Windows 启动路径过长，正在离线调整本次 Codex 安装目录…")
+        try:
+            reported = recover(key, long_paths[0], install_deadline, lambda args, timeout:
+                               _stream(jid, [*npm, *args], env=process_env, timeout=timeout))
+            ver = _pkg_version(pkg, root=agent_npm_runtime.private_root())
+            issue = ""
+        except (OSError, ValueError, RuntimeError) as exc:
+            _done(jid, False, f"Windows 启动路径过长（206），离线调整失败：{str(exc)[:180]}", 2)
+            return
+    if code == 0 and not issue:
         if not reported:
             issue = "安装包已写入，但 Agent 启动自检失败；请检查 Node 版本、系统架构和原生依赖。"
         else:
             issue = _verified_cli_issue(key, reported)
+    if key == "codex" and publish and not code and not issue:
+        from .agent_codex_install import verify_account
+        try:
+            version = verify_account(external, reported, publish, lambda exe: _acp_install_issue(jid, key, exe))
+        except (OSError, ValueError, RuntimeError) as exc:
+            _done(jid, False, f"Codex 安装校验失败：{str(exc)[:220]}", 2)
+            return
+        _done(jid, True, f"Codex {version} 已通过启动和权限通道自检。", 0)
+        return
     runtime_ready = not issue
     if code == 0 and ver and runtime_ready:
         if publish:

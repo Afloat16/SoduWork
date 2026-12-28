@@ -183,11 +183,149 @@ class AgentSetupInstallTests(unittest.TestCase):
               patch.object(agent_setup, "_pkg_version", return_value=version),
               patch.object(agent_setup, "_runtime_issue", return_value=issue),
               patch.object(agent_setup, "_bin_of", return_value="fixture-agent"),
-              patch.object(agent_setup, "_short", return_value=version if reported is None else reported),
+              patch.object(agent_setup, "_short", return_value=version if reported is None else reported,
+                           side_effect=reported if callable(reported) else None),
               patch.object(agent_setup, "_load_probes", side_effect=AssertionError("Install must not consume model probe state")),
               patch.object(agent_setup, "_done") as done):
             agent_setup._run_npm("fixture", key, action, publish=publish)
         return done
+
+    def test_external_cli_cannot_hide_a_missing_staged_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for key in ("qwen", "kimi", "pi", "dsh"):
+                with (self.subTest(key=key),
+                      patch.object(agent_setup.agent_environments, "agent_root", return_value=Path(folder)),
+                      patch.object(agent_setup, "_cli_command", return_value=["node", "external.js"]),
+                      patch.object(agent_setup.dsh_runtime, "stage_bundled_runtime") as stage,
+                      agent_setup.agent_environments.staging_npm(key) as publish):
+                    with self.assertRaisesRegex(RuntimeError, "启动入口"):
+                        self.run_install(key=key, action="update", publish=publish)
+                    stage.assert_not_called()
+                    self.assertFalse(agent_setup.agent_environments.owns_npm(key))
+
+    def test_external_qwen_needs_its_own_node_before_publishing_a_managed_update(self):
+        environments = agent_setup.agent_environments
+        runtime = agent_setup.agent_npm_runtime
+        spec = agent_setup._SPECS["qwen"]
+
+        def package(directory):
+            directory.mkdir(parents=True)
+            (directory / "package.json").write_text(json.dumps({
+                "name": spec["pkg"], "version": spec["version"], "bin": {"qwen": "cli.js"}}))
+            entry = directory / "cli.js"
+            entry.write_text("#!/usr/bin/env node\n")
+            entry.chmod(0o755)
+            return entry
+
+        def install(*_args, **_kwargs):
+            entry = package(Path(runtime.private_root()) / spec["pkg"])
+            command = Path(runtime.private_bin_dir()) / ("qwen.cmd" if os.name == "nt" else "qwen")
+            command.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                template = json.loads((Path(__file__).parent / "fixtures/npm-node-shims.json").read_text())["cmd"]
+                command.write_text(template.replace("@fixture\\agent", spec["pkg"].replace("/", "\\")))
+            else:
+                command.symlink_to(entry)
+            return 0, ""
+
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.dict(os.environ, SODUWORK_DATA_ROOT=folder, SODUWORK_AGENT_QWEN_BIN=str(
+                  package(Path(folder).resolve() / "external"))),
+              patch.object(environments, "ensure"),
+              patch.object(runtime, "_probe", return_value="11.0.0"),
+              patch.object(runtime, "resolve", return_value={}) as resolve,
+              patch.object(agent_setup, "_stream", side_effect=install),
+              patch.object(agent_setup, "_short", return_value=spec["version"]) as version):
+            node, npm = environments.interpreter("qwen")
+            for path in (node, npm):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with environments.staging_npm("qwen") as publish:
+                previous = environments.prefix("qwen")
+                publish()
+            jid = agent_setup._new_job("qwen", "update")
+            agent_setup._run_npm_installation(jid, "qwen", "update")
+            self.assertFalse(agent_setup.job(jid)["ok"])
+            self.assertIn("Node.js", agent_setup.job(jid)["detail"])
+            self.assertEqual(environments.prefix("qwen"), previous)
+            resolve.return_value = {"nodePath": "system-node", "node": "v24.18.0", "npm": "11.0.0"}
+            jid = agent_setup._new_job("qwen", "update")
+            agent_setup._run_npm_installation(jid, "qwen", "update")
+            self.assertTrue(agent_setup.job(jid)["ok"], agent_setup.job(jid)["detail"])
+            self.assertNotEqual(environments.prefix("qwen"), previous)
+            self.assertEqual([call.args[0] for call in version.call_args_list], ["system-node", str(node)])
+            self.assertTrue(agent_setup.detect("qwen", probes={})["installed"])
+
+    def test_staged_pi_never_reuses_a_fallback_script_or_publishes_over_a_working_binding(self):
+        environments = agent_setup.agent_environments
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(environments, "agent_root", return_value=Path(folder).resolve())):
+            with environments.staging_npm("pi") as publish:
+                publish()
+            previous = environments.prefix("pi")
+            old_script = previous / "old.js"
+            old_script.write_text("working", encoding="utf-8")
+            with (environments.staging_npm("pi") as publish,
+                  patch.object(agent_setup.agent_npm_runtime, "package_entry", return_value=str(old_script)),
+                  patch.object(agent_setup, "_cli_command", return_value=["node", str(old_script)]),
+                  self.assertRaisesRegex(RuntimeError, "启动入口")):
+                self.run_install(key="pi", action="update", publish=publish)
+            self.assertEqual(environments.prefix("pi"), previous)
+            self.assertEqual(old_script.read_text(encoding="utf-8"), "working")
+
+    def test_same_node_different_scripts_require_independent_version_checks(self):
+        version = agent_setup._SPECS["pi"]["version"]
+        staged = ["fixture-node", "installed.js"]
+        external = ["fixture-node", "other.js"]
+        for selected, wrong, count in ((staged, "", 1), (external, "", 2),
+                                       (external, staged[1], 2), (external, external[1], 1)):
+            with self.subTest(selected=selected, wrong=wrong):
+                commands = agent_setup._InstallCommands(staged[1], staged, selected, ())
+                publish = Mock()
+
+                def report(node, args, wrong=wrong):
+                    self.assertEqual(node, staged[0])
+                    return "0.0.1" if args[0] == wrong else version
+
+                probe = Mock(side_effect=report)
+                with patch.object(agent_setup, "_install_commands", return_value=commands):
+                    done = self.run_install(key="pi", publish=publish, reported=probe)
+                self.assertEqual(done.call_args.args[1], not wrong)
+                self.assertEqual(publish.call_count, int(not wrong))
+                self.assertEqual(probe.call_count, count)
+
+    def test_replaced_entry_is_not_published_after_verification(self):
+        publish = Mock()
+        before = agent_setup._InstallCommands("qwen", ["qwen"], ["qwen"], ("original",))
+        after = before._replace(identities=("replacement",))
+        with (patch.object(agent_setup, "_install_commands", side_effect=[before, after]),
+              self.assertRaisesRegex(RuntimeError, "已改变")):
+            self.run_install(key="qwen", publish=publish)
+        publish.assert_not_called()
+
+    def test_dsh_uses_candidate_for_both_boot_checks_and_checks_the_override(self):
+        runtime = agent_setup.dsh_runtime
+        commands = agent_setup._InstallCommands("candidate", ["candidate"], ["override"], ())
+        for failure in ("", "stage", "active", "override"):
+            publish = Mock()
+            with (self.subTest(failure=failure),
+                  patch.object(agent_setup, "_install_commands", return_value=commands),
+                  patch.object(runtime, "stage_bundled_runtime", return_value={"path": "temp", "version": "1"}) as plan,
+                  patch.object(runtime, "stage_boot_issue", return_value="failed" if failure == "stage" else "") as first,
+                  patch.object(runtime, "activate_stage", side_effect=lambda *a, **kw: kw["commit"]()),
+                  patch.object(runtime, "boot_issue", return_value="failed" if failure == "active" else "") as final,
+                  patch.object(runtime, "discard_stage"),
+                  patch.object(agent_setup, "_acp_runtime_issue",
+                               return_value="failed" if failure == "override" else "") as selected):
+                done = self.run_install(key="dsh", publish=publish)
+                self.assertEqual(plan.call_args.args[1], "candidate")
+                self.assertEqual(first.call_args.args[0], "candidate")
+                if failure != "stage":
+                    self.assertEqual(final.call_args.args[0], "candidate")
+                if failure in {"", "override"}:
+                    selected.assert_called_once_with("dsh", probe=True)
+                self.assertEqual(done.call_args.args[1], not failure)
+                self.assertEqual(publish.call_count, int(not failure))
 
     def test_dsh_cold_start_has_time_to_handshake_but_cannot_activate_after_timeout(self):
         for startup_seconds in (35, 90):
@@ -409,11 +547,100 @@ class AgentSetupInstallTests(unittest.TestCase):
                 done = self.run_install(code, version, issue=issue)
                 self.assertIs(done.call_args.args[1], False)
 
+    def test_install_activity_survives_log_rotation_and_is_private_to_setup(self):
+        with patch.object(agent_setup.time, "time", return_value=100) as now:
+            jid = agent_setup._new_job("qwen", "install")
+            self.assertEqual(agent_setup.job(jid)["phase"], "prepare")
+            for i in range(401):
+                agent_setup._say(jid, str(i))
+            now.return_value = 166
+            self.assertEqual(agent_setup.job(jid)["idleSeconds"], 66)
+            agent_setup._say(jid, "next")
+            row = agent_setup.job(jid)
+            self.assertEqual((len(row["lines"]), row["elapsedSeconds"], row["idleSeconds"]), (400, 66, 0))
+            self.assertNotIn("_activity", row)
+            probe = agent_setup._new_job("qwen", "probe", private=True)
+            agent_setup._phase(probe, "verify")
+            self.assertNotIn("phase", agent_setup.job(probe, include_private=True))
+
+    def test_final_npm_failure_precedes_missing_version_and_retains_the_exit_code(self):
+        for key in ("qwen", "kimi", "dsh"):
+            jid = agent_setup._new_job(key, "install")
+            with (patch.object(agent_setup, "node_env", return_value={"ok": True, "nodePath": "n", "npmPath": "p"}),
+                  patch.object(agent_setup.agent_npm_runtime, "environment", return_value={}),
+                  patch.object(agent_setup.agent_npm_runtime, "activate_environment") as cleanup,
+                  patch.object(agent_setup.agent_npm_network, "_alternative", return_value="https://fixture.invalid"),
+                  patch.object(agent_setup, "_stream", side_effect=[
+                      (1, "npm error code ECONNRESET"), (17, "npm ERR! code EACCES")]) as stream,
+                  patch.object(agent_setup, "_pkg_version") as version):
+                agent_setup._run_npm(jid, key, "install")
+            cleanup.assert_called_once()
+            version.assert_not_called()
+            self.assertEqual(stream.call_count, 2)
+            job = agent_setup.job(jid)
+            self.assertEqual((job["ok"], job["code"], job["phase"], job["failureKind"]),
+                             (False, 17, "install", "permission"))
+            self.assertIn("17", job["detail"])
+
     def test_missing_npm_finishes_with_an_actionable_reason(self):
         done = self.run_install(npm=None)
         done.assert_called_once()
         self.assertIs(done.call_args.args[1], False)
         self.assertIn("npm", done.call_args.args[2])
+
+    def test_shared_uninstall_only_checks_its_own_package_and_launchers(self):
+        runtime = agent_setup.agent_npm_runtime
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(runtime, "private_prefix", return_value=folder),
+              patch.object(agent_setup.agent_environments, "owns_npm", return_value=False),
+              patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup):
+            for key, name in (("codex", "codex"), ("codex-harness", "codex-acp"),
+                              ("kimi", "kimi"), ("qwen", "qwen"), ("dsh", "dsh-acp")):
+                with self.subTest(key=key):
+                    commands = []
+                    self.assertFalse(agent_setup.can_uninstall(key))
+                    done = self.run_install(key=key, action="uninstall", commands=commands)
+                    self.assertFalse(done.call_args.args[1])
+                    self.assertFalse(commands)
+                    package = Path(runtime.private_root()) / agent_setup._SPECS[key]["pkg"]
+                    package.mkdir(parents=True)
+                    if key == "codex":
+                        self.assertFalse(agent_setup.can_uninstall(key))
+                        with patch.object(os, "scandir", side_effect=PermissionError):
+                            self.assertFalse(agent_setup.can_uninstall(key))
+                            done = self.run_install(key=key, action="uninstall", commands=commands)
+                            self.assertFalse(done.call_args.args[1])
+                            self.assertFalse(commands)
+                    residue = package / "incomplete-install"
+                    residue.touch()
+                    self.assertTrue(agent_setup.can_uninstall(key))
+                    done = self.run_install(key=key, action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    residue.unlink()
+                    package.rmdir()
+                    shim = Path(runtime.private_bin_dir()) / (name + (".ps1" if os.name == "nt" else ""))
+                    shim.parent.mkdir(exist_ok=True)
+                    shim.touch()
+                    done = self.run_install(key=key, action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    cleanup.assert_not_called()
+                    shim.unlink()
+                    with patch.object(agent_setup, "_shared_npm_present", side_effect=[True, False]):
+                        done = self.run_install(key=key, action="uninstall", commands=commands)
+                    self.assertTrue(done.call_args.args[1])
+                    self.assertNotIn("fixture-agent", done.call_args.args[2])
+                    self.assertEqual(len(commands), 1)
+                    self.assertEqual(commands[0][2:5], ["uninstall", "-g", agent_setup._SPECS[key]["pkg"]])
+
+    def test_shared_uninstall_preserves_failure_or_unverified_result(self):
+        with patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup:
+            for code, presence in ((7, [True]), (0, [PermissionError()]), (0, [True, PermissionError()])):
+                with (self.subTest(code=code, checks=len(presence)),
+                      patch.object(agent_setup, "_shared_npm_present", side_effect=presence)):
+                    done = self.run_install(code=code, key="dsh", action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    self.assertEqual(done.call_args.args[3], code or 2)
+            cleanup.assert_not_called()
 
     def test_missing_package_finishes_without_starting_npm(self):
         with (patch.dict(agent_setup._SPECS, {"qwen": {"installer": "npm"}}),
@@ -432,6 +659,140 @@ class AgentSetupInstallTests(unittest.TestCase):
             agent_setup._guard("fixture", lambda _jid: None)
         self.assertEqual(jobs["fixture"]["state"], "done")
         self.assertIs(jobs["fixture"]["ok"], False)
+
+
+class DshUninstallTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.runtime = agent_setup.dsh_runtime
+        self.environments = agent_setup.agent_environments
+        self.host = Path(self.runtime.host_root(str(self.root)))
+        package = self.host / "node_modules" / self.runtime.PACKAGE
+        package.mkdir(parents=True)
+        (package / "package.json").write_text(json.dumps({"name": self.runtime.PACKAGE, "version": "1"}))
+        (self.host / "package.json").write_text('{"name":"@openma/deepseek-harness-acp-runtime"}')
+        (self.host / "package-lock.json").write_text("{}")
+        self.marker = self.host / ".soduwork-dsh-runtime.json"
+        self.marker.write_text(json.dumps({"version": "1", "archiveSha256": "a" * 64, "nativePackages": []}))
+        self.enterContext(patch("app.services.local_base._data_root", return_value=str(self.root)))
+        self.enterContext(patch.object(agent_setup, "_data_root", return_value=str(self.root)))
+        self.enterContext(patch.dict(os.environ, SODUWORK_AGENT_DSH_BIN="", SODUWORK_DSH_ACP_MANIFEST=""))
+        self.detect = self.enterContext(patch.object(agent_setup, "_bin_of", return_value=""))
+        self.legacy = Path(agent_setup.agent_npm_runtime.private_root(shared=True)) / agent_setup._SPECS["dsh"]["pkg"]
+        with self.environments.staging_npm("dsh") as publish:
+            publish()
+
+    def uninstall(self, success=True):
+        jid = agent_setup._new_job("dsh", "uninstall")
+        agent_setup._run_npm_installation(jid, "dsh", "uninstall")
+        result = agent_setup.job(jid)
+        self.assertIs(result["ok"], success, result["detail"])
+        return result["detail"]
+
+    def test_last_adapter_removes_only_the_owned_host(self):
+        sibling = self.host.parent / "user-data"
+        sibling.write_text("keep")
+        self.assertIn("已清理", self.uninstall())
+        self.assertFalse(self.host.exists())
+        self.assertFalse(self.environments.owns_npm("dsh"))
+        self.assertEqual(sibling.read_text(), "keep")
+
+    @unittest.skipIf(os.name == "nt", "Creating directory symlinks may require elevation on Windows")
+    def test_data_root_alias_allows_owned_host_cleanup(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with (patch("app.services.local_base._data_root", return_value=str(alias)),
+              patch.object(agent_setup, "_data_root", return_value=str(alias))):
+            self.assertIn("已清理", self.uninstall())
+        self.assertFalse(self.host.exists())
+        self.assertFalse(self.environments.owns_npm("dsh"))
+        self.assertTrue(alias.is_symlink())
+
+    @unittest.skipIf(os.name == "nt", "Creating directory symlinks may require elevation on Windows")
+    def test_data_root_alias_does_not_authorize_links_below_it(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        for path in (self.host.parent, self.host, self.host / "node_modules", self.marker):
+            with self.subTest(path=path):
+                original = self.root / "preserved"
+                path.rename(original)
+                try:
+                    path.symlink_to(original, target_is_directory=original.is_dir())
+                    if path == self.host.parent:
+                        with self.assertRaisesRegex(RuntimeError, "unsafe"):
+                            self.runtime.remove_host(str(alias))
+                    else:
+                        self.assertIn("保留", self.runtime.remove_host(str(alias)))
+                    self.assertTrue(self.marker.is_file())
+                finally:
+                    path.unlink()
+                    original.rename(path)
+
+    def test_shared_copy_and_external_launcher_each_retain_the_host(self):
+        self.legacy.mkdir(parents=True)
+        self.assertIn("保留", self.uninstall())
+        self.assertTrue(self.marker.is_file())
+        self.detect.return_value = "external"
+        with (patch.object(agent_setup, "node_env", return_value={"ok": True, "nodePath": "node", "npmPath": "npm"}),
+              patch.object(agent_setup.agent_npm_runtime, "environment", return_value={}),
+              patch.object(agent_setup, "_stream", return_value=(0, "")) as stream):
+            self.assertIn("仍有", self.uninstall(False))
+            stream.side_effect = lambda *_args, **_kwargs: (self.legacy.rmdir() or 0, "")
+            self.assertIn("保留", self.uninstall())
+        self.assertTrue(self.marker.is_file())
+
+    def test_readers_and_installer_block_uninstall_before_adapter_removal(self):
+        with self.runtime.lock_host(str(self.host)), self.runtime.lock_host(str(self.host)):
+            self.uninstall(False)
+        with self.environments.install_lock("dsh"):
+            self.uninstall(False)
+        with self.runtime.lock_host(str(self.host), exclusive=True), self.assertRaises(OSError):
+            self.runtime.lock_host(str(self.host))
+        self.assertTrue(self.environments.owns_npm("dsh"))
+        self.assertTrue(self.marker.is_file())
+
+    def test_unverified_host_is_kept(self):
+        self.marker.write_text("{}")
+        self.assertIn("无法确认", self.uninstall())
+        self.assertTrue(self.marker.exists())
+
+    def test_unknown_files_or_detection_errors_prevent_removal(self):
+        user_file = self.host / "notes"
+        user_file.write_text("keep")
+        self.assertIn("保留", self.uninstall())
+        self.assertEqual(user_file.read_text(), "keep")
+        user_file.unlink()
+        with self.environments.staging_npm("dsh") as publish:
+            publish()
+        self.detect.side_effect = lambda key, errors: errors.append(PermissionError())
+        self.assertIn("无法核实", self.uninstall())
+        self.assertTrue(self.marker.is_file())
+
+    def test_replacement_and_failed_delete_do_not_report_cleanup(self):
+        original = Path.rename
+
+        def swap(path, dest):
+            if path == self.host:
+                original(path, path.with_name("previous"))
+                shutil.copytree(path.with_name("previous"), path)
+            return original(path, dest)
+
+        with patch.object(Path, "rename", swap):
+            self.assertIn("变更", self.uninstall())
+        self.assertTrue(self.marker.exists())
+        with self.environments.staging_npm("dsh") as publish:
+            publish()
+        remove = shutil.rmtree
+
+        def deny_host(path, *args, **kwargs):
+            if Path(path).name == self.host.name:
+                raise PermissionError
+            remove(path, *args, **kwargs)
+        with patch.object(shutil, "rmtree", deny_host):
+            self.assertIn("权限", self.uninstall(False))
+        self.assertTrue(self.marker.exists())
 
 
 if __name__ == "__main__":

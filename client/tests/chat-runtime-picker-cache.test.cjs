@@ -97,16 +97,19 @@ function fixture(t, initial = {}, selectDraftRuntime = id => ({ ok: true, adapte
   });
   context.window = context;
   vm.runInNewContext(fs.readFileSync(require.resolve('../components/panels/chat-runtime-picker.js'), 'utf8'), context);
-  const selected = [];
+  const selected = [], draftReads = [];
   const picker = context.ChatRuntimePicker.create(root, {
     state: () => state, say: value => notices.push(value), runtimeAvailability: value => projections.push(value),
     runtimeSelected: value => selected.push(value),
-    draft: { runtimes: force => load(state.draftId, force ? { force: true } : undefined, true),
-      selectRuntime: selectDraftRuntime },
+    draft: { runtimes: force => {
+      draftReads.push(state.draftId);
+      return context.ChatRuntimePicker.localInventory({ runtimes: query => load(state.draftId, query, true) },
+        force ? { force: true } : undefined);
+    }, selectRuntime: selectDraftRuntime },
   });
   t.after(() => picker.destroy());
   const pop = root.querySelector('.nchat-runtime-pop');
-  return { picker, state, button, pop, calls, projections, selections, selection, selectionResponses, selected, notices, context,
+  return { picker, state, button, pop, draftReads, calls, projections, selections, selection, selectionResponses, selected, notices, context,
     click: () => button.fire('click'), notify: () => notify?.(),
     owner(value) { owner = value; }, clock(value) { now = value; }, locale(value) { locale = value; },
     choose: id => pop.fire('click', { target: pop.querySelectorAll('[data-runtime]').find(row => row.dataset.runtime === id) }),
@@ -184,8 +187,70 @@ test('closing and reopening during preload joins the same request and retains it
   assert.equal(f.calls.length, 1);
 });
 
-test('host checkedAt bounds freshness and expiry reuses normal host cache semantics', async t => {
+test('a local list survives idle time and ref changes but a switch still uses the current conversation', async t => {
   const f = fixture(t); const first = f.click(); await settle();
+  f.calls[0].resolve(inventory('opencode', { checkedAt: 75000 })); await first; await f.click();
+  f.clock(3700000); f.state.ref = 'chat-b'; f.picker.render();
+  const next = f.click();
+  assert.doesNotMatch(f.pop.textContent, /正在读取/);
+  assert.equal(f.pop.querySelectorAll('[data-runtime]').length, 2);
+  await next;
+  f.state.busy = true; await f.choose('opencode');
+  assert.equal(f.selections.length, 0);
+  f.state.busy = false; await f.click(); await f.choose('opencode');
+  assert.deepEqual(f.selections, [{ref:'chat-b', id:'opencode'}]);
+  f.selection.resolve({ ok: true, adapterId: 'opencode' }); await f.picker.wait();
+  assert.equal(f.calls.length, 1);
+});
+
+test('a new local ref joins pending discovery without publishing to the prior conversation', async t => {
+  const f = fixture(t); const old = f.click(); await settle();
+  f.state.ref = 'chat-b'; f.picker.render(); const next = f.click(); await settle();
+  assert.equal(f.calls.length, 1);
+  f.calls[0].resolve(inventory('codex')); await Promise.all([old, next]);
+  assert.equal(f.projections.length, 1);
+  assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi', 'codex']);
+});
+
+test('declaration reads never start or await discovery and transient results remain retryable', async t => {
+  const f = fixture(t);
+  const api = { runtimes: query => {
+    const pending = deferred(); f.calls.push({query, ...pending}); return pending.promise;
+  } };
+  const {localInventory} = f.context.ChatRuntimePicker;
+  const metadata = localInventory(api, {catalogOnly:true});
+  const pending = localInventory(api);
+  assert.equal(localInventory(api), pending);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0].query.catalogOnly, true);
+  assert.equal(f.calls[0].query.picker, undefined);
+  assert.equal(f.calls[1].query.picker, true);
+  f.calls[0].resolve({ok:true,runtimes:[{id:'pi'}]});
+  assert.equal((await metadata).runtimes[0].id, 'pi');
+  assert.equal(await localInventory(api,{catalogOnly:true}), await metadata);
+  f.calls[1].resolve(inventory('qwen',{retryable:true})); await pending;
+  const retry = localInventory(api); assert.equal(f.calls.length, 3);
+  f.calls[2].resolve(inventory('codex')); await retry;
+  const opening = f.click();
+  assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi', 'codex']);
+  await opening; assert.equal(f.calls.length, 3);
+});
+
+test('a timed-out declaration read cannot capture the model retry or replace its result', async t => {
+  const { context } = fixture(t);
+  const { localInventory, releaseInventory } = context.ChatRuntimePicker;
+  const pending = deferred(), fresh = inventory('opencode');
+  const old = localInventory({ runtimes: () => pending.promise }, { catalogOnly: true });
+  releaseInventory(old);
+  const api = { runtimes: () => fresh };
+  assert.equal(await localInventory(api, { catalogOnly: true }), fresh);
+  pending.resolve(inventory('old'));
+  assert.equal(await old, null);
+  assert.equal(await localInventory({ runtimes: assert.fail }, { catalogOnly: true }), fresh);
+});
+
+test('cloud target expiry reuses normal host cache semantics', async t => {
+  const f = fixture(t, {cloudHandoff:{phase:'committed',ref:'remote'}}); const first = f.click(); await settle();
   f.calls[0].resolve(inventory('opencode', { checkedAt: 75000 })); await first; await f.click();
   f.clock(104999); await f.click(); await f.click(); assert.equal(f.calls.length, 1);
   f.clock(105000); const expired = f.click(); await settle();
@@ -248,7 +313,7 @@ test('returning to the same owner cannot revive or duplicate an older in-flight 
   assert.equal(f.projections.length, 1);
 });
 
-test('session, local-to-cloud and cloud-runner changes never reuse the previous inventory', async t => {
+test('local sessions share discovery but each remote target stays isolated', async t => {
   const f = fixture(t);
   const changes = [() => {}, () => { f.state.ref = 'chat-b'; },
     () => { f.state.cloudHandoff = { phase: 'committed', transferId: 'transfer-a', ref: 'remote-a', target: { runnerId: 'runner-a' } }; },
@@ -257,8 +322,35 @@ test('session, local-to-cloud and cloud-runner changes never reuse the previous 
     () => { f.state.cloudHandoff = null; }];
   for (let i = 0; i < changes.length; i++) {
     changes[i](); f.picker.render(); const open = f.click(); await settle();
-    assert.equal(f.calls.length, i + 1); f.calls[i].resolve(inventory()); await open; await f.click();
+    assert.equal(f.calls.length, [1,1,2,3,4,4][i]);
+    if (![1,5].includes(i)) f.calls.at(-1).resolve(inventory(i ? 'remote-' + i : 'opencode'));
+    await open;
+    assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime),
+      ['pi', f.state.cloudHandoff ? 'remote-' + i : 'opencode']);
+    await f.click();
   }
+});
+
+test('a closed picker reuses a configuration refresh already completed by a second view', async t => {
+  const f = fixture(t); const first = f.click(); await settle();
+  f.calls[0].resolve(inventory()); await first; await f.click(); f.notify();
+  const api = { runtimes: query => {
+    const pending = deferred(); f.calls.push({query, ...pending}); return pending.promise;
+  } };
+  const updated = f.context.ChatRuntimePicker.localInventory(api);
+  assert.equal(f.calls[1].query.force, true);
+  f.calls[1].resolve(inventory('qwen')); await updated;
+  const next = f.click();
+  assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi', 'qwen']);
+  await next; assert.equal(f.calls.length, 2);
+});
+
+test('empty availability cannot become a permanent picker result', async t => {
+  const f = fixture(t); const first = f.click(); await settle();
+  f.calls[0].resolve({ ok:true, runtimes:[], availableRuntimes:[] }); await first; await f.click();
+  const next = f.click(); await settle(); assert.equal(f.calls.length, 2);
+  f.calls[1].resolve(inventory()); await next;
+  assert.equal(f.pop.querySelectorAll('[data-runtime]').length, 2);
 });
 
 test('failed reads remain retryable and destroy suppresses late availability callbacks', async t => {
@@ -287,17 +379,26 @@ test('the draft picker waits for login verification and keeps the active runtime
   assert.match(f.pop.querySelector('.wc-runtime-missing-icon').title, /需登录/);
   assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi']);
   assert.equal(f.button.disabled, false);
+  await f.click(); f.state.draftId = 'draft-b'; f.picker.render();
+  const next = f.click(); await settle();
+  assert.equal(f.calls.length, 2, 'the next conversation must not keep a revoked login as ready');
+  assert.equal(f.calls[1].options.force, true);
+  f.calls[1].resolve(inventory('qwen')); await next;
+  assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi', 'qwen']);
 });
 
-test('draft inventory shares reads but resets when the draft identity changes', async t => {
+test('draft transitions hydrate draft preferences separately while sharing local discovery', async t => {
   const f = fixture(t, { ref: '', draftOnly: true, draftId: 'draft-a' });
   f.picker.render(); const first = f.click(); await settle();
   assert.equal(f.calls.length, 1); assert.equal(f.calls[0].draft, true);
   f.calls[0].resolve(inventory()); await first; await f.click(); await f.click(); await f.click();
   assert.equal(f.calls.length, 1);
-  f.state.draftId = 'draft-b'; f.picker.render(); const next = f.click(); await settle();
-  assert.equal(f.calls.length, 2); assert.equal(f.calls[1].ref, 'draft-b');
-  f.calls[1].resolve(inventory()); await next;
+  f.state.draftId = 'draft-b'; f.picker.render(); const next = f.click();
+  assert.equal(f.pop.querySelectorAll('[data-runtime]').length, 2);
+  assert.doesNotMatch(f.pop.textContent, /正在读取/);
+  await next;
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.draftReads, ['draft-a', 'draft-b']);
 });
 
 test('locale and same-owner auth renewal retain cached inventory without a readiness probe', async t => {

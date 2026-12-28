@@ -31,7 +31,7 @@ async function fixture(t, readPage) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const actor = { ...identity(), hub: 'http://127.0.0.1:' + server.address().port };
   const sync = create({ app: {}, identityOf: () => actor, localIdentityOf: () => actor,
-    store: { jobs: () => [] }, fetch: (_actor, url, options) => fetch(url, options) });
+    fetch: (_actor, url, options) => fetch(url, options) });
   t.after(async () => {
     await sync.close();
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });

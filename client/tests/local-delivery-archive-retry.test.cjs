@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { createHash } = require('node:crypto');
-const { create } = require('../main/conversation/local-delivery-archive');
+const { create, resolveDestination } = require('../main/conversation/local-delivery-archive');
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'delivery-archive-retry-'));
@@ -22,8 +22,9 @@ async function fixture(t) {
   const ids = indexed.delivery.items.map(item => item.artifactId);
   const result = await require('../main/conversation/delivery-package').prepare(handle, ids);
   const app = { getPath: () => data };
-  const target = path.join(data, 'delivery-archives', createHash('sha256').update(owner).digest('hex'),
-    result.manifest.revision, result.filename);
+  const input = { app, owner, result, guard: async () => {} };
+  // Select the production path without publishing or consuming a first-write fault.
+  const { target } = await resolveDestination(input);
   const calls = [], handlers = new Map(), frame = {};
   const event = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false,
     getURL: () => pathToFileURL(path.resolve(__dirname, '../desk.html')).href } };
@@ -33,10 +34,23 @@ async function fixture(t) {
     snapshotFiles: () => indexed,
     shell: { openPath: async file => { calls.push(['open', file]); return ''; },
       showItemInFolder: file => calls.push(['reveal', file]) } });
-  return { target, result, calls, input: { app, owner, result, guard: async () => {} },
+  return { target, result, calls, data, owner, input,
     action: name => handlers.get('conversation-delivery-' + name)(event, 'local', ids,
       { bundle: true, revision: result.manifest.revision }) };
 }
+
+test('resolving the fixture destination does not publish or consume a link failure', async t => {
+  const link = t.mock.method(fs, 'link', async () => {
+    throw Object.assign(Error('hard links unavailable'), { code: 'EPERM' });
+  });
+  const f = await fixture(t);
+  assert.equal(link.mock.callCount(), 0);
+  assert.deepEqual(await fs.readdir(f.data), []);
+  const published = await create(f.input);
+  assert.equal(link.mock.calls[0].arguments[1], f.target);
+  assert.notEqual(published, f.target);
+  assert.deepEqual(await fs.readFile(published), f.result.bytes);
+});
 
 for (const action of ['open-archive', 'open-local']) {
   test(`a partial archive write can be retried through ${action} without regenerating the delivery`, async t => {
@@ -58,8 +72,13 @@ for (const action of ['open-archive', 'open-local']) {
     const retried = await f.action(action);
     assert.equal(retried.ok, true, JSON.stringify(retried));
     assert.equal(leftover, null, 'the failed write must release its own destination');
-    assert.deepEqual(await fs.readFile(f.target), f.result.bytes);
-    assert.deepEqual(f.calls, [[action === 'open-archive' ? 'open' : 'reveal', f.target]]);
+    assert.equal(f.calls.length, 1);
+    const [[operation, published]] = f.calls;
+    assert.equal(operation, action === 'open-archive' ? 'open' : 'reveal');
+    assert.equal(path.basename(published), f.result.filename);
+    assert.equal(path.dirname(path.dirname(published)), path.dirname(path.dirname(f.target)));
+    assert.deepEqual(await fs.readFile(published), f.result.bytes);
+    assert.equal(await create(f.input), published, 'the published archive is reused even after a transient link failure');
   });
 }
 
@@ -284,4 +303,54 @@ test('an ordinary hard-link I/O failure is reported without attempting fallback 
   await assert.rejects(fs.stat(f.target), { code: 'ENOENT' });
   link.mock.restore(); rename.mock.restore();
   assert.equal(await create(f.input), f.target);
+});
+
+test('long bundle extraction uses a compact Windows path and preserves both legacy locations', async t => {
+  const f = await fixture(t);
+  const name = 'Web demo 测试 🧭 ' + 'a'.repeat(68) + '.zip';
+  f.result.filename = name;
+  const legacy = path.join(f.data, 'delivery-archives', createHash('sha256').update(f.owner).digest('hex'),
+    f.result.manifest.revision, name);
+  const compact = await create(f.input);
+  if (process.platform !== 'win32') {
+    assert.equal(compact, legacy);
+    return;
+  }
+  assert.equal(legacy.length - compact.length, 65);
+  assert.equal(await create(f.input), compact);
+  assert.notEqual(await create({ ...f.input, owner: 'another-user' }), compact);
+  const next = { ...f.result, manifest: { ...f.result.manifest, revision: '1'.repeat(64) } };
+  assert.notEqual(await create({ ...f.input, result: next }), compact);
+  const digest = createHash('sha256').update(f.result.manifest.revision + '\0' + name).digest('hex');
+  const fallback = path.join(path.dirname(path.dirname(legacy)), 'archive-' + digest, name);
+  for (const file of [fallback, legacy]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, f.result.bytes);
+    assert.equal(await create(f.input), file);
+    const edited = Buffer.from(f.result.bytes);
+    edited[0] ^= 1;
+    await fs.writeFile(file, edited);
+    await assert.rejects(create(f.input), { code: 'DELIVERY_ARCHIVE_INVALID' });
+    assert.deepEqual(await fs.readFile(file), edited);
+  }
+  assert.deepEqual(await fs.readFile(compact), f.result.bytes);
+});
+
+test('deep members affect automatic bundles only and link fallback keeps renamed files separate', async t => {
+  const f = await fixture(t);
+  const folder = path.join(f.data, 'delivery-archives', createHash('sha256').update(f.owner).digest('hex'),
+    f.result.manifest.revision);
+  const files = [{ path: 'assets/'.repeat(20) + 'index.js' }];
+  const manifest = { ...f.result.manifest, files };
+  const original = { ...f.result, filename: 'upload.zip', manifest: { ...manifest, kind: 'file' } };
+  assert.equal(await create({ ...f.input, result: original }), path.join(folder, 'upload.zip'));
+  t.mock.method(fs, 'link', async () => { throw Object.assign(Error('No links'), { code: 'EPERM' }); });
+  const publish = filename => create({ ...f.input, result: { ...f.result, filename, manifest } });
+  const [one, two] = await Promise.all([publish('web.zip'), publish('web.zip')]);
+  assert.equal(one, two);
+  const renamed = await publish('rename.ZIP');
+  assert.notEqual(path.dirname(one), path.dirname(renamed));
+  const parent = path.dirname(path.dirname(one));
+  assert.equal(parent, process.platform === 'win32' ? path.dirname(path.dirname(folder)) : path.dirname(folder));
+  for (const file of [one, renamed]) assert.deepEqual(await fs.readFile(file), f.result.bytes);
 });

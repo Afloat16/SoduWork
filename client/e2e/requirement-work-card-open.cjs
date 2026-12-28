@@ -19,9 +19,10 @@ const {app} = electron;
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const http = require('node:http'), vm = require('node:vm'), assert = require('node:assert/strict');
 const {createRequire} = require('node:module');
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-requirement-open-'));
-const profile = path.join(root, 'profile'), cwd = path.join(root, 'workspace');
-fs.mkdirSync(profile); fs.mkdirSync(cwd);
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-requirement-open-')));
+const profile = path.join(root, 'profile'), workRoot = path.join(root, 'workspace');
+const cwd = path.join(workRoot, 'temp', 'chat-' + require('node:crypto').randomUUID());
+fs.mkdirSync(profile); fs.mkdirSync(cwd, { recursive: true });
 const output = path.resolve(process.argv[2] || path.join(__dirname, '../../outputs/requirement-work-card-open'));
 fs.mkdirSync(output, {recursive: true});
 app.setPath('userData', profile); app.disableHardwareAcceleration();
@@ -90,7 +91,7 @@ function openHarness() {
     updateWorkloads: {guard: () => ({ok: true})},
     capabilities: {resolve: async () => ({catalog: {}, selectedSkills: [], capabilityIds: [], skills: [], capabilities: []})},
     capabilityGrantsOf: null, _skillDirs: () => [], _newSessionCwd: () => cwd, _defaultCwd: () => cwd,
-    workDir: () => cwd, attachments: {stage: async () => ({files: [], warnings: []})},
+    workDir: () => workRoot, attachments: {stage: async () => ({files: [], warnings: []})},
     _conf: () => ({mode: 'readonly'}), BrowserWindow: {fromWebContents: () => null},
     confirmFullAccess: async () => {throw Error('This readonly fixture must not request full access');},
     _entryContextPrompts: () => [], _awaitBounded: value => value, OPEN_TIMEOUT_MS: 45000,
@@ -162,11 +163,22 @@ app.whenReady().then(async () => {
   report.denied = {ok: denied.ok, reason: denied.reason};
   report.cases.push('The same owned draft rejects a different task before execution; its archive remains byte-identical.');
 
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  const originalBinding = workspaces.read(app, sessionId);
+  if (process.platform === 'darwin') {
+    // Simulate a reboot only in the isolated profile. Keep the directory and native archive intact.
+    await sharedHistory.register([found.entry]);
+    const key = require('node:crypto').createHash('sha256').update(sessionId).digest('hex');
+    const [dev, ino, birth] = originalBinding.identity.split(':').map(BigInt);
+    fs.writeFileSync(path.join(profile, 'conversation-workspaces', key + '.json'),
+      JSON.stringify({ ...originalBinding, identity: [dev + 1n, ino, birth].join(':') }));
+  }
   const restored = await controller.read(sessionId);
   assert.equal(restored.draftSelection?.modelProviderId, 'account-b');
   const opened = await bounded(openHarness()(taskId, restored.draftSelection), 'first Pi open from successful work card');
   assert.equal(opened.ok, true, opened.reason);
   assert.equal(opened.sessionId, sessionId);
+  assert.deepEqual(workspaces.read(app, sessionId), originalBinding);
   assert.deepEqual(opened.taskIds, [taskId]);
   assert.equal(opened.snapshot.modelSelection.providerId, 'account-b');
   assert(report.requests.some(row => row.route === '/api/v1/ai-proxy/config' && row.provider === 'account-b'));
@@ -175,7 +187,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(bindings()[0].data.tasks.map(task => task.taskId), [taskId]);
   assert(entries().every(row => row.type !== 'message'), 'Opening must not send a model message');
   const worker = runtime.diagnostics(app);
-  assert.equal(worker.transport, 'utilityProcess'); assert.notEqual(worker.pid, process.pid);
+  assert.equal(worker.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess'); assert.notEqual(worker.pid, process.pid);
   report.firstOpen = {sessionId, taskIds: opened.taskIds, workerPid: worker.pid, binding: bindings()[0]};
   fs.copyFileSync(archive, path.join(output, 'first-open-archive.jsonl'));
   report.cases.push('Production IPC first open authorizes the saved receipt against loopback Hub, opens the real Pi archive in utilityProcess and persists exactly one task binding.');

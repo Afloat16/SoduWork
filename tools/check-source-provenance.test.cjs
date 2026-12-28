@@ -40,6 +40,22 @@ test('missing notices, duplicate files, unsafe paths and unreviewed licenses fai
   component.notices = [{path: f.notice, sha256: digest('Original copyright and permission\n')}];
   component.license = 'LicenseRef-Unverified'; f.save(); assert.equal(check(f.root).ok, false);
 });
+test('only project material covered by the root notice can use the project license', t => {
+  const f = fixture(t), component = f.inventory.components[0];
+  component.license = 'LicenseRef-MITNC-1.0';
+  f.save();
+  assert.equal(check(f.root).ok, false);
+  f.write('LICENSE', 'Project terms\n');
+  component.notices = [{path: 'LICENSE', sha256: digest('Project terms\n')}];
+  f.save();
+  assert.equal(check(f.root).ok, false);
+  component.source = 'project:LICENSE';
+  f.save();
+  assert.equal(check(f.root).ok, true);
+  component.license = 'MIT';
+  f.save();
+  assert.equal(check(f.root).ok, false);
+});
 test('the inventory cannot narrow its roots to conceal newly imported code', t => {
   const f = fixture(t); f.inventory.roots = ['client/vendor/']; f.save();
   assert.match(check(f.root).errors.join('\n'), /Invalid source provenance scope/);

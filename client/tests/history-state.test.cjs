@@ -59,6 +59,22 @@ test('archived turns cut off before the model finished are not completed', () =>
     { type: 'model_change' }]), 'interrupted');
 });
 
+test('an explicitly empty assistant stop stays incomplete when reopening the archive', () => {
+  for (const content of [[], [{ type: 'text', text: ' ' }]]) {
+    const entries = [message('user'), message('assistant', { stopReason: 'toolUse' }),
+      message('toolResult'), message('assistant', { stopReason: 'stop', content })];
+    const index = historyState.archiveTurn();
+    entries.forEach(entry => index.observe(entry));
+    assert.equal(index.state(), 'incomplete');
+    assert.equal(historyState.archivedTurnState(entries), 'incomplete');
+    const acc = require('../main/pi-session/event-stream').create();
+    for (const entry of entries) acc.push({ type: 'message_end', replay: true, message: entry.message });
+    assert.equal(acc.status(), 'incomplete');
+    index.observe(message('assistant', { stopReason: 'stop', content: [{ type: 'text', text: 'Done.' }] }));
+    assert.equal(index.state(), 'idle');
+  }
+});
+
 test('archived turns that ended normally or were stopped keep their state', () => {
   const user = message('user');
   assert.equal(historyState.archivedTurnState([user, message('assistant', { stopReason: 'stop' })]), 'idle');

@@ -155,6 +155,7 @@ function fixture(globals = {}, onInvoke = async () => true) {
   const selected = scope.PluginUIHost.actions()[0];
   const mention = { action: () => selected };
   vm.runInNewContext(routeSource, scope);
+  vm.runInNewContext(read('compose-surface.js'), scope);
   vm.runInNewContext(composeSource, scope);
   return { scope, mention, selected };
 }
@@ -254,8 +255,12 @@ test('unfinished requirement does not capture an unselected ordinary chat turn',
 
 test('blank compose entry restores selected content and stage when work sheet opening fails', async () => {
   const notices = [], events = [];
+  const root = { dataset: { composeStage: 'compose' } };
+  let openingStage;
   const { scope, mention } = fixture({
-    NativeChat: { prepare() {}, async openWorkAction() { throw new Error('sheet unavailable'); } },
+    document: { documentElement: root, getElementById: () => null },
+    NativeChat: { prepare() { openingStage = root.dataset.composeStage; },
+      async openWorkAction() { throw new Error('sheet unavailable'); } },
     petSay: value => notices.push(value), console: { error() {} },
   });
   const input = { value: '整理需求', style: { height: '68px' },
@@ -267,7 +272,9 @@ test('blank compose entry restores selected content and stage when work sheet op
   assert.equal(result.handled, true);
   assert.equal(result.accepted, false);
   assert.equal(input.value, '整理需求');
+  assert.equal(openingStage, 'chat');
   assert.equal(panel.dataset.stage, 'compose');
+  assert.equal(root.dataset.composeStage, 'compose');
   assert.deepEqual(events, ['input', 'input', 'focus']);
   assert.equal(notices.at(-1), '这次没有打开工作表单，内容已经保留，请重试');
 });

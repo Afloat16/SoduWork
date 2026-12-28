@@ -179,8 +179,6 @@
 .contract-node-facts b { overflow: hidden; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .contract-node-caps { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .contract-node-caps i { padding: 3px 6px; border-radius: 5px; color: var(--ink-3); background: var(--surface-1); font-size: max(var(--font-min-readable, 14.5px), 12px); font-style: normal; white-space: nowrap; }
-.workflow-contract-panel.compact .workflow-contract-list article { grid-template-columns: 28px 130px minmax(180px, 1fr); }
-.workflow-contract-panel.compact .contract-node-caps { display: none; }
 
 @media (max-width: 900px) {
   .author-boundary { grid-template-columns: 1fr; }

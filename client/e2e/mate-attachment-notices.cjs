@@ -126,7 +126,10 @@ if (typeof electron === 'string') {
       assert.deepEqual(await js('toasts'), []);
       preview.destroy(); await wait(100);
     }
+    assert.equal(await js('noticeUnread()'), 1);
     await verifyPreview(openSelector);
+    await until('noticeUnread() === 0');
+    assert.equal((await call('mateMessages', 'received')).items[0].status, 'read');
     fs.writeFileSync(path.join(output, 'recipient-message.png'), (await win.webContents.capturePage()).toPNG());
     report.cases.push('Recipient opens the TXT card in a real sandboxed static preview; embedded markup stays literal');
     const script = message.attachments.find(row => row.name.endsWith('.command'));
@@ -134,7 +137,6 @@ if (typeof electron === 'string') {
     const deniedScript = await js(`soduWorkAPI.previewAttachment({url:SoduWorkAPI.attachmentUrl(${JSON.stringify(scriptMetadata)}),filename:'unsafe.command'}).then(()=>'',error=>error.message)`);
     assert.match(deniedScript, /不支持直接打开/);
     report.cases.push('Executable attachments remain blocked from opening or system execution');
-    await call('markMateMessageRead', message.id);
     await call('clientLogin', { account: 'sender' });
     // The full desktop periodically refreshes both folders; this fixture has no global tick.
     await js('MateNoticeSync.refresh()');

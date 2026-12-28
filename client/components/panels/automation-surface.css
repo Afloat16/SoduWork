@@ -1,8 +1,7 @@
 /* Automation: a quiet schedule book. Time, work and execution each have one place. */
 #schPanel{
-  --auto-paper:var(--bg-0);--auto-canvas:var(--bg-0);--auto-ink:var(--ink);
+  --auto-paper:var(--bg-0);--auto-canvas:var(--ws-main-bg,var(--bg-0));--auto-ink:var(--ink);
   --auto-muted:var(--ink-3);--auto-line:var(--line);
-  --ws-main-bg:var(--auto-paper);
   background:var(--auto-paper);
 }
 html[data-desk-panel="workspace"] #schPanel > .sch-body,
@@ -89,7 +88,7 @@ html[data-desk-panel="workspace"] #schPanel > .sch-body > :is(.sch-recipes,.sch-
 #schPanel .sch-i-last{font:400 var(--ui-font-12, 12px)/1.45 var(--font-ui)!important;color:var(--auto-muted)}
 #schPanel .sch-i-ops{gap:3px;margin-left:auto}
 #schPanel .sch-i-ops .sch-icon-action{border-radius:8px}
-#schPanel .sch-i-ops .sch-icon-action[data-act="run"]{border-color:color-mix(in srgb,var(--accent) 15%,var(--line));background:var(--accent-soft);color:var(--accent)}
+#schPanel .sch-i-ops .sch-icon-action[data-act="run"]{border-color:color-mix(in srgb,var(--accent) 15%,var(--line));background:var(--action-subtle,var(--accent-soft));color:var(--accent)}
 #schPanel .sch-i-ops .sch-icon-action[data-act="run"]:hover:not(:disabled){background:var(--accent-soft-2);color:var(--accent-hover,var(--accent));border-color:color-mix(in srgb,var(--accent) 25%,var(--line))}
 /* Templates stay useful without competing with saved automation. */
 #schPanel .sch-recipes{margin:0 auto 24px!important;padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important}
@@ -113,9 +112,9 @@ html[data-desk-panel="workspace"] #schPanel > .sch-body > :is(.sch-recipes,.sch-
 #schPanel .sch-recipes button:is(:hover,:focus-visible) em{color:var(--accent)!important}
 #schPanel .sch-recipes button em svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #schPanel .sch-recipes button:focus-visible,#schPanel summary:focus-visible{outline:2px solid var(--accent)!important;outline-offset:3px}
-#schPanel .sk-empty{box-sizing:border-box;min-height:230px;padding:36px 20px!important;gap:10px}
-#schPanel .sk-empty > b{font:600 var(--ui-font-17, 17px)/1.5 var(--font-ui)}
-#schPanel .sk-empty > span:not(.sk-empty-ico){font:400 var(--ui-font-14-5, 14.5px)/1.7 var(--font-ui);color:var(--auto-muted)}
+#schPanel .sk-empty{box-sizing:border-box;min-height:296px;padding:30px 20px!important;gap:9px}
+#schPanel .sk-empty > b{font:600 var(--ui-font-16, 16px)/1.45 var(--font-ui);color:var(--ink-2)}
+#schPanel .sk-empty > span:not(.sk-empty-ico){font:400 var(--ui-font-13, 13px)/1.7 var(--font-ui);color:var(--auto-muted)}
 #schPanel .sk-empty-eg{display:none}
 @container automation-content (min-width:860px){
   #schPanel .sch-list{grid-template-columns:repeat(2,minmax(0,1fr))}

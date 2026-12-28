@@ -9,6 +9,7 @@ const profile=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'soduwork-pla
 app.setPath('userData',profile);
 const runtime=require('../main/platform-connections/runtime.cjs');
 const feishu=require('../main/platform-connections/feishu.cjs');
+const lifecycle=require('../main/platform-connections/account-lifecycle.cjs');
 const auth=require('../main/platform-connections/feishu-auth.cjs');
 const realPaths=runtime.paths,realExecute=runtime.execute,realFetch=global.fetch;
 let toolPrefix,sdk,sdkVersion;
@@ -34,8 +35,8 @@ try{
  // a modal dialog and leave headless CI waiting for a user who cannot dismiss it.
  process.exit(1);
 }
-let opened=0,cancelled=0,registrationAllowed=false,userAllowed=false,registrations=0,loginAttempts=0;
-let mcpConfig=null,probeTools=[],refreshes=0;
+let opened=0,cancelled=0,registrationAllowed=false,userAllowed=false,userDenied=false,registrations=0,loginAttempts=0;
+let mcpConfig=null,probeTools=[],refreshes=0,maskedProbes=0;
 const ownedPorts=new Set();
 runtime.paths=(...args)=>{const p=realPaths(...args);if(args[1]==='feishu')p.prefix=toolPrefix;return p;};
 runtime.execute=(command,args,options)=>{
@@ -52,7 +53,7 @@ sdk.defaultHttpInstance.post=async(url,body)=>{
   return{verification_uri_complete:'https://accounts.feishu.cn/oauth/app/registration?user_code=APP-FIXTURE',device_code:'fixture-registration-private',expires_in:600,interval:0.05};
  }
  assert.equal(form.get('device_code'),'fixture-registration-private');
- return registrationAllowed?{client_id:'cli_fixture',client_secret:'fixture-secret',user_info:{tenant_brand:'feishu'}}:{error:'authorization_pending'};
+ return registrationAllowed?{client_id:'cli_fixture',client_secret:'fixture-secret',user_info:{tenant_brand:'feishu',open_id:'ou_fixture'}}:{error:'authorization_pending'};
 };
 async function rpc(selected,method,params={}){
  const result=await realFetch(selected.url,{method:'POST',headers:{...selected.headers,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
@@ -84,16 +85,17 @@ global.fetch=async(url,options)=>{
   const form=new URLSearchParams(options.body);assert.equal(form.get('client_secret'),'fixture-secret');
   if(form.get('grant_type')==='refresh_token'){refreshes++;return reply({access_token:'fixture-rotated-access',refresh_token:'fixture-rotated-refresh',expires_in:7200});}
   assert.equal(form.get('device_code'),'fixture-user-device-private');
+  if(userDenied)return reply({error:'access_denied',error_description:'private-provider-detail'});
   return reply(userAllowed?{access_token:'fixture-personal-access',refresh_token:'fixture-refresh',expires_in:7200}:{error:'authorization_pending'});
  }
  if(url==='https://open.feishu.cn/open-apis/authen/v1/user_info'){
   assert.ok(['Bearer fixture-personal-access','Bearer fixture-rotated-access'].includes(options.headers.Authorization));
-  return reply({code:0,data:{open_id:'ou_fixture',name:'测试账号（隔离环境）'}});
+  return reply({code:0,data:{open_id:'ou_fixture',tenant_key:'fixture-org',name:'测试账号（隔离环境）'}});
  }
  if(url===hub+'/api/v1/mcp-servers/probe'){
   const selected=JSON.parse(options.body);
   if(selected.headers.Authorization==='••••'){
-    assert.equal(selected.id,mcpConfig.id);selected.headers={...mcpConfig.headers};
+    assert.equal(selected.id,mcpConfig.id);selected.headers={...mcpConfig.headers};maskedProbes++;
   }
   const init=await rpc(selected,'initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'soduwork-qa',version:'1'}});
   assert.ok(init.serverInfo.name.includes('Feishu'));probeTools=(await rpc(selected,'tools/list')).tools;
@@ -103,7 +105,16 @@ global.fetch=async(url,options)=>{
   const body=JSON.parse(options.body);assert.equal(options.method,'POST');assert.equal(body.original?.id||null,mcpConfig?.id||null);
   mcpConfig=body.server;ownedPorts.add(Number(new URL(mcpConfig.url).port));return reply({ok:true});
  }
- if(url===hub+'/api/v1/mcp-servers')return reply({personal:mcpConfig?[{...mcpConfig,headers:{Authorization:'••••'}}]:[],company:[],enabledCompany:[]});
+ if(mcpConfig&&url===hub+'/api/v1/mcp-servers/'+encodeURIComponent(mcpConfig.id)&&options.method==='DELETE'){
+  const {original}=JSON.parse(options.body);
+  assert.deepEqual(original,{...mcpConfig,headers:{Authorization:'••••'},deletionRevision:'fixture'});
+  mcpConfig=null;
+  return reply({ok:true,personal:[]});
+ }
+ if(url===hub+'/api/v1/mcp-servers'){
+  const revision=options.headers['X-SoduWork-Deletion-Revision']==='1'?{deletionRevision:'fixture'}:{};
+  return reply({personal:mcpConfig?[{...mcpConfig,headers:{Authorization:'••••'},...revision}]:[],company:[],enabledCompany:[]});
+ }
  if(String(url).startsWith('http://127.0.0.1:'))return realFetch(url,options);
  assert.equal(url,hub+'/api/v1/clients/enroll');
  assert.equal(JSON.parse(options.body).device,'device');
@@ -189,11 +200,34 @@ app.whenReady().then(async()=>{
  await click('capPlatformStart');await until("document.getElementById('capPlatformAuthOpen').textContent==='前往飞书扫码授权'&&!document.getElementById('capPlatformAuth').hidden");
  assert.equal(registrations,1);assert.equal(loginAttempts,2);
  await click('capPlatformClose');await run("testOpen('feishu')");await until("!document.getElementById('capPlatformAuth').hidden");
+ userDenied=true;
+ await until("document.getElementById('capPlatformState').textContent==='飞书授权未完成'");
+ const denied=await service.status('feishu');
+ assert.equal(denied.authIssue,'access_denied');assert.equal(denied.connected,false);
+ assert.equal(denied.authUrl,'');assert.equal(denied.userCode,'');assert.equal(mcpConfig,null);
+ assert.ok(!JSON.stringify(denied).includes('private'));
+ await run("document.querySelector('#capPlatformReason summary').click()");
+ assert.ok((await run("document.querySelector('.modal').innerText")).includes('飞书未说明具体原因'));
+ await ownUI('feishu');
+ assert.equal(loginAttempts,2);
+ userDenied=false;
+ await click('capPlatformSwitch');
+ await until("!document.getElementById('capPlatformAuth').hidden&&document.getElementById('capPlatformHint').textContent.includes('切换账号')");
+ assert.equal(registrations,1);assert.equal(loginAttempts,3);
+ checks.push('Feishu: denial clears the challenge and offers explicit account switching without a second app registration');
  await click('capPlatformAuthOpen');userAllowed=true;
  await until("document.getElementById('capPlatformState').dataset.state==='connected'");
  const state=await run("soduWorkAPI.platformConnections.status('feishu')");assert.equal(state.connected,true);
  for(const secret of ['fixture-secret','fixture-personal-access','fixture-refresh'])assert.ok(!JSON.stringify(state).includes(secret));
  assert.ok(probeTools.every(t=>!t.name.includes('message_create')));
+ for(const tool of ['im_v1_chat_list','docx_builtin_search','docx_v1_document_rawContent','wiki_v2_space_getNode',
+  'wiki_v1_node_search','bitable_v1_appTable_list','bitable_v1_appTableField_list','bitable_v1_appTableRecord_search']){
+  assert.ok(probeTools.some(entry=>entry.name===tool),tool+' missing in '+probeTools.map(entry=>entry.name).join(', '));
+ }
+ assert.equal(await feishu.ownsActiveRegistration(await identityOf(),mcpConfig),true);
+ for(const patch of [{id:'wrong'},{url:'http://127.0.0.1:65536/mcp'},{name:'alias'},{approved:false}]){
+  assert.equal(await feishu.ownsActiveRegistration(await identityOf(),{...mcpConfig,...patch}),false);
+ }
  const docTool=probeTools.find(t=>t.name.includes('rawContent'));assert.ok(docTool,'user document tool available');
  const doc=await rpc(mcpConfig,'tools/call',{name:docTool.name,arguments:{path:{document_id:'doc-fixture'}}});
  assert.ok(JSON.stringify(doc).includes('Isolated personal document'),JSON.stringify(doc));
@@ -201,7 +235,7 @@ app.whenReady().then(async()=>{
  assert.ok(saved,'environment-bound Feishu credentials must be encrypted and persisted');
  assert.equal(saved.port,Number(new URL(mcpConfig.url).port));
  saved.expiresAt=1;feishu.save(app,scope,saved,safeStorage);
- await feishu.ensureToken(app,scope,saved,safeStorage,identityOf);
+ assert.equal(await feishu.ownsActiveRegistration(await identityOf(),mcpConfig,{verify:true}),true);
  assert.equal(refreshes,1);
  const rotated=await rpc(mcpConfig,'tools/call',{name:docTool.name,arguments:{path:{document_id:'doc-fixture'}}});
  assert.ok(JSON.stringify(rotated).includes('Isolated document after token refresh'),JSON.stringify(rotated));
@@ -213,11 +247,19 @@ app.whenReady().then(async()=>{
  await click('capPlatformStart');await until("!document.getElementById('capPlatformAuth').hidden");
  finishDingtalk();await until("document.getElementById('capPlatformState').dataset.state==='connected'");
  checks.push('DingTalk browser completion triggers CLI status verification and updates the open dialog');
- const localScope=runtime.platformScope(app,await identityOf(),'feishu');
- mcpConfig.id='previous-'+localScope.slice(0,23);
- feishu.closeScope(localScope);
+ feishu.closeScope(scope);
+ // A legacy client saved the same scoped ID in the Hub, encrypted grant and lifecycle marker.
+ // Changing only the Hub row is a replacement and must block automatic restoration.
+ const legacyId='previous-'+scope.slice(0,23);
+ const grant=feishu.read(app,scope,safeStorage);
+ grant.registration.id=legacyId;
+ feishu.save(app,scope,grant,safeStorage);
+ lifecycle.bindRegistration(app,scope,legacyId,grant.registration.url);
+ mcpConfig.id=legacyId;
  await run("testOpen('feishu')");await until("document.getElementById('capPlatformState').dataset.state==='connected'");
- assert.equal(mcpConfig.id,'previous-'+localScope.slice(0,23));
+ assert.equal(maskedProbes,1);
+ assert.equal(mcpConfig.id,legacyId);
+ assert.equal(await feishu.ownsActiveRegistration(await identityOf(),mcpConfig),true);
  checks.push('Feishu reuses the older scoped ID only after a masked credential reaches the authenticated loopback proxy');
  const originalScope=runtime.scope(await identityOf());
  activeSession=fixtures.renewed;
@@ -228,14 +270,37 @@ app.whenReady().then(async()=>{
  await clearSession(login.session,false);
  assert.equal((await run("soduWorkAPI.deviceAuthStatus()")).sessionReady,true);
  checks.push('session refresh uses real ensureSession; same user retains existing platform account');
+ const ding=await run("soduWorkAPI.platformConnections.status('dingtalk')");
+ assert.ok(ding.connected && ding.removalToken);
+ const uninstallDing="soduWorkAPI.platformConnections.uninstall('dingtalk',"+JSON.stringify({connectionId:ding.connectionId,removalToken:ding.removalToken})+")";
+ const removed=await run(uninstallDing);
+ assert.equal(removed.removed,true);
+ assert.equal(removed.connectionId,ding.connectionId);
+ dingtalkAuthorized=false;
+ assert.equal((await run("soduWorkAPI.platformConnections.list('dingtalk')")).items.some(row=>row.added),false);
+ assert.equal((await run(uninstallDing)).ok,false);
+ assert.equal((await run("soduWorkAPI.platformConnections.status('feishu')")).connected,true);
+ checks.push('Uninstall removes only the selected account through the real preload and rejects stale confirmations');
  activeSession=fixtures.two;
  await expireSession(fixtures.renewed);
  const switched=await run("soduWorkAPI.platformConnections.status('feishu')");
  assert.equal(switched.ok,true);assert.equal(switched.connected,false);
+ assert.equal(await feishu.ownsActiveRegistration(await identityOf(),mcpConfig),false);
  assert.notEqual(runtime.scope(await identityOf()),originalScope);
  checks.push('account switch cannot inherit previous user connection state');
- enrollmentAllowed=false;
+ activeSession=fixtures.one;
  await expireSession(fixtures.two);
+ const restored=await run("soduWorkAPI.platformConnections.list('feishu')");
+ const restoredRow=restored.items.find(row=>row.connectionId==='default');
+ assert.ok(restoredRow.connected&&restoredRow.removalToken);
+ const removeFeishu={connectionId:restoredRow.connectionId,removalToken:restoredRow.removalToken};
+ const receipt=await run("soduWorkAPI.platformConnections.uninstall('feishu',"+JSON.stringify(removeFeishu)+")");
+ assert.equal(receipt.removed,true,receipt.reason);
+ assert.equal(mcpConfig,null);
+ assert.equal((await run("soduWorkAPI.platformConnections.list('feishu')")).items.some(row=>row.added),false);
+ checks.push('Switching back restores the signed-in account, then uninstall clears its Feishu registration and profile');
+ enrollmentAllowed=false;
+ await expireSession(fixtures.one);
  await run("testOpen('wecom')");await until("document.getElementById('capPlatformState').dataset.state==='error'");
  assert.ok((await run("document.getElementById('capPlatformNote').textContent")).includes('登录 SoduWork'));
  assert.equal((await run("soduWorkAPI.platformConnections.connect('dingtalk')")).ok,false);

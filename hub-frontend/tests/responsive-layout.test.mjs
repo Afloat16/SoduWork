@@ -27,6 +27,16 @@ test('measured lists are not capped below their available height on large monito
   }
 })
 
+test('online status paint stays on status dots and never fills text inside a selected control', async () => {
+  const sheet = postcss.parse(await fs.readFile(new URL('../src/styles.css', import.meta.url), 'utf8'))
+  const selectors = []
+  sheet.walkRules(rule => selectors.push(...rule.selectors))
+  for (const state of ['on', 'off']) {
+    assert.ok(selectors.includes('.status-dot.' + state + ' > i'))
+    assert.ok(!selectors.some(selector => selector.replace(/\s*>\s*|\s+/g, ' ') === '.' + state + ' i'))
+  }
+})
+
 test('dialog and secondary layouts load before the final containment guards', async () => {
   const source = await fs.readFile(new URL('../src/main.jsx', import.meta.url), 'utf8')
   const end = source.indexOf("import './layout-safety.css'")

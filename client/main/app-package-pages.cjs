@@ -60,6 +60,13 @@ async function prepare(deps, raw) {
     catch (error) { if (remote) await cache.request({ ...input, action: 'clear' }); throw error; }
     if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化，请重新打开即用');
     const result = conditional.unchanged ? cached.result : await cache.request({ ...input, action, value, etag: conditional.nextEtag });
+    // The same cached resource revision supplies its source identity. Editing
+    // an enterprise app or keeping a local copy does not grant permission to run it.
+    const sourcePluginId = result?.definition?.sourcePluginId || result?.sourcePluginId;
+    if (!remote && sourcePluginId && !deps.offlinePackagePreflight) {
+      await require('./plugin-source-access').check({ app:deps.app, identityOf:deps.authenticatedIdentityOf || deps.identityOf,
+        fetchImpl:deps.fetchImpl, sourceIds:[sourcePluginId], action:'use' });
+    }
     if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化，请重新打开即用');
     return result;
   };
@@ -96,11 +103,6 @@ async function prepare(deps, raw) {
           if ((definition.versionId || definition.checksum) !== page.mediaVersion) return new Response(null, { status: 409 });
           const binding = { pluginId: page.pluginId, origin: target.origin, key: definition.key, sourcePluginId:definition.sourcePluginId, sharedMedia: definition.sharedMedia };
           if (page.pluginId.startsWith('local:')) {
-            if (binding.sourcePluginId && !deps.offlinePackagePreflight) {
-              await require('./plugin-source-access').check({ app:deps.app, identityOf:deps.authenticatedIdentityOf || deps.identityOf,
-                fetchImpl:deps.fetchImpl, sourceIds:[binding.sourcePluginId], action:'use' });
-              page.assertActive();
-            }
             return await require('./personal-plugin-shared-media.cjs').response(deps.app, binding, request, pathname, page.assertActive);
           }
           return await require('./plugin-shared-media.cjs').response(deps, binding, definition.versionId, request, pathname, page.assertActive);

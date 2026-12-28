@@ -1,14 +1,8 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api.js'
 import { Icon, Modal, SelectMenu } from '../ui.jsx'
-
-const FALLBACK_KINDS = localeMap(() => ([
-  { key: 'hosted', name: '托管智能体', modelPick: false },
-  { key: 'local:pi', name: 'Pi', modelPick: true },
-  { key: 'local:opencode', name: 'OpenCode', modelPick: true },
-  { key: 'local:codex', name: 'Codex', modelPick: false },
-]))
+import { FALLBACK_KINDS, updateSecretRef } from './PluginDialogParts.jsx'
 
 const fmt = (ms) => ms
   ? new Date(ms).toLocaleString(getLocale(), { hour12: false })
@@ -26,7 +20,7 @@ function friendlyError(message) {
 export function PublicationEvaluationPanel({
   version, data, busy, onStart, onReview, onCancel,
 }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [launchCase, setLaunchCase] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const cases = ((version.capabilities || {}).evaluationCases || [])
@@ -128,7 +122,7 @@ export function PublicationEvaluationPanel({
 function EvaluationCase({
   caseItem, run, busy, needsSetup, onStart, onAdvanced, onReview, onCancel,
 }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [note, setNote] = useState('')
   const [rejecting, setRejecting] = useState(false)
   const active = run && ['queued', 'running'].includes(run.state)
@@ -309,12 +303,7 @@ function EvaluationLaunchModal({ version, caseItem, busy, onClose, onStart }) {
   }, [version.id])
 
   function setSecret(name, value) {
-    setSecretRefs((old) => {
-      const next = { ...old }
-      if (value) next[name] = value
-      else delete next[name]
-      return next
-    })
+    setSecretRefs(old => updateSecretRef(old, name, value))
   }
 
   async function submit() {

@@ -20,6 +20,7 @@ let _processCredential = '';
 let _identityOf = null;
 let _sessionOf = null;
 let _localOwnerOf = null;
+let _onStarted = null;
 let _canConnect = () => true;
 const _ownedRunners = new Map();
 const _runnerStops = new Set();
@@ -100,7 +101,10 @@ function _skillRoots(app, resourceRoot = process.resourcesPath) {
 function _runnerEnv(base, deviceSecret, app, resourceRoot) {
   const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
-  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
+  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase()) ||
+    /^(?:CONNECTOR_|SODUWORK_CONNECTOR_|AUTH_SECRET$|DATABASE_URL$|ADMIN_PASS$)/i.test(key)) delete env[key]; });
+  if (process.platform === 'darwin' && app?.getPath)
+    env.SODUWORK_PRIVATE_PATHS = JSON.stringify(require('./agent-runtime/connector-isolation.cjs').privatePaths(app, env));
   require('./runner-museapp-environment.cjs').applyToRunner(env);
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');
   /*
@@ -138,28 +142,36 @@ function _configPath(app) {
   return path.join(_dir(app), 'config.json');
 }
 
-function _writeConfig(app, encoded) {
+function _persistConfig(app, encoded, encodedFile) {
   const dir = _dir(app);
   const file = _configPath(app);
-  const next = file + '.next';
+  // Compare the actual file, not _lastConfig: a heartbeat must still repair
+  // deleted files, legacy credentials and externally changed permissions.
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const singleFile = stat?.isFile() && stat.nlink === 1;
+  if (encodedFile === encoded && singleFile && (process.platform === 'win32' ||
+      (stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600))) return;
+  const next = file + '.next-' + crypto.randomUUID();
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(next, encoded, { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(next, encoded, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   try { fs.renameSync(next, file); }
   catch (e) {
-    /* Use copying when managed filesystems reject same-directory rename with EXDEV. */
-    if (e && e.code === 'EXDEV') {
-      fs.copyFileSync(next, file);
-      fs.rmSync(next, { force: true });
-    } else {
-      try { fs.unlinkSync(next); } catch (_) {}
-      throw e;
-    }
+    try {
+      /* Use copying when managed filesystems reject same-directory rename with EXDEV. */
+      if (e && e.code === 'EXDEV') {
+        if (stat && !singleFile) fs.unlinkSync(file);
+        fs.copyFileSync(next, file, singleFile ? 0 : fs.constants.COPYFILE_EXCL);
+        if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+      } else throw e;
+    } finally { fs.rmSync(next, { force: true }); }
   }
 }
 
-function _rawConfig(app) {
-  try { return JSON.parse(fs.readFileSync(_configPath(app), 'utf8')) || {}; }
-  catch (e) { return {}; }
+function _configSnapshot(app) {
+  try {
+    const encoded = fs.readFileSync(_configPath(app), 'utf8');
+    return { raw: JSON.parse(encoded) || {}, encoded };
+  } catch (e) { return { raw: {} }; }
 }
 
 function _grants(value) {
@@ -169,7 +181,7 @@ function _grants(value) {
 }
 
 function capabilityGrants(app) {
-  return _grants(_migrateRaw(_rawConfig(app)).capabilityGrants);
+  return _grants(_migrateRaw(_configSnapshot(app).raw).capabilityGrants);
 }
 
 function _migrateRaw(value) {
@@ -326,9 +338,7 @@ function _readConfig(app) {
      * Persist configuration migrations before spawning Runner. Updating only memory can let it
      * register stale settings while later comparisons incorrectly suppress restart.
      */
-    if (JSON.stringify(raw) !== encoded) {
-      _writeConfig(app, encoded);
-    }
+    _persistConfig(app, encoded, encodedFile);
     return clean;
   }
   catch (e) { _lastError = String(e && e.message || e); return null; }
@@ -394,6 +404,27 @@ function _consumeRunnerLines(lines, logPath, child) {
 }
 
 const modelCapabilitiesByProcess = new WeakMap();
+
+// Discovery and admission both report the Runner's static model contract.
+// Retain only matching, immutable catalog fields, never the permission probe,
+// account information or the mutable response returned to the caller.
+function rememberModelCapabilities(child, key, data) {
+  const spec = require('./agent-runtime/runtime-catalog').runtime(key);
+  if (!spec?.vendorModels && !spec?.managedProvider) return;
+  const { vendorModels, managedProvider, managedReasoning } = spec;
+  let verified = modelCapabilitiesByProcess.get(child);
+  if (!data || (data.key !== undefined && data.key !== key) ||
+      (vendorModels && data.vendorModels !== true) ||
+      (managedProvider && data.managedProvider !== managedProvider) ||
+      (managedReasoning?.length && (!Array.isArray(data.managedReasoning) ||
+        !managedReasoning.every(level => data.managedReasoning.includes(level))))) {
+    verified?.delete(key);
+    return;
+  }
+  if (!verified) modelCapabilitiesByProcess.set(child, verified = new Map());
+  verified.set(key, { vendorModels, managedProvider, managedReasoning });
+}
+
 async function rpc(op, payload = {}, timeoutMs = 30000) {
   const child = _proc;
   if (!child || child.killed || !child.stdin || !child.stdin.writable) {
@@ -408,26 +439,25 @@ async function rpc(op, payload = {}, timeoutMs = 30000) {
     if (vendor && (!spec?.vendorModels || llm))
       return { ok: false, uncertain: false, error: '厂商模型请求包含无效的模型来源' };
     if (vendor || spec?.managedProvider) {
-      let verified = modelCapabilitiesByProcess.get(child);
-      if (!verified) modelCapabilitiesByProcess.set(child, verified = new Map());
-      let capabilities = verified.get(key);
+      let capabilities = modelCapabilitiesByProcess.get(child)?.get(key);
       if (!capabilities) {
         const probe = await rpc('runtime.detect', { key, accessControlOnly: true }, 15000);
-        capabilities = _proc === child && probe?.ok ? probe.data : null;
+        capabilities = _proc === child && probe?.ok === true &&
+          (probe.data?.key === undefined || probe.data.key === key) ? probe.data : null;
       }
       if (vendor && capabilities?.vendorModels !== true)
         return { ok: false, uncertain: false, error: '此执行机尚未支持厂商模型，请更新并重启执行机后重试。' };
       if (llm && capabilities?.managedProvider !== spec.managedProvider)
         return { ok: false, uncertain: false, code: 'MANAGED_PROVIDER_UNAVAILABLE',
           error: '此执行机尚未支持所选底座的企业模型，请更新或重启执行机后重试。' };
-      if (llm?.thinkingLevel && spec.managedReasoning?.length && !capabilities?.managedReasoning?.includes(llm.thinkingLevel))
+      if (llm?.thinkingLevel && spec.managedReasoning?.length &&
+          (!Array.isArray(capabilities?.managedReasoning) || !capabilities.managedReasoning.includes(llm.thinkingLevel)))
         return { ok: false, uncertain: false, error: '此执行机未声明支持所选思考强度，请更新执行机或重新选择。' };
-      verified.set(key, capabilities);
     }
   }
   const id = Date.now().toString(36) + '-' + (++_rpcSeq).toString(36);
   const message = { ...(payload && typeof payload === 'object' ? payload : {}), op: String(op || '') };
-  return new Promise((resolve, reject) => {
+  const response = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       _rpcPending.delete(id);
       const error = new Error('Runner request timed out');
@@ -447,6 +477,10 @@ async function rpc(op, payload = {}, timeoutMs = 30000) {
       pending.reject(error);
     });
   });
+  if (op !== 'runtime.detect') return response;
+  const result = await response;
+  if (_proc === child && result?.ok === true) rememberModelCapabilities(child, message.key, result.data);
+  return result;
 }
 
 function _retire(child) {
@@ -532,6 +566,7 @@ function _start(app) {
     child.stdin.write('@@SODUWORK_RUNNER_CONFIG@@' + JSON.stringify({ ..._stored(cfg),
       codexAccountScope: desktopAccountScope(app, _identityOf?.(app)),
       customAgents: require('./agent-runtime/custom-runtime-store.cjs').startupAgents(app) }) + '\n', 'utf8');
+    child.once('spawn', () => { if (_proc === child) _onStarted?.(); });
     child.once('error', (e) => {
       if (_proc !== child) return;
       _lastError = String(e && e.message || e);
@@ -583,7 +618,7 @@ function pauseForHubChange() {
 
 function _applyConfig(app, raw) {
   try {
-    const saved = _rawConfig(app);
+    const { raw: saved, encoded: encodedFile } = _configSnapshot(app);
     const merged = _mergeRaw(_migrateRaw(saved), raw);
     const id = _identityOf
       ? _identityOf(app, merged && merged.hub, merged && merged.clientId) : null;
@@ -593,7 +628,7 @@ function _applyConfig(app, raw) {
     const cfg = _clean(merged, path.join(_dir(app), 'data'), id);
     _prepareWorkRoot(cfg.workRoot);
     const encoded = _encodeConfig(cfg);
-    _writeConfig(app, encoded);
+    _persistConfig(app, encoded, encodedFile);
     _wanted = true;
     if (encoded !== _lastConfig || (_proc && _processCredential !== _credentialFingerprint(cfg))) {
       _lastConfig = encoded;
@@ -613,7 +648,8 @@ function _applyConfig(app, raw) {
   }
 }
 
-function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf, onSessionIssued }) {
+function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf, onSessionIssued, onStarted }) {
+  _onStarted = onStarted;
   _localOwnerOf = localOwnerOf;
   onSessionIssued?.(() => {
     if (!_proc) return;
@@ -647,7 +683,7 @@ function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf
         : await dialog.showMessageBox(require("./native-locale.cjs").dialogOptions(options));
       if (!choice || choice.response !== 1) return { ok: false, canceled: true };
     }
-    const raw = _rawConfig(app);
+    const { raw } = _configSnapshot(app);
     if (!raw.hub || !raw.clientId) {
       return { ok: false, error: '本机 Runner 还没有连接企业后台' };
     }
@@ -705,7 +741,7 @@ function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf
 }
 
 module.exports = {
-  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities,
+  install, identity, pauseForHubChange, capabilityGrants, rpc, setMobileCapabilities, connectorRuntime: _spec,
   _clean, _stored, _grants, _migrateRaw, _mergeRaw, _prepareWorkRoot, _runnerEnv, _bundledPi,
   _bundledShell, _skillRoots,
   CAPABILITY_KEYS, CAPABILITY_GRANT_VERSION, DEFAULT_CAPABILITY_GRANTS, RUNNER_ENV_DENY,

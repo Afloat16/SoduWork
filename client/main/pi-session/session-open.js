@@ -74,6 +74,7 @@ async function open(opts) {
     get piSession() { return piSession; },
     get pluginOutputSince() { return pluginOutputSince; },
     get prep() { return prep; },
+    get questions() { return questions; },
     get qualityPhase() { return qualityPhase; }, set qualityPhase(value) { qualityPhase = value; },
     get qualityReason() { return qualityReason; }, set qualityReason(value) { qualityReason = value; },
     get qualityRounds() { return qualityRounds; }, set qualityRounds(value) { qualityRounds = value; },
@@ -99,7 +100,7 @@ async function open(opts) {
     get unsub() { return unsub; },
     get updatedAt() { return updatedAt; }, set updatedAt(value) { updatedAt = value; },
   };
-  const { _persistScope, _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _execution, _thinkingView, _snapshot, _stopForLimit, _stopProtocolIssue, beginTurnJournal, finishTurnJournal, onPiEvent } = require('./session-events').create(state);
+  const { _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _snapshot, beginTurnJournal, finishTurnJournal, onPiEvent } = require('./session-events').create(state);
 
   const openStarted = performance.now();
   _openTiming('open-start', openStarted);
@@ -167,51 +168,38 @@ async function open(opts) {
   if (require('./image-model').imageChoice(modelName) && ((goal.intent === 'goal' && restoredMode.visible) || opts.taskRef)) {
     return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
   }
-  let resetSavedModel = false;
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(opts.resumePath || opts.resumedConversation);
   // Identical model names across providers are distinct picker rows. An explicit
   // composer pick carries the picked provider id; a resumed selection reuses its
   // persisted provider so the restore matches the same row instead of a
   // name-only lookup that can land on another provider's model.
-  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
+  const restoreNativeProvider = (allowHistoricalModel || opts.runtimeConversationId) &&
+    opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
   const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
   let prep = await modelConfig.prepare(app, identity, modelName, {
+    ...(opts.botModelPreflight ? { botModelPreflight: true } : {}),
     allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
   });
   _openTiming('model-prepared', openStarted);
-  // A conversation can outlive a personal model.  Its historical selection
-  // must not make the whole conversation unopenable after that model is
-  // removed from the personal model catalog; retry once with the current default and clear
-  // the stale selection for future resumes.
-  const canRecoverStaleModel = allowHistoricalModel &&
-    !prepProviderId && !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  // Some older Hub releases returned a successful default configuration even
-  // when the requested historical model had already been retired. Treat a
-  // different returned model as stale in a resumed conversation so the same
-  // recovery path is used instead of letting the SDK fail later with a vague
-  // "model unavailable" error.
-  const returnedModel = String(prep?.model?.selectionName || prep?.model?.id || '').trim();
-  const returnedDifferentModel = Boolean(prep.ok && !prep.model?.localOnly && modelName && returnedModel && returnedModel !== modelName);
-  if (opts.startDeviceSegment && returnedDifferentModel && !require('./image-model').imageChoice(modelName)) {
-    return { ok: false, reason: '当前账号无法使用所选模型，请重新选择模型后发送' };
-  }
-  // A historical archive may predate the durable model-selection entry. In
-  // that case `modelName` is empty, but the Hub can still reject its own stale
-  // Agent preference. Only a resumed conversation may bypass that preference;
-  // new chats keep the strict explicit/default selection behavior.
-  if (canRecoverStaleModel && !localChoice(modelName) && (!prep.ok || returnedDifferentModel)) {
+  // Only an unbound legacy chat can bypass a stale Agent default. A named
+  // historical choice belongs to this archive, even if its lookup fails.
+  if (allowHistoricalModel && !modelName && !prepProviderId && !prep?.ok &&
+      !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE') {
     const fallback = await modelConfig.prepare(app, identity, '', {
-      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel, resumePath: opts.resumePath,
+      ignoreAgentPreference: true, allowHistorical: true, resumePath: opts.resumePath,
     });
-    if (fallback.ok) {
-      modelName = '';
-      prep = fallback;
-    }
+    if (fallback?.ok) prep = fallback;
   }
-  if (!prep.ok) return prep;
+  if (!prep?.ok && (!allowHistoricalModel || !modelName || prep?.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED')) return prep;
+  if (!prep?.ok || (allowHistoricalModel || opts.startDeviceSegment) &&
+      !require('../conversation/model-selection').matchesRestoredModel(modelName, prepProviderId, prep.model)) {
+    return { ok: false, ...(allowHistoricalModel ? { code: 'LOCAL_HISTORY_MODEL_UNAVAILABLE' } : {}),
+      reason: prep?.reason || '当前账号无法使用所选模型，请重新选择模型后发送' };
+  }
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
   else if (!modelName) modelName = prep.model.id;
+  const questions = require('./ask-user-question.cjs').create(state);
   const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
@@ -253,7 +241,8 @@ async function open(opts) {
       let result;
       if (worker) result = await worker.agentSetup(ref, args, revision, signal);
       else {
-        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity,
+        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity, app,
+          sessionId: piSession.sessionId || piSession.sessionManager.getSessionId(),
           current: () => deviceAuth.authenticatedIdentity(app) });
         result = await setupService.run(args, signal, check, turnQueue.active()?.id);
       }
@@ -312,8 +301,8 @@ async function open(opts) {
      * Enforce read-only access through the SDK tool allowlist, excluding writes and command
      * execution.
      */
-    if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep'];
-    const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
+    if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep', questions.definition.name];
+    const savedLevel = savedModel?.data?.name === modelName && savedProviderId === prepProviderId
       ? savedModel.data.thinkingLevel : undefined;
     const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
     if (initialThinkingLevel) args.thinkingLevel = initialThinkingLevel;
@@ -330,7 +319,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy),
+    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy), questions.definition,
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -356,8 +345,8 @@ async function open(opts) {
   if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode || savedAccess.data?.workspaceRoot !== access.policy.workspaceRoot)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
-  if (resetSavedModel || ((explicitModel || prep.model.localOnly) &&
-      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId))) {
+  if ((explicitModel || prep.model.localOnly) &&
+      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId)) {
     // An explicit picker pick persists its provider as a pair; identical model
     // names across providers would restore as name-only rows otherwise.
     piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName,
@@ -409,6 +398,8 @@ async function open(opts) {
     goalQuality.deliveryProfile(goal).kind !== 'conversation'
   );
   const acc = stream.create();
+  const recallMessages = opts.recallPersonal
+    ? () => require('../conversation/local-fork-recall.cjs').material(piSession) : undefined;
   const seeded = opts.resumePath
     ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, archivePages: true, nativeAgentId: 'pi' }) : 0;
   const lastStoredScope = [...sessionEntries].reverse().find((item) => item &&
@@ -466,23 +457,24 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
-        ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy),
+        ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep', questions.definition.name] } : {}),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy), questions.definition,
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
         require('../access-control/pi-tool-selection').restore(next.session, sdk,
           nextResources.settingsManager, effectiveCwd, policy, accessPolicy);
-        await initializeExtensions(next.session, nextResources);
+        await initializeExtensions(next.session, nextResources, currentReportPath);
         return { session: next.session, resources: nextResources };
       } catch (error) { next.session.dispose(); throw error; }
     },
     commit(next) {
       unsub();
       piSession = next.session; access = next.access; accessPolicy = next.policy;
+      questions.rebind();
       resources = next.resources; opts.readOnly = accessPolicy.mode === 'readonly';
       opts.accessPolicy = accessPolicy;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });
@@ -496,6 +488,8 @@ async function open(opts) {
   // attachment id in memory so a retry cannot create duplicate output files.
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
+  // Queue ownership stays in the Pi worker, including during SDK session replacement.
+  const currentReportPath = () => turnQueue.active()?.options.acceptanceReportPath;
   const modelRecovery = require('./model-recovery').create({
     getHistory: () => piSession.messages,
     getTools: () => acc.state.tools,
@@ -505,7 +499,8 @@ async function open(opts) {
       if (typeof modelName === 'string' && modelSelection.needsApply(modelName, modelProviderId)) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
       if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
-        failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
+        failureKind: 'model-ticket-renewal', phase: refreshed.phase || 'ticket',
+        code: refreshed.code || 'MODEL_TICKET_REFRESH_FAILED', retrySafe: refreshed.retryable !== false,
       });
     },
   });
@@ -659,7 +654,8 @@ async function open(opts) {
     // Device-local models have no expiring Hub proxy ticket. A forced retry
     // may reload local credentials, but must retain the local reference.
     if (prep.model.historicalLocal) {
-      return { ok: false, reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
+      return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+        reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
     }
     if (prep.model.localOnly && !force) return { ok: true };
     if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS &&
@@ -671,7 +667,8 @@ async function open(opts) {
       const name = prep.model.localOnly ? prep.model.modelRef || modelSelection.view().activeName || ''
         : prep.model.selectionName || prep.model.id || modelSelection.view().activeName || '';
       if (prep.model.localOnly && !String(name).startsWith('local:')) {
-        return { ok: false, reason: 'Local model reference is unavailable; select the local model again.' };
+        return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+          reason: 'Local model reference is unavailable; select the local model again.' };
       }
       if (!String(name).startsWith('local:')) {
         try {
@@ -682,7 +679,8 @@ async function open(opts) {
       const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi',
         { app, providerId: prep.model.quotaProvider || '' });
       if (!next || !next.ok || !next.model) {
-        return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
+        return { ok: false, code: next?.code || 'MODEL_TICKET_REFRESH_FAILED', phase: 'ticket',
+          reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
           retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
             'HUB_PROXY_TICKET_REJECTED'].includes(next?.code) ||
             Boolean(next?.status && require('./model-errors').describe({ status: next.status, code: next.code }).retryable)),
@@ -691,12 +689,14 @@ async function open(opts) {
       if (next.model.modality === 'image') return { ok: true };
       runtime.registerProvider('soduwork', require('../conversation/model-selection').piProvider(next.model));
       const target = configureLocalTransport(runtime.getModel('soduwork', next.model.id), next.model);
-      if (!target) return { ok: false, reason: '模型对话凭据刷新后模型不可用，请重试' };
+      if (!target) return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+        reason: '模型对话凭据刷新后模型不可用，请重试' };
       const turnLevel = piSession.thinkingLevel;
       await piSession.setModel(target);
       if (piSession.thinkingLevel !== turnLevel) {
         const restored = capabilities.setLevel(piSession, turnLevel);
-        if (!restored.ok) return { ok: false, reason: restored.reason };
+        if (!restored.ok) return { ok: false, code: 'MODEL_CAPABILITY_INCOMPATIBLE', phase: 'selection', retryable: false,
+          reason: restored.reason };
       }
       require('./context-recovery').configure(resources.settingsManager, target.contextWindow);
       model = target;
@@ -704,11 +704,12 @@ async function open(opts) {
       if (handle) handle.model = next.model;
       rememberModelTicket(next.model);
       if (!next.model.localOnly && (modelTicketExpiresAt <= Date.now() || modelConfig.ticketRejected(identity, next.model))) {
-        return { ok: false, retryable: true, reason: '模型对话凭证已失效，请重新获取后重试' };
+        return { ok: false, code: 'MODEL_TICKET_REJECTED', phase: 'ticket', retryable: true,
+          reason: '模型对话凭证已失效，请重新获取后重试' };
       }
       return { ok: true };
     })().catch(error => ({
-      ok: false,
+      ok: false, code: error?.code || 'MODEL_TICKET_REFRESH_FAILED', phase: 'ticket', retryable: true,
       reason: '模型对话凭据刷新失败，请重试：' + String((error && error.message) || error),
     })).finally(() => { modelTicketRefresh = null; });
     return modelTicketRefresh;
@@ -716,7 +717,7 @@ async function open(opts) {
 
 
   // Contain subscription exceptions because they propagate through the runtime event loop.
-  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
 
   let _rawPromptComplete = outputContinuation.bind(
     piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
@@ -736,7 +737,7 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy), questions.definition,
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -744,7 +745,7 @@ async function open(opts) {
           nextResources.settingsManager, effectiveCwd, previous.policy);
         const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
         try {
-          await initializeExtensions(next.session, nextResources);
+          await initializeExtensions(next.session, nextResources, currentReportPath);
           return { session: next.session, access: nextAccess };
         } catch (error) { nextAccess?.broker.close(); throw error; }
       } catch (error) { next.session.dispose(); throw error; }
@@ -752,7 +753,7 @@ async function open(opts) {
     commit(next) {
       unsub(); piSession = next.session; access = next.access; resources = next.resources;
       opts.noExtensions = false;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });
@@ -886,6 +887,7 @@ async function open(opts) {
   let activeTurnJournal = null;
 
   let handle = require('./session-handle').create(state);
+  if (opts.resumePath) require('./plugin-generation-gate.cjs').restoreRejections(handle, sessionEntries);
 
   // Archives from the deferred-policy version may still carry a choice.
   // Apply it before exposing the restored conversation as ready.
@@ -893,7 +895,7 @@ async function open(opts) {
     try { await accessChanges.apply(); }
     catch (error) { handle.close(); return { ok: false, reason: '权限变更未生效：' + String(error?.message || error) }; }
   }
-  try { await initializeExtensions(piSession, resources); }
+  try { await initializeExtensions(piSession, resources, currentReportPath); }
   catch (error) {
     handle.close();
     return { ok: false, reason: '会话能力加载失败：' + String(error?.message || error) };

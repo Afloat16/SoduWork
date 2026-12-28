@@ -55,3 +55,31 @@ test('the agent must narrow candidates by service and every requested tag, or as
   assert.equal(tags.match('product', [{name:'constructor', tags:['prod']}]).status, 'none');
   assert.equal(tags.match('MySQL #华东', [...rows, {...east}]).status, 'ambiguous');
 });
+
+test('database matching uses the current trusted catalog without retaining another scope', () => {
+  const extension = { name: 'Warehouse', templateKey: 'connector-warehouse', tags: ['订单'] };
+  const forged = { name: 'Redis', type: 'http', tags: ['订单'], setup: { kind: 'database' } };
+  const query = '查询数据库 #订单';
+  const records = [extension, forged, mail];
+  assert.equal(tags.match(query, records).status, 'missing');
+  assert.deepEqual(tags.match(query, records, row => row === extension), { status: 'match', rows: [extension] });
+  assert.equal(tags.match(query, records, () => false).status, 'missing');
+  assert.equal(tags.match(query, records).status, 'missing');
+  assert.equal(tags.isDatabase({ command: 'soduwork-connector', args: ['sqlite'] }), true);
+  assert.equal(tags.isDatabase({ ...east, command: 'soduwork-connector', args: ['gmail'] }), false);
+  assert.equal(tags.isDatabase({ name: 'PostgreSQL' }), false);
+});
+
+test('the browser can match bundled databases before and after setup metadata loads', () => {
+  const window = {};
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../core/connector-tags'), 'utf8'), { window });
+  const api = window.SoduWorkConnectorTags;
+  const custom = { name: 'Team', templateKey: 'connector-team', tags: ['华东'] };
+  const items = [east, custom];
+  assert.equal(api.match('查数据库 #华东', items).rows[0], east);
+  window.SoduWorkConnectorSetup = {
+    setup: ({ key }) => ({ kind: key === custom.templateKey ? 'database' : 'service' }),
+  };
+  assert.equal(api.match('查数据库 #华东', items).rows[0], custom);
+  assert.equal(api.match('查数据库 #华东', [east]).status, 'missing');
+});

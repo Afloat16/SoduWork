@@ -115,6 +115,28 @@ function historicalModel(app, identity, modelName = '') {
   return { ok: true, historical: true, provider: 'soduwork', agentDir: agentDir(app), model };
 }
 
+// A bot can repeat the same configuration GET within its original deadline.
+// Never retry the send, switch providers, or turn a quota denial into a poll.
+async function readConfig(identity, url, signal, fetchImpl, bot) {
+  const generation = configGeneration, owner = accountScopeKey(identity);
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchWithDeviceAuthRetry(identity, url, { signal }, fetchImpl);
+    if (res.ok) return { res };
+    const error = await res.json().catch(() => null);
+    const detail = error?.detail;
+    if (!bot || attempt >= 2 || ![408,429,500,502,503,504].includes(res.status) ||
+        detail?.retryable === false || !require('./model-errors').describe({
+          status:res.status, code:detail?.code, quota:detail?.quota,
+          message:typeof detail === 'string' ? detail : detail?.message,
+        }).retryable) return { res, detail };
+    const after = res.headers?.get?.('Retry-After');
+    const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    if (delay > 3000) return { res, detail };
+    await require('node:timers/promises').setTimeout(Math.max(delay || 0, 500 * 3 ** attempt), null, {signal});
+    if (generation !== configGeneration || owner !== accountScopeKey(identity)) return { res, detail };
+  }
+}
+
 /*
  * Resolve an authorized Hub endpoint or a device-owned model in an explicit
  * local execution context, returning a readable failure when unavailable.
@@ -248,13 +270,9 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
       (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
-    const res = await fetchWithDeviceAuthRetry(identity,
-      hub + '/api/v1/ai-proxy/config' + query, {
-      signal: ctl.signal,
-      }, fetchImpl);
+    const {res, detail} = await readConfig(identity, hub + '/api/v1/ai-proxy/config' + query,
+      ctl.signal, fetchImpl, options.botModelPreflight === true);
     if (!res.ok) {
-      const error = await res.json().catch(() => null);
-      const detail = error?.detail;
       const message = typeof detail === 'string' ? detail : detail?.message;
       const failure = { ok: false, status: res.status,
         reason: typeof message === 'string' && message.trim()

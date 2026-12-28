@@ -5,15 +5,15 @@
 #schPanel .sch-create{position:relative;z-index:5;flex:none}
 #schPanel .sch-create-trigger{
   display:inline-flex;align-items:center;justify-content:center;gap:0;height:36px;min-height:36px;
-  padding:0;border:1px solid var(--accent);border-radius:11px;background:var(--accent);color:#fff;
+  padding:0;border:1px solid transparent;border-radius:11px;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
   font:600 var(--ui-font-14-5, 14.5px)/1 var(--font-ui);cursor:pointer;box-shadow:0 2px 5px color-mix(in srgb,var(--accent) 12%,transparent);
   transition:background .15s ease,box-shadow .15s ease;
 }
 #schPanel .sch-create-trigger>span:first-child{padding:0 12px 0 14px}
-#schPanel .sch-create-chevron{display:grid;place-items:center;width:29px;height:22px;border-left:1px solid #ffffff35}
+#schPanel .sch-create-chevron{display:grid;place-items:center;width:29px;height:22px;border-left:1px solid color-mix(in srgb,currentColor 25%,transparent)}
 #schPanel .sch-create-chevron svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s ease}
 #schPanel .sch-create-trigger[aria-expanded="true"] .sch-create-chevron svg{transform:rotate(180deg)}
-#schPanel .sch-create-trigger:hover:not(:disabled),#schPanel .sch-create-trigger[aria-expanded="true"]{background:var(--accent-hover)}
+#schPanel .sch-create-trigger:hover:not(:disabled),#schPanel .sch-create-trigger[aria-expanded="true"]{background:var(--action-primary,var(--accent-hover));filter:brightness(.97)}
 #schPanel .sch-create-trigger:disabled{opacity:.5;cursor:wait;box-shadow:none}
 #schPanel .sch-create-menu{
   position:absolute;right:0;top:calc(100% + 8px);width:190px;box-sizing:border-box;padding:6px;
@@ -28,7 +28,7 @@
 }
 #schPanel .sch-create-menu button+button{margin-top:2px}
 #schPanel .sch-create-menu button svg{width:19px;height:19px;flex:none;fill:none;stroke:var(--ink-2);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-#schPanel .sch-create-menu button:hover,#schPanel .sch-create-menu button:focus{background:var(--bg-2);outline:none}
+#schPanel .sch-create-menu button:hover,#schPanel .sch-create-menu button:focus{background:var(--action-subtle,var(--accent-soft));color:var(--accent);outline:none}
 #schPanel .sch-create-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #schPanel .sch-create-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @keyframes sch-create-enter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
@@ -124,7 +124,6 @@
 .sch-i-state:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sch-i-state:disabled{cursor:wait;opacity:.65}
 .sch-i-title{font-size:var(--ui-font-14-5, 14.5px);font-weight:400;color:var(--ink);letter-spacing:-.012em;line-height:1.38}
-.sch-i-off{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4);background:var(--bg-2,#f2f2f4);border-radius:20px;padding:2px 9px}
 .sch-i-meta{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);line-height:1.5}
 .sch-i-meta b{font-weight:590;color:var(--ink-2)}
 .sch-i-note{max-width:78ch;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);line-height:1.62;
@@ -284,9 +283,11 @@
 .sch-editor-layer{position:absolute;inset:0;z-index:19;visibility:hidden;pointer-events:none}
 .sch-editor-layer.show{visibility:visible;pointer-events:auto}
 .sch-editor-backdrop{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;border-radius:0;
-  background:rgba(20,28,40,.24);opacity:0;cursor:default;transition:opacity .2s var(--ease)}
+  background:color-mix(in srgb,var(--ink) 15%,transparent);backdrop-filter:blur(5px);opacity:0;cursor:default;transition:opacity .2s var(--ease)}
 .sch-editor-layer.show .sch-editor-backdrop{opacity:1}
-.sch-editor-drawer{position:absolute;top:0;right:0;bottom:0;width:min(660px,calc(100% - 22px));
+.sch-editor-drawer{position:absolute;top:0;right:0;bottom:0;
+  --editor-edge:clamp(10px,1.2vmin,20px);margin:var(--editor-edge);box-sizing:border-box;
+  width:min(316px + 17vw,100% - 2 * var(--editor-edge));border-radius:var(--r-xl);
   display:flex;flex-direction:column;overflow:hidden;outline:0;background:var(--bg-0,#fff);
   border-left:1px solid var(--line);box-shadow:-22px 0 54px rgba(24,35,52,.16);
   transform:translateX(24px);opacity:0;transition:transform .22s var(--ease),opacity .18s var(--ease)}
@@ -313,10 +314,12 @@
   border-top:1px solid var(--line-2);
   background:linear-gradient(to bottom,color-mix(in srgb,var(--bg-0,#fff) 88%,transparent),var(--bg-0,#fff) 28%)}
 .sch-editor-drawer .sch-f-acts .btn-mini{min-height:36px;padding-inline:16px}
+@media(prefers-reduced-transparency:reduce){.sch-editor-backdrop{backdrop-filter:none}}
+.sch-editor-scroll .sch-form>.sch-f-acts{margin-top:auto}
+.sch-editor-drawer #schNote{min-height:clamp(96px,18dvh - 44px,320px)}
 .sch-editor-drawer .sch-f-acts .primary{min-width:112px}
 .sch-in.invalid{border-color:var(--danger,#e0454b);box-shadow:0 0 0 3px color-mix(in srgb,var(--danger,#e0454b) 10%,transparent)}
 @media(max-width:720px){
-  .sch-editor-drawer{width:100%;border-left:0}
   .sch-editor-head{padding:17px 16px 14px}
   .sch-editor-scroll .sch-form{padding:15px 16px 0}
   .sch-editor-drawer .sch-f-acts{margin-inline:-16px;padding:13px 16px 16px}
@@ -384,7 +387,7 @@
   border-radius:9px;background:var(--bg-0,#fff);color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);
   font-variant-numeric:tabular-nums;transition:border-color .14s ease,background-color .14s ease,color .14s ease,box-shadow .14s ease}
 .sch-choice:hover span{border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
-.sch-choice input:checked + span{border-color:var(--accent);background:var(--accent);color:var(--accent-contrast,#fff);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
+.sch-choice input:checked + span{border-color:var(--accent);background:var(--action-subtle,var(--accent-soft));color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
 .sch-choice input:focus-visible + span{outline:2px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:2px}
 .sch-month-policy{margin-top:2px}
 .sch-timing-choice .sch-f-lbl{margin-bottom:0}
@@ -436,8 +439,6 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 @media(forced-colors:active){
   select.sch-in{appearance:auto;-webkit-appearance:auto;background-image:none;background-color:Canvas;color:CanvasText}
 }
-.sch-f-row{display:flex;gap:10px;flex-wrap:wrap}
-.sch-f-row > span{flex:0 0 auto;min-width:96px}
 .sch-chk{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-2)}
 .sch-f-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 
@@ -449,7 +450,7 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
   transition:border-color .14s,background .14s,box-shadow .14s}
 .sch-mode-btn i{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4);font-style:normal;font-weight:400}
 .sch-mode-btn:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
-.sch-mode-btn.on{border-color:var(--accent);background:var(--accent-soft);
+.sch-mode-btn.on{border-color:var(--accent);background:var(--action-subtle,var(--accent-soft));
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent);color:var(--ink)}
 .sch-exec-block{display:flex;flex-direction:column;gap:8px;margin-top:2px}
 .sch-cap-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
@@ -478,6 +479,7 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 .sch-ready small{min-width:0;font-size:max(var(--font-min-readable, 14.5px), 10.5px);color:currentColor;opacity:.72;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sch-ready.checking span{animation:sch-ready-pulse 1s ease-in-out infinite}
+#schReady.ready{display:none}
 .sch-ready.ready{color:var(--ok,#159b78);background:color-mix(in srgb,var(--ok,#159b78) 7%,var(--bg-0,#fff))}
 .sch-ready.ready span{background:var(--ok,#159b78)}
 .sch-ready.waiting{color:var(--warn,#d9821a);background:color-mix(in srgb,var(--warn,#d9821a) 7%,var(--bg-0,#fff))}
@@ -556,8 +558,8 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
   background:var(--bg-0,#fff);color:var(--ink-2);cursor:default;
   transition:border-color .13s,color .13s,background .13s}
 .btn-mini:hover{border-color:var(--accent);color:var(--accent)}
-.btn-mini.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-.btn-mini.primary:hover{background:var(--accent-2,var(--accent));color:#fff}
+.btn-mini.primary{background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);border-color:transparent}
+.btn-mini.primary:hover:not(:disabled){background:var(--action-primary,var(--accent-hover));filter:brightness(.97);color:var(--action-on-primary,#fff)}
 .btn-mini.danger:hover{border-color:var(--danger,#e0454b);color:var(--danger,#e0454b)}
 /* Visually mute disabled primary actions so they do not appear clickable. */
 .btn-mini:disabled{opacity:1;background:var(--bg-2,var(--surface-2,#eef1f6));
@@ -600,7 +602,6 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 @container (max-width:1020px){.sch-recipes>div{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container (max-width:640px){.sch-recipes>div{grid-template-columns:1fr}}
 
-
 /* Final automation workbench visual system. */
 /* The schedule page reads as a calm workbench: template choice first, live plans second. */
 html[data-desk-panel="workspace"] #schPanel{
@@ -613,7 +614,6 @@ html[data-desk-panel="workspace"] #schPanel{
 html[data-desk-panel="workspace"] #schPanel > .sch-body{
   padding:20px 28px 34px!important;
   gap:14px!important;
-  background:var(--bg-0)!important;
 }
 html[data-desk-panel="workspace"] #schPanel > .sch-body > *{
   width:100%;
@@ -723,68 +723,7 @@ html[data-desk-panel="workspace"] #schPanel > .sch-body > *{
 }
 
 /* Schedule cards: 12px is the readability floor; hierarchy comes from weight and spacing. */
-#schPanel .sch-i-when b,
-#schPanel .sch-i-off,
-#schPanel .sch-i-err,
-#schPanel .sch-i-caps i,
-#schPanel .sch-i-foot,
-#schPanel .sch-run-drawer-title > span,
-#schPanel .sch-run-drawer-title p,
-#schPanel .sch-run-overview small,
-#schPanel .sch-run-drawer-note b,
-#schPanel .sch-run-drawer-note small,
-#schPanel .sch-run-state,
-#schPanel .sch-run-main > i,
-#schPanel .sch-run-error,
-#schPanel .sch-run-proof > i,
-#schPanel .sch-runs-load small,
-#schPanel .sch-runs-empty small,
-#schPanel .sch-editor-title small,
-#schPanel .sch-editor-title p,
-#schPanel .sch-confirm i,
-#schPanel .md-stat,
-#schPanel .md-row-n,
-#schPanel .md-row-st,
-#schPanel .md-caret,
-#schPanel .md-eye,
-#schPanel .md-test,
-#schPanel .md-meta,
-#schPanel .md-link,
-#schPanel .md-addin,
-#schPanel .md-url,
-#schPanel .md-sec-x,
-#schPanel .md-sub,
-#schPanel .md-from,
-#schPanel .md-prov-u,
-#schPanel .md-prov-tag,
-#schPanel .md-mtag,
-#schPanel .md-prov-hint,
-#schPanel .md-clear,
-#schPanel .md-addbtn,
-#schPanel .sk-c-src,
-#schPanel .sch-sec i,
-#schPanel .sch-f-lbl,
-#schPanel .sch-chk em,
-#schPanel .sch-mode-btn i,
-#schPanel .sch-cap i,
-#schPanel .sch-ready b,
-#schPanel .sch-ready small,
-#schPanel .sch-retry-row .sch-in,
-#schPanel .sch-plugin-empty,
-#schPanel .sch-plugin-title i,
-#schPanel .sch-plugin-title em,
-#schPanel .sch-plugin-card > p,
-#schPanel .sch-plugin-flow span,
-#schPanel .sch-method-missing b,
-#schPanel .sch-method-kind i,
-#schPanel .sch-version-policy > span,
-#schPanel .sch-version-policy label i,
-#schPanel .sch-version-policy > small,
-#schPanel .sch-method-note,
-#schPanel .sch-plugin-blockers span,
-#schPanel .sch-plugin-field > span,
-#schPanel .sch-plugin-check span,
-#schPanel .sch-recipes > header span{
+#schPanel .sch-i-when b,#schPanel .sch-i-err,#schPanel .sch-i-caps i,#schPanel .sch-i-foot,#schPanel .sch-run-drawer-title > span,#schPanel .sch-run-drawer-title p,#schPanel .sch-run-overview small,#schPanel .sch-run-drawer-note b,#schPanel .sch-run-drawer-note small,#schPanel .sch-run-state,#schPanel .sch-run-main > i,#schPanel .sch-run-error,#schPanel .sch-run-proof > i,#schPanel .sch-runs-load small,#schPanel .sch-runs-empty small,#schPanel .sch-editor-title small,#schPanel .sch-editor-title p,#schPanel .sch-confirm i,#schPanel .md-stat,#schPanel .md-row-n,#schPanel .md-row-st,#schPanel .md-caret,#schPanel .md-eye,#schPanel .md-test,#schPanel .md-meta,#schPanel .md-link,#schPanel .md-addin,#schPanel .md-url,#schPanel .md-sec-x,#schPanel .md-sub,#schPanel .md-from,#schPanel .md-prov-u,#schPanel .md-prov-tag,#schPanel .md-mtag,#schPanel .md-prov-hint,#schPanel .md-clear,#schPanel .md-addbtn,#schPanel .sk-c-src,#schPanel .sch-sec i,#schPanel .sch-f-lbl,#schPanel .sch-chk em,#schPanel .sch-mode-btn i,#schPanel .sch-cap i,#schPanel .sch-ready b,#schPanel .sch-ready small,#schPanel .sch-retry-row .sch-in,#schPanel .sch-plugin-empty,#schPanel .sch-plugin-title i,#schPanel .sch-plugin-title em,#schPanel .sch-plugin-card > p,#schPanel .sch-plugin-flow span,#schPanel .sch-method-missing b,#schPanel .sch-method-kind i,#schPanel .sch-version-policy > span,#schPanel .sch-version-policy label i,#schPanel .sch-version-policy > small,#schPanel .sch-method-note,#schPanel .sch-plugin-blockers span,#schPanel .sch-plugin-field > span,#schPanel .sch-plugin-check span,#schPanel .sch-recipes > header span{
   font-size:max(var(--font-min-readable, 14.5px), 12px) !important;
 }
 #schPanel .sch-i-title{font-size:var(--ui-font-15, 15px)!important;font-weight:680!important}

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "github",
+  "conversationWriteTool": "create_issue",
   "name": "GitHub",
   "category": "研发",
   "description": "GitHub 通用连接器：当前用户、仓库详情、Issue 列表（含 PR，按 pull_request 字段过滤）、创建 Issue。基于 GitHub REST API，不绑定任何汇报场景。",

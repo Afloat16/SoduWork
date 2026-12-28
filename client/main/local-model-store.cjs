@@ -284,19 +284,19 @@ function get(historyChoice) {
 }
 // A history preview needs only the display name, even when offline. Do not
 // resolve credentials, enrich capabilities, or migrate the vault on this read.
-function historyModel(choice) {
+function historyModel(choice, fallbackLabel = '本地模型配置无法读取') {
   const image = require('../core/model-choice').imageChoice(choice);
   const reference = image?.name || choice;
   if (typeof reference !== 'string' || !reference.startsWith('local:')) return null;
-  if (!deps?.app || !deps?.safeStorage) return { label: '本地模型配置无法读取' };
+  if (!deps?.app || !deps?.safeStorage) return { label: fallbackLabel };
   let value;
-  try { value = readRaw({ migrate: false }); } catch { return { label: '本地模型配置无法读取' }; }
+  try { value = readRaw({ migrate: false }); } catch { return { label: fallbackLabel }; }
   const id = canonicalIn(value, reference);
   const model = id ? value.models.find(row => row.id === id)
     : value.models.find(row => !OPAQUE_REF.test(row.id) && ref(row.providerId, row.name) === reference);
   if (image) return model?.modality === 'image' && model.providerId === image.providerId.replace(/^device:/, '')
-    ? { label: '生成图片 · ' + model.label } : { label: '原本地图片模型已删除或不可用', unavailable: true };
-  return model?.modality === 'chat' ? { label: model.label } : { label: '原本地模型已删除或不可用', unavailable: true };
+    ? { label: '生成图片 · ' + model.label } : { label: '原本地图片模型已删除或不可用', unavailable: true, ...(!model ? { missing: true } : {}) };
+  return model?.modality === 'chat' ? { label: model.label } : { label: '原本地模型已删除或不可用', unavailable: true, ...(!model ? { missing: true } : {}) };
 }
 function save(input = {}) {
   if (!record(input)) invalid('配置格式');

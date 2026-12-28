@@ -1,12 +1,13 @@
 // Uses an explicit per-turn app lease. No stored ukey, arbitrary JS or browser attach.
 import fs from 'node:fs';
 import path from 'node:path';
+import leaseFiles from './lease-file.cjs';
 const args = process.argv.slice(2);
 try {
   if (args[0] !== '--config' || !args[1] || !args[2] || !['inspect', 'shot'].includes(args[3]) || args.length > 5 || (args[3] === 'inspect' && args.length !== 4)) {
     throw Error('用法：app-view.mjs --config <本轮授权文件> <连接名> inspect|shot [当前工作目录下的新PNG文件]');
   }
-  const spec = JSON.parse(fs.readFileSync(args[1], 'utf8')).servers?.[args[2]], url = new URL(spec?.url);
+  const spec = leaseFiles.load(args[1]).servers?.[args[2]], url = new URL(spec?.url);
   if (spec.appLease !== true || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port ||
       url.pathname !== '/mcp' || url.search || url.hash || url.username || url.password ||
       !/^Bearer [a-f0-9]{64}$/.test(spec.headers?.Authorization || '')) throw Error('必须使用本轮本机应用授权');

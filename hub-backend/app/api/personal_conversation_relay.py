@@ -1,4 +1,4 @@
-"""Authenticated native-session admission, without creating another task queue."""
+"""Retired Hub dispatch responses and access to existing personal conversation receipts."""
 import uuid
 from datetime import datetime, timezone
 
@@ -12,7 +12,6 @@ from ..deps import current_client, identity_only
 from ..models import Client
 
 router = APIRouter(prefix="/api/v1/personal-conversation-relay", tags=["account-conversations"])
-PREFIX = "personalConversationRelay"
 
 
 def now():
@@ -29,18 +28,13 @@ def owner(client):
     return str(client.user_ref)
 
 
-async def conversation(session, client, cid, *, receipt_only=False):
+async def _check_receipt_owner(session, client, cid):
     row = await session.get(AccountConversation, cid)
     if not row or row.owner_user_id != owner(client):
         raise HTTPException(404, "会话不存在或当前账号无权访问")
-    if not receipt_only and (row.deleted or row.archived):
-        raise HTTPException(409, "原会话已关闭，请在来源电脑检查")
     source = await session.get(Client, row.source_client_id)
     if not source or source.auth_state != "active" or source.user_ref != row.owner_user_id:
         raise HTTPException(403, "来源电脑的账号归属已变化")
-    return row, source
-
-
 
 
 def public(row):
@@ -52,19 +46,19 @@ def public(row):
 async def expire(session, row):
     if row.phase == "prepared" and utc(row.expires_at) <= now():
         await session.execute(update(Relay).where(Relay.id == row.id, Relay.phase == "prepared").values(
-            phase="rejected", reason="电脑未及时接收，未自动执行；请确认电脑在线后重新发送", active_conversation_id=None))
+            phase="rejected", reason="旧接力请求已过期，未自动执行", active_conversation_id=None))
         await session.commit()
         await session.refresh(row)
     return row
 
 
-@router.get("/targets/{cid}")
+@router.get("/targets/{cid}", deprecated=True)
 async def target(cid: str, client=Depends(current_client), session=Depends(get_session)):
     owner(client)
     raise HTTPException(410, "本机会话仅支持设备直连；Hub 不再定位来源电脑")
 
 
-@router.post("/requests/{request_id}")
+@router.post("/requests/{request_id}", deprecated=True)
 async def prepare(request_id: str, body: dict = Body(...), client=Depends(current_client), session=Depends(get_session)):
     owner(client)
     raise HTTPException(410, "本机会话仅支持设备直连；Hub 不再创建或重发续聊")
@@ -76,7 +70,7 @@ async def status(request_id: str, client=Depends(current_client), session=Depend
     row = await session.get(Relay, rid)
     if not row or row.owner_user_id != owner(client):
         raise HTTPException(404, "未找到接力回执")
-    await conversation(session, client, row.conversation_id, receipt_only=True)
+    await _check_receipt_owner(session, client, row.conversation_id)
     return public(await expire(session, row))
 
 
@@ -88,11 +82,13 @@ async def resolve(request_id: str, body: dict = Body(...), client=Depends(curren
         raise HTTPException(404, "未找到接力回执")
     if set(body) != {"checkedOnSourcePC"} or body["checkedOnSourcePC"] is not True:
         raise HTTPException(422, "请先在来源电脑核对实际发送结果")
-    source, _ = await conversation(session, client, row.conversation_id, receipt_only=True)
+    await _check_receipt_owner(session, client, row.conversation_id)
     if row.phase == "closed":
         return public(row)
-    if source.state == "responding" or row.phase != "uncertain":
-        raise HTTPException(409, "仍在确认或执行中，暂不能关闭回执")
+    # The retired upload no longer refreshes the source's last recorded state.
+    # Explicit confirmation can only close an uncertain receipt, never send a turn.
+    if row.phase != "uncertain":
+        raise HTTPException(409, "只能关闭发送结果待核实的历史回执")
     result = await session.execute(update(Relay).where(Relay.id == rid, Relay.phase == "uncertain").values(
         phase="closed", active_conversation_id=None, reason="用户已在来源电脑核对并关闭回执；未重新发送"))
     await session.commit()
@@ -102,7 +98,7 @@ async def resolve(request_id: str, body: dict = Body(...), client=Depends(curren
     return public(row)
 
 
-@router.post("/poll")
+@router.post("/poll", deprecated=True)
 @identity_only
 async def poll(client=Depends(current_client), session=Depends(get_session), body: dict = Body(default_factory=dict)):
     owner(client)
@@ -110,15 +106,7 @@ async def poll(client=Depends(current_client), session=Depends(get_session), bod
     return {"requests": [], "discoveryProtocol": 1, "syncDisabled": True}
 
 
-async def source_request(session, client, rid, *, receipt_only=False):
-    row = await session.get(Relay, rid)
-    if not row or row.source_client_id != client.id or row.owner_user_id != owner(client):
-        raise HTTPException(404, "接力请求不可访问")
-    source, _ = await conversation(session, client, row.conversation_id, receipt_only=receipt_only)
-    return row, source
-
-
-@router.post("/claims/{rid}")
+@router.post("/claims/{rid}", deprecated=True)
 async def claim(rid: str, client=Depends(current_client), session=Depends(get_session)):
     owner(client)
     raise HTTPException(410, "Hub 接力执行已停用；请在来源电脑核对历史回执")
@@ -126,7 +114,10 @@ async def claim(rid: str, client=Depends(current_client), session=Depends(get_se
 
 @router.post("/acks/{rid}")
 async def acknowledge(rid: str, body: dict = Body(...), client=Depends(current_client), session=Depends(get_session)):
-    row, _ = await source_request(session, client, rid, receipt_only=True)
+    row = await session.get(Relay, rid)
+    if not row or row.source_client_id != client.id or row.owner_user_id != owner(client):
+        raise HTTPException(404, "接力请求不可访问")
+    await _check_receipt_owner(session, client, row.conversation_id)
     phase = body.get("phase")
     if phase not in {"accepted", "rejected", "uncertain"} or set(body) - {"phase", "reason"}:
         raise HTTPException(422, "接力回执不正确")
@@ -138,7 +129,7 @@ async def acknowledge(rid: str, body: dict = Body(...), client=Depends(current_c
             raise HTTPException(409, "接力回执已固定")
         return public(row)
     if row.phase != "claimed":
-        raise HTTPException(409, "请先领取接力")
+        raise HTTPException(409, "仅可确认曾由来源电脑领取的历史请求")
     # Uncertainty never grants permission to retry the external side effect.
     result = await session.execute(update(Relay).where(Relay.id == rid, Relay.phase == "claimed").values(
         phase=phase, reason={"accepted": "来源电脑已确认历史消息被接收", "rejected": "来源电脑已确认历史消息未被接收", "uncertain": "历史发送结果待在来源电脑核实；不会自动重发"}[phase], active_conversation_id=row.conversation_id if phase == "uncertain" else None))

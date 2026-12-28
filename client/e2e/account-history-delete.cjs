@@ -1,6 +1,6 @@
 'use strict';
 // Production sidebar, confirmation dialog, preload, history IPC and worker
-// outbox against an isolated HTTP source. Never opens the user's profile.
+// directory against an isolated HTTP source. Never opens the user's profile.
 const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
@@ -16,7 +16,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-account-delete-e2e-
 const output = path.resolve(process.argv[2] || path.join(__dirname, '../../outputs/account-history-delete'));
 fs.mkdirSync(output, { recursive: true }); app.setPath('userData', path.join(root, 'profile'));
 app.disableHardwareAcceleration();
-const report = { ok: false, cases: [], boundary: 'Actual Electron sidebar, preload, confirmation and IPC; real worker SQLite outbox; isolated HTTP Hub fixture; no user data or model calls.' };
+const report = { ok: false, cases: [], boundary: 'Actual Electron sidebar, preload, confirmation and IPC; real worker SQLite directory; isolated HTTP Hub fixture; no user data or model calls.' };
 const record = { id: 'acct-empty-source', title: '需求执行误建会话', sourceClientId: 'device',
   sourceSessionId: 'empty-native', state: 'idle', deleted: false, revision: 1, lifecycleRevision: 0 };
 const requirement = { id: 'cloud-execution:retained', title: '原需求与交付记录', state: 'completed', cloud: true };
@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   require('../main/conversation/requirement-context').cachedIdentity = () => actor;
   const create = () => {
     sync = require('../main/conversation/account-sync').create({ app,
-      store: require('../main/conversation/account-sync-store').createWorker(path.join(root, 'outbox')),
+      store: require('../main/conversation/account-sync-store').createWorker(path.join(root, 'directory')),
       identityOf: async () => actor, fetch: (_identity, url, options) => fetch(url, options) });
     sync.onChange((id, _row, presence) => win?.webContents.send('pi-session-event', { sessionId: id, presence }));
   };
@@ -80,6 +80,7 @@ app.whenReady().then(async () => {
   openShared();
   const localHistory = Object.fromEntries(['resolve', 'lifecycle'].map(method => [method, (...args) => shared[method](...args)]));
   ipcMain.handle('recent-workspace-get', () => ({ ok: true, items: [] }));
+  ipcMain.handle('device-direct-sidebar-order', () => true);
   ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').create(async (_event, options) => ({ ok: true, chats: [
     ...(online ? (await sync.history({ force: true, source: options?.source })).chats : []), requirement,
     ...(options?.source === 'account' ? [] : await shared.indexedRows(false, 100))] }),
@@ -100,7 +101,7 @@ app.whenReady().then(async () => {
   await showDelete();
   assert.equal(await js('document.querySelector(".app-confirm-submit").textContent'), '删除会话');
   assert.equal(await js('document.querySelector(".app-confirm-detail").textContent'),
-    '该会话将从当前账号的会话列表中删除，其他设备也会同步；需求和成果文件不会删除。');
+    '该会话将从当前账号的会话列表中删除。需求和成果文件会保留。');
   assert.equal(writes, 0); await click('.app-confirm-cancel');
   await until('!document.querySelector(".app-confirm-dialog")');
   assert.equal(await js('!!row("acct-empty-source")'), true); assert.equal(writes, 0);
@@ -111,15 +112,13 @@ app.whenReady().then(async () => {
   await until('!row("acct-empty-source")');
   assert.equal(writes, 1); assert.equal(await js('!!row("cloud-execution:retained")'), true);
   report.cases.push('Confirm through preload and production IPC deletes only the synchronized projection.');
-  await sync.close(); create();
-  sync.bind({ sessionId: 'empty-native', snapshot: () => ({ status: 'idle', messages: [] }) }, actor);
-  await sync.flush(); await load();
+  await sync.close(); create(); await load();
   assert.equal(await js('!!row("acct-empty-source")'), false); assert.equal(writes, 1);
   assert.equal(fs.readFileSync(path.join(root, 'native.jsonl'), 'utf8'), 'native archive retained');
   assert.equal(fs.readFileSync(path.join(root, 'delivery.txt'), 'utf8'), 'requirement output retained');
   assert.deepEqual(await js('errors'), []);
   fs.writeFileSync(path.join(output, 'after-reopen.png'), (await win.webContents.capturePage()).toPNG());
-  report.cases.push('Service restart, native source rebind and real page reload retain the deletion and preserve requirement/output records.');
+  report.cases.push('Service restart and real page reload retain the deletion and preserve requirement/output records.');
   await sync.close(); online = false;
   const originalActor = actor;
   const [local] = await shared.register([{ id: 'shared-copy', cached: true, title: 'Shared local copy',

@@ -137,10 +137,11 @@ test('configured shortcuts own their commands while native menus expose the same
   assert.match(windowMenu, /ShortcutSettings\?\.getBinding\?\.\(id\)/);
 });
 
-test('native macOS menus own the sidebar toggle and workspace frames keep the 5px edge', () => {
+test('native macOS menus own the sidebar toggle and workspace frames meet the right and bottom edges', () => {
   assert.match(windowMenuCss, /html\[data-window-native-menu\] \.wm-sidebar\{display:none\}/);
-  assert.match(workspaceNavigationCss, /--ws-frame-bottom:5px/);
-  assert.match(workspaceNavigationCss, /--ws-frame-right:5px/);
+  assert.match(workspaceNavigationCss, /--ws-frame-bottom:0px/);
+  assert.match(workspaceNavigationCss, /--ws-frame-right:0px/);
+  assert.match(workspaceNavigationCss, /--ws-frame-radius:10px 0 0 10px/);
   assert.doesNotMatch(workspaceNavigationCss, /\.ws-canvas\{[^}]*inset:[^}]* 10px /);
   assert.match(workspacePageLayoutCss, /right:var\(--ws-frame-right\)!important/);
   assert.doesNotMatch(workspacePageLayoutCss, /right:(?:10|6)px!important/);

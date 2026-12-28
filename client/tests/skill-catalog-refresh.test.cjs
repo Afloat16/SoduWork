@@ -146,12 +146,11 @@ function apiFixture() {
     URL, URLSearchParams, FormData, Blob, File, Response, AbortController,
     console: { log() {}, error() {} }, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0,
   });
-  f.api = g.SoduWorkAPI;
+  f.api = g.SoduWorkAPI; f.bridge = g.soduWorkAPI;
   f.signIn = async next => { user = next; await f.api.registerClient(); };
   return f;
 }
-const mutations = [a => a.createMySkill({ name: 'code-motion-film' }),
-  a => a.importMySkill(new File(['fixture'], 'fixture.skill')),
+const mutations = [
   a => a.deleteMySkill('code-motion-film', 'checksum'), a => a.setMySkills(['code-motion-film']),
   a => a.refreshMySkills()];
 
@@ -231,22 +230,81 @@ test('same-account session renewal preserves pending skill mutations and their s
   }
 });
 
-test('skill previews cannot retry an old account upload with a new account session', async () => {
-  for (const preview of [
+test('local skill reads and writes reject results from a previous login without network fallback', async () => {
+  for (const operation of [
+    api => api.createMySkill({ name: 'example' }),
+    api => api.importMySkill(new File(['private skill'], 'fixture.skill'), 'reviewed'),
     api => api.preflightMySkill(new File(['private skill'], 'fixture.skill')),
     api => api.previewSkillContent(new File(['private skill'], 'fixture.skill'), 'SKILL.md', 0),
+    api => api.deleteMySkill('example', 'reviewed', true),
   ]) {
     const f = apiFixture(); await f.signIn('alice');
     let complete;
-    f.fetch = () => new Promise(resolve => { complete = resolve; });
-    const pending = preview(f.api); await flush();
-    assert.equal(f.calls.length, 1);
-    await f.signIn('bob');
-    f.fetch = async () => new Response('{"ok":true}');
-    complete(new Response('{"detail":"expired"}', { status: 401 }));
+    f.bridge.personalSkill = () => new Promise(resolve => { complete = resolve; });
+    const pending = operation(f.api);
+    await new Promise(resolve => setImmediate(resolve));
+    await f.signIn('bob'); await f.signIn('alice'); f.notifications.length = 0;
+    complete({ ok: true });
     await assert.rejects(pending, error => error.code === 'STALE_TASK_SCOPE');
-    assert.equal(f.calls.length, 1);
+    assert.equal(f.notifications.includes('soduwork:skills-changed'), false);
+    assert.equal(f.calls.length, 0);
   }
+});
+
+test('device-only skills stay local during catalog merge and mixed selection changes', async () => {
+  const f = apiFixture(); await f.signIn('alice');
+  const local = { name: 'private', scope: 'personal', deviceOnly: true, enabled: true };
+  const company = { name: 'shared', scope: 'company', enabled: true };
+  const changes = [];
+  f.bridge.personalSkill = async (action, body) => {
+    if (action === 'list') return { skills: [local, { ...local, name: 'shared' }] };
+    changes.push([action, Array.from(body.names || [])]);
+    return { ok: true };
+  };
+  f.fetch = async () => Response.json({ skills: [company] });
+  const catalog = await f.api.capabilityCatalog();
+  assert.deepEqual(Array.from(catalog.skills, row => row.name), ['private', 'shared']);
+  assert.equal(catalog.skills[1].scope, 'company');
+  f.calls.length = f.notifications.length = 0;
+  await f.api.setMySkills(['shared'], catalog.skills);
+  assert.deepEqual(changes, [['enable', []]]);
+  assert.equal(f.calls.length, 0);
+  await f.api.setMySkills(['private'], catalog.skills);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(JSON.parse(f.calls[0].options.body), { enabled: [] });
+  await f.api.createMySkill({ name: 'new' });
+  await f.api.importMySkill(new File(['fixture'], 'fixture.skill'), 'reviewed');
+  assert.equal(f.notifications.filter(type => type === 'soduwork:skills-changed').length, 4);
+});
+
+test('editing a company skill preserves the Hub preference hidden by a local replacement', async () => {
+  const f = apiFixture(); await f.signIn('alice');
+  const local = { scope: 'personal', deviceOnly: true, enabled: false };
+  f.bridge.personalSkill = async () => ({ skills: [
+    { ...local, name: 'old' }, { ...local, name: 'private', enabled: true },
+  ] });
+  f.fetch = async () => Response.json({ skills: [
+    { name: 'old', scope: 'personal', enabled: true },
+    { name: 'company', scope: 'company', enabled: false },
+  ] });
+  const catalog = await f.api.capabilityCatalog();
+  f.calls.length = 0;
+  f.fetch = async () => Response.json({ enabled: ['old', 'company'] });
+  const saved = await f.api.setMySkills(['company', 'private'], catalog.skills);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(JSON.parse(f.calls[0].options.body), { enabled: ['company', 'old'] });
+  assert.deepEqual(Array.from(saved.enabled), ['company', 'private']);
+});
+
+test('an offline directory can still list local packages without masking an authorization failure', async () => {
+  const f = apiFixture(); await f.signIn('alice');
+  f.bridge.personalSkill = async () => ({ skills: [{ name: 'local', deviceOnly: true }] });
+  f.fetch = async () => { throw new TypeError('offline'); };
+  const offline = await f.api.capabilityCatalog();
+  assert.equal(offline.skills[0].name, 'local');
+  assert.equal(offline.companyUnavailable, true);
+  f.fetch = async () => new Response('{}', { status: 403 });
+  await assert.rejects(f.api.capabilityCatalog(), { status: 403 });
 });
 
 test('a replacement conversation picker gets the coalesced catalog after the old view closes', async () => {

@@ -1,7 +1,5 @@
 // Model catalog configuration, live load and request-history definitions.
 export default {
-  "所选服务已停用或配置不完整，请重新选择。": "This service is disabled or not fully configured. Choose another service.",
-  "返回首次对话清单": "Back to the first chat checklist",
   "已配置但无模型": "Configured, no models",
   "无已启用的对话模型": "No chat models enabled",
   "可对话（{0}）": "Chat ready ({0})",
@@ -20,7 +18,7 @@ export default {
   "服务已启用，且地址与密钥均已填写。": "The service is enabled and its endpoint and API key are configured.",
   "配置完整仅表示设置已齐全。": "Complete configuration only means all required settings are present.",
   "组织默认调用（旧版兼容）": "Organization defaults (legacy)",
-  "此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "These settings apply to daily summaries and legacy execution. Add models for new issues and Runners in the model catalog.",
+  "此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "These settings apply to legacy execution. Add models for new issues and Runners in the model catalog.",
   "接一个服务": "Connect a service",
   "运行状态读取失败": "Could not read runtime status",
   "正在生成": "Generating",
@@ -88,8 +86,6 @@ export default {
 }
 
 export const ja = {
-  "所选服务已停用或配置不完整，请重新选择。": "このサービスは無効か、設定が完了していません。別のサービスを選択してください。",
-  "返回首次对话清单": "初回チャットのチェックリストに戻る",
   "已配置但无模型": "設定済み・モデルなし",
   "无已启用的对话模型": "有効なチャットモデルなし",
   "可对话（{0}）": "チャット可能（{0}件）",
@@ -108,7 +104,7 @@ export const ja = {
   "服务已启用，且地址与密钥均已填写。": "サービスが有効で、接続先と API キーが設定されています。",
   "配置完整仅表示设置已齐全。": "設定済みは、必要な設定がそろっていることのみを示します。",
   "组织默认调用（旧版兼容）": "組織の既定設定（旧版互換）",
-  "此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "この設定は日報の要約と旧版の実行に使用されます。新しい課題や Runner で使うモデルはモデルカタログに追加してください。",
+  "此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "この設定は旧版の実行に使用されます。新しい課題や Runner で使うモデルはモデルカタログに追加してください。",
   "接一个服务": "サービスを追加",
   "运行状态读取失败": "稼働状況を取得できませんでした",
   "正在生成": "生成中",
@@ -176,8 +172,6 @@ export const ja = {
 }
 
 export const ko = {
-  "所选服务已停用或配置不完整，请重新选择。": "이 서비스가 비활성화되었거나 설정이 완료되지 않았습니다. 다른 서비스를 선택하세요.",
-  "返回首次对话清单": "첫 대화 체크리스트로 돌아가기",
   "已配置但无模型": "설정 완료 · 모델 없음",
   "无已启用的对话模型": "활성 채팅 모델 없음",
   "可对话（{0}）": "채팅 가능({0}개)",
@@ -196,7 +190,7 @@ export const ko = {
   "服务已启用，且地址与密钥均已填写。": "서비스가 활성화되어 있고 주소와 API 키가 설정되어 있습니다.",
   "配置完整仅表示设置已齐全。": "설정 완료는 필요한 설정이 모두 입력되었다는 의미입니다.",
   "组织默认调用（旧版兼容）": "조직 기본 설정(이전 버전 호환)",
-  "此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "이 설정은 일일 보고서 요약과 이전 버전의 실행에 사용됩니다. 새 이슈와 Runner에서 사용할 모델은 모델 카탈로그에 추가하세요.",
+  "此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。": "이 설정은 이전 버전의 실행에 사용됩니다. 새 이슈와 Runner에서 사용할 모델은 모델 카탈로그에 추가하세요.",
   "接一个服务": "서비스 연결",
   "运行状态读取失败": "실행 상태를 불러오지 못했습니다",
   "正在生成": "생성 중",

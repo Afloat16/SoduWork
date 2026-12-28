@@ -1,23 +1,33 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, localeMap, useLocale, timeAgoMs } from '../i18n.js'
 import { createRefreshLoop } from '../polling.js'
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import { api, can } from '../api.js'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
 import ListPager from '../ListPager.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { Icon, Modal, toast, Confirm, SelectMenu } from '../ui.jsx'
+import { Icon, Modal, toast, Confirm, SelectMenu, takeNav } from '../ui.jsx'
 import RunnerBoard from './RunnerBoard.jsx'
-import ClientAccessPolicy from './ClientAccessPolicy.jsx'
-import MailSettings from './MailSettings.jsx'
-import { skinConfig, selectedSkin } from '../client-appearance.js'
 import './client-updates.css'
 import './execution-network.css'
 
-const AVA = ['#4f8ff5', '#1ec79b', '#ff9f2e', '#ef5f92', '#7c6cf0']
-function avaColor(s) { let h = 0; for (const c of (s || '?')) h = (h * 31 + c.charCodeAt(0)) % 997; return AVA[h % AVA.length] }
 function updateMaintenance(item) {
   const value = item && item.detail && item.detail.updateMaintenance
   return value && typeof value === 'object' ? value : null
+}
+
+function readablePlatform(value) {
+  const raw = String(value || '')
+  if (/^win/i.test(raw)) {
+    if (/arm64/i.test(raw)) return tx("Windows ARM64")
+    if (/x64|amd64/i.test(raw)) return tx("Windows 64 位")
+    return tx("Windows")
+  }
+  if (/^(darwin|mac)/i.test(raw)) return tx("macOS")
+  if (/^linux/i.test(raw)) return tx("Linux")
+  if (/^android/i.test(raw)) return tx("Android")
+  if (/^ios/i.test(raw)) return tx("iOS")
+  if (/^harmony/i.test(raw)) return tx("HarmonyOS")
+  return raw || tx("未知系统")
 }
 
 const AUTH_STATES = localeMap(() => ({
@@ -37,15 +47,6 @@ const AUTH_STATES = localeMap(() => ({
 function authState(value) {
   const key = Object.hasOwn(AUTH_STATES, value) ? value : 'pending'
   return { key, ...AUTH_STATES[key] }
-}
-
-function ago(ms) {
-  if (!ms) return '—'
-  const s = Math.floor((Date.now() - ms) / 1000)
-  if (s < 60) return s + tx(" 秒前")
-  if (s < 3600) return Math.floor(s / 60) + tx(" 分钟前")
-  if (s < 86400) return Math.floor(s / 3600) + tx(" 小时前")
-  return Math.floor(s / 86400) + tx(" 天前")
 }
 
 const PAGE_SIZE = 25
@@ -227,7 +228,7 @@ function DeviceFleet() {
     {state === 'history' && <p className="en-history-note">{tx("这里保留已退出或被替换的离线登记，以及同一终端的其他账号登记。它们不计入当前终端。")}</p>}
     {error && <div className="en-state bad" role="alert"><Icon name="alert" /><div><b>{tx("终端数据没有加载出来")}</b><span>{error}</span></div>
       <button className="btn btn-ghost xs" onClick={() => load(false)}>{tx("重试")}</button></div>}
-    {loading && !data && <div className="en-state"><span className="en-spinner" /><div><b>{tx("正在读取终端")}</b><span>{tx("只加载当前筛选和当前页")}</span></div></div>}
+    {loading && !data && <div className="en-state"><span className="en-spinner" /><div><b>{tx("正在读取终端")}</b></div></div>}
     {data && !items.length && <div className="en-empty"><Icon name="monitor" /><b>{tx("没有符合条件的终端")}</b>
       <span>{counts.all || counts.history ? tx("换一个筛选条件或清空搜索词。") : tx("员工在桌面端成功登录或管理员完成配对后，设备会显示在这里。")}</span></div>}
     {!!items.length && <div ref={listRef} className="en-table-wrap admin-viewport-list" tabIndex={0} role="region" aria-label={tx("员工终端")}><table className="en-table" aria-busy={loading}>
@@ -247,15 +248,15 @@ function DeviceFleet() {
         const auth = authState(c.authState)
         const name = c.ownerName || tx("未分配")
         return <tr key={c.id} className={c.online ? 'is-online' : ''} onDoubleClick={() => setDetail(c)}>
-          <td><div className="en-device"><i /><span className="en-avatar" style={{ background: avaColor(name) }}>{name.slice(0, 1)}</span>
+          <td><div className="en-device"><span className="en-avatar" aria-hidden="true"><Icon name="monitor" /></span>
             <span><b title={c.name || tx("未命名终端")}>{c.name || tx("未命名终端")}</b><small className="mono" title={c.id}>{c.id}</small></span></div></td>
           <td><span className="en-stack"><b className={c.ownerName ? '' : 'muted'}>{name}</b>
             {state !== 'history' && c.otherRegistrations > 0 && <small title={tx("历史及其他登记")}>{tx("另有 {0} 条登记", [c.otherRegistrations])}</small>}
           </span></td>
           <td><span className={'status-dot ' + (c.online ? 'on' : 'off')}><i />{c.online ? tx("在线") : tx("离线")}</span></td>
           <td><span className={'device-auth-badge ' + auth.key}>{auth.label}</span></td>
-          <td><span className="en-stack"><b title={platformLabel(c.platform)}>{platformLabel(c.platform)}{isMobile(c.platform) && <em className="en-form-badge">{tx("移动端")}</em>}</b><small title={c.version ? `v${c.version}` : '—'}>v{c.version || '—'}</small></span></td>
-          <td>{ago(c.lastSeen)}</td>
+          <td><span className="en-stack"><b title={platformLabel(c.platform)}>{platformLabel(c.platform)}{isMobile(c.platform) && <em className="en-form-badge">{tx("移动端")}</em>}</b><small>{c.version ? `v${c.version}` : '—'}</small></span></td>
+          <td>{timeAgoMs(c.lastSeen)}</td>
           <td><div className="admin-row-actions"><button className="admin-text-action" onClick={() => setDetail(c)}>{tx("管理")}</button></div></td>
         </tr>
       })}</tbody>
@@ -267,25 +268,37 @@ function DeviceFleet() {
 }
 
 export default function Clients() {
-  const uiLocale = useLocale();
-  const [tab, setTab] = useState('devices')
-  const tabs = [['devices', tx("员工终端"), 'monitor', tx("设备身份与版本")],
-    ['runners', tx("Runner 执行机"), 'activity', tx("实际执行的位置")],
-    ...((can('client.assign') || can('identity.manage')) ? [['access', tx("登录与额度"), 'shield', tx("自动注册、可信设备与月度额度")]] : [])]
+  useLocale()
+  const [tab, setTab] = useState(() => takeNav('clients')?.tab === 'runners' ? 'runners' : 'devices')
+  const tabs = [['devices', tx("员工终端"), 'monitor'], ['runners', tx("Runner 执行机"), 'activity']]
+
+  function navigateTabs(event, index) {
+    const count = tabs.length
+    const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    setTab(tabs[next][0])
+    event.currentTarget.parentElement.children[next].focus()
+  }
+
   return <div className="execution-network">
-    <div className="en-tabs" role="tablist">{tabs.map(([key, label, icon, sub]) =>
-      <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'on' : ''} onClick={() => setTab(key)}>
-        <span><Icon name={icon} /></span><b title={label}>{label}</b><small title={sub}>{sub}</small></button>)}</div>
-    {tab === 'devices' && <DeviceFleet />}
-    {tab === 'runners' && <RunnerBoard />}
-    {tab === 'access' && <><div>{can('client.assign') && <ClientAccessPolicy />}</div>{can('identity.manage') && <MailSettings />}</>}
+    <div className="en-tabs" role="tablist" aria-label={tx('执行网络')}>{tabs.map(([key, label, icon], index) =>
+      <button key={key} id={'en-tab-' + key} type="button" role="tab" aria-selected={tab === key}
+        aria-controls="en-panel" tabIndex={tab === key ? 0 : -1} className={tab === key ? 'on' : ''}
+        onKeyDown={event => navigateTabs(event, index)} onClick={() => setTab(key)}>
+        <Icon name={icon} /><b>{label}</b></button>)}</div>
+    <div className="en-tab-content" id="en-panel" role="tabpanel" aria-labelledby={'en-tab-' + tab}>
+      {tab === 'devices' && <DeviceFleet />}
+      {tab === 'runners' && <RunnerBoard />}
+    </div>
   </div>
 }
 
 function ClientDetail({ client, onClose, onChanged }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [d, setD] = useState(null)
-  const [notice, setNotice] = useState('')
+  const [noticeDraft, setNoticeDraft] = useState(null)
+  const notice = noticeDraft?.text ?? ''
   const [owner, setOwner] = useState(client.ownerUserId || '')
   const [pendingActions, setPendingActions] = useState([])
   const busy = pendingActions.length > 0
@@ -310,11 +323,12 @@ function ClientDetail({ client, onClose, onChanged }) {
     detailScope.current = scope
     pushLock.current = false
     setD(null)
+    setNoticeDraft(null)
     setPairingToken('')
     setPendingActions([])
     api.clientDetail(client.id)
       .then((next) => { if (alive && !scope.revision) { setD(next); setOwner(next.ownerUserId || '') } })
-      .catch(() => { if (alive && !scope.revision) setD({ ...client, config: {} }) })
+      .catch(() => { if (alive && !scope.revision) setD(client) })
     return () => { alive = false; if (detailScope.current === scope) detailScope.current = null }
   }, [client.id])
 
@@ -343,26 +357,29 @@ function ClientDetail({ client, onClose, onChanged }) {
     return next
   }
 
+  async function copyDeviceId() {
+    const id = String((d || client).id || '')
+    if (!id) return
+    try {
+      await navigator.clipboard.writeText(id)
+      toast(tx("已复制"))
+    } catch (_) {
+      toast(tx("无法复制，请手动选择设备 ID"))
+    }
+  }
+
   async function push(body, label) {
     if (pushLock.current || busy) return false
     const scope = detailScope.current
     if (!scope) return false
     pushLock.current = true
-    ++scope.revision
     const finish = beginAction(label)
     try {
       const r = await api.pushClient(client.id, body)
       if (detailScope.current !== scope) return false
-      ++scope.revision
-      // The successful response confirms persistence, not that the device rendered it.
-      if (body?.type === 'config.patch') setD(previous => ({ ...(previous || client),
-        config: { ...(previous?.config || {}), ...body.patch } }))
       const delivered = Boolean(r?.delivered)
       if (delivered) {
         toast(tx("已下发（在线，已送达）"))
-      } else if (body?.type === "config.patch") {
-        // Configuration patches are persisted by the server and applied when the device reconnects.
-        toast(tx("已保存（离线，上线后生效）"))
       } else if (body?.type === "notice") {
         // Realtime notices are not queued by the server; keep the draft so the operator can retry.
         toast(tx("设备当前离线，通知未送达，请设备上线后重试"))
@@ -370,7 +387,7 @@ function ClientDetail({ client, onClose, onChanged }) {
         toast(tx("设备当前离线，指令未送达，请设备上线后重试"))
       }
       onChanged && onChanged()
-      return body?.type === 'config.patch' || delivered
+      return delivered
     } catch (e) {
       if (detailScope.current === scope) toast(tx("失败：") + e.message)
       return false
@@ -434,9 +451,9 @@ function ClientDetail({ client, onClose, onChanged }) {
     deferred: tx("用户稍后安装"), failed: tx("升级失败"),
   }
 
-  const cfg = (d && d.config) || {}
   const current = d || client
   const auth = authState(current.authState)
+  const online = d?.connected ?? client.online
   const ownerUnchanged = owner === (current.ownerUserId || '')
   const needsPairing = !!owner && (auth.key !== 'active' || !ownerUnchanged)
   const saveDisabled = pendingActions.includes('owner') || (!owner && ownerUnchanged) || (ownerUnchanged && auth.key === 'active')
@@ -445,10 +462,8 @@ function ClientDetail({ client, onClose, onChanged }) {
     <>
       <Modal dirty={Boolean(notice || pairingToken) || !ownerUnchanged} wide className="client-detail-modal" busy={busy} onClose={onClose}
         title={<span className="client-detail-heading"><span className="cli"><span className="ava">{(client.name || client.id).slice(0, 1)}</span><span className="nm">{client.name || client.id}</span></span>
-          <span className={'status-dot ' + (client.online ? 'on' : 'off')}><i />{client.online ? tx("在线") : tx("离线")}</span></span>}
+          <span className={'status-dot ' + (online ? 'on' : 'off')}><i />{online ? tx("在线") : tx("离线")}</span></span>}
         foot={dismiss => <>
-          {can('client.update') && <button className="btn btn-primary" disabled={pendingActions.includes('update')} onClick={() => setConfirm({ title: tx("升级完整客户端"), text: client.online ? tx("系统会创建可追踪的升级任务，客户端下载并校验完整安装包后，由用户确认重启安装。确定下发？") : tx("设备当前离线。升级任务会持久排队，设备下次上线后自动领取，不会丢失。确定排队？"), confirmText: tx("确认升级"), run: requestUpdate })} title={tx("升级完整客户端")}><Icon name="external" />{tx("升级客户端")}</button>}
-          {can('client.control') && <button className="btn btn-ghost" disabled={pendingActions.includes('reload')} onClick={() => setConfirm({ text: tx("将强制该 SoduWork 立即刷新，会打断用户正在做的事。确定？"), run: () => push({ type: 'command', action: 'reload' }, 'reload') })}><Icon name="refresh" />{tx("强制刷新")}</button>}
           <button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("关闭")}</button>
         </>}>
           {!d && <div className="muted">{tx("加载中…")}</div>}
@@ -476,57 +491,57 @@ function ClientDetail({ client, onClose, onChanged }) {
           </div>
           {d && (
             <div className="client-detail-facts">
-              <div><div className="f-lbl">{tx("设备 ID")}</div><span className="mono">{d.id}</span></div>
+              <div><div className="f-lbl">{tx("设备 ID")}</div><div className="client-detail-id-row"><span className="mono">{d.id}</span>
+                <button type="button" className="btn btn-ghost xs" onClick={copyDeviceId}><Icon name="copy" />{tx("复制")}</button>
+              </div></div>
               <div><div className="f-lbl">{tx("版本")}</div>{d.version || '—'}</div>
-              <div><div className="f-lbl">{tx("平台")}</div>{d.platform || '—'}</div>
-              <div><div className="f-lbl">{tx("需求(未完成/总)")}</div><b>{d.taskOpen}</b> / {d.taskTotal}</div>
-              <div><div className="f-lbl">{tx("皮肤/视图")}</div>{(cfg.character || '?') + ' / ' + (cfg.mode || '?')}</div>
+              <div><div className="f-lbl">{tx("平台")}</div>{readablePlatform(d.platform)}</div>
+              <div><div className="f-lbl">{tx("未完成需求 / 总需求")}</div><b>{d.taskOpen ?? '—'}</b> / {d.taskTotal ?? '—'}</div>
+              <div><div className="f-lbl">{tx("最近心跳")}</div>{timeAgoMs(d.lastSeen)}</div>
             </div>
           )}
 
           {can('client.assign') && (
-            <div><span className="f-lbl">{tx("归属用户（决定 SoduWork 所属部门）")}</span>
+            <section className="client-detail-section client-detail-assignment">
+              <div className="client-detail-section-head"><span className="f-lbl">{tx("归属用户（决定 SoduWork 所属部门）")}</span></div>
               <div className="client-detail-input-action">
                 <OwnerSelect allowUnassigned value={owner} onChange={next => { setOwner(next); setPairingToken('') }} disabled={pendingActions.includes('owner')} />
                 <button className="btn btn-primary" disabled={saveDisabled} onClick={saveOwner}><Icon name="check" />{auth.key === 'active' ? tx("保存") : tx("激活并保存")}</button>
               </div>
-            </div>
+              {needsPairing && auth.key !== 'revoked' &&
+                <PairingTokenInput value={pairingToken} onChange={setPairingToken} disabled={pendingActions.includes('owner')} />}
+            </section>
           )}
-          {can('client.assign') && needsPairing && auth.key !== 'revoked' &&
-            <PairingTokenInput value={pairingToken} onChange={setPairingToken} disabled={pendingActions.includes('owner')} />}
 
           {can('client.control') && (
-            <div><label className="f-lbl">{tx("发一条通知（客户端气泡显示）")}</label>
+            <section className="client-detail-section client-detail-notice"><div className="client-detail-section-head"><label className="f-lbl">{tx("发送即时通知")}</label></div>
+              <p className="muted">{tx("仅发送给在线设备，离线设备不会自动排队。")}</p>
               <div className="client-detail-input-action">
-                <input className="f-in" value={notice} onChange={(e) => setNotice(e.target.value)} placeholder={tx("例：请重启一下 SoduWork 更新配置")} />
+                <input className="f-in" value={notice} onChange={(e) => setNoticeDraft({ text: e.target.value })} placeholder={tx("例：请重启一下 SoduWork 更新配置")} />
                 <button className="btn btn-primary" disabled={pendingActions.includes('notice') || !notice.trim()} onClick={async () => {
                   const text = notice.trim()
                   if (!text) return
-                  if (await push({ type: 'notice', text }, 'notice')) setNotice('')
+                  if (await push({ type: 'notice', text }, 'notice')) {
+                    // Retyping the same text while sending still creates a new draft.
+                    setNoticeDraft(current => current === noticeDraft ? null : current)
+                  }
                 }}><Icon name="send" />{tx("发送")}</button>
               </div>
-            </div>
+            </section>
           )}
 
-          {can('client.control') && (
-            <div><label className="f-lbl">{tx("远程设提醒强度")}</label>
-              <p className="muted">{tx("有待办或进行中的需求时，桌宠会闪动。轻柔闪动较慢，明显闪动较快。关闭可停止闪动，到点提醒仍会触发。")}</p>
-              <div className="seg">{[['off', tx("关闭闪动")], ['light', tx("轻柔")], ['strong', tx("明显")]].map(([v, l]) => (
-                <button type="button" key={v} disabled={busy || !d} aria-pressed={cfg.remind === v} className={'s' + (cfg.remind === v ? ' on' : '')} onClick={() => push({ type: 'config.patch', patch: { remind: v } }, 'remind')}>{l}</button>
-              ))}</div>
-            </div>
-          )}
-
-          {can('client.control') && (
-            <div><label className="f-lbl">{tx("远程换皮肤")}</label>
-              <div className="seg">{[['bear-vivid', tx("玻璃")], ['box-biz', tx("五彩盒子")], ['diamond-ice', tx("钻石")]].map(([v, l]) => (
-                <button type="button" key={v} disabled={busy || !d} aria-pressed={selectedSkin(cfg) === v} className={'s' + (selectedSkin(cfg) === v ? ' on' : '')} onClick={() => push({ type: 'config.patch', patch: skinConfig(v) }, 'skin')}>{l}</button>
-              ))}</div>
-            </div>
-          )}
-          {can('client.view') && (
-            <div className="device-update-history">
-              <label className="f-lbl">{tx("客户端升级")}</label>
+          {(can('client.view') || can('client.update') || can('client.control')) && (
+            <section className="device-update-history client-detail-section client-maintenance-section">
+              <div className="client-maintenance-heading">
+                <label className="f-lbl">{tx("客户端维护")}</label>
+                <div className="client-maintenance-actions">
+                  {can('client.update') && <button className="btn btn-primary" disabled={pendingActions.includes('update')} onClick={() => setConfirm({ title: tx("升级完整客户端"), text: online ? tx("系统会创建可追踪的升级任务，客户端下载并校验完整安装包后，由用户确认重启安装。确定下发？") : tx("设备当前离线。升级任务会持久排队，设备下次上线后自动领取，不会丢失。确定排队？"), confirmText: tx("确认升级"), run: requestUpdate })} title={tx("升级完整客户端")}><Icon name="external" />{tx("升级到最新稳定版")}</button>}
+                  {can('client.control') && <button className="btn btn-ghost" disabled={pendingActions.includes('reload')} onClick={() => setConfirm({ text: tx("将立即重载该 SoduWork，可能打断当前操作。确定继续？"), run: () => push({ type: 'command', action: 'reload' }, 'reload') })}><Icon name="refresh" />{tx("立即重载客户端")}</button>}
+                </div>
+              </div>
+              {can('client.control') && <p className="muted">{tx("重载客户端可能打断当前操作，未保存内容可能丢失。")}</p>}
+              {can('client.view') && <>
+              <div className="client-maintenance-history-label">{tx("升级记录")}</div>
               {updates.length === 0 && <div className="muted">{tx("暂无升级记录")}</div>}
               {updates.slice(0, 4).map((item) => {
                 const maintenance = updateMaintenance(item)
@@ -550,7 +565,8 @@ function ClientDetail({ client, onClose, onChanged }) {
                   {item.error && <span className="device-update-error" title={item.error}>{item.error}</span>}
                 </div>
               })}
-            </div>
+              </>}
+            </section>
           )}
       </Modal>
       {confirm && <Confirm title={confirm.title || tx("确认远程操作")} text={confirm.text} danger confirmText={confirm.confirmText || tx("确定下发")}

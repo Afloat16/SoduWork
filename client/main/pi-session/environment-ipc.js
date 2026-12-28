@@ -93,6 +93,15 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
         if (session.prewarm) void Promise.resolve(session.prewarm(app, identity, String(options.modelName || ''), String(options.modelProviderId || ''))).catch(() => {});
         else if (session.loadSdk) void Promise.resolve(session.loadSdk(app)).catch(() => {});
         if (session.prewarmResources) void Promise.resolve(session.prewarmResources(app, { cwd: workDir(app) })).catch(() => {});
+      } else if (options?.modelName && (!options.executionLocation || options.executionLocation === 'local')) {
+        // Selecting a non-default model changes the config cache key used by Runner open().
+        const spec = require('../agent-runtime/runtime-catalog').runtime(options.adapterId);
+        const name = String(options.modelName).trim();
+        if (spec?.transport === 'runner' && spec.modelMode === 'managed' &&
+            !name.startsWith(require('../../core/model-choice').VENDOR_PREFIX)) {
+          void require('./model-config').fetchModel(identity, name, undefined, undefined, false, spec.id,
+            { app, allowLocal: true, providerId: String(options.modelProviderId || '') }).catch(() => {});
+        }
       }
       const skillDirs = typeof _skillDirs === 'function' ? _skillDirs(app) : [];
       const viewPromise = capabilities.inspect({
@@ -113,7 +122,7 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
   /* Inspect, change, or open the workspace directory. */
   ipcMain.handle('pi-session-workdir', () => {
     const dir = workDir(app);
-    return { ok: true, dir, name: path.basename(dir) };
+    return { ok: true, dir, name: path.basename(dir), configured: !!_conf().workDir };
   });
   function selectWorkdir(dir, persist) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, reason: '所选工作位置不是文件夹' };
@@ -135,7 +144,10 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
     }
     return { ok: true, dir, name: path.basename(dir) };
   }
-  ipcMain.handle('pi-session-save-workdir', async (_event, dir) => selectWorkdir(dir, true));
+  ipcMain.handle('pi-session-save-workdir', async (_event, dir, options) => {
+    if (options?.onlyIfUnset && _conf().workDir) return { ok: true, dir: workDir(app) };
+    return selectWorkdir(dir, true);
+  });
   ipcMain.handle('pi-session-pick-workdir', async (event, options = {}) => {
     const { dialog, BrowserWindow } = require('electron');
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -194,6 +206,13 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
     }
     catch (e) { return { ok: false, reason: String((e && e.message) || e), runtimes: [] }; }
   });
+  const desktopHistory = sharedHistory?.store?.localHistoryWindow &&
+    require('../conversation/desktop-history-reader.cjs').create({ app, session, store: sharedHistory.store });
+  if (desktopHistory) {
+    ipcMain.handle('pi-session-read-local', desktopHistory.request);
+    ipcMain.handle('pi-session-prefetch-local', desktopHistory.prefetch);
+  }
+
   /* Conversation history for sidebar navigation. */
   ipcMain.handle('pi-session-history', async (event, options) => {
     try {
@@ -203,6 +222,7 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
       const { isTrusted } = require('../access-control/preferences');
       const desktop = isTrusted(event);
       if (local && !desktop) throw Error('本机历史只能从 SoduWork 桌面窗口读取');
+      if (local && desktopHistory && options.deviceHistory === true) return await desktopHistory.list(event, options);
       const profile = app.getPath('userData');
       const captured = access.actor(app);
       const checkIdentity = desktop && local ? () => access.assertLocalCurrent(app, captured) :

@@ -8,7 +8,7 @@ test('the gateway editor waits for the new revision and can recover from a faile
   const updated = { ...initial, model: 'updated', revision: 'rev-2' }
   const reads = [], writes = [], saving = []
   const page = await createComponentHarness(new URL('../src/screens/LlmSettings.jsx', import.meta.url), {
-    props: { embedded: true, onSavingChange: value => saving.push(value) },
+    props: { onSavingChange: value => saving.push(value) },
     dependencies: {
       '../api.js': { api: {
         llmConfig: () => new Promise((resolve, reject) => reads.push({ resolve, reject })),

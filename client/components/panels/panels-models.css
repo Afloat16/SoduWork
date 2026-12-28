@@ -142,7 +142,7 @@
 .md-pi-guidance p { margin: 4px 0 0; }
 
 #mdPanel .md-pi-guidance [data-mdaddchat] {
-  background: var(--accent);
-  color: var(--on-accent, #fff);
+  background: var(--action-primary,var(--accent));
+  color: var(--action-on-primary,var(--on-accent, #fff));
   border-color: var(--accent);
 }

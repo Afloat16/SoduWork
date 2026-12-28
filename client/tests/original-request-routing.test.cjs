@@ -7,7 +7,7 @@ function fixture(mode = 'chat') {
   const calls = [], input = { value: '', style: {}, addEventListener() {}, dispatchEvent() {} };
   const scope = { File, Blob, URL, Event, Intl, Uint8Array, setTimeout, clearTimeout,
     document: { getElementById: () => input }, _skillPicker: null, _menuSelectionSeq: 0,
-    _composeViewSeq: 1, _mode: 'standard', _accessExplicit: false, _accessConsent: null,
+    _composeViewSeq: 1, _setupRevision: 0, _mode: 'standard', _accessExplicit: false, _accessConsent: null,
     _pickedModel: '', _workspace: {}, _pluginMention: null,
     ComposeExecution: { value: () => mode === 'cloud' ? 'cloud' : 'local' },
     ComposeRuntime: { value: () => 'pi' }, SoduWorkAPI: { taskStorageKey: () => 'fixture' },
@@ -19,7 +19,7 @@ function fixture(mode = 'chat') {
     ComposeDraft: { open: text => calls.push(['task', text]) },
   };
   scope.window = scope; scope.global = scope; vm.createContext(scope);
-  for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences']) vm.runInContext(read(name), scope);
+  for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences', 'compose-surface']) vm.runInContext(read(name), scope);
   scope._attachments = scope.ConversationAttachments.create({ input });
   const source = read('panels-compose'), start = source.indexOf('  async function makeDraft()');
   const accessStart = source.indexOf('  function allowDraftAccess(');

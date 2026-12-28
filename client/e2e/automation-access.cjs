@@ -22,7 +22,7 @@ if (typeof electron === 'string') {
   const desk = path.join(client, 'desk.html'), pageURL = pathToFileURL(desk).href;
   const html = '<!doctype html><html lang="zh-CN"><body><span id="actual"></span><script>' +
     read('components/panels/work-composer.js') + '</script><script>window.showMode=mode=>{document.querySelector("#actual").textContent=WorkComposer.permissionLabel(mode)};</script></body></html>';
-  let owner, fixture, context, managers = [], opens = 0, confirmations = 0, previousSessionId;
+  let owner, fixture, context, managers = [], opens = 0, confirmations = 0, previousSessionId, restoreIdentity;
   const js = (win, code) => win.webContents.executeJavaScript(code, true);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function until(check, description) {
@@ -49,16 +49,26 @@ if (typeof electron === 'string') {
     fixture = await require('./fixtures/resumed-pi.cjs').create(path.join(root, 'runtime'));
     previousSessionId = fixture.sdk.SessionManager.prototype.getSessionId;
     fixture.sdk.SessionManager.prototype.getSessionId = function () { managers.push(this); return previousSessionId.call(this); };
-    const now = Math.floor(Date.now() / 1000);
-    const token = Buffer.from(JSON.stringify({ typ: 'device', uid: 'isolated-owner', cid: 'fixture', iat: now - 60, exp: now + 3600 })).toString('base64url') + '.' + 'a'.repeat(64);
-    const identity = { hub: 'http://127.0.0.1', clientId: 'fixture', session: token };
+    // The offline history reader and the automation worker share one isolated account.
+    const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
+    const requirements = require('../main/conversation/requirement-context');
+    const previousIdentity = requirements.cachedIdentity;
+    requirements.cachedIdentity = () => identity;
+    restoreIdentity = () => { requirements.cachedIdentity = previousIdentity; };
     const ipc = source('main/pi-session/ipc.js');
     const handler = ipc.slice(ipc.indexOf('  async function openConversation('), ipc.indexOf("  ipcMain.handle('pi-session-open',"));
     context = vm.createContext({
       app, path, BrowserWindow, confirmFullAccess,
       _cloudHandoff: { observe() {} }, skillTurn: require('../main/pi-session/skill-turn'), sendIdentityOf: null,
-      identityOf: async () => identity,
-      memories: { context: async () => ({}), attach: async () => {} }, updateWorkloads: { guard: () => ({ ok: true }) },
+      identityOf: async () => identity, _sharedHistory: null, _sessionOwners: null, firstTurnTitle: { enroll() {} },
+      memories: {
+        context: async () => ({}),
+        // Record ownership on creation so reopening checks the original account.
+        attach: (session, account, _context, _warnings, options) => {
+          if (!options?.resumed) require('../main/conversation/session-memory').bind(app, session.sessionId, account, [], true);
+        },
+      },
+      updateWorkloads: { guard: () => ({ ok: true }) },
       session: {
         findBySessionId: id => fixture.handle?.sessionId === id ? fixture.handle : null,
         archivedConversation: async (_app, id) => archive?.id === id ? archive : null,
@@ -145,6 +155,7 @@ if (typeof electron === 'string') {
     assert.equal(confirmations, 1); assert.deepEqual(report.errors, []);
     report.runtimeOpens = opens; report.localModelRequests = fixture.requests.length; report.paidModelRequests = 0; report.ok = true;
   }).catch(error => { report.error = String(error.stack || error); }).finally(async () => {
+    restoreIdentity?.();
     if (fixture && previousSessionId) fixture.sdk.SessionManager.prototype.getSessionId = previousSessionId;
     await fixture?.close();
     BrowserWindow.getAllWindows().forEach(win => { if (!win.isDestroyed()) win.destroy(); });

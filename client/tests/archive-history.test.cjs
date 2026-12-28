@@ -60,6 +60,15 @@ async function fixture(t) {
   };
   return { base, root, directory, write, app: { getPath: () => base } };
 }
+test('ordinary preview stays name-only while authorized fork creation can recover the selected route and effort', async t => {
+  const f = await fixture(t);
+  const data = { name: 'same-name', providerId: 'selected-provider', thinkingLevel: 'high' };
+  await f.write('original', [header('original'), message('question'),
+    { type: 'custom', customType: 'soduwork.model.selection', data }]);
+  assert.deepEqual(await sessions.archivedModelSelection(f.app, 'original'), data);
+  assert.deepEqual(await sessions.archivedModelSelection(f.app, 'original', { preview: true }), { name: data.name });
+});
+
 function tracked(root, reader = readSummary) {
   let reads = 0;
   const index = createArchiveHistory({ root, project: s => ({
@@ -90,6 +99,29 @@ test('Pi archive parsing checks current access and final native bindings across 
     // the final ownership check before exposing a single entry.
     assert.equal(rejectedWith?.taskId, elapsed ? undefined : 'task');
   }
+});
+
+test('large image receipts yield during replay and retain exact data across independent snapshots', async t => {
+  const f = await fixture(t), id = 'images';
+  const data = 'QUJD'.repeat(384 * 1024);
+  const receipt = { type: 'message', message: { role: 'toolResult', toolName: 'read',
+    content: [{ type: 'image', mimeType: 'image/png', data }] } };
+  const file = await f.write(id, [header(id), message('查看图片'), receipt, receipt, binding('task', 'Task')]);
+  const session = { historyEntry: async () => ({ ok: true, entry: { id, path: file } }) };
+  const { readPiArchive, publicSnapshot } = require('../main/conversation/device-history-native.cjs');
+  let now = 0, rechecked = false;
+  t.mock.method(performance, 'now', () => now);
+  const body = await readPiArchive(f.app, session, id, evidence => {
+    if (!evidence && now) rechecked = true;
+    if (!evidence) setImmediate(() => { now = 300; });
+  });
+  assert.ok(rechecked, 'a few large records should yield and recheck ownership during slow replay');
+  assert.equal(body.revision, require('node:crypto').createHash('sha256').update(await fs.readFile(file)).digest('hex'));
+  const images = body.entries[2].message.content;
+  const copy = publicSnapshot({ tools: [{ id: 'read', readImages: images }] });
+  assert.equal(copy.tools[0].readImages[0].data, data);
+  copy.tools[0].readImages[0].data = '';
+  assert.equal(images[0].data, data);
 });
 
 test('oversized history restores the parent model and permission choices when a displaced Pi branch is selected', async t => {

@@ -121,6 +121,45 @@ class RepositoryIssueAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(task.status, "todo")
             self.assertIsNone((await session.get(RepositoryIssueLink, "link")).started_at)
 
+    async def test_assigned_issue_awaiting_device_is_claimable_only_by_assignee(self):
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "issue")
+            task.assignee_user_id = "member"
+            task.triage_stage = "intake"
+            await session.commit()
+            for uid in ("other-member", "member"):
+                client = self.clients[uid]
+                self.assertTrue(await task_requirements.can_read(session, client, task))
+                api = await task_requirements.decorate(session, client, task, task_to_api(task))
+                self.assertIs(api["canClaim"], uid == "member")
+                expected = ["issue"] if uid == "member" else []
+                self.assertEqual([row["id"] for row in (await inbox.list_inbox(session, client))["items"]], expected)
+                self.assertEqual(await inbox.inbox_count(session, client), len(expected))
+            denied = await inbox.claim(session, self.clients["other-member"], task.id)
+            self.assertEqual(denied["reason"], "already_claimed")
+            self.assertIsNone(task.owner_client_id)
+            claimed = await inbox.claim(session, self.clients["member"], task.id)
+            self.assertTrue(claimed["ok"])
+            self.assertEqual((task.assignee_user_id, task.owner_client_id, task.triage_stage),
+                             ("member", "member", "ready"))
+
+    async def test_new_issue_assignee_is_checked_again_at_claim_write(self):
+        membership = access.is_member
+
+        async def assign_during_check(session, client, task):
+            member = await membership(session, client, task)
+            async with self.sessions.begin() as other:
+                (await other.get(models.Task, task.id)).assignee_user_id = "member"
+            return member
+
+        async with self.sessions() as session:
+            with patch.object(access, "is_member", assign_during_check):
+                denied = await inbox.claim(session, self.clients["other-member"], "issue")
+            self.assertEqual(denied["reason"], "already_claimed")
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "issue")
+            self.assertEqual((task.assignee_user_id, task.owner_client_id), ("member", None))
+
     async def test_stale_identity_map_cannot_overwrite_a_claim(self):
         async with self.sessions() as stale:
             task = await stale.get(models.Task, "issue")
@@ -255,7 +294,6 @@ class RepositoryIssueAccessTests(unittest.IsolatedAsyncioTestCase):
         from app.services import tasks
         with patch.object(tasks, "task_to_api_live", AsyncMock(return_value={})), \
                 patch.object(task_requirements, "refresh_memory", AsyncMock()), \
-                patch.object(task_requirements, "forget_previous_viewers", AsyncMock()), \
                 patch.object(task_access, "publish_task", AsyncMock()):
             async with self.sessions() as session:
                 task = await session.get(models.Task, "issue")
@@ -448,7 +486,6 @@ class RepositoryIssueAccessTests(unittest.IsolatedAsyncioTestCase):
         from app.services import tasks
         with patch.object(tasks, "task_to_api_live", AsyncMock(return_value={})), \
                 patch.object(task_requirements, "refresh_memory", AsyncMock()), \
-                patch.object(task_requirements, "forget_previous_viewers", AsyncMock()), \
                 patch.object(task_access, "publish_task", AsyncMock()):
             async with self.sessions() as session:
                 task = await session.get(models.Task, "issue")

@@ -1,6 +1,6 @@
 'use strict';
 
-function createTrayIcon(nativeImage, iconPath) {
+function createTrayIcon(nativeImage, iconPath, platform = process.platform) {
   let image = nativeImage.createFromPath(iconPath);
   if (image.isEmpty()) return image;
 
@@ -28,7 +28,13 @@ function createTrayIcon(nativeImage, iconPath) {
     }
   }
 
-  return image.resize({ width: 32, height: 32, quality: 'best' });
+  const large = image.resize({ width: 32, height: 32, quality: 'best' });
+  if (platform !== 'darwin') return large;
+
+  // Keep the menu bar icon at 16 points. Retina uses the original 32px artwork at 2x.
+  const icon = image.resize({ width: 16, height: 16, quality: 'best' });
+  icon.addRepresentation({ scaleFactor: 2, buffer: large.toPNG() });
+  return icon;
 }
 
 module.exports = { createTrayIcon };

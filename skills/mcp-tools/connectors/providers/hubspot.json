@@ -1,6 +1,14 @@
 {
   "schemaVersion": 1,
   "id": "hubspot",
+  "conversationResult": {
+    "list": "list_contacts",
+    "items": "results",
+    "id": "id",
+    "get": "get_contact",
+    "argument": "contact_id",
+    "page": { "argument": "after", "next": ["paging", "next", "after"] }
+  },
   "name": "HubSpot",
   "category": "客户管理",
   "description": "HubSpot 通用连接器：联系人列表/详情、公司列表、创建联系人。基于 HubSpot CRM API v3，Private App Token 鉴权，不绑定任何汇报场景。",

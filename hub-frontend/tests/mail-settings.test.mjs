@@ -173,6 +173,51 @@ test('failed deletion can retry while export and completed requests cannot', asy
   assert.deepEqual(page.calls, [['retry', 'delete-failed']]); page.unmount()
 })
 
+test('successful empty privacy read shows the empty state', async () => {
+  const page = await fixture()
+  assert.equal(page.nodes(node => node.props.children === '\u6682\u65e0\u4e2a\u4eba\u6570\u636e\u5904\u7406\u8bf7\u6c42').length, 1)
+  page.unmount()
+})
+test('privacy read failure hides the empty state while keeping refresh available', async () => {
+  const page = await fixture({ accountPrivacyRequests: async () => { throw Error('temporary privacy read failure') } })
+  const empty = '\u6682\u65e0\u4e2a\u4eba\u6570\u636e\u5904\u7406\u8bf7\u6c42'
+  assert.equal(page.nodes(node => node.props.children === empty).length, 0)
+  assert.equal(page.nodes(node => node.props.role === 'alert' && node.props.children === 'temporary privacy read failure').length, 1)
+  assert.equal(page.button('\u5237\u65b0\u5904\u7406\u72b6\u6001').props.disabled, false)
+  page.unmount()
+})
+
+test('privacy refresh 403 clears protected records and retry controls', async () => {
+  let reads = 0
+  const page = await fixture({ accountPrivacyRequests: async () => {
+    if (++reads === 1) return { items: [{ id: 'delete-failed', kind: 'deletion', status: 'failed' }] }
+    throw Object.assign(Error('Denied'), { status: 403 })
+  } })
+  assert.equal(page.button('\u91cd\u65b0\u5904\u7406').props.children, '\u91cd\u65b0\u5904\u7406')
+  page.act(() => page.button('\u5237\u65b0\u5904\u7406\u72b6\u6001').props.onClick()); await page.flush()
+  assert.equal(page.nodes(node => node.props.children === '\u8d26\u53f7\u6ce8\u9500').length, 0)
+  assert.equal(page.nodes(node => node.props.children === '\u91cd\u65b0\u5904\u7406').length, 0)
+  assert.equal(page.nodes(node => node.props.role === 'alert' && node.props.children === 'Denied').length, 1)
+  page.unmount()
+})
+
+test('accepted privacy retry hides stale failure when the follow-up read fails', async () => {
+  let reads = 0
+  const calls = []
+  const page = await fixture({
+    accountPrivacyRequests: async () => {
+      if (++reads === 1) return { items: [{ id: 'delete-failed', kind: 'deletion', status: 'failed' }] }
+      throw Error('read after retry failed')
+    },
+    retryAccountPrivacyRequest: async id => { calls.push(id); return { id, status: 'queued' } },
+  })
+  page.act(() => page.button('\u91cd\u65b0\u5904\u7406').props.onClick()); await page.flush()
+  assert.deepEqual(calls, ['delete-failed'])
+  assert.equal(page.nodes(node => node.props.children === '\u8d26\u53f7\u6ce8\u9500').length, 0)
+  assert.equal(page.nodes(node => node.props.children === '\u91cd\u65b0\u5904\u7406').length, 0)
+  assert.equal(page.nodes(node => node.props.role === 'alert' && node.props.children === 'read after retry failed').length, 1)
+  page.unmount()
+})
 test('403 from super-only privacy jobs hides that area and does not block SMTP setup', async () => {
   const page = await fixture({ accountPrivacyRequests: async () => { throw Object.assign(Error('Denied'), { status: 403 }) } })
   assert.equal(page.nodes(node => node.type === 'button' && node.props.children === '刷新处理状态').length, 0)

@@ -31,15 +31,26 @@ ipcMain.on('work-preview-suppress', event => { event.returnValue = true; });
 personal.install({ app, ipcMain: productionIpc, dialog: {
   showOpenDialog: async () => ({ canceled: false, filePaths: [control().selectedPackage] }),
 } });
-const session = { sessionId: 'authoring', get cwd() { return control().cwd; },
-  inFlight: () => Boolean(control().inFlight),
-  outputSnapshot: () => ({ ...outputs.scan(control().cwd, control().since || 0, control().history ? Date.now() : control().startedAt),
-    ...(control().pluginSince == null ? {} : { pluginSince: control().pluginSince }) }),
-};
-drafts.installIpc(productionIpc, { get: ref => ref === session.sessionId ? session : null, list: () => [session] });
+// The renderer's fixture ref follows the open chat. Sharing a directory must not
+// share the author's in-memory validation receipts with a new trial session.
+const sessions = new Map();
+function activeSession() {
+  const id = control().sessionId || 'authoring';
+  if (!sessions.has(id)) sessions.set(id, {
+    sessionId: id, get cwd() { return control().cwd; },
+    inFlight: () => Boolean(control().inFlight),
+    outputSnapshot() {
+      const { cwd, since, history, startedAt, pluginSince } = control();
+      return { ...outputs.scan(cwd, since || 0, history ? Date.now() : startedAt),
+        ...(pluginSince == null ? {} : { pluginSince }) };
+    },
+  });
+  return sessions.get(id);
+}
+drafts.installIpc(productionIpc, { get: ref => ref === 'authoring' ? activeSession() : null, list: () => [activeSession()] });
 ipcMain.handle('pi-session-outputs', async (_event, ref) => {
-  if (ref !== session.sessionId) throw Error('Unknown fixture conversation');
-  const { got, delivery, items } = await artifacts.snapshotAsync(session);
+  if (ref !== 'authoring') throw Error('Unknown fixture conversation');
+  const { got, delivery, items } = await artifacts.snapshotAsync(activeSession());
   return { ok: true, files: got.files, delivery, deliverables: delivery.items,
     artifacts: artifacts.decorate(ref, { items }) };
 });

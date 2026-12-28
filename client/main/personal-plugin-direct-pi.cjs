@@ -102,9 +102,15 @@ function create({ app, session = require('./agent-runtime/process-session'), tim
         workflowOutputFiles: (node.outputs || []).filter(item => item.required !== false && item.kind === 'file')
           .map(item => item.path),
         readOnly: accessPolicy?.mode === 'readonly', noExtensions: true,
-        resolvePlugins: async () => {
+        resolvePlugins: async ids => {
           await checkOwner(); ensureActive();
-          return { items: [], grant: grants.grant, readRoots: grants.readRoots || [] };
+          const item = grants.items.find(row => row.pluginId === record.pluginId);
+          if (!item || ids.length !== 1 || ids[0] !== item.pluginId) throw Error('当前节点的插件已变化');
+          // The node prompt already includes the installed method.
+          // Authorize only this node's capabilities against its existing grant.
+          return { items: [{ pluginId: item.pluginId, name: item.name, version: item.version,
+            context: '仅执行当前工作流节点。', capabilities: node.capabilities }],
+            grant: grants.grant, readRoots: grants.readRoots || [] };
         } }).then(result => {
           if (!result?.ok || !result.session) throw Error('Pi 节点初始化失败：' + redact(result?.reason || '请检查本机底座'));
           entry.child = result.session; return result.session;

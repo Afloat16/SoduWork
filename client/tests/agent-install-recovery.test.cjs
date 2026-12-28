@@ -171,6 +171,18 @@ test('historical account tests display their outcome and date without marking th
   }
 });
 
+test('uninstall confirmation distinguishes a managed copy from an external CLI', () => {
+  const f = fixture();
+  const agent = {key:'kimi', name:'Kimi Code', installer:'npm', installed:true, canUpdate:false, canUninstall:true};
+  vm.runInContext("_agConfirm='office~kimi'", f);
+  const detail = f._agBodyHtml(agent, '', 'office~kimi');
+  assert.match(detail, /其他渠道安装的程序会保留/);
+  assert.match(detail, /data-adoun=/);
+  assert.doesNotMatch(detail, /data-aupdate=/);
+  agent.canUninstall = false;
+  assert.doesNotMatch(f._agBodyHtml(agent, '', 'office~kimi'), /data-aunin=|data-adoun=|data-aupdate=/);
+});
+
 test('platform changes permit removing an explicitly Runner-owned copy but never a vendor installation', async () => {
   for (const installer of ['manual', 'npm']) {
     const f = fixture(), calls = [];

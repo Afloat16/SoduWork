@@ -137,35 +137,6 @@ def run_progress(run_view: dict) -> dict:
     return {"done": min(done, total), "total": total}
 
 
-def workflow_office_phase(run_state: Any, node_state: Any = "") -> str:
-    """Compact phase used by employee-facing summaries; details keep the canonical state."""
-    run_value, node_value = state(run_state), state(node_state)
-    if is_failure(run_value) or is_failure(node_value) or node_value == "rework":
-        return "failed"
-    if run_value == "waiting_human" or node_value == "waiting_human":
-        return "waiting"
-    if is_success(run_value) or run_value in _HALTED:
-        return "done"
-    return "running"
-
-
-def direct_office_phase(task_status: Any, sessions: list[dict], *, delivered: bool = False,
-                        reviewed: bool = False) -> str:
-    """Compact phase for a direct AI task, derived from the same effective session as trace()."""
-    if str(task_status or "") in {"done", "cancel"} or reviewed:
-        return "done"
-    if sessions:
-        current = session_state(sessions, "running")
-        if is_active(current):
-            return "running"
-        if is_failure(current) or current in _HALTED:
-            return "failed"
-        if is_success(current):
-            return "waiting"
-        return "failed"
-    return "waiting" if delivered else "running"
-
-
 def _source(item: dict | None = None, node: dict | None = None) -> dict:
     item, node = item or {}, node or {}
     return {

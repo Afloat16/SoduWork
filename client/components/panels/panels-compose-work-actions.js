@@ -58,7 +58,7 @@
     let chatInput = null;
     const restore = () => {
       if (!current() || !unedited() || input?.value || chatInput && chatInput !== input && chatInput.value) return;
-      if (panel) panel.dataset.stage = previousStage || 'compose';
+      if (panel) global.ComposeSurface.setStage(panel, previousStage || 'compose');
       restoreInput(input, original);
     };
     let sessionOptions, submittedModel;
@@ -107,7 +107,7 @@
     if (!current()) return { handled: true, accepted: false, attachmentContext };
     let accepted = false;
     try {
-      if (panel) panel.dataset.stage = 'chat';
+      if (panel) global.ComposeSurface.setStage(panel, 'chat');
       if (global.NativeChat && typeof NativeChat.prepare === 'function') NativeChat.prepare(sessionOptions);
       chatInput = global.document?.getElementById('nchatInput');
       nativeState = chatInput && chatInput !== input ? trackInput(chatInput) : null;

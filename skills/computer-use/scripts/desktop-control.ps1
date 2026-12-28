@@ -68,21 +68,23 @@ function Start-DesktopControl([string]$action) {
   if ($reply.scope) { $script:DesktopControl.scope = [string]$reply.scope }
 }
 
-function Assert-DesktopControl {
+function Assert-DesktopControl([switch]$Clicked) {
   if (-not $script:DesktopControl) { return }
-  $reply = Invoke-DesktopControlRequest '/status' @{
+  $body = @{
     scope = $script:DesktopControl.scope
     leaseId = $script:DesktopControl.leaseId
   }
+  if ($Clicked) { $body.click = $true }
+  $reply = Invoke-DesktopControlRequest '/status' $body
   if ($reply.cancelled -ne $false) {
     throw [System.OperationCanceledException]::new('Desktop operation cancelled')
   }
 }
 
-function Wait-DesktopControl([int]$milliseconds) {
+function Wait-DesktopControl([int]$milliseconds, [switch]$Clicked) {
   $remaining = [Math]::Max(0, $milliseconds)
   while ($remaining -gt 0) {
-    Assert-DesktopControl
+    Assert-DesktopControl -Clicked:($Clicked -and $remaining -eq $milliseconds)
     $part = [Math]::Min(200, $remaining)
     Start-Sleep -Milliseconds $part
     $remaining -= $part

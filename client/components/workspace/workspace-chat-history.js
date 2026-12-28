@@ -9,11 +9,11 @@
     failed: '执行失败', stopped: '已停止',
   };
   const CHAT_STATE_ALIAS = {
-    queued: 'starting', streaming: 'running', working: 'running', compacting: 'running',
+    queued: 'starting', dispatching: 'starting', streaming: 'running', working: 'running', compacting: 'running',
     'waiting-user': 'waiting', paused: 'waiting', idle: 'completed', done: 'completed',
     archived: 'completed', released: 'completed',
     error: 'failed', unreachable: 'failed', incomplete: 'failed', 'no-output': 'failed',
-    cancelled: 'stopped', aborted: 'stopped', interrupted: 'stopped',
+    cancelled: 'stopped', canceled: 'stopped', aborted: 'stopped', interrupted: 'stopped',
   };
   function chatState(item) {
     if (item && item.pending) return 'starting';

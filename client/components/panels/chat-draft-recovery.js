@@ -207,6 +207,8 @@
     if (restoringDraft) return;
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
+    // Unsent forks use the owner-bound journal and must not evict any ordinary drafts.
+    if (resolvedKey.startsWith('local-fork:')) return;
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
@@ -229,7 +231,9 @@
         opts.acceptanceArtifactVersionId && owner && !review) {
       review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
     }
-    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.SoduWorkCreationDialogue?.active(ctx) ||
+    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+      global.SoduWorkCreationDialogue?.active(ctx) ||
+      global.CreationCredentials?.configuration?.(text, creating || resolvedKey.startsWith('create:')) ||
       (creating || resolvedKey.startsWith('create:') || global.SoduWorkCreation?.intent(text) ||
       ctx._conversationDrafts.get(resolvedKey)?.memoryOnly) && global.CreationCredentials?.contains(text);
     if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
@@ -252,7 +256,7 @@
     if (restoringDraft) return;
     const controls = composer || _draftComposer(), input = controls.input;
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    if (!input) return;
+    if (!input || resolvedKey.startsWith('local-fork:')) return;
     // Persist the complete logical body once. Input-card Files are a view of
     // that body and must not be restored alongside the same saved text.
     const files = _ordinaryDraftFiles(controls.attachments?.files?.());

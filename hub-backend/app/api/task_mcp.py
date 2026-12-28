@@ -19,6 +19,7 @@ from ..models import Client, User
 from ..services import (
     audit,
     device_auth,
+    managed_resume,
     model_transport,
     plugin_mcp_gateway,
     resource_leases,
@@ -408,6 +409,9 @@ async def rpc(
             if isinstance(e, HTTPException) and e.status_code == 499:
                 raise
             # Return tool failures with isError so the model can inspect them and retry with corrected arguments.
+            metadata = {}
+            if plugin_only and name == "plugin_mcp_call":
+                metadata = await managed_resume.failure_metadata(session, client, claims, e)
             log.warning("MCP 工具 %s 失败：%s", name, e)
             if name in {"plugin_mcp_list", "plugin_mcp_call"}:
                 actor = await session.get(User, actor_user_ref) if actor_user_ref else None
@@ -426,7 +430,7 @@ async def rpc(
                      "failureKind": str(getattr(e, "kind", "") or "")[:64],
                      "retryAfterSeconds": max(
                          0, int(getattr(e, "retry_after", 0) or 0))})
-            return _ok(rid, {"content": [{"type": "text", "text": str(e)[:500]}], "isError": True})
+            return _ok(rid, {"content": [{"type": "text", "text": str(e)[:500]}], "isError": True, **metadata})
         if name in {"plugin_mcp_list", "plugin_mcp_call"}:
             actor = await session.get(User, actor_user_ref) if actor_user_ref else None
             await audit.log(

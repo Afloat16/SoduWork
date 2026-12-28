@@ -210,11 +210,15 @@ export default function ClientReleases() {
     setToggling('')
   }
 
+  const active = releases.filter(row => row.enabled).length
   return <section className="pg-work-panel cr-page" aria-label={tx("客户端版本发布")}>
     <div className="cr-head">
-      <div>
-        <h2>{tx("客户端发布")}</h2>
-        <p>{tx("管理桌面与 Android 安装包。上传后默认停用；启用前服务端会重新校验签名与完整性。")}</p>
+      <div className="cr-overview">
+        <h2>{tx("安装包")}</h2>
+        {!loading && !error && releases.length > 0 && <>
+          <span className="cr-summary-active">{tx("已启用")} <b>{active}</b></span>
+          <span>{tx("已停用")} <b>{releases.length - active}</b></span>
+        </>}
       </div>
       {manage && <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
         <Icon name="plus" /> {tx("上传发布")}
@@ -225,7 +229,9 @@ export default function ClientReleases() {
       {tx('多语言更新内容暂时无法加载。')}{' '}
       <button type="button" className="admin-text-action" onClick={() => setNotesRevision(revision => revision + 1)}>{tx('重试')}</button>
     </div>}
-    {loading ? <Loading /> : error ? <div className="cr-error">{error}</div> :
+    {loading ? <Loading /> : error ? <div className="cr-error" role="alert">{error}{' '}
+        <button type="button" className="admin-text-action" onClick={load}>{tx("重新加载")}</button>
+      </div> :
       releases.length ? <div className="cr-list" role="region" aria-label={tx("版本列表")}>
         <div className="cr-table-head" role="row">
           <span>{tx("平台")}</span><span>{tx("安装包")}</span>
@@ -260,7 +266,7 @@ export default function ClientReleases() {
               const plat = PLATFORM_META[row.platform] || { label: row.platform || '?', mark: '?' }
               return <div key={row.id} className="cr-row">
                 <span className="cr-platform">
-                  <i className="cr-mark">{plat.mark}</i>{plat.label}<small className="cr-arch">{row.arch}</small>
+                  <i className="cr-mark" data-platform={row.platform}>{plat.mark}</i>{plat.label}<small className="cr-arch">{row.arch}</small>
                 </span>
                 <span className="cr-artifact" title={row.artifactName}>
                   <b>{row.artifactName}</b>
@@ -295,7 +301,6 @@ export default function ClientReleases() {
       : <div className="cr-empty">
         <span><Icon name="box" /></span>
         <b>{tx("还没有发布任何版本")}</b>
-        <p>{tx("点右上角「上传发布」，选择一个安装包，后台会自动解析、签名并登记。")}</p>
       </div>}
 
     {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onDone={() => { setUploadOpen(false); refreshAfterReleaseChange() }} />}
@@ -337,7 +342,10 @@ function AttemptsPanel({ releases, attempts, counts, loading, error = null,
         <select value={releaseFilter} onChange={(e) => onReleaseFilter(e.target.value)}
           aria-label={tx("按版本筛选")}>
           <option value="">{tx("全部版本")}</option>
-          {releases.map((row) => <option key={row.id} value={row.id}>v{row.version}（{row.platform}）</option>)}
+          {releases.map((row) => <option key={row.id} value={row.id}>{[
+              'v' + row.version, PLATFORM_META[row.platform]?.label || row.platform, row.arch,
+              row.channel && row.channel !== 'stable' && row.channel,
+            ].filter(Boolean).join(' · ')}</option>)}
         </select>
         <select value={stateFilter} onChange={(e) => onStateFilter(e.target.value)}
           aria-label={tx("按状态筛选")}>
@@ -413,7 +421,7 @@ function AttemptsPanel({ releases, attempts, counts, loading, error = null,
 
 /* Each installer is independently inspected, signed and registered by this Hub. */
 function UploadModal({ onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const installerRef = useRef(null)
   const [channel, setChannel] = useState('')
   const [installerName, setInstallerName] = useState('')
@@ -475,9 +483,10 @@ function UploadModal({ onClose, onDone }) {
           <option value="stable">{tx("正式渠道")}</option>
           <option value="beta">Beta</option>
         </select>
-        <small>{tx("选择 beta 通道不会更改安装包版本；无 beta 后缀的包仅供手动安装。")}</small>
+        {channel === 'beta' && <small>{tx("选择 beta 通道不会更改安装包版本；无 beta 后缀的包仅供手动安装。")}</small>}
       </label>
-      <label className="cr-file-field">
+      <label className="cr-file-field cr-file-picker">
+        <Icon name="file" aria-hidden="true" />
         <span>{tx("安装包")}</span>
         <input ref={installerRef} type="file" disabled={busy} className="cr-file-native"
           onChange={(e) => { setError(''); setInstallerName(e.target.files[0] ? e.target.files[0].name : '') }} />

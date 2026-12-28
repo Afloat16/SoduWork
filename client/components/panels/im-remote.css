@@ -3,7 +3,7 @@
   border:1px solid var(--cap-line); border-radius:10px; color:var(--cap-ink); background:var(--cap-paper);
   font:500 var(--ui-font-14,14px)/1.3 var(--font-ui); white-space:nowrap;
 }
-.cap-hub .im-remote-open:hover { color:var(--accent); background:var(--cap-soft) }
+.cap-hub .im-remote-open:hover { color:var(--accent); background:var(--cap-subtle) }
 .cap-hub .im-remote-open svg { flex:none; width:17px; height:17px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round }
 .cap-hub-drawer:has(.im-remote) .cap-modal-foot:empty { display:none }
 .im-remote { color:var(--ink); outline:none }
@@ -14,7 +14,7 @@
 .im-unavailable .im-request-heading { justify-self:start; margin-top:22px; font-size:var(--ui-font-14,14px) }
 .im-unavailable .im-request { padding:12px 14px; background:var(--bg-1); color:var(--ink-2); border-radius:12px; text-align:start; user-select:text }
 .im-unavailable :is(.im-request,.btn-mini,details) { width:100% }
-.im-unavailable .btn-mini.primary { min-height:38px; justify-content:center; background:var(--accent); color:var(--cap-on-primary,var(--on-accent,#fff)) }
+.im-unavailable .btn-mini.primary { min-height:38px; justify-content:center }
 .im-unavailable details { border-top:1px solid var(--line); padding-top:16px; margin-top:12px; text-align:start }
 .im-unavailable summary { cursor:pointer; font-size:var(--ui-font-13,13px); color:var(--ink-2) }
 .im-unavailable details p { margin-top:8px; overflow-wrap:anywhere; font-size:var(--ui-font-13,13px) }
@@ -23,7 +23,7 @@
 .im-remote:has(.im-unavailable:not([hidden])) .im-actions .btn-mini { background:none; border:0; color:var(--accent); padding-inline:0 }
 .im-remote .im-actions .btn-mini[hidden] { display:none }
 .im-connections { display: grid; gap: 10px; }
-.im-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border, #e5e7eb); }
+.im-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .im-connection > div { min-width: 0; display: grid; gap: 4px; }
 .im-connection span, .im-connection b { overflow-wrap: anywhere; }
 .im-connection button { flex-shrink: 0; }
@@ -31,7 +31,7 @@
 [data-im-body] .cap-field { margin: 0; min-width: 0; }
 [data-im-body] .cap-input { width: 100%; min-width: 0; box-sizing: border-box; }
 [data-im-body] > .btn-mini { justify-self: start; }
-.im-message { padding: 12px 0; border-bottom: 1px solid var(--border, #e5e7eb); overflow-wrap: anywhere; }
+.im-message { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .im-message p { margin: 0 0 6px; }
 @media (max-width: 740px) {
   .cap-hub .im-remote-open { padding-inline:8px }

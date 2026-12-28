@@ -3,7 +3,7 @@ import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import { catalogPlugin } from '../plugin-locales.js'
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, can } from '../api.js'
-import { ErrorState, Icon, Loading, Modal, takeNav, toast, SelectMenu } from '../ui.jsx'
+import { ErrorState, Icon, Loading, Modal, toast, SelectMenu } from '../ui.jsx'
 import PluginCatalogIndex from './PluginCatalogIndex.jsx'
 import PluginCategoryManager from './PluginCategoryManager.jsx'
 import PluginDetailDrawer from './PluginDetailDrawer.jsx'
@@ -32,11 +32,8 @@ import './plugin-unified.css'
 const PluginAuthorGuide = lazy(() => import('./PluginAuthoring.jsx').then((x) => ({ default: x.PluginAuthorGuide })))
 const fmt = (ms) => ms ? new Date(ms).toLocaleString(getLocale(), { hour12: false }) : '—'
 
-export default function PluginCenter({ setupContext, onNavigate }) {
+export default function PluginCenter() {
   const uiLocale = useLocale();
-  const [navigation] = useState(() => setupContext || takeNav('plugins'))
-  const requestedWorkflow = useRef(navigation?.workflowPluginId)
-  const setupProject = navigation && navigation.target === 'plugin' ? navigation : null
   const [data, setData] = useState(null)
   const [selected, setSelected] = useState('')
   const [detail, setDetail] = useState(null)
@@ -56,8 +53,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   const [bindingEdit, setBindingEdit] = useState(null)
   const [runOpen, setRunOpen] = useState(false)
   const [runDetail, setRunDetail] = useState(null)
-  const [guidedDetailsOpen, setGuidedDetailsOpen] = useState(false)
-  const [detailOpen, setDetailOpen] = useState(Boolean(setupProject))
+  const [detailOpen, setDetailOpen] = useState(false)
   const [authorOpen, setAuthorOpen] = useState(false)
   const [publishersOpen, setPublishersOpen] = useState(false)
   const [publisherCandidate, setPublisherCandidate] = useState(null)
@@ -103,7 +99,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     }
   }
   async function refreshGovernance(quiet = false) {
-    if (!can('plugin.manage') || setupProject) return null
+    if (!can('plugin.manage')) return null
     try {
       const next = await api.pluginGovernance()
       let categoryData = null
@@ -124,7 +120,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   }
   async function load() {
     let items = null
-    if (can('plugin.manage') && !setupProject) {
+    if (can('plugin.manage')) {
       items = await refreshGovernance(true)
     }
     if (items === null) {
@@ -133,17 +129,8 @@ export default function PluginCenter({ setupContext, onNavigate }) {
         items = plugins.items || []
       } catch (e) { setError(e); setData(null); return }
     }
-    try {
-      setData(items)
-      if (requestedWorkflow.current && items.some(item => item.id === requestedWorkflow.current)) {
-        setSelected(requestedWorkflow.current)
-        setDetailOpen(true)
-      } else {
-        setSelected((old) => old || (items[0] && items[0].id) || '')
-      }
-      requestedWorkflow.current = null
-      setError(null)
-    } catch (e) { setError(e); setData(null); return }
+    setData(items)
+    setError(null)
   }
   async function loadDetail(id) {
     const request = ++detailRequest.current
@@ -192,11 +179,6 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     }
   }
   useEffect(() => { load() }, [])
-  useEffect(() => {
-    if (!data || !setupProject) return
-    const recommended = pickRecommended(data)
-    if (recommended) setSelected(recommended.id)
-  }, [data, setupProject && setupProject.projectId])
   useEffect(() => {
     setRuns(null)
     setSyncIssue('')
@@ -327,7 +309,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     setBusy('catalog:' + plugin.id)
     try {
       const policy = await api.updatePluginCatalogPolicy(plugin.id, {
-        ...current, installation: nextInstallation,
+        installation: nextInstallation,
       })
       setData((old) => (old || []).map((item) => item.id === plugin.id
         ? { ...item, catalogPolicy: policy } : item))
@@ -423,50 +405,6 @@ export default function PluginCenter({ setupContext, onNavigate }) {
       setBusy('')
     }
   }
-  async function quickBind(confirmWithoutEvaluation = false) {
-    const recommended = pickRecommended(data || [])
-    if (!recommended || !setupProject) return
-    setBusy('quick-bind')
-    try {
-      let full = await api.pluginDetail(recommended.id)
-      let version = (full.versions || [])[0]
-      if (!version) throw new Error(tx("推荐插件没有可用版本"))
-      if (version.trustState !== 'approved' || !version.enabled) {
-        if (!full.orgId) {
-          const quality = await api.pluginEvaluations(version.id)
-          if (quality.gate && quality.gate.caseCount && !quality.gate.ok) {
-            throw new Error(tx("推荐插件的发布评测尚未全部通过"))
-          }
-          if (!(quality.gate && quality.gate.caseCount) && !confirmWithoutEvaluation) {
-            setRiskConfirm({
-              kind: 'quick-bind',
-              version,
-              pluginName: full.name || recommended.name,
-              projectName: setupProject.projectName,
-            })
-            setBusy('')
-            return
-          }
-        }
-        await api.trustPluginVersion(version.id, true, confirmWithoutEvaluation)
-        full = await api.pluginDetail(recommended.id)
-        version = (full.versions || [])[0]
-      }
-      const check = await api.simulatePluginVersion(version.id, { projectId: setupProject.projectId })
-      if (!check.ok) {
-        setSelected(recommended.id); setDetail(full)
-        setSimulation({ plugin: full, version })
-        throw new Error(tx("还有配置未就绪，已为你打开体检结果"))
-      }
-      const existing = (full.bindings || []).find((x) => x.projectId === setupProject.projectId)
-      if (existing) await api.updatePluginBinding(existing.id, { versionId: version.id, enabled: true, config: existing.config || {} })
-      else await api.bindPlugin(recommended.id, { versionId: version.id, projectId: setupProject.projectId, config: {}, enabled: true })
-      toast(tx("已为「{0}」启用推荐工作流", [setupProject.projectName]))
-      setSelected(recommended.id); setDetail(await api.pluginDetail(recommended.id)); await load()
-      if (onNavigate) onNavigate('overview')
-    } catch (e) { toast(e.message) }
-    setBusy('')
-  }
   async function confirmRiskAction(note = '') {
     if (!riskConfirm || riskBusy) return
     const request = riskConfirm
@@ -474,7 +412,6 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     try {
       let saved
       if (request.kind === 'enable-version') saved = await trust(request.version, true, true)
-      else if (request.kind === 'quick-bind') await quickBind(true)
       else if (request.kind === 'reject-version') saved = await trust(request.version, false, true, note)
       else if (request.kind === 'revoke-version') saved = await trust(request.version, false, true, note)
       else if (request.kind === 'cancel-evaluation') {
@@ -500,29 +437,14 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   const chosen = data.find((x) => x.id === selected)
   const latest = detail && detail.versions &&
     (detail.versions.find((x) => x.id === activeVersionId) || detail.versions[0])
-  const recommended = pickRecommended(data)
 
   return <div className="plugin-page">
-    {can('plugin.manage') && <input ref={fileRef} type="file" accept=".soduwork-plugin,.soduwork-plugin,.soduwork-plugin,.zip" hidden onChange={(e) => { importFile(e.target.files[0]); e.target.value = '' }} />}
+    {can('plugin.manage') && <input ref={fileRef} type="file" accept=".soduwork-plugin,.zip" hidden onChange={(e) => { importFile(e.target.files[0]); e.target.value = '' }} />}
     {governanceError && <div className="plugin-sync-alert" role="status"><Icon name="alert" /><span><b>{tx("待处理状态暂未更新")}</b><small>{governanceError}{tx("；当前仍可浏览插件目录。")}</small></span><button onClick={() => refreshGovernance(false)}>{tx("重试")}</button></div>}
 
-    {setupProject && <section className="plugin-quick-setup">
-      <span className="plugin-quick-mark"><Icon name="plug" /></span>
-      <div><small>{tx("项目配置 · ")}{setupProject.projectName}</small><b>{tx("使用推荐的研发交付工作流")}</b><p>{recommended ? tx("「{0}」会串起 AI 开发、独立审查、自动合并、环境发布和业务验收。", [recommended.name]) : tx("当前还没有可用插件，请先导入工作流插件。")}</p></div>
-      <div className="plugin-quick-actions">
-        {recommended && can('plugin.manage') && <button className="btn btn-primary" disabled={busy === 'quick-bind'} onClick={quickBind}>{busy === 'quick-bind' ? tx("正在体检…") : tx("体检并启用")}</button>}
-        {!recommended && can('plugin.manage') && <button className="btn btn-primary" onClick={() => fileRef.current.click()}>{tx("导入插件")}</button>}
-        {recommended && <button className="btn btn-ghost" onClick={() => { setGuidedDetailsOpen(true); setDetailOpen(true) }}>{tx("查看流程详情")}</button>}
-      </div>
-    </section>}
-
-    {(!setupProject || guidedDetailsOpen) && <section className="plugin-catalog-page">
+    <section className="plugin-catalog-page">
       <PluginCatalogIndex items={data} categories={catalogCategories} canManage={can('plugin.manage')}
         onTogglePublication={togglePublication} onDelete={setDeleteTarget}
-        onPolicyChanged={(id, policy) => {
-          setData(old => (old || []).map(item => item.id === id ? { ...item, catalogPolicy: policy } : item))
-          setDetail(old => old?.id === id ? { ...old, catalogPolicy: policy } : old)
-        }}
         queues={(governance && governance.queues) || {}} pluginCounts={governance?.pluginCounts}
         selected={detailOpen ? selected : ''} onSelect={(id) => { requestedDetailSection.current = ''; setSelected(id); setDetailSection('overview'); setDetailOpen(true) }}
         actions={<>
@@ -539,9 +461,9 @@ export default function PluginCenter({ setupContext, onNavigate }) {
           {can('plugin.manage') && <button className="btn btn-primary" disabled={busy === 'import'}
             onClick={() => fileRef.current.click()}><Icon name="plus" />{busy === 'import' ? tx("正在导入…") : tx("导入并送审")}</button>}
         </>} />
-    </section>}
+    </section>
 
-    {(!setupProject || guidedDetailsOpen) && detailOpen && <PluginDetailDrawer title={chosen && catalogPlugin(chosen, uiLocale, latest).name}
+    {detailOpen && <PluginDetailDrawer title={chosen && catalogPlugin(chosen, uiLocale, latest).name}
       onClose={() => setDetailOpen(false)} suspended={Boolean(recommendationOpen || bulkImport || simulation || bindingOpen || runOpen || runDetail || authorOpen || publishersOpen || publisherCandidate || categoryManagerOpen || riskConfirm)}>
         {!chosen && <div className="auto-empty"><Icon name="plug" /><b>{tx("选择一个能力包")}</b><span>{tx("查看内容、调用入口、权限、适用范围和真实运行证据。")}</span></div>}
         {chosen && detailError && <ErrorState msg={tx("插件详情加载失败：") + detailError} onRetry={() => loadDetail(selected)} />}
@@ -557,14 +479,13 @@ export default function PluginCenter({ setupContext, onNavigate }) {
             openIssue: openGovernanceItem,
             selectSection: setDetailSection,
             selectVersion: setActiveVersionId,
-            simulate: () => setSimulation({ plugin: detail, version: latest }),
             simulateVersion: (version) => setSimulation({ plugin: detail, version }),
             startRun: () => setRunOpen(true),
             openBinding,
             toggleBinding,
             openRun,
             reloadAudience: loadAudience,
-            trust,
+            trust: (version, enabled) => trust(version, enabled),
             startEvaluation,
             reviewEvaluation,
             cancelEvaluation,
@@ -586,13 +507,13 @@ export default function PluginCenter({ setupContext, onNavigate }) {
 
     {bulkImport && <BulkImportModal data={bulkImport} busy={bulkImportPending}
       onClose={closeBulkImport} onConfirm={confirmBulkImport} />}
-    {simulation && <SimulationModal plugin={simulation.plugin} version={simulation.version} initialProjectId={setupProject && setupProject.projectId} onClose={() => setSimulation(null)} />}
+    {simulation && <SimulationModal plugin={simulation.plugin} version={simulation.version} onClose={() => setSimulation(null)} />}
     {bindingOpen && detail && <BindingForm plugin={detail} binding={bindingEdit} onClose={() => { setBindingOpen(false); setBindingEdit(null) }} onSaved={async () => { setBindingOpen(false); setBindingEdit(null); setDetail(await api.pluginDetail(selected)); await refreshGovernance(true) }} />}
     {can('plugin.run') && runOpen && detail && <PluginRunForm plugin={detail} onClose={() => setRunOpen(false)} onStarted={(run) => { setRunOpen(false); setRunDetail(run); refreshRuns(true); load() }} />}
     {runDetail && <RunDrawer run={runDetail} onClose={() => setRunDetail(null)} />}
     {authorOpen && <Suspense fallback={null}><PluginAuthorGuide adminOnly onClose={() => setAuthorOpen(false)} /></Suspense>}
     {publishersOpen && <PluginPublisherKeys onClose={() => setPublishersOpen(false)} />}
-    {categoryManagerOpen && <PluginCategoryManager open onClose={() => setCategoryManagerOpen(false)}
+    {categoryManagerOpen && <PluginCategoryManager onClose={() => setCategoryManagerOpen(false)}
       onSaved={(items) => { setCatalogCategories(items || []); setCategoryRevision((value) => value + 1); refreshGovernance(true) }} />}
     {deleteTarget && <PluginDeleteConfirm plugin={deleteTarget} busy={deleting}
       onClose={() => setDeleteTarget(null)} onConfirm={deletePlugin} />}
@@ -601,10 +522,9 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   </div>
 }
 
-function pickRecommended(items) { return items.find((x) => x.key === 'project-validation-release') || items.find((x) => x.sourceKind === 'builtin') || items[0] }
 
 function PluginDeleteConfirm({ plugin, busy, onClose, onConfirm }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [force, setForce] = useState(false);
   return <Modal scope="plugin-page" title={tx("删除插件")} icon="trash" busy={busy} onClose={onClose} foot={dismiss => <>
     <button type="button" className="btn btn-ghost" onClick={dismiss} disabled={busy}>{tx("取消")}</button>
@@ -626,7 +546,7 @@ function PluginDeleteConfirm({ plugin, busy, onClose, onConfirm }) {
 }
 
 function BulkImportModal({ data, busy, onClose, onConfirm }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [sourceLabel, setSourceLabel] = useState(tx("外部插件包"))
   const [rightsConfirmed, setRightsConfirmed] = useState(false)
   const files = data.files || []
@@ -665,10 +585,10 @@ function BulkImportModal({ data, busy, onClose, onConfirm }) {
   </Modal>
 }
 
-function SimulationModal({ plugin, version, initialProjectId = '', onClose }) {
-  const uiLocale = useLocale();
+function SimulationModal({ plugin, version, onClose }) {
+  useLocale();
   const [projects, setProjects] = useState([])
-  const [projectId, setProjectId] = useState(initialProjectId || '')
+  const [projectId, setProjectId] = useState('')
   const [agentKind, setAgentKind] = useState('')
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)

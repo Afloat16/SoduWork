@@ -321,8 +321,8 @@ def due(s, now: datetime | None = None) -> bool:
     return getattr(s, "every", "") == "custom" or calendar_window_allows(s, current, next_at)
 
 
-def trigger_identity(s, trigger: str = "timer") -> str:
-    """Stable identity for one automatic occurrence, independent of the Hub process."""
+def trigger_instant(s, trigger: str) -> datetime:
+    """UTC instant shared by the lease, receipt and missed-window check."""
     trigger = "retry" if trigger == "retry" else "timer"
     if trigger == "retry" and getattr(s, "next_retry_at", None) is not None:
         instant = _utc(s.next_retry_at)
@@ -338,6 +338,13 @@ def trigger_identity(s, trigger: str = "timer") -> str:
         instant = next_run_instant(s, _utc(base))
         if instant is None:
             raise ValueError("计划已超出有效日期范围")
+    return instant
+
+
+def trigger_identity(s, trigger: str = "timer") -> str:
+    """Stable identity for one automatic occurrence, independent of the Hub process."""
+    trigger = "retry" if trigger == "retry" else "timer"
+    instant = trigger_instant(s, trigger)
     stamp = instant.astimezone(timezone.utc).isoformat(
         timespec="microseconds" if getattr(s, "every", "") == "once" else "seconds")
     owner = (hashlib.sha256(str(getattr(s, "owner_client_id", "") or "").encode()).hexdigest() + ":"
@@ -496,10 +503,18 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     # Adapter failures may roll back the transaction and expire both ORM rows.
     # Capture display/diagnostic values before crossing that boundary.
     run_id = run.id
+    timer = trigger in ("timer", "retry") and (run.receipt or {}).get("triggerOrigin") != "manual"
+    stamp = (run.receipt or {}).get("scheduledAt") if timer else None
+    scheduled_at = datetime.fromisoformat(stamp) if stamp else None
     conversation_title = automation_conversation_title(s, run.started_at)
     try:
-        out = await run_one(session, s, who=who, schedule_run_id=run_id,
-                            conversation_title=conversation_title)
+        # Use the original admission time on crash recovery. An on-time
+        # claim may already have an external handoff, even after a restart.
+        if scheduled_at is not None and schedule_timing.missed_window(scheduled_at, run.started_at):
+            out = {"ok": False, "code": "AUTOMATION_WINDOW_MISSED"}
+        else:
+            out = await run_one(session, s, who=who, schedule_run_id=run_id,
+                                conversation_title=conversation_title)
     except Exception as exc:  # noqa: BLE001 - the receipt must survive adapter failures
         log.exception("自动化启动异常：schedule=%s run=%s", schedule_id, run_id)
         out = {"ok": False, "error": str(exc)[:300]}
@@ -536,13 +551,17 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     except Exception:  # noqa: BLE001 - 计划行可能刚被删除；结算尽力而为
         if once_attempt:
             plan_exists = False
+    skip = timer and automatic_failure and out.get("code") in {
+        "AUTOMATION_WINDOW_MISSED", "AUTOMATION_TARGET_OFFLINE",
+        "AUTOMATION_TARGET_MISSING", "AUTOMATION_CONVERSATION_UNAVAILABLE",
+    }
     if automatic_failure:
         # Serialize failure settlement with reset, including on SQLite. A
         # cancelled claim must never create a fresh retry after reinstallation.
         run_table = models.AiScheduleRun
         await session.execute(update(run_table).where(
             run_table.id == run_id, run_table.state.in_(RUN_ACTIVE),
-        ).values(state="failed").execution_options(synchronize_session=False))
+        ).values(state="skipped" if skip else "failed").execution_options(synchronize_session=False))
     try:
         await session.refresh(run)
     except Exception:  # noqa: BLE001
@@ -552,6 +571,11 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         session.add(run)
     if run.state == "cancelled":
         return {"ok": True, "deduplicated": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
+    if skip and run.state == "skipped":
+        schedule_timing.record_skip(s if plan_exists else None, run, scheduled_at, out["code"])
+        await session.flush()
+        return {"ok": True, "code": out["code"], "retrying": False,
+                "scheduleRunId": run.id, "scheduleRunState": "skipped"}
     if trigger == "manual" and not out.get("ok") and idempotency_key:
         out["manualSubmissionRejected"] = True
         run.receipt = {**dict(run.receipt or {}), "manualSubmissionRejected": True}
@@ -750,10 +774,10 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                   schedule_run_id: str = "", conversation_title: str = "") -> dict:
     """Run one automation occurrence as an ordinary conversation."""
     if not s.owner_client_id:
-        return {"ok": False, "error": "没配自动化落在哪台 SoduWork 上"}
+        return {"ok": False, "code": "AUTOMATION_TARGET_MISSING", "error": "没配自动化落在哪台 SoduWork 上"}
     client = await session.get(models.Client, s.owner_client_id, populate_existing=True)
     if client is None:
-        return {"ok": False, "error": "配的那台 SoduWork 不在了"}
+        return {"ok": False, "code": "AUTOMATION_TARGET_MISSING", "error": "配的那台 SoduWork 不在了"}
     if not await _account_can_run(session, s, client):
         return {"ok": False, "code": "SCHEDULE_OWNER_CHANGED",
                 "error": "执行设备的登录账号已变更，请原账号登录后再执行"}
@@ -776,6 +800,10 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
         if runner is None:
             return {'ok': False, 'code': 'AUTOMATION_TARGET_OFFLINE',
                     'error': '所选执行机不在线，本次未执行；恢复连接后重试，不会改派其他电脑或云端'}
+        if (not getattr(runner, "ready", True) or not getattr(runner, "inventory_ready", True)
+                or getattr(runner, "dispatch_mode", "accepting") != "accepting"):
+            return {"ok": False, "code": "AUTOMATION_TARGET_OFFLINE",
+                    "error": "指定执行端尚未就绪"}
         cross_device = bool(runner and (
             str(getattr(runner, 'client_id', '') or '') != str(client.id or '') or
             not str(getattr(runner, 'client_id', '') or '')))
@@ -807,7 +835,7 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 legacy_handoff = bool(await session.scalar(select(ConversationHandoff.id).where(
                     ConversationHandoff.id == identity(client.id, request_id))))
             if runner.client_id and not legacy_handoff:
-                from .schedule_execution import desktop_target
+                from .schedule_execution import DesktopUnavailable, desktop_target
                 try:
                     target = await desktop_target(session, client, runner, cli,
                         clean_required_capabilities(s.required_capabilities))
@@ -819,6 +847,8 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                         schedule_run_id, adapter, {}, target={
                             "targetClientId": target.id, "targetRunnerId": runner.id,
                             "targetRunnerKind": "work-computer", "targetName": target.name or runner.host})
+                except DesktopUnavailable as exc:
+                    return {"ok": False, "code": "AUTOMATION_TARGET_OFFLINE", "error": str(exc.detail)}
                 except (ValueError, HTTPException) as exc:
                     return {"ok": False, "code": "AUTOMATION_TARGET_UNAVAILABLE",
                             "error": str(getattr(exc, "detail", exc))[:300]}
@@ -900,6 +930,10 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
         select(models.AiSchedule.id).where(
             models.AiSchedule.enabled.is_(True)))).scalars().all())
     fired = contended = deduplicated = 0
+    # Process a bounded backlog fairly. Reacquire the lease and recheck
+    # the plan for every missed slot, including a still-current final slot.
+    backlogs: dict[str, int] = {}
+    checked = len(schedule_ids)
     for schedule_id in schedule_ids:
         lease = None
         identity = ""
@@ -965,6 +999,10 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
                     log.warning("释放定时触发租约失败：%s", type(exc).__name__)
         if out.get("deduplicated"):
             deduplicated += 1
+        elif out.get("scheduleRunState") == "skipped":
+            if out.get("code") == "AUTOMATION_WINDOW_MISSED" and backlogs.get(schedule_id, 0) < 32:
+                backlogs[schedule_id] = backlogs.get(schedule_id, 0) + 1
+                schedule_ids.append(schedule_id)
         elif out.get("ok"):
             fired += 1
             log.info("自动化「%s」已交付普通会话（记录 %s）",
@@ -972,5 +1010,5 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
         else:
             log.warning("自动化启动失败「%s」：%s", s.title, s.last_error)
             await _notify_failure(session, s, out)
-    return {"checked": len(schedule_ids), "fired": fired,
+    return {"checked": checked, "fired": fired,
             "contended": contended, "deduplicated": deduplicated, "nextRunId": after_run_id}

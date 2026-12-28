@@ -272,6 +272,47 @@ test('tool-written files stay work evidence: no primary promotion, build/telemet
   assert.equal(again[0].changedInTurn,true);
 });
 
+test('later changes find files added earlier in the batch without touching foreign or archived rows', () => {
+  const relative = 'docs/Report.md';
+  const rows = [
+    { artifactId: 'outside', relative, path: 'C:/work-other/' + relative },
+    { artifactId: 'old', relative, versionId: 'v1', turnId: 'previous' },
+  ];
+  const changes = [
+    { path: relative, action: 'created' },
+    { path: 'C:/work/other.md', action: 'created' },
+    { path: '.\\docs\\REPORT.md', action: 'modified' },
+    { path: 'other.md', action: 'deleted' },
+  ];
+  const merged = links.mergeFileChanges(rows, { cwd: 'C:/work', turnId: 'current', files: changes });
+  assert.deepEqual(merged.slice(0, 2), rows);
+  assert.deepEqual(merged.slice(2).map(file => file.change), changes.slice(2));
+  assert.equal(merged[3].deleted, true);
+});
+
+test('a case collision stays ambiguous throughout a Windows journal but remains distinct on POSIX', () => {
+  const rows = [{ relative: 'guide.md', artifactId: 'one' }, { relative: 'GUIDE.md', artifactId: 'two' }];
+  const changes = rows.map(row => ({ path: row.relative, action: 'modified' }));
+  const windows = links.mergeFileChanges(rows, { cwd: 'C:/work', files: changes });
+  assert.deepEqual(windows.slice(0, 2), rows);
+  assert.deepEqual(windows.slice(2).map(file => file.change), changes);
+  const posix = links.mergeFileChanges(rows, { cwd: '/work', files: changes });
+  assert.deepEqual(posix.map(file => file.change), changes);
+});
+
+test('batched draft changes require a live receipt even when a workspace path matches exactly', () => {
+  const path = '.soduwork-drafts/20a6cb86-e678-4633-8a27-916226538839/report.md';
+  const receipt = { artifactId: 'published', relative: 'report.md', deliveryRelativePath: path };
+  const other = { artifactId: 'unrelated', relative: path };
+  const deleted = { path, action: 'deleted' }, recreated = { path, action: 'created' };
+  const merged = links.mergeFileChanges([receipt, other], {
+    cwd: '/work', files: [{ path: 'report.md', action: 'modified' }, deleted, recreated],
+  });
+  assert.equal(merged[0].change, deleted);
+  assert.deepEqual(merged[1], other);
+  assert.equal(merged[2].change, recreated);
+});
+
 test('merging a live journal preserves the versions of a reused filename in each turn', () => {
   const live = { name: '成品.png', relative: 'outputs/成品.png', artifactId: 'workspace-art', kind: 'image' };
   const archived = turnId => ({ ...live, turnId, versionId: turnId, artifactId: 'version:' + turnId,
@@ -338,6 +379,82 @@ test('task videos refresh their signed stream URL for inline and side preview',a
     assert.deepEqual(requests,['task-1']);
     assert.equal(links.videoUrl({ok:true,url:'javascript:alert(1)'}),'');
   }finally{global.SoduWorkAPI=previous;}
+});
+
+test('ordinary history previews read only visible cards and discard obsolete reads on chat switches', async t => {
+  const previous = { IntersectionObserver: global.IntersectionObserver, ChatMedia: global.ChatMedia, SoduWorkAPI: global.SoduWorkAPI };
+  t.after(() => { links.resetDecorateCache(); Object.assign(global, previous); });
+  let observer, scope = 'user';
+  global.SoduWorkAPI = { taskStorageKey: () => scope };
+  global.IntersectionObserver = class {
+    constructor(callback) { this.notify = callback; this.observed = new Set(); observer = this; }
+    observe(node) { this.observed.add(node); }
+    unobserve(node) { this.observed.delete(node); }
+    disconnect() { this.observed.clear(); }
+    show(nodes, isIntersecting = true) { this.notify(nodes.map(target => ({target, isIntersecting})), this); }
+  };
+  global.ChatMedia = { createImageQueue: require('../components/panels/chat-media.js').createImageQueue, load(node, source) {
+    if (!node.preview) node.preview = Promise.resolve().then(source);
+  } };
+  const files = Array.from({ length: 20 }, (_, i) => ({ artifactId: 'p' + i, name: i + '.png' }));
+  const cards = files.map(({artifactId}) => {
+    const owner = { isConnected: true, dataset: { outputScope: 'chat', outputImage: artifactId } };
+    return { isConnected: true, dataset: {}, closest: selector => selector === '[data-output-image]' ? owner : null,
+      querySelector: () => null };
+  });
+  const reads = [], flush = () => new Promise(resolve => setImmediate(resolve));
+  const options = { ref: 'chat', api: { artifactAction: (ref, id, mode) =>
+    new Promise(resolve => reads.push({ref, id, mode, resolve})) } };
+  const hydrate = () => links.hydrateImages({ querySelectorAll: () => cards }, files, options);
+  hydrate(); hydrate(); await flush();
+  assert.equal(reads.length, 0);
+  assert.equal(observer.observed.size, cards.length);
+  observer.show(cards.slice(0, 12)); await flush();
+  assert.deepEqual(reads.map(x => x.id), ['p0', 'p1', 'p2', 'p3']);
+  assert.ok(reads.every(x => x.mode === 'image' && x.ref === 'chat'));
+  observer.show(cards.slice(4, 7), false);
+  cards[7].isConnected = false;
+  cards[8].closest('[data-output-image]').dataset.outputVersion = 'replaced';
+  const reply = { ok: true, mimeType: 'image/png', data: 'AA==' };
+  reads[0].resolve(reply); await flush();
+  assert.equal(await cards[0].preview, 'data:image/png;base64,AA==');
+  assert.deepEqual(reads.slice(4).map(x => x.id), ['p9']);
+  scope = 'another-user';
+  reads[1].resolve(reply); await flush();
+  assert.equal(await cards[1].preview, '');
+  assert.equal(reads.length, 5);
+  links.resetDecorateCache();
+  assert.equal(observer.observed.size, 0);
+  scope = 'user';
+  observer.show(cards); reads.forEach(x => x.resolve(reply)); await flush();
+  assert.equal(reads.length, 5);
+  assert.equal(await cards[2].preview, '');
+});
+
+test('visible task pictures share an in-flight ticket list, then refresh it on retry', async t => {
+  const previous = { ChatMedia: global.ChatMedia, SoduWorkAPI: global.SoduWorkAPI, soduWorkAPI: global.soduWorkAPI };
+  t.after(() => { links.resetDecorateCache(); Object.assign(global, previous); });
+  const files = ['A', 'B'].map(attachmentId => ({ taskId: 'task', attachmentId, artifactId: attachmentId, name: attachmentId + '.png' }));
+  const cards = files.map(file => {
+    const owner = { isConnected: true, dataset: { outputScope: 'chat', outputImage: file.artifactId } };
+    return { isConnected: true, closest: () => owner };
+  });
+  global.ChatMedia = { createImageQueue: require('../components/panels/chat-media.js').createImageQueue,
+    load(node, source) { node.read = source; } };
+  let calls = 0;
+  global.SoduWorkAPI = {
+    listAttachments: async () => {
+      calls++;
+      return files.map(({attachmentId: id}) => ({ id, role:'output', url:'/attachments/' + id + '?ticket=' + calls }));
+    },
+    attachmentUrl: row => row.url,
+  };
+  const seen = [];
+  global.soduWorkAPI = { previewAttachment(row) { seen.push(row.url); return { ok:true, mimeType:'image/png', data:'AA==' }; } };
+  links.hydrateImages({ querySelectorAll: () => cards }, files, { ref: 'chat' });
+  await Promise.all(cards.map(card => card.read()));
+  await cards[1].read();
+  assert.deepEqual(seen, ['/attachments/A?ticket=1', '/attachments/B?ticket=1', '/attachments/B?ticket=2']);
 });
 
 test('a preview interrupted by a runtime switch reauthorizes once with the same artifact identity', async () => {

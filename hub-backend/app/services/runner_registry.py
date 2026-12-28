@@ -241,7 +241,8 @@ async def reconcile_stale_busy(session: AsyncSession, cutoff_seconds: int = 30) 
     return max(0, int(result.rowcount or 0))
 
 
-async def set_mode(session: AsyncSession, runner_id: str, mode: str) -> am.RunnerNode | None:
+async def set_mode(session: AsyncSession, runner_id: str, mode: str, *,
+                   update_drain: bool = False) -> am.RunnerNode | None:
     mode = str(mode or "").strip().lower()
     if mode not in MODES:
         raise ValueError("执行节点状态只能是 accepting、draining 或 disabled")
@@ -250,6 +251,9 @@ async def set_mode(session: AsyncSession, runner_id: str, mode: str) -> am.Runne
         return None
     if mode == "accepting" and str(getattr(row, "management_state", "") or ""):
         raise ValueError("此云端电脑已被管理员停用或正在交接，请通过管理流程启用")
+    if mode == "draining" and row.client_id and not update_drain:
+        from . import update_safety
+        await update_safety.preserve_manual_drain(session, row)
     row.dispatch_mode = mode
     from . import runner_hub
     live = runner_hub.get(row.id)

@@ -484,7 +484,7 @@ function saveDigest({ app, owner = '', digest, scopes = [] } = {}) {
   return { ok: true, saved, skipped };
 }
 
-function context({ app, owner = '', cwd = '', scopes = [] } = {}) {
+function context({ app, owner = '', cwd = '', scopes = [], excludeIds = [] } = {}) {
   const selected = Array.isArray(scopes) ? scopes.slice(0, 3) : [];
   const records = allRecords({ app, owner, cwd, scopes: selected });
   const rows = owner ? [...records.personal] : [];
@@ -500,9 +500,9 @@ function context({ app, owner = '', cwd = '', scopes = [] } = {}) {
   // readable without automatically adding another account's history to a chat.
   rows.push(...records.legacy.filter(row => selected.some(item => item.scope === row.scope) &&
     !/<!-- soduwork-(?:generated-sha256=|managed-memory scope=)/.test(row.content)));
-  const unique = rows.filter((row, i, all) => all.findIndex(other => other.id === row.id) === i);
-  const prompt = unique.map(row => '--- ' + row.fileName + ' ---\n' + blockAwareSlice(contextContent(row.content), 12000)).join('\n\n').slice(0, 28000);
-  return { ok: true, items: unique.map(({ content, editableContent, ...row }) => row), prompt };
+  const seen = new Set(excludeIds);
+  const unique = rows.filter(row => !seen.has(row.id) && seen.add(row.id));
+  return { ok: true, items: unique.map(({ content, editableContent, ...row }) => row), prompt: documentPrompt(unique, 12000) };
 }
 
 // Budget-aware injection slice. A naive character cut can split a generated
@@ -511,12 +511,32 @@ function context({ app, owner = '', cwd = '', scopes = [] } = {}) {
 function blockAwareSlice(content, max) {
   const text = String(content || '');
   if (text.length <= max) return text;
-  const finish = text.lastIndexOf('<!-- /soduwork-work-memory -->', max);
-  if (finish > 0) return text.slice(0, finish + '<!-- /soduwork-work-memory -->'.length);
-  return text.slice(0, max);
+  const head = text.slice(0, max);
+  // Check the original text for a start tag crossing the cut, and only
+  // count an end tag if all its characters fit.
+  const start = text.lastIndexOf('<!-- soduwork-work-memory:', max);
+  return start > head.lastIndexOf('<!-- /soduwork-work-memory -->') ? text.slice(0, start).trimEnd() : head;
 }
 
-function contextIds({ app, owner = '', cwd = '', ids = [], scopes = [] } = {}) {
+function documentPrompt(rows, perFile, budget = 28000) {
+  let prompt = '';
+  for (const row of rows) {
+    const name = row.scope === 'session' ? '会话摘要' : row.fileName;
+    const heading = (prompt ? '\n\n' : '') + '--- ' + name + ' ---\n';
+    const remaining = Math.min(perFile, budget - prompt.length - heading.length);
+    if (remaining <= 0) break;
+    // Identity filtering and budget checks need the complete source blocks.
+    // Remove the private bookkeeping only from the final prompt.
+    const filtered = contextContent(row.content)
+      .replace(/^<!-- soduwork-(?:generated-sha256=[a-f0-9]{64}|managed-memory scope=(?:session|workspace|project) key=[a-f0-9]{64}) -->\r?\n?/gm, '')
+      .replace(/^<!-- soduwork-memory-outcome=(completed|incomplete) -->$/gm, (_, state) => state === 'incomplete' ? '未完成' : '');
+    const visible = learning.displayContent(blockAwareSlice(filtered, remaining)).trim();
+    if (visible) prompt += heading + visible;
+  }
+  return prompt;
+}
+
+function contextIds({ app, owner = '', cwd = '', ids = [], scopes = [], budget = 28000 } = {}) {
   const root = userMemoryRoot(app, owner); const items = [];
   for (const raw of Array.isArray(ids) ? ids.slice(0, 3) : []) {
     const id = String(raw || '').trim();
@@ -533,7 +553,7 @@ function contextIds({ app, owner = '', cwd = '', ids = [], scopes = [] } = {}) {
     if (row) items.push({ ...row, scope: 'session' });
   }
   const unique = items.filter((row, i, all) => all.findIndex(other => other.id === row.id) === i);
-  return { ok: true, items: unique, prompt: unique.map(row => '--- ' + row.fileName + ' ---\n' + contextContent(row.content)).join('\n\n').slice(0, 28000) };
+  return { ok: true, items: unique, prompt: documentPrompt(unique, 28000, Math.min(budget, 28000)) };
 }
 
 function remove({ app, owner = '', cwd = '', id } = {}) {

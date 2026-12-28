@@ -114,6 +114,81 @@ test('an owner preview shows the saved permission and changes it through the aut
   assert.equal(f.ctx._snap.accessPolicy.revision, 8);
   assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
 });
+test('a verified Pi mode does not wait for new-chat defaults and cannot authorize an obsolete or passive handle', async () => {
+  for (const scenario of ['rejected', 'readonly', 'wrong agent', 'account changed', 'late reply']) {
+    const f = fixture(), original = { adapterId: 'pi', mode: 'standard' };
+    f.ctx._ref = 'preview';
+    f.ctx._sessionOptions = { adapterId: 'pi' };
+    f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true, continuationAccess: original } };
+    f.g.soduWorkAPI.accessPreferences.get = () => assert.fail('verified modes must not depend on new-chat settings');
+    assert.equal(f.controls.state().previewAccessMode, original.mode);
+    await tick();
+    assert.equal(f.controls.state().accessControl.modes.includes('full'), true);
+    assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+    f.ctx._ensure = async () => {
+      assert.equal(f.ctx._sessionOptions.accessMode, original.mode);
+      if (scenario === 'rejected') return false;
+      f.ctx._ref = 'verified';
+      f.ctx._snap = { adapterId: scenario === 'wrong agent' ? 'qwen' : 'pi',
+        execution: { readOnly: scenario === 'readonly' }, accessPolicy: { mode: 'standard', revision: 6 } };
+      if (scenario === 'account changed') f.ctx._draftScopeEpoch = 2;
+      return true;
+    };
+    const calls = [];
+    f.api.setAccessMode = async (ref, mode, revision) => {
+      calls.push([ref, mode, revision]);
+      f.ctx._ref = 'different';
+      f.ctx._snap = { adapterId: 'pi', accessPolicy: { mode: 'readonly' } };
+      return { ok: true, snapshot: { accessPolicy: { mode: 'full', revision: 7 } } };
+    };
+    assert.equal(await f.controls.chooseAccess('full', 'pi', {}), false);
+    assert.deepEqual(calls, scenario === 'late reply' ? [['verified', 'full', 6]] : []);
+    if (scenario === 'late reply') assert.equal(f.ctx._snap.accessPolicy.mode, 'readonly');
+    if (scenario === 'rejected') assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+    f.controls.destroy();
+  }
+});
+test('an unsent restriction stays in force through native confirmation and caches only the resulting mode', async () => {
+  const f = fixture(), cached = [];
+  f.ctx._rememberConversationSnapshot = (id, value) => cached.push([id, value.accessPolicy.mode, value.messages]);
+  f.ctx._ref = 'preview';
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'readonly' };
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true,
+    continuationAccess: { adapterId: 'pi', mode: 'full' } } };
+  f.ctx._ensure = async () => {
+    assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+    f.ctx._ref = 'native';
+    f.ctx._snap = { adapterId: 'pi', messages: ['latest'], accessPolicy: { mode: 'readonly', revision: 2 } };
+    return true;
+  };
+  f.api.setAccessMode = async (ref, mode, revision) => {
+    assert.deepEqual([ref, mode, revision], ['native', 'full', 2]);
+    return { ok: true, snapshot: { accessPolicy: { mode: 'full', revision: 3 }, messages: ['old'] } };
+  };
+  assert.equal(await f.controls.chooseAccess('full', 'pi', {}), true);
+  assert.deepEqual(cached, [['work-a', 'full', ['latest']]]);
+  f.controls.destroy();
+});
+test('opening Pi history reads its resident permissions without probing unrelated Runners until the picker opens', async () => {
+  const f = fixture(), requests = [];
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true } };
+  const pi = { id: 'pi', accessControl: f.support };
+  f.api.runtimes = async options => {
+    requests.push(options?.catalogOnly === true ? 'catalog' : 'discovery');
+    return options?.catalogOnly ? { ok: true, runtimes: [pi, { id: 'qwen' }] }
+      : { ok: true, availableRuntimes: [pi, { id: 'qwen' }] };
+  };
+  f.controls.state();
+  await tick();
+  assert.deepEqual(requests, ['catalog']);
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  assert.equal(f.controls.state().accessControl.modes.includes('full'), false);
+  assert.equal((await f.controls.selectRuntime('qwen')).ok, false);
+  assert.equal((await f.controls.runtimes()).availableRuntimes.length, 2);
+  assert.deepEqual(requests, ['catalog', 'discovery']);
+  f.controls.destroy();
+});
 test('a Pi history continuation respects the current permission while unrelated Runner discovery is pending', async () => {
   const f = fixture();
   f.ctx._ref = 'preview';
@@ -159,6 +234,99 @@ test('switching away from Pi during its permission read preserves the newly sele
   assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
   f.controls.destroy();
 });
+test('a reopened form keeps its selected mode through discovery and saves later changes without consent IDs', async () => {
+  const f = fixture(), selections = [];
+  f.ctx._snap.devicePage = true;
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'standard', modelName: 'account-model', modelProviderId: 'provider' };
+  f.ctx._workCards = { saveDraftSelection: () => selections.push(f.ctx._sessionOptions.accessMode) };
+  const original = f.api.runtimes;
+  const reads = [];
+  f.api.runtimes = async query => { reads.push(query); return original(); };
+  assert.equal(f.controls.state().previewAccessMode, 'standard');
+  assert.equal(f.controls.state().accessPolicy, null);
+  await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'standard');
+  assert.equal(f.controls.state().selection.providerId, 'provider');
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].catalogOnly, true);
+  assert.equal(await f.controls.chooseAccess('readonly', 'pi', {}), true);
+  assert.deepEqual(selections, ['readonly']);
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.controls.destroy();
+});
+
+test('opening a saved Runner form keeps its request visible without probing or granting access', async () => {
+  const f = fixture();
+  f.ctx._snap = {adapterId:'qwen', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'qwen', accessMode:'readonly'};
+  let discoveries = 0;
+  f.api.runtimes = async () => { discoveries++; return {ok:true, availableRuntimes:[]}; };
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  assert.equal(discoveries, 0);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(discoveries, 1);
+  assert.equal(f.controls.state().accessPolicy, null);
+  assert.equal(f.controls.state().accessControl, null);
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  f.controls.destroy();
+});
+
+test('a saved Runner draft previews supported device defaults without probing or enabling access changes', async () => {
+  const f = fixture(), reads = [];
+  f.ctx._snap = {adapterId:'qwen', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'qwen'};
+  const original = f.api.runtimes;
+  f.api.runtimes = async query => { reads.push(query); return original(); };
+  f.controls.state();
+  await tick();
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  assert.equal(f.controls.state().accessPolicy, null);
+  assert.equal(f.controls.state().accessControl, null);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].catalogOnly, true);
+  f.change({mode:'standard'});
+  assert.equal(f.controls.state().previewAccessMode, 'standard');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1]?.catalogOnly, undefined);
+  f.controls.destroy();
+});
+
+test('unsupported Runners do not inherit a misleading access label from the catalog', async () => {
+  const f = fixture();
+  f.ctx._snap = {adapterId:'custom', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'custom'};
+  f.api.runtimes = async () => ({ok:true, runtimes:[{id:'custom', accessControl:{...f.support, modes:['full']}}]});
+  f.controls.state();
+  await tick();
+  assert.equal(f.controls.state().previewAccessMode, undefined);
+  assert.equal(f.controls.state().accessPolicy, null);
+  f.controls.destroy();
+});
+
+test('a local Pi form still has its built-in permission contract while the optional probe warms up', async () => {
+  const f = fixture();
+  f.api.runtimes = async () => ({ok:true, availableRuntimes:[{id:'pi', availability:{ok:true}, accessControl:f.support}]});
+  f.controls.state(); await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.controls.destroy();
+});
+
+test('legacy device forms without a saved permission follow the current device preference', async () => {
+  const f = fixture();
+  f.ctx._snap.devicePage = true;
+  f.ctx._sessionOptions = { adapterId: 'pi' };
+  f.controls.state(); await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.change({ mode: 'standard' });
+  assert.equal(f.controls.state().accessPolicy.mode, 'standard');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.destroy();
+});
+
 test('仅表单会话的控件继承系统权限，无需打开执行底座', async()=>{
   const f=fixture();assert.equal(f.controls.state().draftOnly,true);await tick();
   assert.equal(f.controls.state().accessPolicy.mode,'readonly');
@@ -232,4 +400,24 @@ test('迟到偏好读取不能覆盖更新，显式权限始终优先', async()=
   assert.equal(f.controls.state().accessPolicy.mode,'full');
   await f.controls.chooseAccess('standard','pi',{});f.change({mode:'readonly'});
   assert.equal(f.controls.state().accessPolicy.mode,'standard');
+});
+
+test('a passive device page displays its badge without fetching or granting saved access', async () => {
+  const f = fixture(), calls = [];
+  const runtimes = f.api.runtimes;
+  f.api.runtimes = async query => { calls.push(query); return runtimes(); };
+  f.ctx._ref = 'device-page-example';
+  f.ctx._snap = { adapterId: 'pi', devicePage: true, previewAccessMode: 'full', execution: { canContinueOnDevice: true } };
+  const state = f.controls.state();
+  assert.equal(state.previewAccessMode, 'full');
+  assert.equal(state.accessPolicy, null);
+  assert.equal(calls.length, 0);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].catalogOnly, true);
+  assert.ok(!f.controls.state().accessControl.modes.includes('full'));
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.destroy();
 });

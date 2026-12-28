@@ -30,8 +30,8 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head{
   padding:30px var(--settings-gutter) 24px!important;
   min-height:0!important;
   box-sizing:border-box!important;
-  background:#fff!important;
-  border-bottom:1px solid #e5ebf3!important;
+  background:var(--bg-0)!important;
+  border-bottom:1px solid var(--line)!important;
 }
 html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-title{
   display:grid!important;
@@ -42,7 +42,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-titl
   row-gap:4px!important;
   min-width:0!important;
   margin:0!important;
-  color:#1c2940!important;
+  color:var(--ink)!important;
   font-family:var(--font-display)!important;
   font-size:var(--ui-font-25, 25px)!important;
   font-weight:750!important;
@@ -54,7 +54,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-kick
   grid-row:1!important;
   display:block!important;
   margin:0!important;
-  color:#4b8df8!important;
+  color:var(--accent)!important;
   font:700 var(--ui-font-14-5, 14.5px)/1 var(--font-latin,Arial),sans-serif!important;
   letter-spacing:.16em!important;
 }
@@ -73,7 +73,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-sub{
   min-width:0!important;
   margin:0!important;
   overflow:hidden!important;
-  color:#718096!important;
+  color:var(--ink-3)!important;
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px)) !important;
   font-weight:450!important;
   line-height:1.35!important;

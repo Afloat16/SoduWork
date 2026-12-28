@@ -4,13 +4,14 @@
 
   const sourceNames = { all: '全部', hub: 'Hub 模型', local: '本机配置' };
   const otherLabels = {direct: '应用直接调用模型', unidentified: '底座未识别'};
-  const qualityLabels = { reported: '已上报', reconciled: '已核对', estimated: '估算', unknown: '未知' };
+  const qualityLabels = { reported: '已上报', reconciled: '已核对', estimated: '估算', unknown: '未知', mixed: '多种状态' };
   const byId = id => document.getElementById(id);
   const tr = text => global.SoduWorkI18n?.translateText?.(String(text)) ?? String(text);
   const locale = () => global.SoduWorkI18n?.getLocale?.() || 'zh-CN';
   const missing = '—';
   const pageSize = 5;
-  let days = 30, data = null, seq = 0, refreshTimer;
+  const defaultDays = 7;
+  let days = defaultDays, data = null, seq = 0, refreshTimer;
   let source = 'all', dimension = 'agent', scene = '', other = '', page = 0;
   let visibleRecords = [], selectedDay = '';
 
@@ -30,12 +31,12 @@
   function count(value) {
     return Math.round(value).toLocaleString(globalThis.SoduWorkI18n?.getLocale() || 'zh-CN');
   }
-  function compact(value) {
+  function compact(value, grouped = false) {
     const n = Number(value);
     if (n < 10000) return count(n);
     const locale = globalThis.SoduWorkI18n?.getLocale() || 'zh-CN';
     if (/^zh/i.test(locale)) {
-      const trim = x => x >= 100 ? String(Math.round(x)) : x.toFixed(1).replace(/\.0$/, '');
+      const trim = x => x >= 100 ? (grouped ? count(x) : String(Math.round(x))) : x.toFixed(1).replace(/\.0$/, '');
       if (n < 1e8) return trim(n / 1e4) + ' 万';
       if (n < 1e12) return trim(n / 1e8) + ' 亿';
       return trim(n / 1e12) + ' 万亿';
@@ -45,8 +46,8 @@
   function number(value, short = false) {
     return known(value) ? (short ? compact(value) : count(value)) : missing;
   }
-  function tokenValue(value) {
-    return `<b title="${number(value)} Tokens">${number(value, true)}</b>`;
+  function tokenValue(value, grouped = false) {
+    return `<b title="${number(value)} Tokens">${known(value) ? compact(value, grouped) : missing}</b>`;
   }
   function duration(ms) {
     if (!known(ms)) return missing;
@@ -59,10 +60,10 @@
     const formatted = new Intl.NumberFormat(locale(), {style: 'currency', currency: 'USD'}).format(Math.max(micro, micro > 0 ? 10000 : 0) / 1e6);
     return micro > 0 && micro < 10000 ? '< ' + formatted : formatted;
   }
-  function dateTime(value) {
+  function dateTime(value, seconds = false) {
     if (!value || !Number.isFinite(Date.parse(value))) return missing;
     return new Date(value).toLocaleString(locale(), {
-      timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(seconds ? {second:'2-digit'} : {}),
     });
   }
 
@@ -84,7 +85,7 @@
   function openUsagePanel(options) {
     if (options?.days && days !== Number(options.days)) {
       discard();
-      days = Math.max(1, Math.min(365, Math.round(Number(options.days)) || 30));
+      days = Math.max(1, Math.min(365, Math.round(Number(options.days)) || defaultDays));
     }
     const panel = mount();
     panel.classList.add('show');
@@ -174,6 +175,7 @@
     return row.title;
   }
   function agentName(row, overview) {
+    if (row.multipleAgents) return tr('多个底座');
     const kind = global.SoduWorkUsageMetrics.agentKind(row, overview);
     return kind === 'runtime' ? global.SoduWorkUsageMetrics.runtimeName(row, overview) : tr(otherLabels[kind]);
   }
@@ -187,45 +189,54 @@
     const expired = data.quota?.reason === 'trial_expired';
     const balance = expired ? t('试用已结束') : row && row.limit === null ? t('不限额') : number(row?.remaining, true);
     const usedPct = row?.limit > 0 && known(row.used) ? Math.min(100, row.used / row.limit * 100) : 0;
+    const unlimited = !expired && row?.limit === null;
     const hasLimit = !expired && row?.limit > 0 && known(row.used);
-    return `<article class="usage-card usage-quota"><div class="usage-line"><h2>${t('Hub 剩余额度')}</h2>
+    return `<article class="usage-card usage-quota"><div class="usage-line"><h2>${t(unlimited ? 'Hub 额度' : 'Hub 剩余额度')}</h2>
       ${quota.length ? `<button class="usage-link" id="usageQuotaDetails">${t('额度详情')} ↗</button>` : ''}</div>
       <div class="usage-balance${expired || row?.limit === null ? ' usage-status' : ''}" title="${number(row?.remaining)}">${balance} ${!expired && known(row?.remaining) ? '<small>Tokens</small>' : ''}</div>
-      <div class="usage-track" ${hasLimit ? '' : 'hidden'}><i style="width:${usedPct}%"></i></div><small>${row ? `${t(row.label)} · ${t('已用')} ${number(row.used)}${known(row.limit) ? ' / ' + number(row.limit) : ''}` : t('暂无额度数据')}</small>
+      <div class="usage-track" ${hasLimit ? '' : 'hidden'}><i style="width:${usedPct}%"></i></div><small>${unlimited ? t('当前账户未设置用量上限') : row ? `${t(row.label)} · ${t('已用')} ${number(row.used)}${known(row.limit) ? ' / ' + number(row.limit) : ''}` : t('暂无额度数据')}</small>
       ${row?.resetAt ? `<small class="usage-reset">${t('下次重置')} · ${esc(dateTime(row.resetAt))}</small>` : ''}
       ${row?.expiresAt ? `<small class="usage-reset">${t('到期时间')} · ${esc(dateTime(row.expiresAt))}</small>` : ''}</article>`;
   }
   function hero(sets) {
     const total = sum(sets, o => o.summary?.tokens);
-    const split = ['hub','local'].map(key => `<span>${legend(key)} ${tokenValue(data[key]?.summary?.tokens)}</span>`).join('');
     const share = sets.length === 2 && total > 0 ? Math.min(100,100 * data.hub.summary.tokens / total) : null;
+    const split = ['hub','local'].map(key => {
+      const percent = share === null ? missing : (key === 'hub' ? Math.round(share) : 100 - Math.round(share)) + '%';
+      return `<div>${legend(key)} ${tokenValue(data[key]?.summary?.tokens)}<small>${percent}</small></div>`;
+    }).join('');
     const ring = share === null ? '' : `<div class="usage-ring" aria-hidden="true" style="--hub-share:${share}%"><span><b>${number(share)}%</b>Hub</span></div>`;
-    return `<div class="usage-grid"><article class="usage-card usage-primary"><div><h2>${t('累计 Token 用量')}</h2>
-      <div class="usage-big">${tokenValue(total)} <small>Tokens</small></div>
-      <div class="usage-split">${split}</div>${sets.length === 1 ? `<small>${t('仅显示可用来源')}</small>` : ''}</div>${ring}</article>${quotaCard()}</div>`;
+    return `<div class="usage-grid"><article class="usage-card usage-primary"><div><h2>${t('近 {days} 天用量').replace('{days}',count(days))}</h2>
+      <div class="usage-big">${tokenValue(total,true)} <small>Tokens</small></div>
+      ${sets.length === 1 ? `<small>${t('仅显示可用来源')}</small>` : ''}</div>
+      <div class="usage-distribution">${ring}<div class="usage-breakdown">${split}</div></div></article>${quotaCard()}</div>`;
   }
   function chart(sources) {
     const maps = sources.filter(([,o]) => Array.isArray(o.trend)).map(([key,o]) => [key,new Map(o.trend.map(row => [row.key,row.tokens]))]);
     const dates = [...new Set(maps.flatMap(([,m]) => [...m.keys()]))].sort();
     const points = dates.map(date => maps.map(([key,m]) => [key,m.get(date)]));
-    const high = Math.max(1,...points.map(parts => parts.reduce((n,[,v]) => n+(known(v) ? v : 0),0)));
-    const ticks = dates.length > 2 ? [dates[0], dates[Math.floor((dates.length-1)/2)], dates.at(-1)] : dates;
+    const high = Math.max(2,...points.map(parts => parts.reduce((n,[,v]) => n+(known(v) ? v : 0),0)));
+    const ticks = dates.length > 7 ? [dates[0], dates[Math.floor((dates.length-1)/2)], dates.at(-1)] : dates;
     const labels = ticks.map(date => {
       const center = 100 * (dates.indexOf(date) + 0.5) / dates.length;
       return `<span style="--center:${center}%">${esc(date.slice(5))}</span>`;
     }).join('');
     if (!dates.includes(selectedDay)) selectedDay = dates.at(-1) || '';
-    let readout = '';
     const bars = points.map((parts,i) => {
-      const date = dates[i], title = date + ' · ' + parts.map(([k,v]) => tr(sourceNames[k]) + ' ' + number(v)).join(' / ') + ' Tokens';
-      if (date === selectedDay) readout = title;
-      return `<button class="usage-bar" data-day="${esc(date)}" aria-label="${esc(title)}" title="${esc(title)}" tabindex="${date === selectedDay ? 0 : -1}">
+      const date = dates[i], total = sum(parts, ([,v]) => v);
+      const firstShare = parts.length > 1 && total > 0 ? Math.round(100*parts[0][1]/total) : null;
+      const title = [date + ' · ' + number(total) + ' Tokens', ...parts.map(([k,v],index) => {
+        const share = firstShare === null ? '' : ' · ' + number(index ? 100 - firstShare : firstShare) + '%';
+        return tr(sourceNames[k]) + ' ' + number(v) + share;
+      })].join('\n');
+      return `<button class="usage-bar" data-center="${100 * (i + 0.5) / dates.length}%" data-day="${esc(date)}" aria-label="${esc(title)}" tabindex="${date === selectedDay ? 0 : -1}">
         ${parts.filter(([,v])=>known(v)).map(([k,v])=>`<i class="${k}" style="height:${100*v/high}%"></i>`).join('')}</button>`;
     }).join('');
     return `<article class="usage-card"><div class="usage-line"><h3>${t('每日用量')}</h3><div class="usage-legend">${sources.map(([k])=>legend(k)).join('')}</div></div>
-      ${dates.length ? `<small>Tokens</small><div class="usage-chart"><div class="usage-axis"><span>${number(high,true)}</span><span>${number(high/2,true)}</span><span>0</span></div>
-      <div class="usage-plot" role="group" aria-label="${t('每日用量，方向键查看相邻日期')}">${bars}</div><div class="usage-xaxis">${labels}</div></div>
-      <div class="usage-readout" id="usageDayRead" aria-live="polite">${esc(readout)}</div>` : `<p>${t('暂无趋势数据')}</p>`}</article>`;
+      ${dates.length && points.some(parts => parts.some(([,value]) => known(value) && value > 0)) ? `<small>Tokens</small><div class="usage-chart"><div class="usage-axis"><span>${number(high,true)}</span><span>${number(high/2,true)}</span><span>0</span></div>
+      <div class="usage-plot" role="group" aria-label="${t('每日用量，方向键查看相邻日期')}">${bars}
+        <span class="usage-tooltip" id="usageDayRead" aria-hidden="true"></span>
+      </div><div class="usage-xaxis">${labels}</div></div>` : `<p class="usage-empty-trend">${t(points.some(parts => parts.some(([,v]) => known(v))) ? '本周期暂无用量' : '暂无趋势数据')}</p>`}</article>`;
   }
   function ranking(sets) {
     const ranks = global.SoduWorkUsageMetrics.rank(sets, dimension);
@@ -235,33 +246,37 @@
     const options = [['agent','按底座'],['model','按模型'],['scene','按工作场景']];
     return `<article class="usage-card usage-ranking" data-ranking-source="${esc(source)}"><div class="usage-line"><h3>${t('用量排行')}</h3><select id="usageGroup" aria-label="${t('排行维度')}">
       ${options.map(([k,v])=>`<option value="${k}" ${k === dimension ? 'selected' : ''}>${t(v)}</option>`).join('')}</select></div>
-      ${dimension === 'agent' && ranks.length ? `<small class="usage-denominator">${t('占已识别底座用量')} · ${number(total)} Tokens</small>` : ''}
-      <div class="usage-rank-scroll" tabindex="0" role="region" aria-label="${t('用量排行列表')}">${ranks.map(row => {
+      ${dimension === 'agent' && ranks.length ? `<small class="usage-denominator">${t('已识别底座总用量')} · ${number(total)} Tokens</small>` : ''}
+      <div class="usage-rank-scroll" style="--visible-rows:${Math.min(4,ranks.length)}" tabindex="0" role="region" aria-label="${t('用量排行列表')}">${ranks.map(row => {
         const pct = total ? Math.min(100, 100*row.tokens/total) : 0;
         return `<div class="usage-rank"><div class="usage-line"><span>${dimension === 'scene' ? `<button class="usage-link" data-scene="${esc(row.key)}">${t(row.label)} ›</button>` : t(row.label)}
-          <small>${known(row.sessions) ? t('AI 工作')+' · '+number(row.sessions) : ''}</small></span><span>${tokenValue(row.tokens)}<small>${total === null ? missing : pct.toFixed(1)+'%'}</small></span></div>
+          <small>${known(row.sessions) ? t('{count} 次工作').replace('{count}',number(row.sessions)) : ''}</small></span><span>${tokenValue(row.tokens)}<small>${total === null ? missing : pct.toFixed(1)+'%'}</small></span></div>
           <div class="usage-track"><i style="width:${pct}%"></i></div></div>`;
       }).join('') || `<p>${t('还没有分布数据')}</p>`}</div>
-      ${supplemental.length ? `<div class="usage-attribution"><small>${t('另计入总用量')}</small>
+      ${supplemental.length ? `<div class="usage-attribution"><small>${t('其他用量（已计入总量）')}</small>
         ${supplemental.map(([kind,tokens]) => `<button class="usage-link usage-extra-row" data-other="${kind}"><span>${t(otherLabels[kind])}</span><span>${number(tokens)} Tokens ›</span></button>`).join('')}</div>` : ''}</article>`;
   }
   function recordTable(sources) {
-    const rows = sources.flatMap(([key,o]) => (o.recent || []).filter(row => (!scene || row.sourceType === scene) &&
-      (!other || global.SoduWorkUsageMetrics.agentKind(row, o) === other))
-      .map(row => ({row, key, overview:o}))).sort((a,b) => (Date.parse(b.row.occurredAt)||0) - (Date.parse(a.row.occurredAt)||0));
+    const rows = sources.flatMap(([key,overview]) => {
+      const records = (overview.recent || []).filter(row => (!scene || row.sourceType === scene) &&
+        (!other || global.SoduWorkUsageMetrics.agentKind(row, overview) === other));
+      return global.SoduWorkUsageMetrics.recentWork(records, key, overview.recentByWork)
+        .map(row => ({row, key, overview}));
+    }).sort((a,b) => (Date.parse(b.row.occurredAt)||0) - (Date.parse(a.row.occurredAt)||0));
+    const grouped = sources.length && sources.every(([,o]) => o.recentByWork);
     const pages = Math.max(1,Math.ceil(rows.length/pageSize));
     page = Math.max(0,Math.min(page,pages-1));
     visibleRecords = rows.slice(page*pageSize,(page+1)*pageSize);
     const chosen = sources.flatMap(([,o])=>o.bySource || []).find(row => row.key === scene);
     return `<section class="usage-card usage-records"><div class="usage-line"><h2 id="usageRecordsTitle" tabindex="-1">${t('最近的 AI 工作')}</h2>
-      <div>${scene || other ? `<button class="usage-link" id="usageClearScene" aria-label="${t(other ? '清除筛选' : '清除工作场景筛选')}">${t(otherLabels[other] || chosen?.label || scene)} ×</button>` : ''} <small>${t('记录数')} · ${number(sources.length ? rows.length : null)}</small></div></div>
-      <table><thead><tr>${['工作内容','底座 / 模型','模型来源','日期','Tokens'].map((v,i) => `<th class="${i===1 || i===3 ? 'usage-extra' : ''}" scope="col">${t(v)}</th>`).join('')}</tr></thead><tbody>${visibleRecords.map(({row,key,overview},i) => {
-        const name = esc(agentName(row,overview)), date = esc(dateTime(row.occurredAt));
+      <div>${scene || other ? `<button class="usage-link" id="usageClearScene" aria-label="${t(other ? '清除筛选' : '清除工作场景筛选')}">${t(otherLabels[other] || chosen?.label || scene)} ×</button>` : ''} <small>${t(grouped ? '近期工作数' : '记录数')} · ${number(sources.length ? rows.length : null)}</small></div></div>
+      <table><thead><tr>${['工作内容','底座 / 模型','模型来源','最近时间','模型请求','Tokens'].map((v,i) => `<th class="${i===1 || i===3 ? 'usage-extra' : ''}" scope="col">${t(v)}</th>`).join('')}</tr></thead><tbody>${visibleRecords.map(({row,key,overview},i) => {
+        const name = esc(agentName(row,overview)), date = esc(dateTime(row.occurredAt,true));
         const title = workTitle(row), label = tr(sceneLabel(row));
         return `<tr><td><button class="usage-work" data-record="${i}" data-user-content>${esc(title)}</button>${title === label ? '' : `<small>${esc(label)}</small>`}<small class="usage-mobile">${name} · ${date}</small></td>
-          <td class="usage-extra">${name}<small data-user-content>${t(row.model || missing)}</small></td><td><span class="usage-badge ${key}">${t(sourceNames[key])}</span></td>
-          <td class="usage-extra">${date}</td><td>${hasUnknownTokens(row) ? t('用量未知') : tokenValue(row.tokens)}</td></tr>`;
-      }).join('') || `<tr><td colspan="5">${t(sources.length ? '最近还没有 AI 工作记录' : '暂无用量数据')}</td></tr>`}</tbody></table>
+          <td class="usage-extra">${name}<small data-user-content>${t(row.multipleModels ? '多个模型' : row.model || missing)}</small></td><td><span class="usage-badge ${key}">${t(sourceNames[key])}</span></td>
+          <td class="usage-extra">${date}</td><td>${number(row.requests)}</td><td>${hasUnknownTokens(row) ? t('用量未知') : tokenValue(row.tokens)}${row.incomplete && known(row.tokens) ? `<small>${t('部分用量未知')}</small>` : ''}</td></tr>`;
+      }).join('') || `<tr><td colspan="6">${t(sources.length ? '最近还没有 AI 工作记录' : '暂无用量数据')}</td></tr>`}</tbody></table>
       <div class="usage-line usage-foot"><div><button id="usagePrev" ${page===0?'disabled':''}>${t('上一页')}</button> <small>${page+1} / ${pages}</small> <button id="usageNext" ${page===pages-1?'disabled':''}>${t('下一页')}</button></div></div></section>`;
   }
   function quality(sources) {
@@ -273,17 +288,21 @@
     }
     rows.push(['估算',sum(sources,([,o])=>o.quality?.estimated)],['用量状态未知',sum(sources,([,o])=>o.quality?.unknown)]);
     const records = sum(rows, row => row[1]);
-    return `<section class="usage-card usage-quality"><div class="usage-line"><h2>${t('数据说明')}</h2><strong>${t('已记录')} · ${number(records)}</strong></div>
+    return `<section class="usage-card usage-quality"><div class="usage-line"><h2>${t('数据说明')}</h2><strong>${t('本周期用量记录')} · ${number(records)}</strong></div>
       <div class="usage-split">${rows.filter(([,v])=>v > 0).map(([k,v])=>`<span>${t(k)} <b>${number(v)}</b></span>`).join('')}</div>
+      ${sources.length && sources.every(([,o]) => o.recentByWork) ? `<small>${t('同一项工作可包含多条用量记录。近期列表按来源各展示最多 30 项。')}</small>` : ''}
       <small>${t('仅统计可归属当前账号的记录。缺少 Token 数的调用不会增加总用量。')}</small></section>`;
   }
   function hasUnknownTokens(row) {
     return !known(row.tokens) || (row.quality === 'unknown' && row.tokens === 0);
   }
-  function details(title, pairs, taskId) {
+  function detailList(pairs) {
+    return `<dl>${pairs.map(([k,v])=>`<div><dt>${t(k)}</dt><dd data-user-content>${esc(v)}</dd></div>`).join('')}</dl>`;
+  }
+  function details(title, content, taskId) {
     byId('usageDialogTitle').textContent = title;
     byId('usageDialogTitle').setAttribute('data-user-content','');
-    byId('usageDialogBody').innerHTML = `<dl>${pairs.map(([k,v])=>`<div><dt>${t(k)}</dt><dd data-user-content>${esc(v)}</dd></div>`).join('')}</dl>` +
+    byId('usageDialogBody').innerHTML = content +
       (taskId ? `<button class="usage-link" data-task="${esc(taskId)}">${t('查看任务执行链路')} →</button>` : '');
     const task = byId('usageDialogBody').querySelector('[data-task]');
     if (task) task.onclick = () => {
@@ -292,22 +311,90 @@
       else global.WorkspaceHost?.open('detail', {taskId});
     };
     byId('usageDialog').showModal();
+    byId('usageDialog').scrollTop = 0;
+  }
+  function tokenStats(row) {
+    if (hasUnknownTokens(row)) return '';
+    const stats = [];
+    if (known(row.input)) stats.push(['输入量',row.input]);
+    if (known(row.output)) stats.push(['输出量',row.output]);
+    if (row.reasoning > 0) stats.push([known(row.output) ? '其中推理' : '推理 Tokens',row.reasoning]);
+    if (row.cacheRead > 0) stats.push(['缓存读取 Tokens',row.cacheRead]);
+    if (row.cacheWrite > 0) stats.push(['缓存写入 Tokens',row.cacheWrite]);
+    return stats.length ? `<div class="usage-stats">${stats.map(([label,value]) =>
+      `<span>${t(label)} <b>${number(value)}</b></span>`).join('')}</div>` : '';
+  }
+  function usageFields(row,key) {
+    const pairs = [];
+    if (row.durationMs > 0) pairs.push(['活跃时长',duration(row.durationMs)]);
+    const status = key === 'local' && row.quality === 'reported' ? '本机回执' : qualityLabels[row.quality] || '未知';
+    pairs.push(['数据状态',tr(status)],['模型成本',row.costKnown && (!row.currency || row.currency === 'USD') ? money(row.costMicrousd) : tr('待对账')]);
+    return pairs;
+  }
+  function tokenTotal(row) {
+    return hasUnknownTokens(row) ? t('用量未知') : number(row.tokens) + ' Tokens';
   }
   function recordDetails(index) {
     const {row,key,overview} = visibleRecords[index];
-    const pairs = [['工作场景',tr(sceneLabel(row))],['模型来源',tr(sourceNames[key])],['底座',agentName(row,overview)],['模型',tr(row.model || missing)]];
-    for (const [field,label] of [['input','输入 Tokens'],['output','输出 Tokens'],['cacheRead','缓存读取 Tokens'],
-      ['cacheWrite','缓存写入 Tokens'],['reasoning','推理 Tokens'],['tokens','合计 Tokens'],['requests','模型请求']]) {
-      if (hasUnknownTokens(row) && field !== 'requests') {
-        if (field === 'tokens') pairs.push([label,tr('用量未知')]);
-        continue;
-      }
-      if (known(row[field])) pairs.push([label,number(row[field])]);
-    }
-    if (known(row.durationMs)) pairs.push(['活跃时长',duration(row.durationMs)]);
-    const status = key === 'local' && row.quality === 'reported' ? '本机回执' : qualityLabels[row.quality] || '未知';
-    pairs.push(['数据状态',tr(status)],['模型成本',row.costKnown && (!row.currency || row.currency === 'USD') ? money(row.costMicrousd) : tr('待对账')],['北京时间',dateTime(row.occurredAt)]);
-    details(workTitle(row),pairs,row.taskId);
+    const title = workTitle(row), scene = tr(sceneLabel(row));
+    const extra = usageFields(row,key);
+    const labels = [t(row.multipleModels ? '多个模型' : row.model || missing)];
+    if (row.agent === 'app-ai' && !row.multipleAgents) extra.unshift(['底座',agentName(row,overview)]);
+    else labels.unshift(esc(agentName(row,overview)));
+    if (title !== scene) extra.unshift(['工作场景',scene]);
+    const notice = row.incomplete && known(row.tokens) ? '部分用量未知'
+      : ['estimated','unknown','mixed'].includes(row.quality) && !hasUnknownTokens(row) ? qualityLabels[row.quality] : '';
+    const summary = `<section class="usage-work-summary">
+      <div class="usage-work-meta">
+        <small data-user-content>${labels.join(' · ')}</small>
+        <span class="usage-badge ${key}">${t(sourceNames[key])}</span>
+        <small>${t('北京时间')} ${esc(dateTime(row.occurredAt,true))}</small>
+      </div>
+      <div class="usage-line"><strong>${tokenTotal(row)}</strong>
+        ${known(row.requests) ? `<span>${t('模型请求')} · ${number(row.requests)}</span>` : ''}</div>
+      ${notice ? `<small>${t(notice)}</small>` : ''}${tokenStats(row)}
+      <details><summary>${t('更多信息')}</summary>${detailList(extra)}</details>
+    </section>`;
+    details(title,summary,row.taskId);
+    if (row.parts) showBreakdown(row,key,overview);
+  }
+  function showBreakdown(work,key,overview) {
+    const parts = work.parts;
+    const section = document.createElement('section');
+    section.className = 'usage-detail-list';
+    const perRequest = key === 'local' && parts.every(part => part.requests === 1);
+    const heading = t(perRequest ? '请求明细' : '用量明细');
+    const beijingDay = part => Math.floor((Date.parse(part.occurredAt) + 8*3600000) / 86400000);
+    const sameDay = beijingDay(parts[0]) === beijingDay(parts.at(-1));
+    section.innerHTML = `<h3 id="usagePartsTitle">${heading} · ${number(parts.length)}</h3>
+      <div class="usage-parts-scroll" role="region" aria-labelledby="usagePartsTitle" tabindex="0">
+        <ol></ol><button class="sw-btn sw-btn-subtle" type="button">${t('查看更多')}</button>
+      </div>`;
+    byId('usageDialogBody').appendChild(section);
+    const more = section.querySelector('button');
+    let offset = 0;
+    more.onclick = () => {
+      const chunk = parts.slice(offset,offset+20);
+      section.querySelector('ol').insertAdjacentHTML('beforeend',chunk.map((part,i) => {
+        const info = [];
+        if (work.multipleAgents) info.push(esc(agentName(part,overview)));
+        if (work.multipleModels) info.push(t(part.model || missing));
+        if (!perRequest && known(part.requests)) info.push(t('模型请求') + ' · ' + number(part.requests));
+        const stamp = sameDay ? new Date(part.occurredAt).toLocaleTimeString(locale(), {
+          timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',
+        }) : dateTime(part.occurredAt,true);
+        return `<li><details><summary>
+          <span>${t(perRequest ? '请求 {n}' : '记录 {n}').replace('{n}',number(offset+i+1))}</span>
+          <time>${esc(stamp)}</time><b>${tokenTotal(part)}</b>
+          ${info.length ? `<small data-user-content>${info.join(' · ')}</small>` : ''}
+        </summary><div class="usage-part-body">
+          ${tokenStats(part)}${detailList(usageFields(part,key))}
+        </div></details></li>`;
+      }).join(''));
+      offset += chunk.length;
+      more.hidden = offset >= parts.length;
+    };
+    more.onclick();
   }
   function quotaDetails() {
     const pairs = [];
@@ -317,7 +404,7 @@
       if (row.resetAt) pairs.push(['下次重置',dateTime(row.resetAt)]);
       if (row.expiresAt) pairs.push(['到期时间',dateTime(row.expiresAt)]);
     }
-    details(tr('Hub 额度详情'),pairs);
+    details(tr('Hub 额度详情'),detailList(pairs));
   }
   function render() {
     const all = entries(), selected = entries(source), sets = selected.map(([,o])=>o);
@@ -337,11 +424,15 @@
     else if (focused?.dataset.day) box.querySelector('.usage-bar[tabindex="0"]')?.focus({preventScroll:true});
     box.onclick = handleClick;
     byId('usageGroup').onchange = e => { dimension=e.target.value; scroll.scrollTop=0; render(); };
-    box.onmouseover = e => { if (!document.activeElement?.matches('.usage-bar')) readDay(e.target.closest('.usage-bar')); };
+    const plot = box.querySelector('.usage-plot');
+    if (plot) {
+      plot.onmouseover = e => showDay(e.target.closest('.usage-bar'));
+      plot.onmouseleave = () => showDay(plot.querySelector('.usage-bar:focus-visible'));
+    }
     box.onkeydown = e => {
       if (!e.target.matches('.usage-bar')) return;
       const next = e.key === 'ArrowLeft' ? e.target.previousElementSibling : e.key === 'ArrowRight' ? e.target.nextElementSibling : null;
-      if (next) { e.preventDefault(); next.focus(); }
+      if (next?.matches('.usage-bar')) { e.preventDefault(); next.focus(); }
     };
   }
   function readDay(button) {
@@ -349,7 +440,13 @@
     byId('usageBody').querySelector('.usage-bar[tabindex="0"]')?.setAttribute('tabindex','-1');
     button.tabIndex = 0;
     selectedDay = button.dataset.day;
-    byId('usageDayRead').textContent = button.title;
+    showDay(button);
+  }
+  function showDay(button) {
+    if (!button) return;
+    const tip = byId('usageDayRead');
+    tip.textContent = button.getAttribute('aria-label');
+    tip.style.setProperty('--center', button.dataset.center);
   }
   function handleClick(e) {
     const button = e.target.closest('button');

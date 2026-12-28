@@ -143,6 +143,23 @@ async function preserve(profile, id, history, previous, guard, options = {}) {
   }
 }
 
+// A full guard can verify every local conversation manifest. Bound each batch
+// of private staging work, just as rebind does. Each file still needs its own
+// path, stamp and descriptor checks. No generation is published without a
+// fresh guard after the last batch.
+const BATCH_BYTES = 8 * 1024 * 1024;
+function batchGuard(guard) {
+  let count = 0, bytes = 0;
+  return size => {
+    if (!count || count >= 16 || bytes + size > BATCH_BYTES) {
+      guard();
+      count = bytes = 0;
+    }
+    count++;
+    bytes += size;
+  };
+}
+
 async function preserveGeneration(profile, id, history, previous, guard, { readWorkspace = true, originals }) {
   history = retain(previous, history);
   const rows = entries(history);
@@ -166,11 +183,12 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
   // Previously archived receipts reserve capacity even while their media is
   // offline. They can return without exceeding the bound or evicting a result.
   let size = 0;
+  const checkPrior = batchGuard(guard), checkWorkspace = batchGuard(guard);
   for (const entry of rows) {
-    guard();
     const name = entry.metadata.relative, key = keyOf(name), old = oldFiles.get(name);
     if (!old || reserved.has(key) || !same(entry.stamp, old.sourceStamp) || !validSize(entry, old.sharedMedia)) continue;
     if (reserved.size >= MAX_FILES || size + entry.metadata.size > MAX_BYTES) continue;
+    checkPrior(entry.metadata.size);
     reserved.set(key, entry.metadata.size);
     size += entry.metadata.size;
     const sourceRoot = location(profile, id, { version: 1, generation: old.generation });
@@ -185,7 +203,6 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     }
   }
   for (const entry of desired.values()) {
-    guard();
     const name = entry.metadata.relative, key = keyOf(name), existing = selected.get(key);
     const original = originals?.get(entry);
     if ((!readWorkspace && !original) || !validSize(entry, media.has(name)) || entry.archiveOnly || existing && (existing.entry.metadata.relative !== name ||
@@ -194,6 +211,7 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     if ((!reserved.has(key) && reserved.size >= MAX_FILES) || size + growth > MAX_BYTES) continue;
     const sha = media.get(name), reuse = sha && pinned.get(mediaKey(name, sha));
     if (sha && !reuse && retainedMedia + entry.metadata.size > MAX_BYTES) continue;
+    checkWorkspace(entry.metadata.size);
     if (original || await verified(history.root, name, entry.stamp)) {
       if (sha && !reuse) retainedMedia += entry.metadata.size;
       selected.set(key, { ...existing, entry, original, sha, reuse });
@@ -228,6 +246,7 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
     return { ...history, archivePending: pending, archive: archived };
   }
 
+  guard();
   const generation = crypto.randomUUID(), base = directory(profile, id), root = path.join(base, generation);
   assertNoLinks(profile, root);
   await fs.mkdir(base, { recursive: true, mode: 0o700 });
@@ -242,9 +261,10 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
   }
   const files = [], directories = new Set([profile, path.dirname(base), base, root]);
   try {
+    const checkCopy = batchGuard(guard);
     for (const choice of selected.values()) {
-      guard();
       let { entry } = choice;
+      checkCopy(entry.metadata.size);
       const { old, fallback } = choice, relative = entry.metadata.relative;
       const largeDigest = choice.sha || (old?.sharedMedia && same(old.sourceStamp, entry.stamp) && old.sha256);
       if (largeDigest) {
@@ -271,7 +291,7 @@ async function preserveGeneration(profile, id, history, previous, guard, { readW
           bytes = await availableBytes(history.root, relative, entry.stamp);
         if (!bytes) continue;
       }
-      guard();
+      if (largeDigest || bytes.length > BATCH_BYTES) guard();
       await owned();
       const target = path.join(root, relative);
       assertNoLinks(profile, target);

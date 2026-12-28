@@ -95,4 +95,4 @@ async function serve(request, allowedUrls, localOrigin, assertCurrent, transport
     return new Response(Readable.toWeb(stream), { status: upstream.statusCode, headers: out });
   } catch (error) { upstream.destroy(); throw error; }
 }
-module.exports = { policy, serve };
+module.exports = { policy, serve, publicLookup };

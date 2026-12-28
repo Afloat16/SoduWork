@@ -86,6 +86,63 @@ test('macOS DMG updates guide the user through quitting and replacing the app in
   assert.equal(describe({ ...offer, state: 'failed' }).installable, false);
 });
 
+test('only eligible macOS DMGs offer automatic installation and a restart', () => {
+  const offer = { macDmg: true, macAutoInstall: true, targetVersion: '1.2.3' };
+  const ready = describe({ ...offer, state: 'downloaded' });
+  assert.equal(ready.installable, true);
+  assert.equal(ready.installAction, '重启并安装');
+  assert.equal(ready.steps[2], '待重启');
+  assert.equal(ready.detail, '选择「重启并安装」后，SoduWork 会自动更新并重新打开。');
+  for (const phase of ['installing', 'restarting']) {
+    const handoff = describe({ ...offer, state: 'installing', phase });
+    assert.equal(handoff.active, true);
+    assert.equal(handoff.installable, false);
+    assert.equal(handoff.detail, 'SoduWork 将退出并自动更新，完成后重新打开。');
+    assert.doesNotMatch(handoff.title, /退出/);
+  }
+  const deferred = { ...offer, state: 'deferred', phase: 'restarting' };
+  assert.equal(describe(deferred).detail, '继续当前工作，方便时再安装。');
+  assert.equal(describe(deferred).installAction, ready.installAction);
+  const error = '自动更新失败，已恢复旧版本。请重新检查更新。';
+  assert.equal(describe({ ...deferred, error }).detail, error);
+  assert.equal(describe({ ...deferred, macAutoInstall: false }).installAction, '退出并打开安装包');
+  assert.equal(describe({ ...deferred, macDmg: false }).installAction, '');
+});
+
+test('a newly deferred macOS update error reopens a dismissed notice once', () => {
+  const close = { addEventListener(type, fn) { this[type] = fn; } };
+  const detail = {}, action = { addEventListener() {} };
+  const notice = {
+    dataset: {}, isConnected: true, setAttribute() {}, addEventListener() {},
+    querySelector(selector) {
+      if (selector === '[data-update-close]') return close;
+      if (selector === '[data-update-detail]') return detail;
+      if (selector === '[data-update-action]') return action;
+      if (selector === '[data-update-progress]' || selector === '[data-update-notes]') return null;
+      return { addEventListener() {} };
+    },
+  };
+  const sandbox = {};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../components/settings/client-update-view.js'), 'utf8'), {
+    window: sandbox, document: { createElement: () => notice, body: { appendChild() {} } },
+  });
+  const { present } = sandbox.ClientUpdateView;
+  const offer = { macDmg: true, macAutoInstall: true, targetVersion: '1.2.3', state: 'deferred' };
+  present(offer);
+  assert.equal(action.textContent, '重启并安装');
+  close.click();
+  present(offer);
+  assert.equal(notice.hidden, true);
+  const fallback = { ...offer, macAutoInstall: false, error: '无法自动更新，请从安装包手动替换“应用程序”中的 SoduWork。' };
+  present(fallback);
+  assert.equal(notice.hidden, false);
+  assert.equal(detail.textContent, fallback.error);
+  assert.equal(action.textContent, '退出并打开安装包');
+  close.click();
+  present(fallback);
+  assert.equal(notice.hidden, true);
+});
+
 function detailsFixture(useEntry) {
   const frames = [], events = [], panel = { scrollTop: 900 };
   const openSettings = () => {

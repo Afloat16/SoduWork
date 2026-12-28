@@ -27,7 +27,7 @@ function setup(t) {
   const originals = { resolve: capabilities.resolve, model: models.fetchModel, grant: grants.resolve };
   capabilities.resolve = async () => ({ capabilityIds: [], skills: [], skillDirs: [] });
   models.fetchModel = async () => ({ ok: true, model: { id: 'test-model', key: 'do-not-expose-this-ticket', baseUrl: 'http://127.0.0.1:1' } });
-  grants.resolve = async () => ({ items: [{ context: '已加载本机插件方法' }], grant: null });
+  grants.resolve = async () => ({ items: [{ pluginId: plugin.pluginId, context: '已加载本机插件方法' }], grant: null });
   t.after(() => { capabilities.resolve = originals.resolve; models.fetchModel = originals.model; grants.resolve = originals.grant; });
   let terminalStatus = 'done';
   const runtime = { rpc: async (op, payload) => {

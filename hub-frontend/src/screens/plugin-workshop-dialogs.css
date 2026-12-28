@@ -73,21 +73,20 @@
 .plugin-secret-row .f-in { height: 38px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .plugin-secret-empty { margin: 0; padding: 12px 15px; color: var(--warn); background: var(--warn-soft); font-size: max(var(--font-min-readable, 14.5px), 12px); }
 
-.route-default, .node-route-section, .route-preview {
+.node-route-section, .route-preview {
   margin: 14px 0;
   border: 1px solid var(--line);
   border-radius: 13px;
   background: var(--surface);
 }
-.route-default { padding: 14px; background: var(--surface-1); }
 .route-section-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
 .route-section-head > span b, .route-section-head > span small { display: block; }
 .route-section-head > span b { color: var(--ink); font-size: max(var(--font-min-readable, 14.5px), 13px); font-weight: 650; }
 .route-section-head > span small { margin-top: 3px; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); line-height: 1.45; }
 .route-section-head > i { flex: none; color: var(--ink-4); font: 600 14.5px var(--mono); font-style: normal; letter-spacing: .05em; }
 .route-grid, .node-route-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; min-width: 0; }
-.route-default .f-lbl, .node-route-row .f-lbl { margin-bottom: 5px; font-size: max(var(--font-min-readable, 14.5px), 12px); font-weight: 550; }
-.route-default .f-in, .node-route-row .f-in { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; height: 38px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
+.node-route-row .f-lbl { margin-bottom: 5px; font-size: max(var(--font-min-readable, 14.5px), 12px); font-weight: 550; }
+.node-route-row .f-in { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; height: 38px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .route-advanced { margin-top: 9px; }
 .route-advanced summary { width: max-content; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); cursor: pointer; list-style: none; }
 .route-advanced summary::before { content: '＋'; display: inline-block; width: 17px; color: var(--ink-4); }
@@ -141,19 +140,7 @@
 .node-failure summary { width: max-content; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); cursor: pointer; }
 .node-failure pre { max-height: 180px; margin: 7px 0 0; padding: 8px; overflow: auto; border-radius: 7px; color: var(--ink-2); background: color-mix(in srgb, var(--surface) 72%, transparent); font: 14.5px/1.45 var(--mono); white-space: pre-wrap; }
 @media (max-width: 1180px) {
-  .plugin-commandbar-copy small { display: none; }
-  .plugin-page .plugin-workbench-v2 { display: block; margin: 12px; }
-  .plugin-page .plugin-index-v2 {
-    display: flex;
-    max-height: none;
-    overflow-x: auto;
-    overflow-y: hidden;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .plugin-page .plugin-index-title { display: none; }
-  .plugin-page .plugin-index-v2 > button { min-width: 210px; }
-  .plugin-check-grid, .plugin-sim-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plugin-sim-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1040px) and (min-width: 781px) {
@@ -163,11 +150,7 @@
 @media (max-width: 780px) {
   .compatibility-strip { grid-template-columns: 30px minmax(0, 1fr); }
   .compatibility-strip details { grid-column: 2; }
-  .plugin-commandbar { align-items: flex-start; flex-direction: column; padding: 12px; }
-  .plugin-commandbar-actions { width: 100%; overflow-x: auto; }
-  .plugin-commandbar-actions .btn { flex: 0 0 auto; }
-  .plugin-page .plugin-canvas-v2 { padding: 17px; }
-  .plugin-preview-facts, .plugin-check-grid, .plugin-sim-checks { grid-template-columns: 1fr; }
+  .plugin-sim-checks { grid-template-columns: 1fr; }
   .route-grid, .node-route-controls { grid-template-columns: 1fr; }
   .plugin-secret-row { grid-template-columns: 1fr; gap: 8px; }
   .route-preview > span { grid-template-columns: 20px minmax(0, 1fr); padding: 7px 0; }
@@ -245,9 +228,6 @@
 .direct-package-components svg{grid-row:1/3;width:18px;height:18px;color:var(--accent)}
 .direct-package-components b{font-size:max(var(--font-min-readable, 14.5px), 13px);font-weight:600;color:var(--ink)}
 .direct-package-components small{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
-.direct-import-summary{display:flex;align-items:center;gap:12px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.direct-import-summary>svg{width:22px;height:22px;color:var(--ok)}
-.direct-import-summary>div{display:flex;flex-direction:column;gap:3px}.direct-import-summary b{font-size:max(var(--font-min-readable, 14.5px), 14px)}.direct-import-summary span{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 @media(max-width:900px){.direct-package-components{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .plugin-review-note{position:relative;display:flex;flex-direction:column;gap:6px;margin-top:12px}
 .plugin-review-note>span{color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600}
@@ -257,10 +237,3 @@
 .plugin-review-note textarea:focus{border-color:color-mix(in srgb,var(--crit) 42%,var(--line));
   box-shadow:0 0 0 3px color-mix(in srgb,var(--crit) 8%,transparent)}
 .plugin-review-note>small{position:absolute;right:9px;bottom:7px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.plugin-signature-preview{display:flex;align-items:center;gap:10px;margin:12px 0;padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--surface-1);color:var(--ink-3)}
-.plugin-signature-preview>svg{width:18px;height:18px;flex:0 0 auto}
-.plugin-signature-preview b,.plugin-signature-preview span{display:block}
-.plugin-signature-preview b{color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12.5px);font-weight:620}
-.plugin-signature-preview span{margin-top:2px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.plugin-signature-preview.state-verified{border-color:color-mix(in srgb,var(--ok) 24%,var(--line));background:var(--ok-soft);color:var(--ok)}
-.plugin-signature-preview.state-verified b{color:var(--ok)}

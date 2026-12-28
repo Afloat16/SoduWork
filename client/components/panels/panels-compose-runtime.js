@@ -43,7 +43,7 @@
   let runtimeIcon = '';
   let loadPromise = null;
   let catalogLoaded = false;
-  let catalogCheckedAt = 0;
+  let catalogVerified = false;
   let catalogGeneration = 0;
   let unbindCatalog = null;
   let accessProbePromise = null;
@@ -58,7 +58,7 @@
     if (owner === activeOwner) return false;
     activeOwner = owner; probeGeneration++; selectionGeneration++;
     current = 'pi'; selectedByLocation.local = 'pi'; selectedByLocation.cloud = 'pi';
-    catalog = [FALLBACK[0]]; missingCatalog = []; catalogCheckedAt = 0;
+    catalog = [FALLBACK[0]]; missingCatalog = []; catalogVerified = false;
     catalogGeneration++; catalogLoaded = false; loadPromise = null;
     for (const key of Object.keys(probes)) delete probes[key];
     pendingProbes.clear(); accessProbePromise = null; cloudSelectionPromise = null;
@@ -326,7 +326,12 @@
     // The UI deadline releases waiting controls, but the main process may
     // still return healthy runtimes after one adapter reaches its own timeout.
     // Apply that reply unless a newer read or account has superseded it.
-    const request = Promise.resolve().then(() => api.runtimes(force ? { force: true } : undefined)).then((reply) => {
+    const query = force ? { force: true } : undefined;
+    let pending;
+    const request = Promise.resolve().then(() => {
+      pending = global.ChatRuntimePicker?.localInventory?.(api, query) ?? api.runtimes(query);
+      return pending;
+    }).then((reply) => {
       syncOwner();
       if (generation !== catalogGeneration) return catalog;
       const declared = normalize(reply && reply.runtimes);
@@ -351,7 +356,7 @@
         ? reply.missing
         : declared.filter((row) => row.id !== 'pi');
       catalog = loaded; missingCatalog = normalize(declaredMissing.filter((row) => row.id !== 'pi')); catalogLoaded = true;
-      catalogCheckedAt = !reply.retryable && Number.isFinite(reply.checkedAt) ? reply.checkedAt : 0;
+      catalogVerified = !reply.retryable && Boolean(reply.availableRuntimes?.length);
       const preferred = selectedByLocation[location];
       const fallback = catalog.find((row) => row.id === 'pi') || catalog[0];
       if (!selectCurrent(preferred)) {
@@ -364,6 +369,7 @@
     });
     const job = bounded(request).catch(() => {
       if (generation === catalogGeneration) {
+        global.ChatRuntimePicker?.releaseInventory?.(pending);
         catalog = FALLBACK.filter((row) => row.id === 'pi');
         missingCatalog = fallbackMissing();
         catalogLoaded = false;
@@ -379,8 +385,8 @@
     return job;
   }
 
-  function catalogForSelection(options, adapterId, force = false) {
-    const inventory = loadCatalog(options, force);
+  function catalogForSelection(options, adapterId) {
+    const inventory = loadCatalog(options);
     // Resident local Pi can be probed directly while the picker discovers other adapters.
     return location === 'local' && adapterId === 'pi' ? Promise.resolve() : inventory;
   }
@@ -389,6 +395,7 @@
     if (location !== 'local' || adapterId === 'pi') return;
     const failed = catalog.find((row) => row.id === adapterId);
     if (!failed) return;
+    catalogVerified = false;
     catalog = catalog.filter((row) => row.id !== adapterId);
     if (!missingCatalog.some((row) => row.id === adapterId)) {
       missingCatalog = normalize([...missingCatalog, { ...failed, availability: result || { ok: false } }]);
@@ -409,7 +416,7 @@
     const valid = () => generation === probeGeneration && owner === ownerScope();
     const task = probeOnce(adapterId, options, announce, key, valid).finally(() => {
       if (pendingProbes.get(key) === task) pendingProbes.delete(key);
-      if (valid()) { options.refresh(); global.FirstChatReadiness?.checked(); }
+      if (valid()) { options.refresh(); global.FirstChatReadiness?.paint(); }
     });
     pendingProbes.set(key, task);
     options.refresh();
@@ -523,13 +530,20 @@
     }, options || {});
     boundOptions = opts;
     if (unbindCatalog) unbindCatalog();
-    unbindCatalog = opts.api()?.onRuntimesChanged?.(() => {
+    const reload = () => {
       catalogGeneration++; catalogLoaded = false; loadPromise = null;
       probeGeneration++; locationGeneration++; pendingProbes.clear(); cloudSelectionPromise = null;
       for (const key of Object.keys(probes)) delete probes[key];
       changed();
       accessProbePromise = catalogForSelection(opts, current).then(() => refreshAccess()).then(() => opts.refresh());
-    }) || null;
+    };
+    if (global.ChatRuntimePicker?.onInventoryChanged) {
+      unbindCatalog = global.ChatRuntimePicker.onInventoryChanged(reload);
+    } else {
+      const off = opts.api()?.onRuntimesChanged?.(reload);
+      global.addEventListener?.('agent-runtimes-changed', reload);
+      unbindCatalog = () => { off?.(); global.removeEventListener?.('agent-runtimes-changed', reload); };
+    }
     const button = root.querySelector('#cpRuntime');
     const popup = root.querySelector('#cpRuntimePop');
     if (!button || !popup) return;
@@ -547,10 +561,9 @@
     });
     button.addEventListener('click', () => {
       syncOwner();
-      // Honor the host's original 30s window without extending it on each open.
-      // A fresh list still needs a separate check of the current access policy.
-      const age = Date.now() - catalogCheckedAt;
-      if (location === 'local' && catalogLoaded && catalogCheckedAt > 0 && age >= 0 && age < 30000) {
+      // The local list follows configuration events. Access and remote
+      // targets still need to be checked in the current selection context.
+      if (catalogLoaded && catalogVerified) {
         void refreshAccess();
       } else {
         void loadCatalog(opts, true).then(() => refreshAccess());
@@ -621,13 +634,16 @@
     return Boolean(probes[key]?.ok);
   }
 
-  async function restoreSelection(adapterId, isCurrent = () => true) {
+  async function restoreSelection(adapterId, isCurrent = () => true, { piReady = false } = {}) {
     if (!boundOptions) return false;
     const owner = ownerScope(), selectedLocation = location, selection = ++selectionGeneration;
     const valid = () => isCurrent() && owner === ownerScope() && selectedLocation === location && selection === selectionGeneration;
     await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
-    const available = await probe(adapterId, boundOptions, false);
+    // A directory restore follows this draft's Pi probe. Recheck the live
+    // result (including any intervening refresh) before applying permissions.
+    const available = piReady && location === 'local' && adapterId === 'pi' && current === adapterId
+      ? await ready() : await probe(adapterId, boundOptions, false);
     if (!valid() || !available || boundOptions.allowAccess?.(adapterId) === false) return false;
     selectCurrent(adapterId); changed();
     boundOptions.refresh(); paint(boundOptions.root);
@@ -701,7 +717,7 @@
   };
   const ownerChanged = () => {
     if (syncOwner() && boundOptions) {
-      accessProbePromise = catalogForSelection(boundOptions, current, true).then(() => refreshAccess());
+      accessProbePromise = catalogForSelection(boundOptions, current).then(() => refreshAccess());
       boundOptions.refresh();
     }
   };

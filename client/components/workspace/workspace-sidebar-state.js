@@ -18,7 +18,7 @@
       const records = new Map(), aliases = new Map(), origins = new Map();
       for (const item of catalog.items) {
         if (!item || typeof item.id !== 'string' || !item.id || item.id.length >= 512) continue;
-        records.set(item.id, { id: item.id, archived: item.archived === true, deleted: item.deleted === true,
+        records.set(item.id, { id: item.id, deviceHistory: item.deviceHistory === true, archived: item.archived === true, deleted: item.deleted === true,
           historyAliasIds: unique(item.historyAliasIds), originIds: unique(item.originIds) });
       }
       const claims = new Map();
@@ -146,8 +146,70 @@
   function createdAt(row) {
     return timestamp(row && (row.createdAt ?? row.created ?? row.at ?? row.updatedAt));
   }
-  function newestFirst(rows) {
-    return rows.slice().sort((left, right) => createdAt(right) - createdAt(left));
+  // A transcript update may be an assistant token, a title change or a timer.
+  // Only explicit desktop submissions can advance the sidebar's activity clock.
+  const sendTimesKey = key => 'soduwork_chat_sends_v1:' + key;
+  function sendTimes(storage, key, deferWrites) {
+    const storageId = sendTimesKey(key);
+    const pending = new Map();
+    let raw, times = new Map(), timer = null;
+    function put(id, at) {
+      if (at <= (times.get(id) || 0)) return false;
+      times.delete(id);
+      times.set(id, at);
+      if (times.size > 4096) {
+        const oldest = times.keys().next().value;
+        times.delete(oldest);
+        pending.delete(oldest);
+      }
+      return true;
+    }
+    function refresh() {
+      try {
+        const value = storage.getItem(storageId);
+        if (value === raw) return;
+        raw = value;
+        const entries = JSON.parse(value || '[]');
+        times = new Map(entries.filter(pair => Array.isArray(pair) && typeof pair[0] === 'string' &&
+          Number.isSafeInteger(pair[1]) && pair[1] > 0));
+        // Another window may have saved between our receipt and the flush.
+        for (const [id, at] of pending) put(id, at);
+        return true;
+      } catch (_) { /* Storage errors must not interrupt sending or rendering. */ }
+    }
+    function flush() {
+      if (timer !== null) global.clearTimeout(timer);
+      timer = null;
+      if (!pending.size) return;
+      refresh();
+      save();
+    }
+    function save() {
+      try {
+        const value = JSON.stringify([...times]);
+        storage.setItem(storageId, value);
+        raw = value;
+        pending.clear();
+      } catch (_) { /* Keep the in-memory order if the profile is full. */ }
+    }
+    function record(id, at) {
+      const changed = refresh();
+      if (typeof id !== 'string' || !id || id.length >= 512 || !Number.isSafeInteger(at)) return false;
+      const evicts = times.size >= 4096 && !times.has(id);
+      if (!put(id, at)) return false;
+      pending.set(id, at);
+      // Only a mounted sidebar owns a timer. Short-lived composers save immediately.
+      if (!deferWrites) save();
+      else if (timer === null) timer = global.setTimeout(flush, 100);
+      return { single: !changed && !evicts };
+    }
+    function forget(ids) {
+      refresh();
+      const size = times.size;
+      for (const id of ids) { times.delete(id); pending.delete(id); }
+      if (times.size !== size) save();
+    }
+    return { refresh, record, forget, flush, get: id => times.get(id) || 0 };
   }
   function applicationFields(value) {
     if (typeof value?.appId !== 'string' || !value.appId.trim()) return {};
@@ -301,6 +363,26 @@
       return result.concat(buckets.get(local.length) || []);
     }
     const owns = id => (shared.projectOwners[id] || []).includes(key);
+    // Older builds stored local titles separately from the account's layout.
+    // Recover missing rows only for verified device IDs still in that layout.
+    // A stale account partition must never bring back a removed pin or group.
+    function recoverScopedRows(next, fresh, keys) {
+      if (!keys.length) return;
+      const missing = new Set([...next.pins, ...next.recent,
+        ...next.projects.flatMap(project => project.chatIds), ...next.archivedProjects.flatMap(project => project.chatIds)]
+        .filter(id => fresh.has(id) && localHistory.records.get(id)?.deviceHistory && !localHistory.records.get(id).deleted));
+      for (const row of next.rows) missing.delete(row.id);
+      for (const sourceKey of keys.sort()) {
+        if (!missing.size) break;
+        let previous;
+        try { previous = JSON.parse(storage.getItem(sourceKey)); } catch (_) { continue; }
+        if (previous?.version !== 1 || !Array.isArray(previous.rows)) continue;
+        for (const row of previous.rows) {
+          const id = canonical(row?.id);
+          if (missing.delete(id)) next.rows.push(localSnapshot({ ...row, id }));
+        }
+      }
+    }
     function read(account) {
       if (!enabled()) return account;
       sharedKey = localPrefix + encodeURIComponent(localHistory.workspace);
@@ -331,10 +413,13 @@
       const migrated = new Set(shared.migratedIds);
       const fresh = new Set([...localHistory.records.keys()].filter(id => !migrated.has(id)));
       if (fresh.size) {
-        const next = copy(shared), sources = [];
+        const next = copy(shared), sources = [], scopedKeys = [];
+        const scopedPrefix = sharedKey + encodeURIComponent(':');
         for (let index = 0; index < storage.length; index++) {
           const sourceKey = storage.key(index), owner = sourceOwner(sourceKey || '');
           if (owner) sources.push({ sourceKey, owner });
+          else if (sourceKey?.startsWith(scopedPrefix) && /^(?:[a-f0-9]{64}|signed-out)$/.test(sourceKey.slice(scopedPrefix.length)))
+            scopedKeys.push(sourceKey);
         }
         sources.sort((a, b) => Number(b.sourceKey === key) - Number(a.sourceKey === key) || a.sourceKey.localeCompare(b.sourceKey));
         const freshIds = ids => unique((ids || []).map(migrationId))
@@ -367,6 +452,7 @@
             }
           }
         }
+        recoverScopedRows(next, fresh, scopedKeys);
         // Record even ungrouped IDs so later unpin/remove operations cannot be
         // undone by an obsolete account snapshot during another account's login.
         next.migratedIds = unique([...next.migratedIds, ...fresh]);
@@ -481,11 +567,11 @@
     }
     return { enabled, read, write, accountState, applyRemote };
   }
-  function create({ storage, key, deviceStorage, legacyPins = [], writable = true, migrate, onChange }) {
+  function create({ storage, key, deviceStorage, legacyPins = [], writable = true, migrate, onChange, deferSendWrites = false }) {
     let raw = null, state = normalized({ pins: legacyPins }), initialized = false, readError = null;
     let accountState = state;
     const device = createDevicePartition(deviceStorage, key);
-    let visibleRows = [], sourceRows = [];
+    let visibleRows = [], sourceRows = [], displayReferences;
     // Shared project entries can retain task identities for desktop cloud projections.
     // Resolve only an unambiguous projection, never titles or unrelated native chats.
     function referenceMap(rows, includeSource = true) {
@@ -512,16 +598,19 @@
       for (const [id, row] of map) if (resolved.has(row.id)) result.add(id);
       return result;
     }
-    const observedTimes = new Map();
+    const observedTimes = new Map(), sends = sendTimes(storage, key, deferSendWrites);
+    let newestAt = 0;
     function observedAt(row) {
       const key = row._uiKey || row.id || row.localId, value = createdAt(row);
       if (!observedTimes.has(key) && value > 0) observedTimes.set(key, value);
-      return observedTimes.get(key) || 0;
+      // A legacy row may expose only a mutable transcript time. Once we
+      // have a user send, that receipt takes priority even after reload.
+      return sends.get(row.id) || observedTimes.get(key) || 0;
     }
     function stableNewestFirst(rows) {
       // Capture before sorting: comparator invocation order must not determine
       // where aliases or equal-time rows appear. Metadata refresh is not creation.
-      rows.forEach(observedAt);
+      rows.forEach(row => { newestAt = Math.max(newestAt, observedAt(row)); });
       return rows.slice().sort((a, b) => observedAt(b) - observedAt(a));
     }
     function refresh() {
@@ -562,6 +651,9 @@
         ...normalizedNext.projects.flatMap(p => p.chatIds), ...normalizedNext.archivedProjects.flatMap(p => p.chatIds)]);
       const retained = references(held, normalizedNext.rows);
       normalizedNext.rows = normalizedNext.rows.filter(row => retained.has(row.id));
+      // Remember is called on every repaint, including the one after project
+      // sync. An unchanged snapshot must not enqueue another sync.
+      if (options?.remember && JSON.stringify(normalizedNext.rows) === JSON.stringify(state.rows)) return;
       if (device.enabled()) {
         const result = device.write(normalizedNext, accountState, options);
         accountState = result.account; raw = result.raw;
@@ -571,7 +663,41 @@
         if (value !== raw) storage.setItem(key, value); // Failure leaves the previous state intact.
         state = accountState = normalizedNext; raw = value;
       }
-      onChange?.();
+      if (!options?.activityOrder) onChange?.();
+    }
+    // A drop sets the position until the next accepted turn in that section.
+    // Clear the persisted flag once, including legacy account/device layouts.
+    // No project membership changed, so this must not trigger a Hub sync.
+    function resumeActivityOrder(target, firstProject) {
+      const manual = state.manualOrder;
+      if (!manual.recent && !Object.keys(manual.projects).length) return false;
+      // Reuse the display aliases, including cloud-task references, on repeated sends.
+      const byId = displayReferences || referenceMap(state.rows);
+      const current = byId.get(target)?.id || target;
+      const contains = id => id === current || byId.get(id)?.id === current;
+      let projectId = state.projects.find(p => p.chatIds.some(contains))?.id;
+      if (!projectId) {
+        if (state.pins.some(contains) || state.archivedProjects.some(p => p.chatIds.some(contains))) return false;
+        // First-send acceptance can arrive before the sidebar files the chat.
+        if (firstProject && !placementReferences(state).has(current)) projectId = firstProject;
+      }
+      if (!(projectId ? manual.projects[projectId] : manual.recent)) return false;
+      commit(next => {
+        if (projectId) {
+          delete next.manualOrder.projects[projectId];
+          return;
+        }
+        next.manualOrder.recent = false;
+        // Retire the old drop anchors before a future drag captures the list.
+        // Keep explicit membership so late project filing cannot reclaim a chat.
+        const recent = references(next.recent, next.rows);
+        for (const row of next.rows) if (recent.has(row.id) && !row.sidebarOrderOnly) {
+          row.sidebarOrderOnly = true;
+          row.sidebarPlacementExplicit = true;
+          delete row.sidebarOrderAt;
+        }
+      }, { activityOrder: true });
+      return true;
     }
     function recentOrder(rows, previous) {
       const ids = unique(rows.filter(row => row.id && !row.pending).map(row => String(row.id)));
@@ -676,10 +802,13 @@
           project.chatIds = project.chatIds.filter(id => !removed.has(id));
         }
       });
+      if (!preserveArchivedProjects && writable) sends.forget(removed);
       return true;
     }
     function view(items) {
       refresh();
+      sends.refresh();
+      newestAt = 0;
       items = (items || []).filter(row => row && !retiredRequirementView(row.id));
       sourceRows = items;
       const current = new Map((items || []).filter(row => row?.id).map(row => [String(row.id), row]));
@@ -687,6 +816,7 @@
         !current.has(row.id) && visibleSavedRow(row))];
       visibleRows = rows;
       const byId = referenceMap(rows);
+      displayReferences = byId;
       rows = [...new Map(rows.map(row => byId.get(String(row.id))).filter(Boolean).map(row => [row.id, row])).values()];
       const resolve = ids => [...new Map(ids.map(id => byId.get(id)).filter(Boolean).map(row => [row.id, row])).values()];
       const projectOwners = new Map();
@@ -727,6 +857,21 @@
         } finally { onChange = callback; }
       },
       view, get: () => { refresh(); return copy(state); },
+      flushSends: sends.flush,
+      recordSend(id, at, onRecorded, firstProject) {
+        if (!writable || !id) return false;
+        refresh();
+        const target = localHistoryId(id) || id;
+        const change = sends.record(target, at);
+        if (!change) return false;
+        // Resuming time order can move several rows. Late or tied receipts,
+        // evictions and changes from another window also need the full sort.
+        const resumed = resumeActivityOrder(target, firstProject);
+        const newest = !resumed && change.single && at > newestAt;
+        newestAt = Math.max(newestAt, at);
+        onRecorded?.(newest ? target : null);
+        return true;
+      },
       getAccount: () => { refresh(); return copy(device.accountState(accountState)); },
       cloudProjectMembers(ids, confirmed = []) {
         refresh();
@@ -739,7 +884,7 @@
           return 'cloud-task:' + row.taskId;
         }));
       },
-      remember: items => { if (writable || device.enabled()) commit(next => remember(next, items)); },
+      remember: items => { if (writable || device.enabled()) commit(next => remember(next, items), { remember: true }); },
       recordAppChat(appId, name, row, appIcon) {
         appId = String(appId || '').trim();
         const id = String(row?.id || '').trim();
@@ -920,7 +1065,7 @@
           if (target !== 'pinned') next.recent = next.recent.filter(v => !same.has(v));
           next.projects.forEach(p => { p.chatIds = p.chatIds.filter(v => !same.has(v)); });
           const p = next.projects.find(p => p.id === target);
-          // The first drag starts from the creation-sorted view, not the older
+          // The first drag starts from the activity-sorted view, not the older
           // membership insertion order. Preserve hidden references at the end.
           if (p) p.chatIds = unique([...storedOrder(projectIds, p.chatIds), ...p.chatIds]).filter(v => !same.has(v));
           const list = p ? p.chatIds : target === 'pinned' ? next.pins : next.recent;
@@ -1053,6 +1198,6 @@
   }
   const localHistoryId = id => localHistory?.aliases.get(String(id || '')) || '';
   const localHistoryRevision = workspace => localHistory?.workspace === workspace ? localHistory.revision : -1;
-  global.WorkspaceSidebarState = { create, normalized, storageKey, accountOptions, projectSync, setLocalHistory,
+  global.WorkspaceSidebarState = { create, normalized, storageKey, sendTimesKey, accountOptions, projectSync, setLocalHistory,
     clearLocalHistory() { localHistory = null; }, localHistoryId, localHistoryRevision };
 })(window);

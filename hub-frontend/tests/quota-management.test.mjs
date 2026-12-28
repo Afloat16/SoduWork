@@ -312,7 +312,8 @@ test('refreshing a shrinking member list returns to its last valid filtered page
   t.after(() => page.unmount())
   const settle = async () => { t.mock.timers.tick(250); await page.flush() }
   const next = () => page.nodes(node => node.props['aria-label'] === '下一页')[0]
-  const refresh = () => page.act(() => page.nodes(node => node.type === 'button' && node.props.children?.[1] === '刷新')[0].props.onClick())
+  let revision = 0
+  const refresh = () => page.render({ config, revision: ++revision })
   page.render()
   page.act(() => page.nodes(node => node.type === 'input')[0].props.onChange({ target: { value: 'team' } }))
   await settle()

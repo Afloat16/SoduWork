@@ -1,14 +1,16 @@
 'use strict';
+const { values: { shard } } = require('node:util').parseArgs({ options: { shard: { type: 'string' } } });
+if (shard !== undefined && !['1/2', '2/2'].includes(shard)) throw Error('Expected --shard=1/2 or --shard=2/2');
 const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE', 'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' }).on('exit', code => { process.exitCode = code ?? 1; });
+  require('node:child_process').spawn(electron, [__filename, ...process.argv.slice(2)], { env, windowsHide: true, stdio: 'inherit' }).on('exit', code => { process.exitCode = code ?? 1; });
 } else {
   const { app, BrowserWindow, WebContentsView, ipcMain } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), assert = require('node:assert/strict');
   const { pathToFileURL } = require('node:url');
-  const client = path.resolve(__dirname, '..'), out = path.resolve(client, '../outputs/output-reopen');
+  const client = path.resolve(__dirname, '..'), out = path.resolve(client, '../outputs/output-reopen', shard ? 'shard-' + shard[0] : '');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-output-reopen-e2e-')));
   app.setPath('userData', root); app.on('window-all-closed', () => {}); fs.mkdirSync(out, { recursive: true });
   const report = { ok: false, cases: [] }, sessions = new Map(), live = new Set();
@@ -253,7 +255,12 @@ if (typeof electron === 'string') {
       ? new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } })
       : electron.net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
     const destroyedListeners = win.webContents.listenerCount('destroyed');
-    for (const spec of catalog.runtimes()) {
+    // Keep the full catalog for fixture sizes, document formats and runtime selection in the UI.
+    assert.ok(catalog.runtime('pi'), 'Legacy history requires Pi');
+    const runtimes = catalog.runtimes().filter((_, index) => !shard || index % 2 === Number(shard[0]) - 1);
+    assert.ok(runtimes.length, 'Empty runtime shard');
+    for (const spec of runtimes) {
+      const started = Date.now();
       mode = 'mixed';
       makeFiles(path.join(root, 'work-' + spec.id), spec.id);
       let firstId;
@@ -398,7 +405,15 @@ if (typeof electron === 'string') {
       fs.writeFileSync(path.join(out,spec.id+'-markdown.png'),(await win.webContents.capturePage()).toPNG());
       await js('NativeChat.reset();void 0;');
       report.cases.push(spec.id + ': unclicked history stays closed across switches, text and attachment follow-ups; the new output auto-opens and the archived report opens on click');
+      console.log('output-reopen', spec.id, Date.now() - started, 'ms');
     }
+    function finish() {
+      assert.deepEqual(report.console || [], []);
+      assert.equal(openedDocuments.length, runtimes.length * 3, 'only explicit clicks in the active chat open a document');
+      report.ok = true;
+    }
+    // The legacy switch case reopens archive-pi, so run these shared cases with its workspace.
+    if (!runtimes.some(spec => spec.id === 'pi')) return finish();
     await js(fs.readFileSync(path.join(client, 'components/panels/chat-deliveries.js'), 'utf8'));
     win.showInactive();
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
@@ -583,10 +598,8 @@ if (typeof electron === 'string') {
       }
       await reset();
     }
-    assert.deepEqual(report.console || [], []);
     report.cases.push('Cached HTML links wait for attachment and the originating version. Relative, current and retired absolute locations reopen, a foreign same-name path is refused, and closing or switching cancels the late result');
-    assert.equal(openedDocuments.length, catalog.runtimes().length * 3, 'only explicit clicks in the active chat open a document');
-    report.ok = true;
+    finish();
   }).catch(error => { report.error = error.stack || String(error); })
     .finally(async () => {
       for (const session of live) await session.dispose(); artifacts.closeAll(); await legacyHistory?.close();

@@ -25,6 +25,7 @@ from app.db import Base, get_session
 from app.deps import current_client
 from app.schemas import task_to_api
 from app.services import receipts, task_access, task_notifications, task_requirements, task_status
+from app.task_notification_models import RunnerNotificationOutbox
 
 
 class TaskNotificationQueryTests(unittest.IsolatedAsyncioTestCase):
@@ -435,6 +436,50 @@ class TaskNotificationQueryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(local.await_args.kwargs, {"_local": True, "user_id": "u0"})
                 self.assertTrue(all(c.args[0]["userId"] == "u0" for c in broadcast.await_args_list))
             self.assertFalse(await task_notifications.run_once(sessions))
+
+    async def test_idle_polls_reuse_one_candidate_query_per_queue(self):
+        async with self.fixture() as (engine, sessions, _):
+            statements = []
+
+            @event.listens_for(engine.sync_engine, "before_execute")
+            def capture(_conn, clause, *_args):
+                statements.append(clause)
+
+            for execution in (False, True, False, True):
+                self.assertIsNone(await task_notifications.claim(sessions, execution=execution))
+            self.assertEqual(len(statements), 4)
+            self.assertIs(statements[0], statements[2])
+            self.assertIs(statements[1], statements[3])
+
+    async def test_reused_claim_queries_bind_current_time_and_preserve_queue_order(self):
+        async with self.fixture() as (_, sessions, _):
+            due = datetime(2031, 1, 1, tzinfo=timezone.utc)
+            async with sessions() as session:
+                for key in ("b", "a"):
+                    fields = dict(id=key, task_id="shared", created_at=due, available_at=due)
+                    session.add(models.TaskNotificationOutbox(**fields, event_type="task.updated"))
+                    session.add(RunnerNotificationOutbox(**fields, event_type="execution.updated",
+                                                         execution_id=key, sequence=1))
+                await session.commit()
+            with patch.object(task_notifications, "datetime") as clock:
+                for execution in (False, True):
+                    async def claim_at(when):
+                        clock.now.return_value = when
+                        return await task_notifications.claim(sessions, execution=execution)
+
+                    self.assertIsNone(await claim_at(due - timedelta(seconds=1)))
+                    first = await claim_at(due)
+                    self.assertEqual(first[0], "a")
+                    other = await claim_at(due)
+                    if execution:
+                        self.assertEqual(other[0], "b", "executions on one task are independent")
+                    else:
+                        self.assertIsNone(other, "task updates must not overtake earlier leases")
+                    until = due + timedelta(seconds=task_notifications.LEASE_SECONDS)
+                    self.assertIsNone(await claim_at(until))
+                    reclaimed = await claim_at(until + timedelta(seconds=1))
+                    self.assertEqual((reclaimed[0], reclaimed[-1]), ("a", 2))
+                    self.assertNotEqual(reclaimed[1], first[1])
 
     async def test_claim_is_exclusive_and_recovers_expired_lease_in_task_order(self):
         async with self.fixture() as (_, sessions, _):

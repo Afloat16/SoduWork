@@ -46,6 +46,28 @@ class McpImportPreviewTests(unittest.TestCase):
         self.assertIn("Authorization", item["credentialKeys"])
         self.assertNotIn("fixture-secret", json.dumps(preview))
 
+    def test_studio_login_and_invalid_hints_cannot_be_imported_as_plain_headers(self):
+        row = {"type": "http", "url": "https://mcp.example.test/tools",
+               "headers": {"Authorization": "", "X-API-Key": ""}}
+        for hint in ("login", "LOGIN", " login ", None, ["login"], {"issuer": "private-value"}):
+            with self.subTest(hint=hint):
+                parsed, preview = self.preview({**row, "authHint": hint})
+                item = preview["servers"][0]
+                self.assertFalse(item["importable"])
+                self.assertNotIn("private-value", json.dumps(preview))
+                self.assertFalse(mcp_import.import_rows(parsed, [])["imported"])
+                if hint == "login":
+                    self.assertIn("连接器快速配置", item["errors"][0])
+        parsed, preview = self.preview({**row, "authHint": "static"})
+        self.assertTrue(preview["servers"][0]["importable"])
+        self.assertFalse(preview["servers"][0]["warnings"])
+        imported = mcp_import.import_rows(parsed, [])["imported"][0]
+        self.assertEqual(imported["headers"], row["headers"])
+        self.assertFalse(imported["enabled"])
+        self.assertNotIn("authHint", imported)
+        _, preview = self.preview({"command": "fixture", "authHint": "static"})
+        self.assertFalse(preview["servers"][0]["importable"])
+
 
 if __name__ == "__main__":
     unittest.main()

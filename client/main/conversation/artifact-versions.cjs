@@ -206,10 +206,53 @@ function record(archive, prior, history, dependencyRows) {
   return metadataChanged || versions.length !== (prior?.versions?.length || 0);
 }
 
+// A hidden Pi retry can finish by editing just the assets of a backed-up
+// page. Attach the unchanged entry only when both complete dependency sets
+// and the interrupted write fall inside the same, unambiguous user turn.
+function retryPageOwner(id, history, snapshot, page, receipts) {
+  const { archive, turnId } = history, messages = snapshot.messages;
+  if (history.archivePending || archive.omitted || archive.pendingFiles?.length || !turnId ||
+      turnId !== history.packageTurnId || history.items.length !== 1 || page.archiveOnly ||
+      page.metadata.kind !== 'website' || page.metadata.pluginRelativePath || page.metadata.handoffFiles?.length ||
+      page.source?.adapterId !== 'pi' || page.source.sessionId !== id || page.source.turnId || page.source.pendingTurn ||
+      snapshot.taskId || snapshot.history?.truncated || snapshot.history?.messageStart || snapshot.historyRecovery?.incomplete ||
+      !Array.isArray(messages) || messages[0]?.role !== 'user' || messages.some((m, i) => i > 0 && m.role === 'user')) return;
+  const end = messages.at(-1), interrupted = messages.find(m => m.role === 'assistant' && m.stopReason === 'aborted');
+  if (!interrupted || end.role !== 'assistant' || end.stopReason !== 'stop' || end.done === false) return;
+
+  const versions = archive.versions || [], pages = versions.filter(v => !v.resource);
+  const original = pages[0], file = receipts.get(page.metadata.relative);
+  // The backup ID includes the original inode and both source timestamps.
+  if (pages.length !== 1 || !file || file.generation && file.generation !== archive.generation ||
+      !same(page.stamp, file.sourceStamp) || original.turnId !== unassignedTurn(page) ||
+      original.relative !== file.relative || original.metadata.artifactId !== page.metadata.artifactId ||
+      original.sha256 !== file.sha256 || original.metadata.at !== page.metadata.at || original.generation === archive.generation ||
+      versions.some(v => v.source?.sessionId !== id || v.source.adapterId !== 'pi' || v.source.turnId !== v.turnId ||
+        v.source.pendingTurn || v.source.failedTurn || v.source.requirementTurn || v.source.workingNote || v.supersededBy || v.aliases?.length)) return;
+  const copiedAt = Number(original.stamp?.[3]) / 1e6;
+  if (!(messages[0].sentAt > 0 && messages[0].sentAt <= page.metadata.at && page.metadata.at <= interrupted.completedAt &&
+      interrupted.completedAt <= copiedAt && copiedAt < end.completedAt && end.completedAt <= Number(file.stamp?.[3]) / 1e6)) return;
+
+  const earlier = new Map(versions.filter(v => v.resource && v.turnId === original.turnId).map(v => [v.relative, v]));
+  const final = versions.filter(v => v.resource && v.turnId === turnId);
+  if (!final.length || earlier.size !== final.length || versions.length !== 1 + 2 * final.length ||
+      receipts.size !== 1 + final.length) return;
+  for (const resource of final) {
+    const previous = earlier.get(resource.relative), receipt = receipts.get(resource.relative);
+    if (!previous || !receipt || receipt.generation && receipt.generation !== archive.generation ||
+        previous.generation !== original.generation || previous.sha256 === resource.sha256 ||
+        resource.generation !== archive.generation || !same(resource.stamp, receipt.stamp) || resource.sha256 !== receipt.sha256 ||
+        !resource.source.completedTurn || piTurnReceipt(resource.source)?.index !== 0 ||
+        !(copiedAt < resource.metadata.at && resource.metadata.at <= end.completedAt)) return;
+    earlier.delete(resource.relative);
+  }
+  return { ...page.source, turnId, userMessageIndex: 0 };
+}
+
 // Older backups can have authenticated bytes without a recorded turn. Pin a
 // lone primary output, and previously supported Pi pages, under a stable ID.
 // Use only the archived generation for both the entry and its dependencies.
-async function pinLegacyDeliveries(profile, id, history, guard) {
+async function pinLegacyDeliveries(profile, id, history, guard, snapshot) {
   const archive = history?.archive;
   if (!archive?.files?.length || history.transferId) return history;
   const receipts = new Map(archive.files.map(file => [file.relative, file]));
@@ -225,16 +268,18 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
       !row.source.turnId && !row.source.pendingTurn && file && same(row.stamp, file.sourceStamp) &&
       !pinned.has(signature(file.relative, file.sha256, row.metadata.at));
   });
+  const retry = !candidates.length && single && snapshot && retryPageOwner(id, history, snapshot, single, receipts);
+  if (retry) candidates.push(single);
   if (!candidates.length) return history;
   const root = storage().location(profile, id, archive);
   if (!root) return history;
   const copies = new Map(), files = [];
   for (const row of [...history.items, ...(history.resources || [])]) {
-    guard();
     const file = receipts.get(row.metadata.relative);
     if (row.source?.sessionId !== id || !file || !same(row.stamp, file.sourceStamp)) continue;
     let refs = file.dependencies;
     if (!refs && row.metadata.size <= 4 * 1024 * 1024 && /\.(?:html?|css|m?js|svg|md|markdown)$/i.test(file.relative)) {
+      guard();
       let bytes;
       try { bytes = await storage().readVersion(root, file.relative, file.stamp); }
       catch (_) { /* A missing, unreadable or relinked backup cannot supply a preview. */ }
@@ -245,14 +290,16 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
     files.push({ ...file, sourceStamp: file.stamp, dependencies: refs });
   }
   guard();
+  if (retry && copies.size !== receipts.size) return history;
   const items = candidates.flatMap(row => {
     const copy = copies.get(row.metadata.relative);
     if (!copy) return [];
-    const turnId = unassignedTurn(row);
-    return [{ ...copy, source: { ...row.source, turnId } }];
+    return [{ ...copy, source: retry || { ...row.source, turnId: unassignedTurn(row) } }];
   });
   const saved = { ...archive, files };
-  if (!record(saved, archive, { root, items }, [...copies.values()])) return history;
+  // A retry already owns its complete resource set. Never import an earlier
+  // dependency or modify a previously issued resource receipt.
+  if (!record(saved, archive, { root, items }, retry ? [] : [...copies.values()])) return history;
   return { ...history, archive: { ...archive, versions: saved.versions } };
 }
 
@@ -270,7 +317,6 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
   let current = [...archive.versions], changed = false;
   const milliseconds = value => Number(value?.[3]) / 1e6;
   for (const native of journal.piCompletedWrites) {
-    guard();
     if (!native.turnId || !Number.isSafeInteger(native.userMessageIndex) || native.userMessageIndex < 0 ||
         !(native.startedAt > 0 && native.writeAt >= native.startedAt && native.completedAt >= native.writeAt &&
           native.completedAt <= Date.now())) continue;
@@ -287,6 +333,7 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
         !(milliseconds(old.stamp) >= native.writeAt && milliseconds(old.stamp) < native.completedAt &&
           milliseconds(file.stamp) >= native.completedAt && milliseconds(file.sourceStamp) >= native.startedAt &&
           milliseconds(file.sourceStamp) <= native.completedAt)) continue;
+    guard();
     let oldBytes, finalBytes;
     try {
       const original = await proof(profile, id, old);
@@ -412,18 +459,19 @@ function mergedReader(groups, guard, authorize) {
       const target = typeof item === 'string' ? item : item.path;
       return groups.find(group => group.reader.verify(target))?.root;
     },
-    verify(target, stat) { guard(); return owners.some(reader => reader.verify(target, stat)); },
+    // Each underlying reader calls this same guard before examining the file.
+    // Repeating it here would rescan the entire device catalog per descriptor.
+    verify(target, stat) { return owners.some(reader => reader.verify(target, stat)); },
     hasVersion(id) { return rowsByVersion.has(id); },
-    findVersions(versionIds) {
-      guard();
+    findVersions(versionIds, { imageOnly = false } = {}) {
       const selected = new Set();
       for (const id of versionIds) {
         const entry = rowsByVersion.get(id);
         if (entry) selected.add(entry);
       }
-      if (!selected.size) return [];
+      if (!selected.size) { guard(); return []; }
       // Annotation needs the manifests of this turn to resolve ambiguous loose resources.
-      for (const entry of manifests) selected.add(entry);
+      if (!imageOnly) for (const entry of manifests) selected.add(entry);
       const rows = new Map();
       for (const { group, row } of selected) {
         if (!rows.has(group)) rows.set(group, []);
@@ -431,7 +479,7 @@ function mergedReader(groups, guard, authorize) {
       }
       return decorate([...rows].map(([group, selectedRows]) => group.reader.snapshotRows(selectedRows))).items;
     },
-    snapshot(verifiedFiles) { guard(); return decorate(owners.map(reader => reader.snapshot(verifiedFiles))); },
+    snapshot(verifiedFiles) { return decorate(owners.map(reader => reader.snapshot(verifiedFiles))); },
     async snapshotAsync() { await authorize(); return decorate(await Promise.all(owners.map(reader => reader.snapshotAsync()))); },
     readSkill(item) { return owner(item).readSkill(item); },
     readPlugin(item, profile) { return owner(item).readPlugin(item, profile); },
@@ -675,18 +723,13 @@ async function exportCopy(options) {
 // requests. A fresh image request still checks its file on disk.
 function createReaderProvider(profile, id, archive, guard, authorize, deliveryLink) {
   const versions = archive?.versions || [], cached = new Map();
-  let byVersion, manifests, readyTurns;
+  let byVersion, readyTurns;
   function selectedImages(ids) {
     if (!byVersion) {
       byVersion = new Map();
-      manifests = new Map();
       for (const file of versions) {
         if (file.resource) continue;
         byVersion.set(file.versionId, file);
-        if (frozenManifest.test(file.relative)) {
-          if (!manifests.has(file.turnId)) manifests.set(file.turnId, []);
-          manifests.get(file.turnId).push(file);
-        }
       }
     }
     const selected = new Set();
@@ -694,12 +737,11 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
       const file = byVersion.get(versionId);
       if (!file) continue;
       selected.add(file);
-      for (const manifest of manifests.get(file.turnId) || []) selected.add(manifest);
     }
     return [...selected];
   }
   async function build(rows, verified) {
-    const result = await readers(profile, id, { versions: rows, files: archive.files }, guard, authorize, verified);
+    const result = await readers(profile, id, { versions: rows, files: archive?.files }, guard, authorize, verified);
     if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
     return result;
   }
@@ -730,4 +772,4 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
   };
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt };
+module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt, versionId, proof };

@@ -24,14 +24,14 @@ function levelOf(item) {
 }
 
 function Compatibility({ item }) {
-  const uiLocale = useLocale();
+  useLocale();
   const level = levelOf(item)
   const label = LEVEL[level] || [level, 'review']
   return <span className={'plugin-rollout-level is-' + label[1]}>{label[0]}</span>
 }
 
 function RolloutRow({ item, checked, onChange }) {
-  const uiLocale = useLocale();
+  useLocale();
   const eligible = item.state === 'eligible' && !(item.issues || []).length
   const details = (item.compatibility && (
     item.compatibility.summary || item.compatibility.reason

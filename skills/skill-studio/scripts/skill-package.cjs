@@ -70,7 +70,7 @@ function build(options) {
     '\n\n本清单按文件校验值比较；业务行为变化需另外审阅。\n');
   artifacts['INSTALL.md'] = Buffer.from('# 安装与验证\n\n' +
     exports.map(e => '- ' + e.target + ': ' + e.file + ' → ' + e.skillRoot).join('\n') +
-    (targets.includes('soduwork') ? '\n\nSoduWork 的 .skill 包无需解压。在原对话中同意将完整技能包交给当前 Hub 预检，核对权限和同名版本后确认安装并启用。公司共享需另行审批。' : '') +
+    (targets.includes('soduwork') ? '\n\nSoduWork 的 .skill 包无需解压。在原对话中点击“检查并安装”，在“安装技能”窗口核对内容、权限和同名版本，确认后点击“安装并启用”。' : '') +
     (targets.some(target => target !== 'soduwork') ? '\n\n其他目标按宿主支持的 Skill 目录布局解压，不要重复嵌套目录。' : '') + '\n\n' +
     '本次仅完成结构、资源和常见敏感内容检查，没有自动执行业务脚本或验证外部 Agent。请使用脱敏样例完成正常、缺项和异常场景测试。权限声明由各宿主解释，不能跨平台视作等效授权。\n\n' +
     warnings.map(w => '- ' + w).join('\n') + '\n');

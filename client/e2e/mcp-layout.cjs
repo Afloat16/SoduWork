@@ -20,16 +20,18 @@ app.whenReady().then(async()=>{
   win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(details,callback)=>{network.push(details.url);callback({cancel:true})});
   await win.loadFile(path.join(__dirname,'fixtures/mcp-layout.html'));
   assert.equal(await js('window.fixtureReady'),true);
+  const catalogWidth = await js("parseFloat(getComputedStyle(document.querySelector('.cap-content')).getPropertyValue('--cap-catalog-width'))");
+  assert.ok(catalogWidth > 0);
   for(const width of [1920,1440,1160,760,680,390,320]){
     win.setSize(width,860);await delay(100);
-    const g=await js(`(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{x:b.x,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};const c=document.querySelector('.cap-content');return{viewport:innerWidth,narrow:matchMedia('(max-width:680px)').matches,bar:r('.cap-mcp-manage-bar'),title:r('.cap-mcp-manage-bar>div'),section:r('.cap-section'),sectionTitle:r('.cap-section-head'),importButton:r('[data-mcp-import]'),historyButton:r('[data-mcp-submissions]'),overflow:document.documentElement.scrollWidth>innerWidth||c.scrollWidth>c.clientWidth}})()`);
+    const g=await js(`(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{x:b.x,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};const c=document.querySelector('.cap-content');return{viewport:innerWidth,narrow:matchMedia('(max-width:680px)').matches,bar:r('.cap-mcp-manage-bar'),title:r('.cap-mcp-manage-bar>div'),section:r('.cap-section'),sectionTitle:r('.cap-section-head'),importButton:r('[data-mcp-import]'),exportButton:r('[data-mcp-export]'),overflow:document.documentElement.scrollWidth>innerWidth||c.scrollWidth>c.clientWidth}})()`);
     report.geometry.push({width,...g});
     assert.ok(Math.abs(g.bar.x-g.section.x)<1&&Math.abs(g.bar.right-g.section.right)<1,JSON.stringify(g));
     assert.ok(Math.abs(g.title.x-g.sectionTitle.x)<1,JSON.stringify(g));
-    assert.ok(g.bar.width<=1280&&g.bar.bottom<=g.section.top,JSON.stringify(g));
-    assert.ok(g.historyButton.right<=g.bar.right&&g.importButton.x>=g.bar.x,JSON.stringify(g));
-    assert.ok(g.importButton.right<=g.historyButton.x&&!g.overflow,JSON.stringify(g));
-    assert.ok(g.importButton.height>=34&&g.historyButton.height>=34);
+    assert.ok(g.bar.width<=catalogWidth&&g.bar.bottom<=g.section.top,JSON.stringify(g));
+    assert.ok(g.exportButton.right<=g.bar.right&&g.importButton.x>=g.bar.x,JSON.stringify(g));
+    assert.ok(g.importButton.right<=g.exportButton.x&&!g.overflow,JSON.stringify(g));
+    assert.ok(g.importButton.height>=34&&g.exportButton.height>=34);
     if(g.narrow)assert.ok(g.importButton.top>=g.title.bottom,JSON.stringify(g));
     else assert.ok(g.importButton.x>=g.title.right,JSON.stringify(g));
     if(width===1920||width===390)fs.writeFileSync(path.join(evidence,'mcp-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
@@ -54,10 +56,8 @@ app.whenReady().then(async()=>{
   await click('[data-mcp-import]');assert.equal(await js('modalTitles.at(-1)'),'导入连接配置');
   assert.equal(await js('document.querySelector("[data-mcp-import-do]").disabled'),true);
   await js('closeModal()');
-  await click('[data-mcp-submissions]');assert.match(await js('modalTitles.at(-1)'),/共享/);
-  await js('closeModal()');
   assert.deepEqual(await js('errors'),[]);assert.deepEqual(network,[]);
-  report.checks.push('Real import/history buttons still open their dialogs; import remains disabled until validation; no network or business-data writes');
+  report.checks.push('Import and export controls remain available; import stays disabled until validation; no sharing workflow or network writes remain');
   report.ok=true;
 }).catch(error=>{report.error=error.stack}).finally(()=>{
   fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));

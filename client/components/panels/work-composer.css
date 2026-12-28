@@ -70,18 +70,10 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .wc-tools,.wc-actions{display:flex;align-items:center;gap:3px;min-width:0}
 .wc-tools{flex:0 1 auto}.wc-actions{flex:0 0 auto;justify-content:flex-end;margin-left:auto}
 .wc-hint{font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-5);white-space:nowrap}
-.wc-send{appearance:none;border:0;background:#f1f2f4;color:#3b3d42;width:32px;height:32px;border-radius:10px;
+.wc-send{appearance:none;border:0;background:var(--bg-2);color:var(--ink-2);width:32px;height:32px;border-radius:10px;
   display:grid;place-items:center;flex:none;cursor:pointer;transition:transform .13s ease,background-color .13s ease,opacity .13s ease}
-.wc-send:hover{background:#e7e9ec;color:#2f3237;transform:translateY(-1px)}.wc-send:active{transform:translateY(0)}
+.wc-send:hover{background:var(--bg-3);color:var(--ink);filter:none;transform:translateY(-1px)}.wc-send:active{transform:translateY(0)}
 .wc-send svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.wc-voice{appearance:none;border:0;background:transparent;color:var(--ink-4);width:30px;height:30px;padding:0;border-radius:9px;
-  display:grid;place-items:center;transition:background-color .13s ease,color .13s ease}
-.wc-voice:hover{background:var(--bg-2);color:var(--ink-2)}
-.wc-voice svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.wc-voice.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent);position:relative}
-.wc-voice.on::after{content:"";position:absolute;right:4px;top:4px;width:5px;height:5px;border-radius:50%;background:#e5484d}
-/* Voice recognition remains wired for a later re-enable, but its composer entry is temporarily hidden. */
-.wc-voice{display:none!important}
 .wc-send:focus-visible,.wc-context-button:focus-visible,.wc-pop-row:focus-visible{
   outline:2px solid color-mix(in srgb,var(--accent) 38%,transparent);outline-offset:2px}
 .cp-more-button:focus-visible,.cp-modelbtn:focus-visible,.wc-more-row:focus-visible,
@@ -105,8 +97,8 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .wc-context-copy i{display:none}
 .wc-context-copy b{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.35;font-weight:480;color:var(--ink-3)}
 .wc-context-button.muted .wc-context-copy i{display:none}
-.work-composer{--wc-access-risk:#be2943}
-[data-theme="dark"] .work-composer{--wc-access-risk:#ff8597}
+.work-composer{--wc-access-risk:var(--access-risk,#be2943)}
+[data-theme="dark"] .work-composer{--wc-access-risk:var(--access-risk,#ff8597)}
 .work-composer .wc-context-button.wc-permission-risk{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 8%,var(--bg-0));border-radius:999px}
 .work-composer .wc-context-button.wc-permission-risk:hover,.work-composer .wc-context-button.wc-permission-risk[aria-expanded="true"]{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 14%,var(--bg-0))}
 .work-composer .wc-permission-risk .wc-context-copy b,.work-composer .wc-permission-risk .nchat-access-pending{color:inherit}
@@ -115,7 +107,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .work-composer #cpPermissionPop [data-mode="full"].on>svg,.work-composer #cpPermissionPop [data-mode="full"].on i,.work-composer .nchat-access-options [data-access-mode="full"][aria-pressed="true"] small,.work-composer .nchat-access-options [data-access-mode="full"][aria-pressed="true"] svg{color:var(--wc-access-risk);stroke:currentColor}
 .wc-chevron{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-5);margin-left:0}
 
-/* Shared order: add, access, workspace | model, Agent, voice, send. */
+/* Shared order: add, access, workspace | model, Agent, send. */
 .compose-panel .wc-toolbar{flex-wrap:nowrap;gap:4px}
 .compose-panel .wc-tools{flex:0 0 auto}
 .compose-panel .cp-toolbar-context{flex:1 1 auto;overflow:visible;gap:2px;padding-left:0;margin-left:0;border-left:0}
@@ -155,7 +147,6 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .cp-more-title,.wc-more-section-head{display:flex;align-items:center;justify-content:space-between;
   padding:4px 9px;min-height:26px;box-sizing:border-box;line-height:18px;color:var(--ink-4);
   font-size:max(var(--font-min-readable,12px),var(--ui-font-12,12px));font-weight:400}
-.cp-more-title-tools{margin-top:5px;padding-top:10px;border-top:1px solid var(--line-2)}
 .cp-more-pop>.cp-modelwrap,.cp-more-pop>.wc-context-button{width:100%;max-width:none;flex:none}
 .cp-more-pop .cp-modelbtn,.cp-more-pop>.wc-context-button{display:flex;width:100%;height:32px;max-width:none;
   justify-content:flex-start;gap:8px;padding:5px 9px;border-radius:9px;color:var(--ink-3)}
@@ -178,7 +169,6 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .cp-more-pop .wi-tools .wi-tool-label{max-width:none}
 .cp-more-pop .wi-tool>svg{width:18px;height:18px}
 .cp-more-pop .wi-tool.on::after{content:'✓';margin-left:auto;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px))}
-.compose-panel .wc-actions .wc-voice{margin-right:8px}
 
 .wc-popover{display:none;position:absolute;left:0;bottom:calc(100% + 8px);z-index:27;
   width:min(360px,calc(100vw - 48px));box-sizing:border-box;padding:7px;
@@ -287,12 +277,49 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .compose-panel[data-stage='compose'] .work-composer.cp-box>.wc-placeholder-rail .wc-placeholder-title{font-size:var(--ui-font-13-5, 13.5px);font-weight:400;line-height:28px;color:var(--ux-muted)}
 .compose-panel[data-stage='compose'] .work-composer.cp-box>.wc-toolbar{min-height:43px;padding:5px 14px 7px}
 .compose-panel .work-composer.cp-box{container:start-composer / inline-size}
+/* Keep the centered welcome and its existing add dock together. The transcript
+   and its follow-up editor retain their own sizing and toolbar styles. */
+#cpTask{
+  --starter-width:720px;
+  --starter-shadow:0 4px 20px color-mix(in srgb,var(--ink-3) 6%,transparent)
+}
+/* Equal flex space keeps the editor centered while status and suggestions load.
+   Allocate remaining height to the recommendation container after notices. */
+#cpTask .cp-mid::before{content:""}
+#cpTask .cp-mid::before,#cpTask .cp-starter-extras{flex:1 0 0px}
+#cpTask .cp-starter-extras{width:min(100%,var(--starter-width));display:flex;flex-direction:column}
+#cpTask .cp-starter-extras:has(> :not([hidden]):not(:empty)){min-height:min(96px,12vh)}
+#cpTask .cp-first-chat-notice{flex:none;width:100%;max-width:720px;box-sizing:border-box;margin-inline:auto;padding-inline:20px}
+#cpTask .cp-recs:empty{display:none}
+#cpTask .cp-hero{
+  text-align:center;color:var(--ink);line-height:1.3;letter-spacing:-.03em;
+  font-size:max(var(--font-min-readable,12px),calc(clamp(24px,2.32vw,34px) * var(--font-scale,1)));font-weight:650
+}
+#cpTask .cp-hero-note{
+  margin:1px 0 6px;text-align:center;line-height:1.55;color:color-mix(in srgb,var(--ink-3) 86%,var(--bg-0))
+}
+#cpTask .work-composer.cp-box{
+  width:100%;max-width:var(--starter-width);min-width:0;border-radius:20px;
+  box-shadow:var(--starter-shadow)
+}
+#cpTask .cp-requirement-dock{width:100%;max-width:720px}
+#cpTask .work-composer.cp-box:focus-within{
+  box-shadow:var(--starter-shadow),0 0 0 2px color-mix(in srgb,var(--ink-3) 8%,transparent)
+}
+#cpTask .cp-box>.wc-input{min-height:clamp(82px,10vh,100px);padding:20px 21px 7px}
+#cpTask .cp-box>.wc-placeholder-rail{top:20px;left:21px}
+#cpTask .cp-box>.wc-placeholder-rail .wc-placeholder-title{font-size:var(--ui-font-15,15px)}
+#cpTask .cp-box>.wc-toolbar{border-top:0;border-radius:0 0 20px 20px;padding-block:6px 12px}
+html[data-flow-visible] #cpTask{
+  --starter-width:720px;
+  --starter-shadow:0 3px 17px color-mix(in srgb,var(--accent) 8%,transparent)
+}
+html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
 .compose-panel .cp-box>.wc-toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px}
 .compose-panel .cp-toolbar-context{flex-wrap:wrap;gap:4px}
 .compose-panel .cp-toolbar-context>#cpPermission{flex:none;width:auto;max-width:none}
 .compose-panel #cpPermission .wc-context-copy{display:flex}
 .compose-panel .cp-box .wc-actions{min-width:0;max-width:100%}
-.work-composer .wc-voice{flex:none}
 .nbox.work-composer .nmodel{max-width:120px}
 @container start-composer (max-width:680px){
   .compose-panel .cp-toolbar-context>#cpWorkspace{width:30px;min-width:30px;max-width:30px;flex:0 0 30px;padding:0;justify-content:center}
@@ -313,30 +340,40 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 }
 .compose-panel .cp-runtimewrap.has-missing-runtime{width:auto;max-width:100%;flex:0 1 auto}
 /* One compact action for new messages, follow-ups and stop; the toolbar never shifts. */
+.work-composer:has(> .wc-input:placeholder-shown):not(:has(> .catt-tray.show)){
+  --send-ink:var(--ink-4);
+  --send-ring:var(--ink-5);
+}
 .work-composer .wc-send{width:30px;height:30px;padding:0;border-radius:50%;opacity:1;
-  background-color:#f1f2f4;background-image:none;color:#3b3d42;
-  box-shadow:inset 0 0 0 1px #e0e2e5;
-  transform:none;transition:background-color .16s ease,box-shadow .16s ease,transform .12s ease}
+  background:transparent;color:var(--send-ink,var(--accent));
+  transform:none;transition:background-color .16s ease,color .16s ease,transform .12s ease}
+/* Keep the center transparent even for a gradient ring. ::after owns the extended hit area. */
+.work-composer .wc-send:not(.stop):not(:disabled):not([aria-busy="true"])::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;
+  background:var(--send-ring,var(--action-outline,currentColor));
+  mask:linear-gradient(currentColor 0 0) content-box,linear-gradient(currentColor 0 0);
+  mask-composite:exclude;
+}
 .work-composer .wc-send svg{display:block;width:17px;height:17px;stroke-width:1.85;
   pointer-events:none;transform:translateY(-.35px);transition:transform .16s ease}
-.work-composer .wc-send:not(:disabled):hover{opacity:1;background-color:#e7e9ec;background-image:none;color:#2f3237;transform:none;
-  box-shadow:inset 0 0 0 1px #d7dade}
+.work-composer .wc-send:not(:disabled):hover{
+  background:var(--action-subtle,color-mix(in srgb,var(--accent) 6%,transparent));
+  color:var(--send-ink,var(--accent-hover));filter:none;transform:none}
 .work-composer .wc-send:not(.stop):not(:disabled):hover svg{transform:translateY(-1px)}
-.work-composer .wc-send:not(:disabled):active{transform:scale(.94);
-  box-shadow:inset 0 1px 2px rgba(0,0,0,.1)}
+.work-composer .wc-send:not(:disabled):active{transform:scale(.94)}
 .work-composer .wc-send:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 58%,transparent);outline-offset:3px}
-.work-composer .wc-send.stop{background:#f1f2f4;color:#3b3d42;
-  box-shadow:inset 0 0 0 1px #e0e2e5}
+.work-composer .wc-send.stop{background:var(--bg-2);color:var(--ink-2);
+  box-shadow:inset 0 0 0 1px var(--line)}
 .work-composer .wc-send.stop svg{fill:currentColor;stroke:none;transform:none}
-.work-composer .wc-send.stop:not(:disabled):hover{background:#e7e9ec;color:#2f3237;
-  box-shadow:inset 0 0 0 1px #d7dade}
+.work-composer .wc-send.stop:not(:disabled):hover{background:var(--bg-3);color:var(--ink);filter:none;
+  box-shadow:inset 0 0 0 1px var(--line-3)}
 .work-composer .wc-send.stop-pending,.work-composer .cp-go[aria-busy="true"]{cursor:wait;opacity:.72}
 .work-composer .cp-go[aria-busy="true"] svg{display:none}
 .work-composer .cp-go[aria-busy="true"]::after{content:"";position:static;inset:auto}
 .work-composer .wc-send.stop-pending .nsend-spinner,.work-composer .cp-go[aria-busy="true"]::after{width:14px;height:14px;border:2px solid currentColor;
   border-top-color:transparent;border-radius:50%;animation:wc-send-spin .72s linear infinite}
-.work-composer .wc-send:disabled{background:#f1f2f4;color:#8e9298;opacity:1;
-  box-shadow:inset 0 0 0 1px #e0e2e5;cursor:default;transform:none}
+.work-composer .wc-send:disabled{background:var(--bg-2);color:var(--ink-4);opacity:1;
+  box-shadow:inset 0 0 0 1px var(--line);cursor:default;transform:none}
 @keyframes wc-send-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){
   .work-composer .wc-send,.work-composer .wc-send svg{transition:none}
@@ -407,11 +444,10 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
   font-size:max(var(--font-min-readable,12px),var(--ui-font-14,14px));color:var(--ink-2)}
 .wc-chat-more-pop>.ntask:hover{background:var(--bg-2);color:var(--ink)}
 .nbox.work-composer .wc-tools{flex:0 0 auto}.nbox.work-composer .wc-context{border-left:0;margin-left:0;padding-left:2px}
-.nbox.work-composer .wc-context>#nchatWd{flex:0 1 auto;max-width:160px}
 /* Shared grid for new and existing conversations. The popover itself can be
    narrower than the window, so the list responds to its container. */
 .cp-runtime-pop,.nchat-access-pop.cp-runtime-pop{
-  --runtime-blue:var(--box-ui-blue,#306ac7);--runtime-rule:color-mix(in srgb,var(--line) 80%,transparent);
+  --runtime-rule:color-mix(in srgb,var(--line) 80%,transparent);
   --runtime-foot:color-mix(in srgb,var(--bg-2) 32%,var(--bg-0));
   container:runtime-picker / inline-size;width:min(432px,calc(100vw - 32px));max-height:min(458px,68vh);
   padding:0;overflow:visible;overscroll-behavior:contain;border:1px solid var(--line);border-radius:13px;
@@ -430,8 +466,8 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .cp-runtime-heading>em{flex:none;font-variant-numeric:tabular-nums}
 .cp-runtime-search{min-width:0;flex:1;display:flex;gap:10px;align-items:center;cursor:text;color:var(--ink-4)}
 .cp-runtime-search>svg{flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
-.cp-runtime-search:focus-within{color:var(--runtime-blue)}
-.cp-runtime-heading:focus-within{border-bottom-color:color-mix(in srgb,var(--runtime-blue) 32%,var(--line))}
+.cp-runtime-search:focus-within{color:var(--accent)}
+.cp-runtime-heading:focus-within{border-bottom-color:color-mix(in srgb,var(--accent) 32%,var(--line))}
 html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus-visible{outline:none}
 .cp-runtime-pop .cp-runtime-search input{min-width:0;flex:1;height:32px;padding:0;outline:0;border:0;box-shadow:none;
   background:transparent;color:var(--ink-1);font:400 var(--ui-font-13,13px)/1.4 var(--font-ui)}
@@ -450,9 +486,9 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
   gap:0;min-width:0;min-height:39px;box-sizing:border-box;padding:5px 9px 5px 10px;border:0;border-radius:7px;
   background:transparent;color:var(--ink-2);transition:background-color .1s ease}
 .cp-runtime-pop .cp-runtime-row:hover{background:var(--bg-2);color:var(--ink-1)}
-.cp-runtime-pop .cp-runtime-row.on{background:color-mix(in srgb,var(--runtime-blue) 9%,var(--bg-0));color:var(--runtime-blue)}
+.cp-runtime-pop .cp-runtime-row.on{background:var(--action-subtle,var(--accent-soft));color:var(--accent)}
 .cp-runtime-pop .cp-runtime-row:focus-visible,.cp-runtime-footer .wc-runtime-more:focus-visible{
-  outline:2px solid color-mix(in srgb,var(--runtime-blue) 65%,transparent);outline-offset:-2px}
+  outline:2px solid color-mix(in srgb,var(--accent) 65%,transparent);outline-offset:-2px}
 .cp-runtime-pop .cp-runtime-row>.runtime-brand{width:20px;height:20px;min-width:20px;display:grid;place-items:center;
   border:0;border-radius:4px;overflow:visible;background:transparent;box-shadow:none}
 .cp-runtime-pop .cp-runtime-row>.runtime-brand>img{width:19px;height:19px;object-fit:contain;scale:1}
@@ -462,7 +498,7 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
 .cp-runtime-pop .on .cp-runtime-head>b{font-weight:550}
 .cp-runtime-pop .cp-runtime-head small,.cp-runtime-pop .cp-runtime-copy>i{display:none}
 .cp-runtime-pop .cp-runtime-meta{display:flex;flex-direction:row;align-items:center;gap:3px;margin-left:3px}
-.cp-runtime-pop .wc-check{width:16px;height:16px;display:grid;place-items:center;color:var(--runtime-blue);font:600 14px/1 var(--font-ui)}
+.cp-runtime-pop .wc-check{width:16px;height:16px;display:grid;place-items:center;color:var(--accent);font:600 14px/1 var(--font-ui)}
 .cp-runtime-pop .wc-check svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;
   stroke-linecap:round;stroke-linejoin:round}
 .cp-runtime-state{display:flex;align-items:center;gap:4px;color:var(--ink-4);font:400 var(--ui-font-12,12px)/1.5 var(--font-ui);white-space:nowrap}
@@ -474,8 +510,8 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
 .cp-runtime-pop [data-state='ready']::before{background:var(--s-done)}
 .cp-runtime-pop [data-state='warning']::before{background:var(--s-doing)}
 .cp-runtime-pop [data-state='error']::before{background:var(--s-urgent)}
-.cp-runtime-pop [data-state='checking']::before{width:10px;height:10px;border:1.5px solid color-mix(in srgb,var(--runtime-blue) 24%,transparent);
-  border-top-color:var(--runtime-blue);background:transparent;animation:cp-runtime-spin .72s linear infinite}
+.cp-runtime-pop [data-state='checking']::before{width:10px;height:10px;border:1.5px solid color-mix(in srgb,var(--accent) 24%,transparent);
+  border-top-color:var(--accent);background:transparent;animation:cp-runtime-spin .72s linear infinite}
 .cp-runtime-pop .cp-runtime-row.checking,.cp-runtime-pop .cp-runtime-row:disabled{cursor:wait}
 .cp-runtime-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;min-height:41px;
   padding:5px 10px 5px 14px;border-top:1px solid var(--runtime-rule);box-sizing:border-box;
@@ -485,7 +521,7 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
 .cp-runtime-footer .wc-runtime-missing{display:none}
 .cp-runtime-footer .wc-runtime-more{padding:2px 5px;color:var(--ink-3);font-size:var(--ui-font-12-5,12.5px)}
 .cp-runtime-footer .wc-runtime-more::after{content:"↗";margin-left:5px;font-size:13px}
-.cp-runtime-footer .wc-runtime-more:hover{color:var(--runtime-blue)}
+.cp-runtime-footer .wc-runtime-more:hover{color:var(--accent)}
 @keyframes cp-runtime-spin{to{transform:rotate(360deg)}}
 
 /* Show the execution location as an icon that opens a selection menu. */
@@ -519,12 +555,15 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
    block 0px"). The vertical bar is gone; hierarchy is now carried by size/weight/color. */
 .compose-panel .cp-recs-head{display:flex;align-items:center;gap:6px;margin:0;padding:0 14px 8px}
 .compose-panel .cp-recs-head b{display:inline-flex;align-items:center;font-size:var(--ui-font-13, 13px);font-weight:600;color:var(--ink-3);letter-spacing:.02em}
-.compose-panel .cp-recs-list{display:flex;flex-direction:column;gap:2px}
+.compose-panel .cp-recs-list{
+  overflow:clip;
+}
+.compose-panel .cp-recs-list .appsx-card{box-sizing:border-box}
 /* Row cards: the recommendation area no longer has its own skin — zero overrides beyond
    layout (padding/radius), fully inheriting the apps page row-card shape; the neutral
    light-gray layer (--bg-1) stays visible at rest and deepens to --bg-2 on hover, so the
    hovered look never depends on the pointer staying over the row. */
-.compose-panel .cp-recs .appsx-card{padding:12px 14px;border-radius:14px;background:var(--bg-1)}
+.compose-panel .cp-recs .appsx-card{padding:6px 14px;border-radius:14px;background:var(--bg-1)}
 .compose-panel .cp-recs .appsx-card:hover{background:var(--bg-2)}
 /* Black pill "open app" action: always visible at the row's right edge; bubbles to the
    card's open chain (sync-install first, then a standalone window). */

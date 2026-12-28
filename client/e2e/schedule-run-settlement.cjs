@@ -144,6 +144,22 @@ app.whenReady().then(async () => {
     assert.equal(state.chatLinks, expected === 'succeeded' ? 1 : 0,
       'failed and cancelled history has no conversation navigation');
   });
+  await check('skipped timer shows its original slot and no conversation action', async () => {
+    records.clear();
+    const scheduledAt = new Date(2026, 11, 17, 9).toISOString();
+    records.set(actor + ':missed', { id: 'missed', owner: actor, scheduleId: 'schedule-0',
+      state: 'skipped', trigger: 'timer', startedAt: new Date(2026, 11, 17, 11).toISOString(),
+      receipt: { scheduledAt, skipReason: 'AUTOMATION_TARGET_OFFLINE' } });
+    const before = sends;
+    await worker.tick();
+    await openRuns();
+    const state = await phase('skipped-timer');
+    assert.deepEqual(state.states, ['已跳过']);
+    assert.match(state.text, /原计划时间 · 12-17 09:00/);
+    assert.match(state.text, /执行设备离线或尚未就绪/);
+    assert.equal(state.chatLinks, 0);
+    assert.equal(sends, before);
+  });
   await check('an unaccepted trigger shows pending state without a fabricated chat entry', async () => {
     const row = records.get(actor + ':run-1');
     row.state = 'running'; delete row.conversationId; row.receipt.phase = 'device';

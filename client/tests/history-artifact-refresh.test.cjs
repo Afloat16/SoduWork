@@ -47,18 +47,18 @@ async function publishScheduledArtifacts(f) {
   await f.indexed();
 }
 
-async function fixture(t, { pendingArchive = false, incompleteBackup = false } = {}) {
+async function fixture(t, { pendingArchive = false, incompleteBackup = false, nativeTurns, prefixPage, evidenceVersion = 4 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'history-artifact-refresh-')));
   const cwd = path.join(root, 'temp', 'chat-abcdef-1234');
-  const id = 'first-open-pi', file = path.join(root, 'pi-agent', 'sessions', id + '.jsonl');
+  const id = 'first-open-pi', nativeId = prefixPage ? 'second-native-pi' : id;
+  const file = path.join(root, 'pi-agent', 'sessions', nativeId + '.jsonl');
   const app = { getPath: () => root }, views = [], release = deferred();
   let currentIdentity = identity(), sampledRead = false;
   fs.mkdirSync(cwd, { recursive: true });
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const html = '<!doctype html><title>Fixture</title><h1>Synthetic website</h1>';
-  fs.writeFileSync(path.join(cwd, 'index.html'), html);
-  const entries = [
-    { type: 'session', id, cwd },
+  if (!nativeTurns) fs.writeFileSync(path.join(cwd, 'index.html'), html);
+  const turns = nativeTurns ? nativeTurns(root) : [
     { type: 'message', message: { role: 'user', content: 'make a website' } },
     { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
       { type: 'toolCall', id: 'write', name: 'write', arguments: { path: 'index.html', content: html } },
@@ -66,11 +66,13 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     { type: 'message', message: { role: 'toolResult', toolCallId: 'write', toolName: 'write', isError: false, content: [] } },
     { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: 'Completed `index.html`.' } },
   ];
+  const entries = [{ type: 'session', id: nativeId, cwd, timestamp: turns[0]?.timestamp }, ...turns];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n'));
   const row = { id, cwd, adapterId: 'pi', path: file, count: entries.length - 1,
     workOwner: require('../main/platform-connections/runtime.cjs').scope(currentIdentity),
     creator: { account: 'one', hub: currentIdentity.hub } };
-  const session = { historyEntry: async () => ({ ok: true, entry: row }),
+  const session = { historyEntry: async (_, wanted) => wanted === nativeId
+    ? { ok: true, entry: { ...row, id: nativeId } } : { ok: false, notFound: true },
     archivedConversation: async () => null, findBySessionId: () => null };
   const store = createStore(path.join(root, 'history.sqlite'));
   const readBody = store.deviceHistory.bind(store);
@@ -84,11 +86,12 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     await history.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
+  let localArtifactHistory;
+  if (prefixPage) localArtifactHistory = await freezePrefixPage(app, row, nativeId, prefixPage);
   const [registered] = await history.register([row]);
   const { snapshot, coverage } = await native.read({ app, session, row, guard() {} });
   // Text is complete and current; only its independently committed artifact index lags.
-  coverage.sources[0].artifactEvidenceVersion = 3;
-  let localArtifactHistory;
+  coverage.sources[0].artifactEvidenceVersion = evidenceVersion;
   const offlineFiles = [];
   if (pendingArchive || incompleteBackup) {
     const evidence = require('../main/conversation/pi-history-artifacts.cjs').evidence(
@@ -124,7 +127,7 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     await release.promise;
     return read(options);
   });
-  return { id, store, history, html, release, readBody,
+  return { id, root, cwd, app, session, store, history, html, release, readBody, row, snapshot,
     setIdentity: value => { currentIdentity = value; },
     restoreBackup() { for (const { original, held } of offlineFiles) fs.renameSync(held, original); },
     appendTurn(relative) {
@@ -162,6 +165,272 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false } =
     },
   };
 }
+
+async function freezePrefixPage(app, row, nativeId, { name, html }) {
+  const segments = require('../main/conversation/runtime-segments');
+  const messages = [
+    { role: 'user', text: '制作网页', submissionId: 'original-page' },
+    { role: 'assistant', text: '完成 `' + name + '`。' },
+    ...Array.from({ length: 4 }, () => [{ role: 'user', text: '继续说明' }, { role: 'assistant', text: '已说明' }]).flat(),
+    { role: 'assistant', text: '补充说明' },
+  ];
+  await segments.save(app, { version: 1, id: row.id, originAdapter: 'pi', segments: [], deviceHistoryComplete: true,
+    prefix: { messages, tools: [] }, active: { sessionId: nativeId, adapterId: 'pi', ref: path.basename(row.cwd) },
+    cwd: row.cwd, owner: row.workOwner });
+  const target = path.join(row.cwd, name);
+  fs.writeFileSync(target, html);
+  const journal = { cwd: row.cwd, turnId: 'original-page', userMessageIndex: 0, files: [
+    { action: 'created', path: name, after: { path: name, exists: true, size: Buffer.byteLength(html),
+      hash: require('node:crypto').createHash('sha256').update(html).digest('hex') } },
+  ] };
+  const captured = await require('../main/conversation/device-history-artifacts.cjs').capture({ row, journal, verifiedTurn: true });
+  const prior = await require('../main/conversation/device-artifact-archive.cjs').preserve(
+    app.getPath('userData'), row.id, captured, null, () => {});
+  assert.equal(prior.archive.versions[0].turnId, journal.turnId);
+  fs.renameSync(target, path.join(app.getPath('userData'), 'original-page.html'));
+  return prior;
+}
+
+function externalPageTurn(root, writes, answer, stopReason = 'stop') {
+  const timestamp = new Date(Date.now() - 1000).toISOString();
+  const message = value => ({ type: 'message', timestamp, message: value });
+  return [
+    message({ role: 'user', content: '修改网页并交付' }),
+    ...writes.flatMap(({ name, html, result, tool = 'write' }, index) => {
+      const id = 'write-' + index;
+      const target = path.join(root, 'document-cache', name).split(path.sep).join('/');
+      const args = tool === 'edit' ? { path: target, oldText: '测试', newText: '修改' } : { path: target, content: html };
+      return [
+        message({ role: 'assistant', stopReason: 'toolUse', content: [
+          { type: 'toolCall', id, name: tool, arguments: args },
+        ] }),
+        message({ role: 'toolResult', toolName: tool, toolCallId: id, isError: false, content: [], ...result }),
+      ];
+    }),
+    message({ role: 'assistant', stopReason, content: [{ type: 'text', text: answer }] }),
+  ];
+}
+
+test('a live conversation learns of a late HTML receipt once, after it is readable', async t => {
+  const name = '晚到的成果.html', html = '<html><body>已归档</body></html>';
+  const f = await fixture(t, { nativeTurns: root => externalPageTurn(root, [{ name, html }], '`' + name + '`') });
+  const handle = { sessionId: f.id, adapterId: 'pi', cwd: f.cwd, ref: 'live-pi',
+    snapshot: () => f.snapshot, historyRow: () => f.row, close: async () => true };
+  const receipts = [];
+  f.history.observe(handle, identity(), () => {
+    receipts.push(f.readBody(f.id)?.localArtifactHistory?.archive?.versions?.[0]?.relative);
+  });
+  await f.replayStarted();
+  assert.deepEqual(receipts, []);
+  f.release.resolve();
+  await f.history.backfill(f.id);
+  await waitFor(() => receipts.length, 'live result refresh');
+  await f.history.backfill(f.id);
+  assert.deepEqual(receipts, [name]);
+  await handle.close();
+});
+
+for (const [tool, change] of [['bash', 'rewrite'], ['bash', 'same bytes'], ['write', 'append']]) {
+  test(`a Pi history refresh during hidden continuation keeps only the final website (${tool}, ${change})`, async t => {
+    const journal = require('../main/conversation/file-change-journal');
+    const { continuationPrompt } = require('../main/pi-session/output-continuation');
+    const message = value => ({ type: 'message', timestamp: new Date().toISOString(), message: value });
+    const turnId = 'website-turn', name = 'index.html';
+    const f = await fixture(t, { nativeTurns: () => [
+      message({ role: 'user', submissionId: turnId, content: 'Make an interactive webpage' }),
+    ] });
+    f.release.resolve();
+    const { app, session, row, cwd, history } = f;
+    const target = path.join(cwd, name), before = await journal.snapshot(cwd);
+    let inFlight = true, snapshot = f.snapshot;
+    const handle = { ref: path.basename(cwd), sessionId: row.id, adapterId: 'pi', cwd,
+      snapshot: () => snapshot, historyRow: () => row, inFlight: () => inFlight };
+    row.ref = handle.ref;
+    session.findBySessionId = id => id === row.id ? handle : null;
+    async function step(id, toolName, args, answer, prompt) {
+      const entries = [
+        ...(prompt ? [message({ role: 'user', content: prompt })] : []),
+        message({ role: 'assistant', stopReason: 'toolUse', content: [
+          { type: 'toolCall', id, name: toolName, arguments: args },
+        ] }),
+        message({ role: 'toolResult', toolCallId: id, toolName, isError: false, content: [] }),
+        message({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: answer }] }),
+      ];
+      fs.appendFileSync(row.path, '\n' + entries.map(entry => JSON.stringify(entry)).join('\n'));
+      row.count += entries.length;
+      snapshot = (await native.read({ app, session, row, guard() {} })).snapshot;
+    }
+    fs.writeFileSync(target, f.html);
+    // Include the initial write in the passive inventory's timestamp window.
+    const first = fs.statSync(target);
+    await waitFor(() => Date.now() > Math.ceil(Math.max(first.ctimeMs, first.mtimeMs)), 'first write before the intermediate stop');
+    await step('create', tool, tool === 'write' ? { path: name, content: f.html } : { command: 'generate' },
+      'Next I will check the interactions.');
+    await history.capture(handle, identity());
+    assert.ok(!handle.localHistoryError, handle.localHistoryError);
+    const checkpoint = f.readBody(row.id);
+    assert.equal(checkpoint.localArtifactsPending, true);
+    assert.equal(checkpoint.localArtifactHistory?.archive?.versions?.length || 0, 0);
+    if (tool === 'write') assert.equal(checkpoint.localArtifactHistory.items[0].source.pendingTurn, true);
+
+    if (change === 'append') fs.appendFileSync(target, '<footer>Done</footer>');
+    else fs.writeFileSync(target, change === 'rewrite' ? f.html.replace('Synthetic', 'Completed') : f.html);
+    const final = fs.readFileSync(target, 'utf8');
+    await step('finish', 'bash', { command: change }, 'Completed `index.html`.', continuationPrompt(1, 'semantic'));
+    handle.fileChanges = journal.compare(before, await journal.snapshot(cwd), { turnId });
+    await history.capture(handle, identity(), { completedJournal: handle.fileChanges });
+    inFlight = false;
+    await history.capture(handle, identity());
+    session.findBySessionId = () => null;
+    await history.backfill(row.id);
+    const view = await f.open();
+    assert.equal(f.readBody(row.id).localArtifactsPending, undefined);
+    assert.equal(view.snapshot().messages.filter(m => m.role === 'user').length, 1);
+    const { items } = await runtime.viewSnapshotAsync(view, { historyFirst: true });
+    const pages = items.filter(item => item.kind === 'website' && item.versionId && item.primary);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].turnId, turnId);
+    const page = await runtime.resolveView(view, pages[0].artifactId);
+    assert.ok(page.ok, page.reason);
+    assert.equal(fs.readFileSync(page.path, 'utf8'), final);
+  });
+}
+
+test('a completed external Pi HTML write reopens as a private version and resolves the filename in its reply', async t => {
+  const links = require('../components/panels/chat-output-links');
+  const name = '团队接入方案（修订版）.html';
+  const html = '<!doctype html><html><head><title>合成报告</title></head><body>交付版本</body></html>';
+  const answer = '已完成，文件为 `' + name + '`。';
+  const f = await fixture(t, { evidenceVersion: 3, nativeTurns(root) {
+    // The cached source is outside this conversation. Its current bytes are unrelated.
+    const cache = path.join(root, 'document-cache');
+    fs.mkdirSync(cache);
+    fs.writeFileSync(path.join(cache, name), '<html><body>无关缓存</body></html>');
+    fs.writeFileSync(path.join(cache, 'private.txt'), 'not a deliverable');
+    return externalPageTurn(root, [{ name, html }], answer);
+  } });
+  f.release.resolve();
+  let saved;
+  for (const phase of ['first preview', 'reopen']) {
+    const view = await f.open(), snapshot = view.snapshot();
+    const { items } = await runtime.viewSnapshotAsync(view, { historyFirst: true });
+    const pages = items.filter(item => item.kind === 'website' && item.versionId);
+    assert.equal(pages.length, 1, phase);
+    const [page] = pages;
+    assert.equal(page.name, name);
+    assert.equal(page.userMessageIndex, 0);
+    assert.equal(page.primary, true);
+    if (saved) assert.equal(page.versionId, saved);
+    saved = page.versionId;
+    const turn = links.deliveryTurns(snapshot, items).at(-1);
+    const hits = links.mentions(snapshot.messages.at(-1).text, links.filesForTurn(items, turn, true));
+    assert.deepEqual(hits.map(hit => hit.file.artifactId), [page.artifactId]);
+    const preview = await runtime.preview(view, view.ref, page.artifactId);
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(await (await fetch(preview.url)).text(), html);
+    assert.equal((await fetch(new URL('private.txt', preview.url))).status, 404);
+    runtime.closeRef(view.ref);
+    await view.close();
+  }
+  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 5);
+  assert.deepEqual(fs.readdirSync(f.cwd), [], 'history replay cannot write into the work directory');
+});
+
+test('external Pi HTML needs an unambiguous successful write and an exact mention in the final answer', async t => {
+  const html = '<!doctype html><html><body>仅测试</body></html>';
+  const f = await fixture(t, { evidenceVersion: 3, nativeTurns: root => [
+    ...externalPageTurn(root, [{ name: '中断.html', html }], '已生成 `中断.html`', 'aborted'),
+    ...externalPageTurn(root, [
+      { name: '失败.html', html, result: { isError: true } },
+      { name: '取消.html', html, result: { details: { soduWorkAccessChange: { state: 'cancelled' } } } },
+      { name: '遗漏.html', html },
+      { name: '甲/报告.html', html },
+      { name: '乙/报告.html', html: html.replace('仅测试', '其他目录') },
+      { name: '已编辑.html', html },
+      { name: '已编辑.html', tool: 'edit' },
+      { name: '依赖资源.html', html: html.replace('仅测试', '<img src="private.png">') },
+    ], '文件有 `失败.html`、`取消.html`、`没有遗漏.html`、`报告.html`、`已编辑.html` 和 `依赖资源.html`。'),
+  ] });
+  f.release.resolve();
+  const view = await f.open();
+  assert.deepEqual((await runtime.viewSnapshotAsync(view)).items, []);
+  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 5);
+});
+
+test('external Pi HTML in a second native segment keeps its absolute turn index beside a frozen same-name page', async t => {
+  const links = require('../components/panels/chat-output-links');
+  const name = '交付网页.html';
+  const original = '<!doctype html><html><body>第一版</body></html>';
+  const updated = '<!doctype html><html><body>修订版</body></html>';
+  const f = await fixture(t, { evidenceVersion: 3, prefixPage: { name, html: original }, nativeTurns(root) {
+    const entries = externalPageTurn(root, [{ name, html: updated }], '完成修订 `' + name + '`。');
+    entries[0].message.submissionId = 'revised-page';
+    return entries;
+  } });
+  f.release.resolve();
+  const view = await f.open(), snapshot = view.snapshot();
+  assert.equal(snapshot.messages[11].submissionId, 'revised-page');
+  const { items } = await runtime.viewSnapshotAsync(view);
+  const pages = items.filter(item => item.name === name && item.versionId);
+  assert.equal(pages.length, 2);
+  const turns = links.deliveryTurns(snapshot, items);
+  for (const [index, turn, html] of [[0, 'original-page', original], [11, 'revised-page', updated]]) {
+    const page = pages.find(item => item.turnId === turn);
+    assert.equal(page.userMessageIndex, index);
+    const answer = index ? snapshot.messages.length - 1 : 1;
+    const hits = links.mentions(snapshot.messages[answer].text, links.filesForTurn(items, turns[answer], Boolean(index)));
+    assert.deepEqual(hits.map(hit => hit.file.artifactId), [page.artifactId]);
+    const preview = await runtime.preview(view, view.ref, page.artifactId);
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(await (await fetch(preview.url)).text(), html);
+  }
+});
+
+test('a settled Pi gallery reopens without decoding the transcript again and still checks each picture', async t => {
+  const f = await fixture(t);
+  f.release.resolve();
+  await f.history.backfill(f.id);
+  const storage = require('../main/conversation/device-artifact-archive.cjs');
+  const { digest, savedAt, ...body } = f.readBody(f.id);
+  const files = ['day.png', 'night.png'].map(name => {
+    const bytes = Buffer.from('picture-' + name);
+    fs.writeFileSync(path.join(f.cwd, name), bytes);
+    return { action: 'created', path: name, after: { exists: true, path: name, size: bytes.length,
+      hash: require('node:crypto').createHash('sha256').update(bytes).digest('hex') } };
+  });
+  const captured = await require('../main/conversation/device-history-artifacts.cjs').capture({
+    row: f.store.get(f.id), journal: { cwd: f.cwd, turnId: 'gallery', userMessageIndex: 0, files },
+    snapshot: body.snapshot,
+  });
+  const prior = body.localArtifactHistory;
+  body.localArtifactHistory = await storage.preserve(f.root, f.id, storage.retain(prior, captured), prior, () => {});
+  assert.equal(f.store.saveDeviceHistory(f.id, body, { expectedHistoryDigest: digest,
+    expectedRevision: f.store.get(f.id).replicaRevision }).ok, true);
+  await f.history.backfill(f.id);
+  await (await f.open()).close();
+  await f.history.backfill(f.id);
+  const read = t.mock.method(f.store, 'deviceHistory', f.readBody);
+  const view = await f.open();
+  const { items } = await runtime.viewSnapshotAsync(view);
+  const pictures = files.map(file => items.find(item => item.relative === file.path && !item.versionId));
+  assert.ok(pictures.every(Boolean));
+  assert.equal(read.mock.callCount(), 0, 'reopening and listing a stable archive should use its verified preview');
+  const probe = t.mock.method(native, 'probe');
+  const load = picture => runtime.action(view, view.ref, picture.artifactId, 'image-full', {});
+  const replies = await Promise.all(pictures.map(load));
+  assert.deepEqual(replies.map(r => Buffer.from(r.data, 'base64').toString()), ['picture-day.png', 'picture-night.png']);
+  assert.equal(probe.mock.callCount(), 1, 'simultaneous reads share the next authorization, never a previous grant');
+  fs.writeFileSync(pictures[0].path, 'changed archive bytes');
+  fs.writeFileSync(path.join(f.cwd, 'day.png'), 'changed original bytes');
+  assert.equal((await load(pictures[0])).ok, false);
+  assert.equal(probe.mock.callCount(), 2);
+  await view.close();
+  const fresh = await f.open();
+  assert.ok(read.mock.callCount() > 0, 'an edited archive must fall back to normal recovery');
+  const pending = runtime.action(fresh, fresh.ref, pictures[1].artifactId, 'image-full', {});
+  f.setIdentity(identity('two'));
+  await assert.rejects(pending);
+});
 
 test('an artifact commit during the first window retries the complete preview and authorizes its results', async t => {
   const f = await fixture(t), before = f.readBody(f.id);

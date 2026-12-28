@@ -102,3 +102,33 @@ test('closing an app waits for attachment admission, while a rejected send leave
     assert.equal(closed,accepted?1:0);await store.dispose(owner);
   }
 });
+
+test('update drain waits for native attachment admission and rejects new sends without losing receipts', async () => {
+  const workloads = require('../main/update-workloads');
+  const chat = require('../main/work-preview-app-chat.cjs');
+  const owner = item(), wc = new EventEmitter();
+  wc.isDestroyed = () => false;
+  owner.composer = { view: { webContents: wc } };
+  const delivery = new Promise(resolve => { wc.send = (_channel, value) => resolve(value); });
+  try {
+    const file = await binary(owner);
+    const params = { text: 'Keep reference', requestId: 'submitted', attachmentIds: [file.id] };
+    const inFlight = chat.send(owner, params);
+    workloads.setDraining(true);
+    assert.equal(workloads.snapshot().safe, false, 'checkout must already be covered');
+    assert.equal(chat.send(owner, params), inFlight);
+    const next = await chat.send(owner, { ...params, requestId: 'new' });
+    assert.equal(next.maintenance, true);
+    assert.equal(owner.chatReceipts.has('new'), false);
+    const { id } = await delivery;
+    chat.finish(wc, { id, ok: false });
+    await inFlight;
+    assert.match(workloads.snapshot().deferReason, /核对/);
+    workloads.setDraining(false);
+    assert.equal(workloads.snapshot().safe, true);
+  } finally {
+    wc.emit('destroyed');
+    workloads.setDraining(false);
+    await store.dispose(owner);
+  }
+});

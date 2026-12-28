@@ -8,22 +8,109 @@
   const normalizeTab = value => value === 'profile' ? 'security' : (tabs.includes(value) ? value : 'security');
   const icons = {
     copy: 'M9 9h11v12H9zM15 6V3H4v12h2',
-    logout: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
-    transfer: 'M3 8h17l-4-4m5 12H4l4 4',
+    computer: 'M4 17V5h16v12M1 17h22l-2 3H3z',
+    external: 'M10 5H4v15h15v-6M12 12l9-9m-7 0h7v7',
+    down: 'M6 9l6 6 6-6',
   };
   const icon = name => '<svg class="ac-line-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="' + icons[name] + '"/></svg>';
-  const sessionActions = embedded =>
-    '<button type="button" class="ac-secondary" data-copy-device-pairing>' + (embedded ? icon('copy') : '') + '复制设备配对码</button>' +
-    '<button type="button" class="ac-secondary" data-logout>' + (embedded ? icon('logout') : '') + '退出登录</button>';
-  function overview() {
-    const section = (key, title) => '<section class="ac-page-section" data-account-section="' + key +
-      '" aria-labelledby="ac-heading-' + key + '"><div class="ac-section-head"><h2 tabindex="-1" id="ac-heading-' + key + '">' + title +
-      '</h2>' + (key === 'devices' ? '<div class="ac-device-tools"></div>' : '') + '</div><div class="ac-section-body"></div></section>';
-    return section('security', '账号安全') +
-      '<section class="ac-page-section ac-local-device" data-account-section="current" aria-labelledby="personalAccountDeviceTitle">' +
-      '<div class="ac-session-actions">' + sessionActions(true) + '</div><p class="ac-status" role="status"></p></section>' +
-      section('devices', '登录设备') + section('privacy', '隐私与数据');
+  const sessionActions = () =>
+    '<button type="button" class="ac-secondary" data-copy-device-pairing>复制设备配对码</button>' +
+    '<button type="button" class="ac-secondary" data-logout>退出登录</button>';
+
+  function deviceSummary(current) {
+    const controls = current
+      ? '<button class="sw-btn ac-text-action" data-rename aria-controls="accountRename" aria-expanded="false" aria-label="重命名设备" title="重命名设备"><span class="ac-pencil"></span></button>' +
+        '<span class="ac-badge">当前设备</span>'
+      : '';
+    return '<div class="ac-machine">' + icon('computer') +
+      '<div><div class="ac-device-name"><b data-user-content></b>' + controls + '</div>' +
+      '<div class="ac-device-meta"><span class="ac-platform"></span><span class="ac-activity"></span></div></div></div>';
   }
+
+  function setDeviceName(row, value) {
+    const name = row.querySelector('.ac-device-name b');
+    name.textContent = value;
+    name.title = value;
+  }
+
+  // Keep local controls outside the independently refreshed server lists.
+  function overview() {
+    const section = (key, title, extra = '') => '<section class="ac-page-section" data-account-section="' + key +
+      '" aria-labelledby="ac-heading-' + key + '"><div class="ac-section-head"><h2 tabindex="-1" id="ac-heading-' + key + '">' + title +
+      '</h2><div class="ac-section-tools"></div></div>' + extra + '<div class="ac-section-body"></div></section>';
+    const local = '<div class="ac-local-device"><div class="ac-device-row">' + deviceSummary(true) +
+      '<div class="ac-device-actions"><button class="sw-btn" data-binding popovertarget="boxBindNote" aria-controls="boxBindNote" aria-expanded="false">绑定信息' + icon('down') + '</button>' +
+      '<button class="sw-btn" data-copy-device-pairing>' + icon('copy') + '复制配对码</button></div></div>' +
+      '<div class="ac-device-popover ac-pair-feedback" popover="auto" role="status" aria-live="polite"></div></div>';
+    const logout = '<div class="ac-setting-row"><div><b>退出本机登录</b><span>退出后，可在这台设备上登录其他账号。</span></div>' +
+      '<button class="sw-btn" data-logout>退出登录</button></div>';
+    return section('security', '账号安全') + section('devices', '设备管理', local) + section('privacy', '账号与隐私', logout);
+  }
+
+  function bindLocalDevice(host, device) {
+    const local = host.querySelector('.ac-local-device');
+    const input = device.querySelector('#boxNameInput');
+    const editor = device.querySelector('#accountRename');
+    const rename = local.querySelector('[data-rename]');
+    const binding = local.querySelector('[data-binding]');
+    const note = device.querySelector('#boxBindNote');
+    setDeviceName(local, input.value || global.SoduWorkI18n?.translateText('未命名设备') || '未命名设备');
+    local.append(device);
+    device.hidden = false;
+    let saved = input.value;
+    function finish(commit) {
+      if (commit) {
+        saved = input.value;
+        setDeviceName(local, saved);
+      } else input.value = saved;
+      editor.hidden = true;
+      rename.setAttribute('aria-expanded', 'false');
+      rename.focus();
+    }
+    rename.onclick = () => {
+      if (!editor.hidden) return finish(false);
+      saved = input.value;
+      if (local.dataset.deviceId) input.value = local.querySelector('.ac-device-name b').textContent;
+      editor.hidden = false;
+      rename.setAttribute('aria-expanded', 'true');
+      input.focus();
+      input.select();
+    };
+    editor.querySelector('[data-cancel-rename]').onclick = () => finish(false);
+    input.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') editor.querySelector('#boxNameSave').click();
+      else if (event.key === 'Escape') { event.stopPropagation(); finish(false); }
+    };
+    const onSave = () => finish(true);
+    input.addEventListener('device-name-saved', onSave);
+    note.hidden = false;
+    note.onbeforetoggle = event => {
+      binding.setAttribute('aria-expanded', String(event.newState === 'open'));
+    };
+    host.addEventListener('ac-close', () => {
+      input.removeEventListener('device-name-saved', onSave);
+      input.onkeydown = editor.querySelector('[data-cancel-rename]').onclick = null;
+      if (!editor.hidden) input.value = saved;
+      if (note.matches(':popover-open')) note.hidePopover();
+      note.onbeforetoggle = null;
+      editor.hidden = note.hidden = device.hidden = true;
+      host.after(device);
+    }, { once: true });
+  }
+
+  function deviceInfo(row, item) {
+    const [os, arch] = String(item.platform || '').split('/');
+    const platform = {darwin: 'macOS', win32: 'Windows', linux: 'Linux'}[os] || os;
+    const chip = os === 'darwin' && arch === 'arm64' ? (global.SoduWorkI18n?.translateText('Apple 芯片') || 'Apple 芯片') : arch;
+    const seen = item.lastSeenAt && new Date(item.lastSeenAt);
+    if (item.name || !item.current) setDeviceName(row, item.name || item.id);
+    row.querySelector('.ac-platform').textContent = platform ? platform + (chip ? '（' + chip + '）' : '') : '—';
+    row.querySelector('.ac-activity').textContent = seen && Number.isFinite(seen.getTime())
+      ? '最近活动 ' + seen.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+      : '暂无活动记录';
+  }
+
   function navigation() {
     return '<nav class="ac-center-tabs" role="tablist" aria-label="个人信息">' +
       tabs.map((tab, i) => '<button type="button" role="tab" data-tab="' + tab + '" id="account-tab-' + tab + '" aria-controls="account-tab-content">' + ['账号安全', '登录设备', '隐私与数据'][i] + '</button>').join('') +
@@ -72,23 +159,21 @@
       host.textContent = '请先登录后管理个人信息。'; return;
     }
     host.innerHTML = overview();
-    // Keep the original input and save handler when remounting the workspace.
+    const summary = document.getElementById('personalAccountSummary');
+    if (summary) host.prepend(summary);
+    global.refreshPersonalAccountBinding?.();
     const device = panel.querySelector('.personal-account-device');
-    if (device) {
-      host.querySelector('.ac-local-device').prepend(device);
-      device.hidden = false;
-    }
+    if (device) bindLocalDevice(host, device);
     let closed = false;
     const dialog = { mask: host, embedded: true, active: () => !closed && host.isConnected, close() {
       if (closed) return;
       closed = true; host.dispatchEvent(new Event('ac-close'));
-      if (device) { device.hidden = true; host.after(device); }
+      if (summary) host.before(summary);
       host.replaceChildren();
       panel.classList.remove('show');
       document.getElementById('personalAccountSummary')?.replaceChildren();
     } };
     global.ClientAuth?.updateIdentity(snapshot.user, snapshot.quota);
-    if (typeof global.refreshPersonalAccountBinding === 'function') global.refreshPersonalAccountBinding();
     panel.querySelector('.personal-account-body').scrollTop = 0;
     mount(dialog, initial);
   }
@@ -128,7 +213,6 @@
       if (dialog.active()) dialog.close(); global.location.reload();
     }
     function openProfileEditor() {
-      const trigger = document.querySelector('[data-account-profile-editor]');
       const stamp = revision;
       const child = ui().modal(document.body, '编辑个人资料',
         '<form class="ac-form ac-profile-form" novalidate><section class="ac-profile-head"><div class="ac-profile-avatar">' + picture(user) + '</div><div class="ac-profile-fields"><label>昵称<input name="displayName" value="' + text(user.displayName || '') + '" maxlength="64" autocomplete="nickname" required></label>' +
@@ -181,14 +265,13 @@
     function security() {
       const content = sectionBody('security');
       const emailPassword = !!user.email && user.emailVerified === true;
-      const emailAction = dialog.embedded && user.email
-        ? '<button class="ac-secondary ac-edit-email" data-email-change aria-label="更换邮箱" title="更换邮箱"></button>'
-        : '<button class="ac-secondary" data-email-change>' + (user.email ? '更换邮箱' : '绑定邮箱') + '</button>';
+      const action = dialog.embedded ? 'sw-btn' : 'ac-secondary';
+      const emailAction = '<button class="' + action + '" data-email-change>' + (user.email ? '更换邮箱' : '绑定邮箱') + '</button>';
       content.innerHTML = (dialog.embedded ? '' : '<h3>账号安全</h3><p class="ac-muted">邮箱用于登录、找回密码与重要的安全通知。</p>') +
         '<div class="ac-setting-row ac-email-row"><div><b>登录邮箱</b><span>' + text(user.email || '尚未绑定邮箱') + '</span></div>' + emailAction + '</div>' +
-        '<div class="ac-setting-row"><div><b>登录密码</b><span>' + (emailPassword && !dialog.embedded ? '通过邮箱验证码设置新密码，所有已登录设备需要重新登录' : '修改后，所有已登录设备需要重新登录') + '</span></div><button class="ac-secondary" data-password-change>' + (emailPassword ? '设置新密码' : '修改密码') + '</button></div>' +
-        '<div class="ac-setting-row ac-id-row"><div><b>账号 ID</b><span><code class="ac-account-id-value">' + text(user.id) + '</code></span></div></div>' +
-        (dialog.embedded ? '' : '<div class="ac-setting-row"><div><b>当前设备</b><span>退出后需重新验证身份</span></div>' + sessionActions(false) + '</div><p class="ac-status" role="status"></p>');
+        '<div class="ac-setting-row"><div><b>登录密码</b><span>' + (emailPassword && !dialog.embedded ? '通过邮箱验证码设置新密码，所有已登录设备需要重新登录' : '修改后，所有已登录设备需要重新登录') + '</span></div><button class="' + action + '" data-password-change>' + (emailPassword ? '设置新密码' : '修改密码') + '</button></div>' +
+        (dialog.embedded ? '' : '<div class="ac-setting-row ac-id-row"><div><b>账号 ID</b><span><code class="ac-account-id-value">' + text(user.id) + '</code></span></div></div>' +
+        '<div class="ac-setting-row"><div><b>当前设备</b><span>退出后需重新验证身份</span></div>' + sessionActions() + '</div><p class="ac-status" role="status"></p>');
       if (!dialog.embedded) bindSessionActions(content);
       content.querySelector('[data-email-change]').onclick = changeEmail;
       content.querySelector('[data-password-change]').onclick = () => { if (!dialog.embedded) dialog.close(); global.ClientAuth?.changePassword(); };
@@ -245,20 +328,34 @@
       if (load !== deviceListRevision) return false;
       content.innerHTML = (dialog.embedded ? '' : '<h3>登录设备</h3><p class="ac-muted">可删除其他登录设备。删除后，该设备需要重新登录。</p>') +
         '<div class="ac-device-list"></div><p class="ac-status" role="status"></p>';
-      const direct = document.createElement('button'); direct.type = 'button'; direct.className = 'ac-secondary';
+      const direct = document.createElement('button');
+      direct.type = 'button';
+      direct.className = dialog.embedded ? 'sw-btn ac-text-action' : 'ac-secondary';
       direct.textContent = dialog.embedded ? '设备直连与迁移' : '本人设备直连与会话迁移';
-      if (dialog.embedded) direct.insertAdjacentHTML('afterbegin', icon('transfer'));
       direct.onclick = () => { if (alive(stamp)) global.DeviceDirect?.open(); };
-      if (dialog.embedded) content.parentElement.querySelector('.ac-device-tools').replaceChildren(direct);
+      if (dialog.embedded) content.parentElement.querySelector('.ac-section-tools').replaceChildren(direct);
       else content.appendChild(direct);
       const list = content.querySelector('.ac-device-list');
       for (const item of result.items || []) {
-        const row = document.createElement('div'); row.className = 'ac-setting-row'; row.dataset.deviceId = item.id;
-        const lastActive = item.lastSeenAt
-          ? '<span class="ac-last-active">最近活动 ' + text(new Date(item.lastSeenAt).toLocaleString()) + '</span>'
-          : '<span class="ac-last-active">暂无活动记录</span>';
-        row.innerHTML = '<div><b>' + text(item.name || item.id) + (item.current ? ' <span class="ac-badge">当前设备</span>' : '') + '</b><span>' + text(item.platform || '') + (item.platform ? ' · ' : '') + lastActive + '</span></div>' +
-          (item.current ? '' : '<button class="ac-secondary" data-device-remove>删除设备</button>');
+        if (dialog.embedded && item.current) {
+          const local = content.parentElement.querySelector('.ac-local-device');
+          local.dataset.deviceId = item.id;
+          deviceInfo(local, item);
+          continue;
+        }
+        const row = document.createElement('div');
+        row.className = dialog.embedded ? 'ac-device-row' : 'ac-setting-row';
+        row.dataset.deviceId = item.id;
+        if (dialog.embedded) {
+          row.innerHTML = deviceSummary(false) + '<button class="sw-btn" data-device-remove>删除设备</button>';
+          deviceInfo(row, item);
+        } else {
+          const lastActive = item.lastSeenAt
+            ? '<span class="ac-last-active">最近活动 ' + text(new Date(item.lastSeenAt).toLocaleString()) + '</span>'
+            : '<span class="ac-last-active">暂无活动记录</span>';
+          row.innerHTML = '<div><b>' + text(item.name || item.id) + (item.current ? ' <span class="ac-badge">当前设备</span>' : '') + '</b><span>' + text(item.platform || '') + (item.platform ? ' · ' : '') + lastActive + '</span></div>' +
+            (item.current ? '' : '<button class="ac-secondary" data-device-remove>删除设备</button>');
+        }
         list.appendChild(row);
         const button = row.querySelector('[data-device-remove]');
         if (!button) continue;
@@ -285,23 +382,37 @@
           finally { if (alive(stamp)) button.disabled = false; }
         };
       }
-      if (!list.children.length) list.textContent = '暂无设备记录';
+      if (!dialog.embedded && !list.children.length) list.textContent = '暂无设备记录';
       return true;
     }
     async function privacy(stamp) {
       const content = sectionBody('privacy');
       const result = await request('privacy', {}, stamp);
       const docs = result.documents || [];
-      const scopeNote = '<p class="ac-muted ac-data-note">' + text(result.deletionScopeSummary || '注销会清理账号资料、个人资料库文件与个人记忆，并撤销登录。组织需求、已共享材料和必要审计记录保留；设备本地对话、文件及第三方服务的数据需在对应设备或服务中管理。') + '</p>';
-      content.innerHTML = (dialog.embedded ? '' : '<h3>隐私与个人数据</h3><p class="ac-muted">查看协议与政策，或管理账号注销。</p>') +
-        '<div class="ac-setting-row"><div><b>协议与政策</b>' + (dialog.embedded ? '' : '<span>查看内容与版本</span>') + '</div><div class="ac-legal-links"><button class="ac-link" data-legal="terms">用户协议</button><button class="ac-link" data-legal="privacy">隐私政策</button></div></div>' +
-        '<div class="ac-setting-row ac-danger-row"><div>' +
-        (dialog.embedded ? '<b>注销后无法恢复</b><details class="ac-scope"><summary>注销说明</summary>' + scopeNote + '</details>' :
-          '<b>注销账号</b><span>注销后无法登录；团队业务记录按必要范围保留</span>') +
-        '</div><button class="ac-secondary ac-danger" data-delete>注销账号</button></div>' +
-        (dialog.embedded ? '' : scopeNote) +
+      // Only reformat the known Hub policy. Preserve any server-specific wording verbatim.
+      const standardScope = '注销会清理账号资料、个人资料库文件与个人记忆，并撤销登录；组织需求、已共享材料和必要审计记录保留。设备本地对话、文件及第三方服务的数据需在对应设备或服务中管理。';
+      const scope = result.deletionScopeSummary || standardScope;
+      const scopeNote = '<p class="ac-muted ac-data-note">' + text(scope) + '</p>';
+      const impact = scope === standardScope
+        ? '<dl><dt>将删除</dt><dd>账号资料、个人资料库文件和个人记忆</dd>' +
+          '<dt>会保留</dt><dd>组织需求、已共享材料和必要的审计记录</dd>' +
+          '<dt>需另行管理</dt><dd>本地对话和文件在设备上管理，第三方数据在对应服务中管理。</dd></dl>'
+        : scopeNote;
+      const legal = '<div class="ac-legal-links">' + ['terms', 'privacy'].map(key =>
+        '<button class="' + (dialog.embedded ? 'sw-btn ac-text-action' : 'ac-link') + '" data-legal="' + key + '">' +
+        (key === 'terms' ? '用户协议' : '隐私政策') + (dialog.embedded ? icon('external') : '') + '</button>').join('') + '</div>';
+      const links = dialog.embedded ? content.parentElement.querySelector('.ac-section-tools') : content;
+      if (dialog.embedded) links.innerHTML = legal;
+      content.innerHTML = (dialog.embedded ? '' : '<h3>隐私与个人数据</h3><p class="ac-muted">查看协议与政策，或管理账号注销。</p>' +
+        '<div class="ac-setting-row"><div><b>协议与政策</b><span>查看内容与版本</span></div>' + legal + '</div>') +
+        (dialog.embedded
+          ? '<div class="ac-danger-row"><b>永久注销账号</b><span>注销后无法恢复，所有设备将退出登录。</span>' +
+            '<details class="ac-scope"><summary><span>查看影响</span><span>收起说明</span>' + icon('down') + '</summary>' + impact + '</details>' +
+            '<button class="sw-btn ac-danger" data-delete>注销账号</button></div>'
+          : '<div class="ac-setting-row ac-danger-row"><div><b>注销账号</b><span>注销后无法登录；团队业务记录按必要范围保留</span></div>' +
+            '<button class="ac-secondary ac-danger" data-delete>注销账号</button></div>' + scopeNote) +
         '<p class="ac-status" role="status" aria-live="polite"></p>';
-      content.querySelectorAll('[data-legal]').forEach(button => { button.onclick = () => ui().legal(document.body, docs, button.dataset.legal, {
+      links.querySelectorAll('[data-legal]').forEach(button => { button.onclick = () => ui().legal(document.body, docs, button.dataset.legal, {
         consents: result.consents,
         loadVersion: id => request('legalVersion', { id }, stamp),
         getScope: () => JSON.stringify([api().hubBase(), api().clientAuthSnapshot()?.user?.id]),
@@ -363,7 +474,11 @@
       sectionBody(tab).setAttribute('aria-labelledby', 'account-tab-' + tab);
       return renderSection(tab, ++revision);
     }
-    dialog.refreshDevices = () => { if (tab === 'devices' && accountAlive()) return show(tab); };
+    dialog.refreshDevices = () => {
+      if (!accountAlive()) return;
+      if (dialog.embedded) return renderSection('devices', revision);
+      if (tab === 'devices') return show(tab);
+    };
     const scopeChanged = () => { if (owner !== api().clientAuthSnapshot()?.user?.id || hub !== api().hubBase()) dialog.close(); };
     global.addEventListener('soduwork-data-scope-changed', scopeChanged);
     global.addEventListener('soduwork-client-auth-required', scopeChanged);
@@ -384,7 +499,18 @@
     });
     if (dialog.embedded) {
       const local = dialog.mask.querySelector('.ac-local-device');
-      bindSessionActions(local);
+      const feedback = local.querySelector('.ac-pair-feedback');
+      let dismissFeedback;
+      global.ClientAuth?.bindDevicePairing?.(local.querySelector('[data-copy-device-pairing]'), (message, result) => {
+        if (!accountAlive() || !feedback.isConnected || document.querySelector('dialog:modal')) return;
+        clearTimeout(dismissFeedback);
+        feedback.dataset.result = result;
+        feedback.textContent = message;
+        feedback.showPopover();
+        dismissFeedback = setTimeout(() => feedback.hidePopover(), result === 'success' ? 5000 : 8000);
+      });
+      dialog.mask.addEventListener('ac-close', () => clearTimeout(dismissFeedback), { once: true });
+      dialog.mask.querySelector('[data-logout]').onclick = () => global.ClientAuth?.logout();
       dialog.locate = key => {
         tab = key;
         global.requestAnimationFrame(() => {

@@ -16,7 +16,10 @@ function create(script, workerData, methods) {
   });
   const fail = error => { failure = error; for (const request of pending.values()) request.reject(error); pending.clear(); };
   worker.on('error', fail);
-  worker.on('exit', code => fail(Error('Conversation storage worker exited: ' + code)));
+  // A failed startup emits both error and exit. Keep the actionable cause.
+  worker.on('exit', code => {
+    if (!failure) fail(Error('Conversation storage worker exited: ' + code));
+  });
   function call(method, ...args) {
     if (failure) return Promise.reject(failure);
     // Shutdown must queue behind accepted writes even when ordinary work has

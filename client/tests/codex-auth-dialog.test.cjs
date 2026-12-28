@@ -33,6 +33,20 @@ function interactiveFixture(change = {}) {
     settle: () => new Promise(resolve => setImmediate(resolve)) };
 }
 
+test('a persistent status read timeout keeps retry and isolated authorization available', async () => {
+  const f = interactiveFixture({ managedLoginHome: true });
+  f.api.agentJob = async () => ({ state: 'done', auth: { state: 'failed', reason: 'status_timeout' } });
+  await f.settle();
+  await f.click('primary');
+  assert.equal(f.calls[0].action, 'login-reuse');
+  assert.match(f.element('description').textContent, /读取本机 Codex 登录状态超时/);
+  assert.equal(f.element('primary').textContent, '重试');
+  assert.equal(f.element('foot').children[1].hidden, false);
+  assert.equal(f.element('device').hidden, true);
+  await f.click('close');
+  assert.equal(await f.result, false);
+});
+
 test('unknown installed status waits for explicit continuation and preserves a failed native recheck', async () => {
   const f = interactiveFixture();
   await f.settle();

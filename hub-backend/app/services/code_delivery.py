@@ -26,6 +26,7 @@ from .task_access import publish_owner
 
 log = logging.getLogger("uvicorn.error")
 
+ISSUE_NO_CHANGES = "Issue 没有相对工作区基线的新代码改动，不能作为已交付"
 EV_COMMITTED = "ai.committed"
 EV_MERGED = "ai.merged"        # Keep event names compatible with historical merge records.
 EV_DEPLOYED = "ai.deployed"
@@ -275,7 +276,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             if not known_delivery and (not hinted.get("commits") or not hinted.get("files")
                                        or work_base and hinted.get("changesFromWorkBase") is not True):
                 return {**state, "stage": "none", "branch": br,
-                        "error": "Issue 没有相对工作区基线的新代码改动，不能作为已交付"}
+                        "error": ISSUE_NO_CHANGES}
         if not hinted.get("ok") or not hinted.get("commits"):
             # Zero commits ahead may mean either no work or content already merged into the target.
             # Conflict resolution may have completed and pushed the merge before this check.
@@ -559,15 +560,14 @@ async def sweep(session: AsyncSession) -> dict:
     throttled, idempotent check; never merge automatically from this sweep.
     """
     from . import ai_exec
-    rows = (await session.execute(
-        select(models.Task).where(models.Task.status.in_(("todo", "doing"))))).scalars().all()
+    rows = await ai_exec.pending_dispatches(session)
     if not rows:
         return {"checked": 0, "candidates": 0}
     ctx = await ai_exec.load(session)
-    if not ai_exec.configured(ctx):
+    if not await ai_exec.configured_async(ctx):
         return {"checked": 0, "candidates": 0, "skipped": "AI 执行没配好"}
     checked = candidates = 0
-    for t in rows:
+    for t, d, ref in rows:
         if (await repo_for(session, t)) is None:
             continue                                  # Skip tasks that do not use code delivery.
         if await managed_by_active_workflow(session, t.id):
@@ -575,13 +575,6 @@ async def sweep(session: AsyncSession) -> dict:
         st = await read_state(session, t.id)
         if st["stage"] == "merged" or st["conflict"]:
             continue                                  # Skip completed deliveries and conflicts awaiting intervention.
-        ev_row = await ai_exec.last_dispatch_event(session, t.id)
-        if ev_row is None:
-            continue
-        d = ev_row.detail or {}
-        ref = d.get("ref") or d.get("issueId", "")
-        if not ref:
-            continue
         try:
             info = await asyncio.to_thread(ai_exec.runner_info_sync, ctx, ref)
         except Exception:  # noqa: BLE001

@@ -7,6 +7,8 @@ const { directoryIdentity, statIdentity } = require('./directory-identity.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const metadata = require('./metadata-snapshot.cjs');
 const deliveryWorkspaces = require('./delivery-workspace.cjs');
+const FORM_REF = /^chat-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const CHAT_REF = /^chat-([a-z0-9]+)-[a-z0-9]{4}$/;
 
 const changed = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
 const cancelled = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_CANCELLED' });
@@ -26,6 +28,13 @@ function fileFor(app, id) {
   if (!id) throw changed('无法确定工作目录所属的会话');
   return path.join(app.getPath('userData'), 'conversation-workspaces',
     crypto.createHash('sha256').update(id).digest('hex') + '.json');
+}
+function validPrivateRef(binding) {
+  if (binding.automationRef !== undefined && binding.appEditRef !== undefined) return false;
+  const ref = binding.automationRef === undefined ? binding.appEditRef : binding.automationRef;
+  return ref === undefined || (typeof ref === 'string' && CHAT_REF.test(ref) &&
+    ref === path.basename(binding.cwd) && binding.scratchRef === undefined && !binding.deliveryWorkspaceKey &&
+    !binding.replaced && !binding.unverifiedAliases?.length);
 }
 function read(app, id, observed) {
   const file = fileFor(app, id);
@@ -49,7 +58,7 @@ function read(app, id, observed) {
     else if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
     const value = JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(bytes));
     if (value.version !== 1 || !path.isAbsolute(value.cwd) || typeof value.identity !== 'string' ||
-        (value.scratchRef !== undefined && typeof value.scratchRef !== 'string') ||
+        (value.scratchRef !== undefined && typeof value.scratchRef !== 'string') || !validPrivateRef(value) ||
         (value.deliveryWorkspaceKey !== undefined && !deliveryWorkspaces.validKey(value.deliveryWorkspaceKey)) ||
         (value.replaced !== undefined && typeof value.replaced !== 'boolean') ||
         !Array.isArray(value.aliases) || !Array.isArray(value.unverifiedAliases) ||
@@ -68,13 +77,15 @@ function check(binding, executionCwd = binding.cwd) {
 }
 function write(app, id, binding, previous) {
   check(binding);
+  if (!validPrivateRef(binding)) throw changed('工作目录已变化，请重新打开会话');
   const current = read(app, id);
   if (JSON.stringify(binding) === JSON.stringify(current)) return current;
   if (JSON.stringify(previous) !== JSON.stringify(current)) throw changed('工作目录已变化，请重新打开会话');
   const file = fileFor(app, id), dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   assertNoLinks(dir, file);
-  const temporary = file + '.' + crypto.randomUUID() + '.tmp';
+  // Keep the JSON extension so Windows can replace the binding atomically.
+  const temporary = path.join(dir, crypto.randomUUID() + '.tmp.json');
   try {
     fs.writeFileSync(temporary, JSON.stringify(binding), { flag: 'wx', mode: 0o600 });
     fs.renameSync(temporary, file);
@@ -119,8 +130,8 @@ async function sibling(previous) {
     return match;
   } catch { return null; }
 }
-function remountedScratch(previous, current, archivedCwd, workRoot, recorded) {
-  if (process.platform !== 'darwin' || !previous?.scratchRef || !current || !workRoot ||
+function remountedScratch(previous, current, archivedCwd, workRoot, recorded, ref = previous?.scratchRef) {
+  if (process.platform !== 'darwin' || !ref || !current || !workRoot ||
       previous.replaced || previous.unverifiedAliases.length || recorded.nlink !== 1n ||
       !samePath(current.cwd, previous.cwd) || !samePath(current.cwd, archivedCwd)) return null;
   // macOS can renumber the device after a reboot. Only recover a recorded
@@ -130,11 +141,177 @@ function remountedScratch(previous, current, archivedCwd, workRoot, recorded) {
   if (!suffix || current.identity !== recorded.dev + ':' + suffix) return null;
   const refreshed = { ...previous, identity: current.identity };
   try {
-    return fs.statSync(workRoot, { bigint: true }).dev === recorded.dev &&
-      ownsScratch(refreshed, workRoot, archivedCwd) ? refreshed : null;
+    return fs.statSync(workRoot, { bigint: true }).dev === recorded.dev && at(refreshed, archivedCwd) &&
+      require('./device-history-artifacts.cjs').isScratchDirectory(workRoot, archivedCwd, current.cwd, ref) ? refreshed : null;
   } catch { return null; }
 }
-async function resolve(app, id, archivedCwd, { workRoot, fallback, choose, confirmReplacement, validate } = {}) {
+// Older app edits have no allocation receipt. Match the original host guide
+// format, including its session reference and the UUID-scoped copy path.
+function originalEditPath(guide, cwd) {
+  const root = '即用改进源码已完整复制到 ' + path.join(cwd, 'jiyong-development') + path.sep;
+  const start = typeof guide === 'string' && guide.includes('--session ' + path.basename(cwd) + '；')
+    ? guide.indexOf(root) : -1;
+  if (start < 0) return false;
+  const source = guide.slice(start + root.length);
+  const folder = /^[a-z][a-z0-9-]{1,62}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/.exec(source)?.[0];
+  const file = folder && path.join(folder, 'soduwork-plugin-draft.json');
+  return file && source.startsWith(file + '；') ? path.join(cwd, 'jiyong-development', file) : undefined;
+}
+// An account-bound archive can predate scratch references or have no
+// execution yet. Require evidence from the original native session.
+function piArchiveOrigin(app, row, birth, kind) {
+  const profile = app.getPath('userData'), file = row.path;
+  // The ref precedes configuration reads and mkdir. Allow a short delay
+  // here only. The recorded inode and nanosecond birth time must match exactly.
+  const stamp = CHAT_REF.exec(path.basename(row.cwd))?.[1];
+  const allocated = Number.parseInt(stamp, 36);
+  if (kind !== 'form' && (!Number.isSafeInteger(allocated) || allocated.toString(36) !== stamp ||
+      allocated > birth || birth - allocated > 1000)) return false;
+  if (!file?.startsWith(path.join(profile, 'pi-agent', 'sessions') + path.sep) ||
+      path.resolve(file) !== file || !file.endsWith('.jsonl')) return false;
+  const { bytes, stat } = metadata.read(profile, file, { prefix: true, maxBytes: 256 * 1024, maxFileBytes: Infinity });
+  if (stat.nlink !== 1n) return false;
+  const end = bytes.indexOf(10);
+  if (end < 0) return false;
+  const header = JSON.parse(bytes.toString('utf8', 0, end)), started = Date.parse(header.timestamp);
+  if (header.type !== 'session' || header.id !== row.id || header.cwd !== row.cwd || header.parentSession ||
+      !(started >= birth && started <= birth + 60000)) return false;
+  function* entries() {
+    for (let from = end + 1, to; (to = bytes.indexOf(10, from)) !== -1; from = to + 1)
+      yield JSON.parse(bytes.toString('utf8', from, to));
+  }
+  return Boolean(archiveOrigin(entries(), row, kind));
+}
+function archiveOrigin(entries, row, kind) {
+  let editor = false, policy = false, editSource;
+  for (const entry of entries) {
+    if (entry.type === 'session' || entry.customType === 'soduwork.workspace.moved') return false;
+    if (kind === 'form' && entry.type === 'custom' && entry.customType === 'soduwork.work-entry')
+      return !entry.soduworkInherited && entry.data?.version === 1 && entry.data.owner === row.workOwner;
+    if (kind === 'task' && entry.type === 'custom' && entry.customType === 'soduwork.task.binding') {
+      const data = entry.data;
+      if (entry.soduworkInherited || !data || !row.activeTaskId) return false;
+      const legacy = data.tasks === undefined && data.activeTaskId === undefined &&
+        (data.schemaVersion === undefined || data.schemaVersion === 1);
+      const task = legacy ? data.taskId : data.activeTaskId;
+      if (typeof task !== 'string' || !task || !legacy &&
+          (!Array.isArray(data.tasks) || !data.tasks.some(item => item?.taskId === task))) return false;
+      // The allocation belongs to the first task. A later binding can change
+      // the active task only within the same verified native task list.
+      return task === row.activeTaskId || Array.isArray(row.taskIds) &&
+        row.taskIds.includes(task) && row.taskIds.includes(row.activeTaskId);
+    }
+    // Legacy app edits were account-bound desktop opens. Only trust native
+    // metadata before the first turn, never a title, user text or draft contents.
+    if (kind === 'private' && entry.type === 'custom' && entry.customType === 'soduwork.access.policy')
+      policy = !entry.soduworkInherited && entry.data?.workspaceRoot === row.cwd &&
+        Boolean(require('../access-control/policy').normalize(entry.data, row.cwd));
+    if (kind === 'private' && entry.type === 'custom' && entry.customType === 'soduwork.plugin.selection')
+      editor = !entry.soduworkInherited && entry.data?.schemaVersion === 1 &&
+        Array.isArray(entry.data.pluginIds) && entry.data.pluginIds.includes('local:app-developer');
+    if (entry.type === 'message' && entry.message?.role === 'system' && editor && policy && !entry.soduworkInherited) {
+      editSource = originalEditPath(entry.message.sections?.addendum, row.cwd);
+    }
+    if (entry.type === 'message' && entry.message?.role === 'user') {
+      const receipt = entry.message.submissionId;
+      if (kind !== 'private' || entry.soduworkInherited || typeof receipt !== 'string') return false;
+      if (/^automation-\S+$/.test(receipt)) return true;
+      if (editor && policy && editSource && /^ui-[a-z0-9]+-[a-z0-9]+$/.test(receipt)) return { editSource };
+      return false;
+    }
+  }
+  return false;
+}
+// Native Pi has already reopened the original workspace. Scope discovery
+// to the one manifest seeded by the host before the first turn.
+function originalAppEdit(manager, cwd) {
+  try {
+    if (!CHAT_REF.test(path.basename(cwd))) return;
+    const header = manager.getHeader();
+    if (header?.cwd !== cwd || header.parentSession || header.id !== manager.getSessionId()) return;
+    return archiveOrigin(manager.getEntries(), header, 'private')?.editSource;
+  } catch { return; }
+}
+function verifiedArchive(app, row, actor, binding, kind, taskArchive) {
+  const profile = app.getPath('userData'), hub = new URL(actor.identity.hub).origin;
+  const form = kind === 'form';
+  // Unstarted forms have an owner, but no execution creator or policy yet.
+  if ((!form || row.creator) && (!row.creator?.account ||
+      row.creator.account !== require('../device-auth-request').accountId(actor.identity) ||
+      new URL(row.creator.hub).origin !== hub)) return false;
+  const memory = metadata.read(profile, path.join(profile, 'session-memory-bindings', path.basename(fileFor(app, row.id))));
+  const saved = JSON.parse(memory.bytes);
+  if (memory.stat.nlink !== 1n || !Array.isArray(saved.ids) ||
+      (form && saved.owner !== row.workOwner) ||
+      (kind === 'private' && !saved.ids.length && saved.historyProtection !== 'account') ||
+      new URL(saved.hub).origin !== hub ||
+      !require('../platform-connections/runtime.cjs').scopeMatches(saved.owner, actor.identity, actor.candidates)) return false;
+  const record = require('./runtime-segments').read(app, row.id, true);
+  if (record && (record.active.adapterId !== row.adapterId || record.cwd !== row.cwd ||
+      record.deviceShared || record.deviceTransferId || record.savedCopy)) return false;
+  if (row.runtimeConversationId && (!record || row.runtimeConversationId !== row.id)) return false;
+  require('./history-access').assertOwner(app, row.id, actor, row);
+  if (binding.automationRef || binding.appEditRef) return true;
+  // After a runtime switch the index may still point to the original Pi file.
+  // Only that segment can establish how this workspace was allocated.
+  const origin = record ? record.segments.find(part => part.adapterId === 'pi' && part.sessionId === row.id) : row;
+  const nativeAdapter = record ? record.originAdapter : row.adapterId;
+  const unstartedForm = form && row.workOnly && !record && !row.adapterId;
+  if (!origin?.path || (taskArchive && taskArchive.path !== origin.path) || (nativeAdapter !== 'pi' && !unstartedForm) ||
+      (record && row.path !== record.active.path && row.path !== origin.path)) return false;
+  return piArchiveOrigin(app, { ...row, path: origin.path }, Number(BigInt(binding.identity.split(':')[2]) / 1000000n), kind);
+}
+async function remountedArchive(app, id, previous, current, archivedCwd, workRoot, recorded, localArchive, validate) {
+  if (process.platform !== 'darwin' || !localArchive.actor?.authenticated || !validate || !previous || !current ||
+      previous.scratchRef !== undefined || previous.deliveryWorkspaceKey || previous.aliases.length !== 1 ||
+      previous.aliases[0] !== current.cwd || archivedCwd !== current.cwd) return null;
+  const { actor, row, session } = localArchive;
+  const name = path.basename(current.cwd);
+  if (!workRoot || current.cwd !== path.join(workRoot, 'temp', name)) return null;
+  const requirements = require('./requirement-history-preview.cjs');
+  let kind = 'private';
+  if (row?.workOwner && FORM_REF.test(name)) kind = 'form';
+  else if (requirements.eligible(row)) kind = 'task';
+  if (kind !== 'form' && !CHAT_REF.test(name)) return null;
+  if (kind !== 'private' && (previous.automationRef || previous.appEditRef)) return null;
+  const refreshed = remountedScratch(previous, current, archivedCwd, workRoot, recorded, name);
+  if (!refreshed) return null;
+  const original = candidate => candidate?.id === id && candidate.cwd === current.cwd &&
+    requirements.localRow(candidate) && !candidate.deliveryWorkspaceKey &&
+    !candidate.continuedSavedCopy && !candidate.savedCopyRunRef &&
+    candidate.workOwner === row.workOwner && candidate.workOnly === row.workOnly &&
+    candidate.activeTaskId === row.activeTaskId && (kind === 'form' ||
+      (!candidate.workOnly && requirements.eligible(candidate) === (kind === 'task')));
+  if (!original(row) || !session?.indexedHistoryRow) return null;
+  const latest = await session.indexedHistoryRow(id);
+  if (!original(latest) || latest.path !== row.path || latest.adapterId !== row.adapterId ||
+      latest.creator?.account !== row.creator?.account || latest.creator?.hub !== row.creator?.hub) return null;
+  let taskArchive;
+  if (kind === 'task' && Array.isArray(latest.taskIds) && latest.taskIds.length > 1) {
+    // The latest binding can be far beyond the bounded allocation prefix.
+    taskArchive = (await require('../pi-session/session').historyEntry(app, id, { strict: true })).entry;
+    if (taskArchive?.id !== id || taskArchive.cwd !== current.cwd || taskArchive.activeTaskId !== latest.activeTaskId ||
+        !latest.taskIds.every(task => taskArchive.taskIds?.includes(task))) return null;
+  }
+  await validate();
+  try {
+    if (!verifiedArchive(app, latest, actor, previous, kind, taskArchive)) return null;
+    const binding = fs.lstatSync(fileFor(app, id), { bigint: true });
+    if (binding.nlink !== 1n || binding.dev !== recorded.dev || binding.ino !== recorded.ino ||
+        binding.ctimeNs !== recorded.ctimeNs || binding.mtimeNs !== recorded.mtimeNs) return null;
+  } catch { return null; }
+  // Restore only directory identity. Do not grant scratch artifact ownership.
+  return refreshed;
+}
+// Verify a remount for a protected preview without committing a new binding.
+// Execution always runs resolve again against the then-current account.
+async function previewRemount(app, row, previous, recorded, { actor, session, workRoot, validate }) {
+  if (process.platform !== 'darwin' || !validate || !workRoot) return null;
+  const current = available(previous.cwd), root = workRoot({ create: false });
+  return remountedScratch(previous, current, row.cwd, root, recorded) ||
+    remountedArchive(app, row.id, previous, current, row.cwd, root, recorded, { actor, row, session }, validate);
+}
+async function resolve(app, id, archivedCwd, { workRoot, fallback, choose, confirmReplacement, validate, localArchive } = {}) {
   let recorded;
   const previous = read(app, id, stat => { recorded = stat; });
   const source = previous?.cwd || archivedCwd || fallback?.();
@@ -146,6 +323,10 @@ async function resolve(app, id, archivedCwd, { workRoot, fallback, choose, confi
   if (refreshed) {
     await validate?.();
     return write(app, id, refreshed, previous);
+  }
+  if (localArchive) {
+    const restored = await remountedArchive(app, id, previous, current, archivedCwd, workRoot, recorded, localArchive, validate);
+    if (restored) return write(app, id, restored, previous);
   }
   let next = previous && await sibling(previous);
   if (!next) {
@@ -197,10 +378,10 @@ function rebasePolicy(policy, binding) {
 }
 function at(binding, cwd) {
   const actual = available(cwd);
-  return Boolean(actual && actual.identity === binding.identity && samePath(actual.cwd, binding.cwd));
+  return Boolean(binding && actual && actual.identity === binding.identity && samePath(actual.cwd, binding.cwd));
 }
 function ownsScratch(binding, workRoot, cwd, root = binding?.cwd) {
-  if (!binding?.scratchRef || !workRoot || !samePath(root, binding.cwd) || !at(binding, cwd)) return false;
+  if (!binding?.scratchRef || binding.automationRef || binding.appEditRef || !workRoot || !samePath(root, binding.cwd) || !at(binding, cwd)) return false;
   try {
     return require('./device-history-artifacts.cjs').isScratchDirectory(workRoot, cwd, binding.cwd, binding.scratchRef);
   } catch { return false; }
@@ -209,14 +390,14 @@ function ownsScratch(binding, workRoot, cwd, root = binding?.cwd) {
 // This verifies their original directory for capture only; it grants no policy.
 function ownsBoundScratch(binding, workRoot, cwd, root) {
   if (!binding || binding.scratchRef || binding.deliveryWorkspaceKey || binding.replaced || binding.unverifiedAliases.length ||
-      !/^chat-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(path.basename(binding.cwd))) return false;
+      !FORM_REF.test(path.basename(binding.cwd))) return false;
   return ownsScratch({ ...binding, scratchRef: path.basename(binding.cwd) }, workRoot, cwd, root);
 }
 function recoverScratch(app, row, workRoot, receipt, originAdapter) {
   if (!workRoot || !receipt?.firstTurnAt || !originAdapter) return;
   let recorded;
   const binding = read(app, row.id, stat => { recorded = stat; });
-  if (!binding || binding.scratchRef || binding.replaced || binding.unverifiedAliases.length || recorded.nlink !== 1n) return;
+  if (!binding || binding.scratchRef || binding.automationRef || binding.appEditRef || binding.replaced || binding.unverifiedAliases.length || recorded.nlink !== 1n) return;
   const artifacts = require('./device-history-artifacts.cjs');
   const window = artifacts.allocation(row, workRoot, receipt), firstTurn = artifacts.epoch(receipt.firstTurnAt);
   // Runner timestamps its user event to the second. It can precede a fractional dispatch start.
@@ -265,4 +446,4 @@ async function confirmReplacement(window, old, selected) {
   return answer.response === 1;
 }
 module.exports = { forget, capture, check, write, read, bindDelivery, resolve, matches, rebasePolicy, pick, confirmReplacement,
-  samePath, at, ownsScratch, ownsBoundScratch, recoverScratch, runnerPolicy };
+  samePath, at, originalAppEdit, previewRemount, ownsScratch, ownsBoundScratch, recoverScratch, runnerPolicy };

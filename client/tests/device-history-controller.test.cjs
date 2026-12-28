@@ -75,6 +75,18 @@ test('a revoked peer cannot cross the native submit boundary or retrieve a saved
   await assert.rejects(f.service.receive(f.mobile, 'conversation.send', message), /peer-revoked/);
 });
 
+test('paired sends stop if the source session changes before submission', async () => {
+  for (const change of [f => f.snapshot.messages.push({ text: 'another turn' }),
+    f => { f.handle.cwd = '/changed'; }, f => { f.handle.ui.selectedSkills = []; }]) {
+    const f = fixture();
+    const submit = f.conversation.send;
+    f.conversation.send = (...args) => { change(f); return submit(...args); };
+    const result = await f.service.receive(f.mobile, 'conversation.send', message);
+    assert.equal(result.ok, false);
+    assert.equal(f.sends(), 0);
+  }
+});
+
 test('late history replies are withheld after an account change', async () => {
   const f = fixture(); f.conversation.history = async () => { f.switchAccount(); return { items: [{ text: 'private' }] }; };
   await assert.rejects(f.service.receive(f.mobile, 'history.read', { id: 'session-a' }), /账号/);

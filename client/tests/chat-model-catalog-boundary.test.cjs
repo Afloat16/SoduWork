@@ -39,7 +39,7 @@ function fixture(settings = {}) {
     setAttribute() {}, removeAttribute() {}, focus() {}, contains: () => false, querySelector: () => null,
     getBoundingClientRect: () => ({ left: 200, right: 300, top: 500 }) });
   const queue = node(), pop = node(), button = node(), label = node(), wrap = node(), el = node(), field = node(), search = node();
-  search.value = '';
+  search.value = ''; search.closest = () => null;
   let markup = '';
   Object.defineProperty(pop, 'innerHTML', { get: () => markup, set(value) {
     markup = value;
@@ -49,10 +49,11 @@ function fixture(settings = {}) {
     ['input', '[data-model-search]'].includes(selector) ? search : null;
   pop.querySelectorAll = () => [];
   button.querySelector = () => label;
+  wrap.contains = target => target === search;
   wrap.querySelector = selector => selector === 'button' ? button : selector === '.nmodel-pop' ? pop : null;
   el.querySelector = selector => selector === '#nchatQueue' ? queue : selector === '#nchatModel' ? wrap : null;
   const state = { ref: 'chat', adapterId: 'qwen', model: { id: 'selected', label: 'Selected' } };
-  const requests = [], calls = [], selections = [], runtimeCalls = [], statuses = [];
+  const requests = [], calls = [], selections = [], runtimeCalls = [], statuses = [], choices = [];
   const window = { ...node(), innerWidth: 1000, innerHeight: 800, SoduWorkModelChoice: require('../core/model-choice'),
     setTimeout: settings.clock?.setTimeout || setTimeout, clearTimeout: settings.clock?.clearTimeout || clearTimeout,
     SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => {
@@ -71,15 +72,18 @@ function fixture(settings = {}) {
   if (settings.runtimeWait) window.ChatRuntimePicker = { create: () => ({
     render() {}, wait: settings.runtimeWait, reset() {}, destroy() {},
   }) };
-  vm.runInNewContext(source, { window, SoduWorkModelChoice: window.SoduWorkModelChoice, document: node(), AbortController, Date: settings.clock?.Date || Date });
+  const context = { window, SoduWorkModelChoice: window.SoduWorkModelChoice, document: node(), AbortController, Date: settings.clock?.Date || Date };
+  if (settings.sharedPicker) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose-model-picker.js'), 'utf8'), context);
+  vm.runInNewContext(source, context);
   const controls = window.ChatComposerControls.create(el, { state: () => state, say() {},
     catalogChanged: status => statuses.push(status),
     draft: { ready: () => true, destroy() {}, selectModel: (name, label) => ({ ok: true, selection: { name, model: { id: name, label } } }) },
-    modelSelected: selection => { state.selection = selection; },
+    modelSelected: (selection, explicit) => { choices.push([selection.name, explicit]); state.selection = selection; },
     modelAvailabilityChanged: selection => { state.selection = selection; } }); controls.render();
-  return { state, requests, calls, selections, field, label, controls, pop, search, runtimeCalls, statuses, button, changed: () => changed(),
+  return { state, requests, calls, choices, selections, field, label, controls, pop, search, runtimeCalls, statuses, button, changed: () => changed(),
     owner: value => { owner = value; controls.render(); },
     open: () => button.handlers.get('click')(),
+    escape: () => el.handlers.get('keydown')({ key: 'Escape', target: search, preventDefault() {}, stopPropagation() {} }),
     retry: () => pop.handlers.get('click')({ target: {
       closest: selector => selector === '[data-model-retry]' ? node() : null,
     }, preventDefault() {}, stopPropagation() {} }),
@@ -92,6 +96,113 @@ function preview(f, name, model = {}) {
     selection: { name, model: { id: name, label: name, ...model } } });
   f.controls.render();
 }
+
+test('a matching cached label is display-only and yields to the settled directory or unavailability', async () => {
+  const f = fixture();
+  Object.assign(f.state, { historyModelPending: true, historyModelLabel: 'Cached', model: null, devicePage: true });
+  f.controls.render();
+  assert.equal(f.label.textContent, 'Cached');
+  delete f.state.historyModelLabel;
+  f.changed(); f.controls.render(); await tick();
+  assert.equal(f.label.textContent, '正在加载…');
+  assert.deepEqual([f.requests.length, f.choices.length, f.state.selection], [0, 0, undefined]);
+  Object.assign(f.state, { historyModelPending: false, historyModelLabel: 'Cached', devicePage: false });
+  preview(f, 'managed'); await tick();
+  assert.equal(f.label.textContent, 'Cached');
+  f.requests[0].resolve(catalog); await tick();
+  assert.equal(f.label.textContent, 'Managed choice');
+  f.state.selection.model.unavailable = true;
+  f.state.selection.model.label = 'Offline';
+  f.controls.render();
+  assert.match(f.label.textContent, /^Offline/);
+  assert.deepEqual(f.choices, []);
+  f.controls.destroy();
+});
+
+test('a cold history shows progress instead of a bare id only until its lookup settles', async () => {
+  for (const failure of [false, true]) {
+    const f = fixture(); f.state.deferHistoryModelName = true;
+    preview(f, 'managed'); await tick();
+    assert.equal(f.label.textContent, '正在加载…');
+    if (failure) f.requests[0].reject(Error('offline'));
+    else f.requests[0].resolve(catalog);
+    await tick();
+    assert.equal(f.label.textContent, failure ? 'managed' : 'Managed choice');
+    assert.equal(f.requests.length, 1); assert.deepEqual(f.choices, []);
+    f.controls.destroy();
+  }
+});
+
+test('a saved manual preview binding never falls back to a same-name model on another provider', async () => {
+  const f = fixture();
+  Object.assign(f.state, { devicePreview: true, draftOnly: true, deviceModelSelected: true,
+    selection: { name: 'managed', providerId: 'original', model: { id: 'managed', label: 'Original' } } });
+  f.controls.render(); await tick();
+  const other = { usable: [{ name: 'managed', providerId: 'other', label: 'Other' }] };
+  f.requests[0].resolve({ ...other, managedCatalogStale: true }); await tick();
+  assert.equal(f.label.textContent, 'Original');
+  assert.equal(f.state.selection.model.unavailable, undefined);
+  const open = f.open(); await tick(); f.requests[1].resolve(other); await open;
+  assert.equal(f.state.selection.providerId, 'original');
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.equal(f.controls.modelCatalogState().missing, true);
+  assert.match(f.field.innerHTML, /aria-selected="false" data-model-name="managed" data-model-provider="other"/);
+  await assert.rejects(f.controls.waitForSelection(), { code: 'MODEL_UNAVAILABLE' });
+  assert.deepEqual(f.choices, []); assert.deepEqual(f.selections, []); f.controls.destroy();
+});
+
+test('configured models hidden by missing credentials remain recoverable without a manual replacement', async () => {
+  for (const [name, source] of [
+    ['managed', { providers: [{ id: 'provider', keySet: false, modelDefs: [{ name: 'managed' }] }] }],
+    ['local:private', { myModels: [{ id: 'local:private', name: 'private', localOnly: true, providerId: 'device:provider' }] }],
+    ['local:provider:legacy', { myModels: [{ id: 'local:opaque', name: 'legacy', localOnly: true, providerId: 'device:provider' }] }],
+    ['managed', { usable: [{ name: 'managed', providerId: 'provider', available: false }] }],
+  ]) {
+    const f = fixture();
+    f.state.selection = { name, providerId: 'provider', model: { id: name, label: 'Original' } };
+    const denied = f.controls.waitForAccess(); await tick();
+    f.requests[0].resolve({ usable: [], ...source });
+    await assert.rejects(denied, { code: 'MODEL_UNAVAILABLE' });
+    assert.equal(f.state.selection.model.missing, undefined);
+    assert.equal(f.label.textContent, 'Original');
+    const restored = f.controls.waitForAccess(); await tick();
+    f.requests[1].resolve({ usable: [{ name, providerId: 'provider', label: 'Restored' }] });
+    assert.equal(await restored, true);
+    assert.equal(f.label.textContent, 'Restored');
+    assert.deepEqual(f.choices, []); assert.deepEqual(f.selections, []); f.controls.destroy();
+  }
+});
+
+test('a bound Codex model is preserved across retryable, cold and incomplete account reads', async () => {
+  for (const response of [{ ok: true, models: [], catalogAvailable: true, retryable: true },
+    { ok: true, models: [], catalogAvailable: false, nativeDefaultAvailable: true },
+    { ok: true, models: [{ id: 'other' }] }, { ok: false, models: [], catalogAvailable: true }]) {
+    const f = fixture({ nativeEffort: true, runtimeModels: () => response });
+    f.state.adapterId = 'codex'; f.controls.render(); await f.open();
+    assert.equal(f.label.textContent, 'Selected');
+    assert.equal(f.controls.modelCatalogState().blocked, false);
+    assert.deepEqual(f.choices, []); assert.deepEqual(f.selections, []); f.controls.destroy();
+  }
+});
+
+test('only a complete vendor account catalog can establish a missing vendor binding', async () => {
+  let retryable = true;
+  const f = fixture({ sharedPicker: true,
+    runtimes: () => ({ ok: true, runtimes: [{ id: 'qwen', modelMode: 'managed', vendorModels: true }] }),
+    runtimeModels: () => ({ ok: true, catalogAvailable: true, models: [{ id: 'other' }], retryable }) });
+  const name = 'vendor::qwen::saved';
+  f.state.selection = { name, model: { id: name, label: 'Saved' } };
+  const first = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve(catalog);
+  await assert.rejects(first, { code: 'MODEL_CATALOG_UNAVAILABLE' });
+  assert.equal(f.label.textContent, 'Saved');
+  retryable = false;
+  const second = f.controls.waitForAccess(); await tick();
+  f.requests[1].resolve({ usable: [], managedCatalogUnavailable: true });
+  await assert.rejects(second, { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.deepEqual(f.selections, []); f.controls.destroy();
+});
 
 test('opening an authorized history shows the saved choice immediately and refreshes its exact Hub label', async () => {
   const f = fixture(); preview(f, 'managed');
@@ -106,14 +217,16 @@ test('opening an authorized history shows the saved choice immediately and refre
 test('an authoritative deletion blocks preview continuation until the user explicitly picks a model', async () => {
   const f = fixture(); preview(f, 'deleted-hub', { label: 'Old choice' }); await tick();
   f.requests[0].resolve(catalog); await tick();
-  assert.match(f.label.textContent, /不可用/); assert.equal(f.state.selection.model.unavailable, true);
-  const send = f.controls.waitForAccess(); await tick(); f.requests[1].resolve(catalog);
-  await assert.rejects(send, { code: 'MODEL_UNAVAILABLE' }); assert.equal(f.state.selection.name, 'deleted-hub');
-  const open = f.open(); await tick(); f.requests[2].resolve(catalog); await open;
+  assert.equal(f.label.textContent, '模型不存在'); assert.equal(f.state.selection.model.missing, true);
+  await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+  await assert.rejects(f.controls.waitForSelection(), { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.state.selection.name, 'deleted-hub');
+  const open = f.open(); await tick(); f.requests[1].resolve(catalog); await open;
   assert.match(f.field.innerHTML, /Managed choice/);
   await f.pop.handlers.get('click')({ stopPropagation() {}, target: {
     closest: selector => selector === '[data-model-name]' ? { dataset: { modelName: 'managed' } } : null } });
   assert.equal(f.state.selection.name, 'managed'); assert.deepEqual(f.selections, [], 'preview choices must not mutate a live handle');
+  assert.deepEqual(f.choices, [['managed', true]]);
   const ready = f.controls.waitForAccess(); await tick(); f.requests.at(-1).resolve(catalog);
   assert.equal(await ready, true); f.controls.destroy();
 });
@@ -143,7 +256,7 @@ test('a model change refreshes a visible local history label and marks deletion 
   f.changed(); await tick(); assert.equal(f.requests.length, 1);
   f.requests[0].resolve(catalog); await tick(); assert.equal(f.label.textContent, 'Private choice');
   f.changed(); await tick(); f.requests[1].resolve({ usable: [{ name: 'replacement', label: 'Alternative' }] }); await tick();
-  assert.match(f.label.textContent, /不可用/); assert.equal(f.state.selection.name, 'local:private');
+  assert.equal(f.label.textContent, '模型不存在'); assert.equal(f.state.selection.name, 'local:private');
   assert.equal(f.state.selection.model.unavailable, true); assert.deepEqual(f.selections, []); f.controls.destroy();
 });
 
@@ -227,7 +340,7 @@ test('a custom account-mode agent still releases Send after a cancelled turn res
 });
 
 test('late existing-chat model catalogs cannot overwrite a newer directory or another account', async () => {
-  const f = fixture(); const first = f.open(); await tick(); f.changed(); await tick();
+  const f = fixture(); f.state.model = null; const first = f.open(); await tick(); f.changed(); await tick();
   f.requests[1].resolve({ usable: [{ name: 'fresh', label: 'Fresh' }] }); await tick();
   f.requests[0].resolve({ usable: [{ name: 'old', label: 'Old' }] }); await first;
   assert.match(f.field.innerHTML, /Fresh/); assert.doesNotMatch(f.field.innerHTML, />Old</);
@@ -281,17 +394,19 @@ test('legacy aliases use the resolved account and withhold a check if both label
   }
 });
 
-test('a confirmed local model deletion selects the first usable replacement but storage failure does not', async () => {
+test('a confirmed local model deletion clears the active choice, while storage failure preserves it', async () => {
   const f = fixture(); f.state.selection = { name: 'local:private', model: { id: 'local:private', label: 'Private model', localOnly: true } };
   const opened = f.open(); await tick(); f.requests[0].resolve(catalog); await opened;
   assert.equal(f.state.selection.model.unavailable, undefined);
   f.changed(); await tick(); f.requests[1].reject(Error('Secure storage unavailable')); await tick();
   assert.equal(f.state.selection.model.unavailable, undefined, 'a failed lookup is not a deletion');
   f.changed(); await tick(); f.requests[2].resolve({ usable: [{ name: 'managed', label: 'Hub default' }] }); await tick();
-  assert.equal(f.state.selection.name, 'managed');
-  assert.equal(f.state.selection.model.unavailable, undefined);
-  assert.deepEqual(f.selections, [{ ref: 'chat', name: 'managed' }]);
-  assert.equal(f.label.textContent, 'Hub default');
+  assert.equal(f.state.selection.name, 'local:private');
+  assert.equal(f.state.selection.model.missing, true);
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.equal(f.controls.modelCatalogState().blocked, true);
+  assert.doesNotMatch(f.field.innerHTML, /aria-selected="true"/);
 });
 
 test('a catalog requested before an explicit model change cannot invalidate the new selection', async () => {
@@ -304,7 +419,32 @@ test('a catalog requested before an explicit model change cannot invalidate the 
   assert.equal(f.label.textContent, 'New model');
 });
 
-test('removing an active local image model selects an available replacement through normal IPC', async () => {
+test('Pi image selections match only the provider embedded in the image key', async () => {
+  const f = fixture({ sharedPicker: true });
+  const original = { providerId: 'service-a', name: 'image-v1', label: 'Original image' };
+  const other = { ...original, providerId: 'service-b', label: 'Other image' };
+  const name = require('../core/model-choice').imageKey(original);
+  f.state.adapterId = 'pi';
+  f.state.selection = { name, model: { id: original.name, providerId: original.providerId, modality: 'image' } };
+  f.controls.render();
+  const opened = f.open(); await tick();
+  f.requests[0].resolve({ usable: [], mediaUsable: { image: [other, original] } }); await opened;
+  assert.match(f.field.innerHTML, /aria-selected="true" data-model-name="image::service-a::image-v1"/);
+  assert.match(f.field.innerHTML, /aria-selected="false" data-model-name="image::service-b::image-v1"/);
+  const ready = f.controls.waitForAccess(); await tick();
+  f.requests[1].resolve({ usable: [], mediaUsable: { image: [other, original] } });
+  assert.equal(await ready, true);
+  const denied = f.controls.waitForAccess(); await tick();
+  f.requests[2].resolve({ usable: [], mediaUsable: { image: [other] } });
+  await assert.rejects(denied, { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.state.selection.name, name);
+  assert.equal(f.state.selection.model.missing, true);
+  assert.doesNotMatch(f.field.innerHTML, /aria-selected="true"/);
+  assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
+
+test('removing an active local image model cannot silently switch to a chat model', async () => {
   const f = fixture(), reference = 'local:model-0123456789abcdef0123456789abcdef';
   const choice = 'image::private::' + reference;
   f.state.adapterId = 'pi';
@@ -314,13 +454,14 @@ test('removing an active local image model selects an available replacement thro
   await opened;
   assert.equal(f.state.selection.model.unavailable, undefined);
   f.changed(); await tick(); f.requests[1].resolve({ usable: [{ name: 'managed', label: 'Hub model' }], mediaUsable: { image: [] } }); await tick();
-  assert.equal(f.state.selection.name, 'managed');
-  assert.equal(f.state.selection.model.id, 'managed');
-  assert.equal(f.state.selection.model.unavailable, undefined);
-  assert.equal(f.label.textContent, 'Hub model');
+  assert.equal(f.state.selection.name, choice);
+  assert.equal(f.state.selection.model.id, reference);
+  assert.equal(f.state.selection.model.missing, true);
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.deepEqual(f.selections, []);
 });
 
-test('sending refreshes the directory and replaces a removed choice with the first local model', async () => {
+test('sending refreshes the directory and refuses to replace a removed choice with a local model', async () => {
   const f = fixture();
   f.state.selection = { name: 'managed', model: { id: 'managed', label: 'Managed' } };
   const opened = f.open(); await tick(); f.requests[0].resolve(catalog); await opened;
@@ -328,9 +469,9 @@ test('sending refreshes the directory and replaces a removed choice with the fir
   const ready = f.controls.waitForAccess(); await tick();
   f.requests[1].resolve({ usable: [{ name: 'hub-other' }, { name: 'local:first', localOnly: true },
     { name: 'local:second', localOnly: true }] });
-  assert.equal(await ready, true);
-  assert.deepEqual(f.selections, [{ ref: 'chat', name: 'local:first' }]);
-  assert.equal(f.state.selection.name, 'local:first');
+  await assert.rejects(ready, { code: 'MODEL_UNAVAILABLE', message: '模型不存在' });
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.state.selection.name, 'managed');
 });
 
 test('an existing conversation without a selected model chooses the first local row instead of a Hub default', async () => {
@@ -340,6 +481,7 @@ test('an existing conversation without a selected model chooses the first local 
     { name: 'local:second', localOnly: true }], defaultModels: { qwen: 'hub' } });
   assert.equal(await pending, true);
   assert.equal(f.state.selection.name, 'local:first');
+  assert.deepEqual(f.choices, [['local:first', undefined]]);
   assert.deepEqual(f.selections, [{ ref: 'chat', name: 'local:first' }]);
 });
 
@@ -388,6 +530,7 @@ test('a partial Hub catalog preserves a local choice and allows an explicitly se
 
 test('a same-scope directory refresh preserves the pending IPC acknowledgement and revalidates before send readiness', async () => {
   const request = deferred(), f = fixture({ selectModel: () => request.promise });
+  f.state.model = null;
   const pending = f.controls.waitForAccess(); await tick(); f.requests[0].resolve(catalog); await tick();
   f.changed(); await tick(); f.requests[1].resolve(catalog); await tick();
   request.resolve({ ok: true, selection: { name: 'local:private', model: { id: 'local:private' } } });
@@ -402,6 +545,7 @@ test('a same-scope directory refresh preserves the pending IPC acknowledgement a
 test('a delayed automatic choice cannot overwrite a newer explicit choice or a different owner', async () => {
   for (const changeOwner of [false, true]) {
     const request = deferred(), f = fixture({ selectModel: () => request.promise });
+    f.state.model = null;
     const pending = f.controls.waitForAccess(); await tick(); f.requests[0].resolve(catalog); await tick();
     f.state.selection = { name: 'new-choice', model: { id: 'new-choice' } };
     if (changeOwner) f.owner('hub/device/bob');
@@ -421,10 +565,17 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
   const empty = f.controls.waitForAccess(); await tick(); f.requests[1].resolve({ usable: [] });
   await assert.rejects(empty, { code: 'MODEL_UNAVAILABLE' }); assert.deepEqual(f.selections, []);
   assert.equal(f.state.selection.model.unavailable, true);
-  const restored = f.controls.waitForAccess(); await tick();
+  const restored = f.open(); await tick();
   f.requests[2].resolve({ usable: [{ name: 'local:first' }, { name: 'local:private', localOnly: true }] });
-  assert.equal(await restored, true);
-  assert.equal(f.state.selection.name, 'local:private', 'A restored current model stays selected even when it is not first');
+  await restored;
+  await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.doesNotMatch(f.field.innerHTML, /aria-selected="true"/);
+  assert.deepEqual(f.selections, []);
+  await f.pop.handlers.get('click')({ stopPropagation() {}, target: {
+    closest: selector => selector === '[data-model-name]' ? { dataset: { modelName: 'local:private' } } : null } });
+  assert.equal(f.state.selection.name, 'local:private');
+  assert.equal(f.controls.modelCatalogState().blocked, false);
   assert.equal(f.state.selection.model.unavailable, undefined);
   assert.deepEqual(f.selections, [{ ref: 'chat', name: 'local:private' }]);
 });
@@ -432,6 +583,7 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
 test('consecutive sends reuse a confirmed model until a directory change', async () => {
   const f = fixture();
   const ready = f.controls.waitForAccess(); await tick();
+  assert.equal(f.requests[0].options.retryManagedRead, true);
   f.requests[0].resolve({ usable: [{ name: 'selected' }], revision: 'catalog-v1' });
   assert.equal(await ready, true);
   for (let i = 0; i < 10; i++) assert.equal(await f.controls.waitForAccess(), true);
@@ -439,8 +591,10 @@ test('consecutive sends reuse a confirmed model until a directory change', async
   f.changed(); await tick();
   const changed = f.controls.waitForAccess(); await tick();
   f.requests[1].resolve({ usable: [{ name: 'replacement' }], revision: 'catalog-v2' });
-  assert.equal(await changed, true);
-  assert.equal(f.state.selection.name, 'replacement');
+  await assert.rejects(changed, { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.state.selection.name, 'selected');
+  assert.equal(f.controls.modelCatalogState().missing, true);
+  assert.deepEqual(f.selections, []);
 });
 test('local text and image sends reuse a verified device revision while Hub is offline', async () => {
   for (const image of [false, true]) {
@@ -572,14 +726,188 @@ test('timed-out model discovery cannot apply a late replacement and a later send
   assert.equal(await retry, true);
 });
 
+test('a confirmed managed selection can send when catalog discovery times out', async () => {
+  const time = clock(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', model: { id: 'selected', label: 'Selected' } };
+  const pending = f.controls.waitForAccess(); await tick();
+  time.expire();
+  assert.equal(await pending, true);
+  assert.equal(f.state.selection.name, 'selected');
+  assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
+
+test('only an unchanged live managed selection can outlast a directory timeout', async () => {
+  for (const [label, patch, runtime = { modelMode: 'managed' }] of [
+    ['draft', { ref: '', draftOnly: true }],
+    ['preview without a saved model', { draftOnly: true, devicePreview: true }],
+    ['device page', { devicePage: true }],
+    ['restoring history', { restoringHistory: true }],
+    ['unknown model mode', {}, {}],
+    ['account runtime', {}, { modelMode: 'account' }],
+    ['pending selection', { selection: { name: 'selected', pending: true, model: { id: 'selected' } } }],
+    ['unavailable model', { selection: { name: 'selected', model: { id: 'selected', unavailable: true } } }],
+    ['vendor model', { selection: { name: 'selected', model: { id: 'selected', modelSource: 'vendor' } } }],
+    ['local model', { selection: { name: 'local:private', model: { id: 'private', localOnly: true } } }],
+    ['placeholder', { selection: { name: 'selected', model: { id: '' } } }],
+  ]) {
+    const time = timeline(), f = fixture({ clock: time, runtimeModels: () => new Promise(() => {}),
+      runtimes: () => ({ ok: true, runtimes: [{ id: 'qwen', ...runtime }] }) });
+    Object.assign(f.state, { selection: { name: 'selected', model: f.state.model } }, patch);
+    const result = f.controls.waitForAccess().catch(error => error.code);
+    await tick(); await time.advance(12000);
+    assert.equal(await result, 'MODEL_CATALOG_TIMEOUT', label);
+    assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
+
+test('a slow Hub cannot block a confirmed local model or admit a missing device choice', async () => {
+  for (const image of [false, true]) for (const status of ['present', 'missing', 'unreadable', 'different provider', 'different model']) {
+    const time = timeline(), f = fixture({ clock: time });
+    const row = { name: 'local:model-' + 'b'.repeat(32), providerId: 'device:one', localOnly: true };
+    const name = image ? require('../core/model-choice').imageKey(row) : row.name;
+    f.state.adapterId = 'pi';
+    f.state.selection = { name, providerId: row.providerId, model: {
+      id: status === 'different model' ? 'local:other' : row.name, localOnly: true,
+    } };
+    const send = f.controls.waitForAccess().catch(error => error.code);
+    await tick();
+    const rows = status === 'missing' ? [] : [{ ...row, providerId: status === 'different provider' ? 'device:two' : row.providerId }];
+    f.requests[0].options.onLocalCatalog?.(status === 'unreadable' ? null :
+      { usable: image ? [] : rows, mediaUsable: { image: image ? rows : [] } });
+    await time.advance(12000);
+    assert.equal(await send, status === 'present' ? true : 'MODEL_CATALOG_TIMEOUT', status);
+    assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
+
+test('a late first local read cannot undo the retry that found the selected model missing', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  const row = { name: 'local:model-' + 'b'.repeat(32), providerId: 'device:one', localOnly: true };
+  f.state.selection = { name: row.name, model: { id: row.name, localOnly: true } };
+  f.changed(); await tick(); await time.advance(13000);
+  const send = f.controls.waitForAccess().catch(error => error.code);
+  await tick();
+  f.requests[1].options.onLocalCatalog({ usable: [] });
+  f.requests[0].options.onLocalCatalog({ usable: [row] });
+  await time.advance(11000);
+  assert.equal(await send, 'MODEL_CATALOG_TIMEOUT');
+  f.controls.destroy();
+});
+
+test('a failed picker change during preflight cannot fall back to sending on the previous model', async () => {
+  const time = timeline(), f = fixture({ clock: time, selectModel: () => ({ ok: false }) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const send = f.controls.waitForAccess().catch(error => error.code);
+  await tick();
+  await f.pop.handlers.get('click')({ target: { closest: selector => selector === '[data-model-name]'
+    ? { dataset: { modelName: 'next' } } : null }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(f.selections.length, 1);
+  await time.advance(12000);
+  assert.equal(await send, 'MODEL_CATALOG_TIMEOUT');
+  f.controls.destroy();
+});
+
+test('a providerless selection does not inherit the previous active model provider while reading the catalog', async () => {
+  const f = fixture({ clock: timeline() });
+  f.state.model = { id: 'previous', providerId: 'old-provider' };
+  f.state.selection = { name: 'local:private', model: { id: 'local:private', localOnly: true } };
+  const send = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve(catalog); await tick();
+  assert.equal(f.requests.length, 1);
+  assert.equal(await send, true);
+  assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
+
+test('an earlier runtime lookup cannot authorize a new timed-out lookup', async () => {
+  let first = true;
+  const time = timeline(), f = fixture({ clock: time, runtimes: () => first
+    ? { ok: true, runtimes: [{ id: 'qwen', modelMode: 'managed' }] } : new Promise(() => {}) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const initial = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve({ usable: [{ name: 'selected' }] });
+  assert.equal(await initial, true);
+  first = false;
+  const refused = assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_CATALOG_TIMEOUT' });
+  await tick(); await time.advance(12000); await refused;
+  f.controls.destroy();
+});
+
+test('a late directory retry cannot change the model after a send was admitted on timeout', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const send = f.controls.waitForAccess(); await tick(); await time.advance(12000);
+  assert.equal(await send, true);
+  f.requests[1].resolve({ usable: [{ name: 'replacement' }] }); await tick();
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.state.selection.name, 'selected');
+  assert.equal(f.state.selection.model.unavailable, true);
+  f.controls.destroy();
+});
+
+test('a late catalog can refresh an admitted provider selection without switching it', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', providerId: 'b', model: f.state.model };
+  const send = f.controls.waitForAccess(); await tick(); await time.advance(12000);
+  assert.equal(await send, true);
+  f.requests[1].resolve({ usable: [
+    { name: 'selected', providerId: 'a', label: 'Other account' },
+    { name: 'selected', providerId: 'b', label: 'Current account' },
+  ] });
+  await tick();
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.state.selection.model.label, 'Current account');
+  assert.equal(f.state.selection.providerId, 'b');
+  f.controls.destroy();
+});
+
+test('a stale snapshot cannot resurrect a confirmed deletion on the next timeout', async () => {
+  const time = timeline(), f = fixture({ clock: time, selectModel: () => ({ ok: false }) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const failed = assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+  await tick(); f.requests[0].resolve({ usable: [{ name: 'replacement' }] }); await failed;
+  assert.equal(f.state.selection.model.unavailable, true);
+  f.state.selection = { name: 'selected', model: f.state.model };
+  f.changed(); await tick(); await time.advance(24000);
+  f.controls.render();
+  await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.equal(f.selections.length, 0);
+  f.controls.destroy();
+});
+
+test('a provider change or an unacknowledged picker click blocks the shared retry timeout', async () => {
+  for (const click of [false, true]) {
+    const time = timeline(), selected = deferred(), f = fixture({ clock: time, selectModel: () => selected.promise });
+    f.state.selection = { name: 'selected', providerId: 'a', model: f.state.model };
+    f.changed(); await tick(); await time.advance(13000);
+    const result = f.controls.waitForAccess().catch(error => error.code);
+    await tick();
+    if (click) {
+      void f.pop.handlers.get('click')({ target: { closest: selector => selector === '[data-model-name]'
+        ? { dataset: { modelName: 'next' } } : null }, preventDefault() {}, stopPropagation() {} });
+      await tick();
+      assert.equal(f.selections.length, 1);
+    } else f.state.selection.providerId = 'b';
+    await time.advance(11000);
+    assert.equal(await result, 'MODEL_CATALOG_TIMEOUT');
+    selected.resolve({ ok: false }); await tick();
+    f.controls.destroy();
+  }
+});
+
 test('selection timeout retains the in-flight mutation and requires its acknowledgement before retry admission', async () => {
   const time = clock(), selection = deferred(), f = fixture({ clock: time, selectModel: () => selection.promise });
+  f.state.model = null;
   const pending = f.controls.waitForAccess();
   const rejected = assert.rejects(pending, { code: 'MODEL_SELECTION_UNCONFIRMED', message: /仍在确认中/ });
   await tick(); f.requests[0].resolve({ usable: [{ name: 'local:replacement', localOnly: true }] }); await tick();
   assert.equal(f.selections.length, 1);
   time.expire(); await rejected;
-  assert.equal(f.state.model.id, 'selected'); assert.equal(f.state.selection, undefined);
+  assert.equal(f.state.model, null); assert.equal(f.state.selection, undefined);
   let ready = false;
   const retry = f.controls.waitForAccess().then(value => { ready = value; return value; }); await tick();
   assert.equal(ready, false); assert.equal(f.requests.length, 1); assert.equal(f.selections.length, 1);
@@ -608,6 +936,7 @@ test('catalog failures are actionable when the picker is closed without exposing
 test('sending during a background automatic selection surfaces its failure instead of silently returning false', async () => {
   for (const superseded of [false, true]) {
     const selection = deferred(), f = fixture({ selectModel: () => selection.promise });
+    f.state.model = null;
     f.changed(); await tick(); f.requests[0].resolve({ usable: [{ name: 'local:replacement', localOnly: true }] }); await tick();
     const pending = f.controls.waitForAccess();
     const rejected = assert.rejects(pending, { code: 'MODEL_SELECTION_FAILED', message: /模型切换未能确认/ });
@@ -620,9 +949,10 @@ test('sending during a background automatic selection surfaces its failure inste
   }
 });
 
-test('a failed automatic replacement keeps the remaining models listed for manual choice', async () => {
+test('a failed automatic initial selection keeps the remaining models listed for manual choice', async () => {
   for (const thrown of [false, true]) {
     const selection = deferred(), f = fixture({ selectModel: () => selection.promise });
+    f.state.model = null;
     const opened = f.open(); await tick();
     f.requests[0].resolve({ usable: [{ name: 'local:replacement', localOnly: true, label: 'Replacement' }] }); await tick();
     // The directory is already painted while the automatic replacement waits.
@@ -774,6 +1104,7 @@ test('an account change during automatic retry prevents old models from entering
 test('a pending model selection shows the loaded directory without replaying the mutation', async () => {
   const time = timeline(), selection = deferred();
   const f = fixture({ clock: time, selectModel: () => selection.promise });
+  f.state.model = null;
   const opened = f.open(); await tick();
   f.requests[0].resolve({ usable: [{ name: 'local:replacement', label: 'Replacement' }] }); await tick();
   assert.match(f.field.innerHTML, /Replacement/);
@@ -837,13 +1168,32 @@ test('an open Codex chat distinguishes a cold Runner from an empty list and reco
   assert.doesNotMatch(f.pop.innerHTML, /data-native-refresh|data-native-catalog-note/);
   const click = key => f.pop.handlers.get('click')({ stopPropagation() {}, target: { closest: selector => selector === key } });
   await click('[data-native-list]'); await tick();
-  assert.match(f.button.title, /暂未提供可切换的模型/);
+  assert.equal(f.button.title, '模型不存在');
   assert.doesNotMatch(f.field.innerHTML, /data-model-name=/);
   assert.equal(f.state.selection.name, 'saved');
   f.changed(); await tick();
   assert.match(f.field.innerHTML, /Found model/);
+  assert.equal(f.label.textContent, '模型不存在');
+  await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
   assert.deepEqual(refs, ['chat', 'chat', 'chat']);
   assert.deepEqual(f.selections, []);
+});
+
+test('Escape closes a missing-model picker and returns focus instead of opening absent effort settings', async () => {
+  const f = fixture({ nativeEffort: true, runtimeModels: () => ({
+    ok: true, catalogAvailable: true, models: [{ id: 'other' }],
+  }) });
+  const focus = [];
+  f.button.focus = () => focus.push('button');
+  f.search.focus = () => focus.push(f.pop.dataset.modelView);
+  f.state.adapterId = 'codex'; f.controls.render(); await f.open();
+  assert.equal(f.pop.hidden, false);
+  assert.equal(f.pop.dataset.modelView, 'models');
+  assert.doesNotMatch(f.pop.innerHTML, /data-native-back/);
+  f.escape();
+  assert.equal(f.pop.hidden, true);
+  assert.deepEqual(focus.slice(-2), ['models', 'button']);
+  f.controls.destroy();
 });
 
 test('an open Codex chat admits an empty selection only with current account default evidence', async () => {
@@ -864,5 +1214,55 @@ test('an open Codex chat admits an empty selection only with current account def
   f.state.selection = { name: 'denied', model: { id: 'denied', unavailable: true } };
   await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
   assert.equal(f.state.selection.name, 'denied');
+  f.controls.destroy();
+});
+
+test('a device text page waits for explicit interaction before loading model choices', async () => {
+  const f = fixture();
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true, model: null });
+  f.controls.render();
+  f.changed();
+  await tick();
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
+  const opened = f.open();
+  await tick();
+  assert.equal(f.requests.length, 1);
+  f.requests[0].resolve(catalog);
+  await opened;
+  f.controls.destroy();
+});
+
+for (const ownerHistory of [false, true]) test('a settings change can clear a bound model without choosing another' +
+    (ownerHistory ? ' on a protected preview' : ' on a device page'), async () => {
+  const f = fixture();
+  f.state.devicePage = true;
+  preview(f, 'deleted');
+  if (ownerHistory) Object.assign(f.state, { ownerHistory: true, devicePreview: false, draftOnly: false });
+  await tick();
+  assert.equal(f.requests.length, 0);
+  f.changed(); await tick();
+  f.requests[0].resolve({ usable: [], managedCatalogUnavailable: true }); await tick();
+  assert.equal(f.label.textContent, 'deleted');
+  f.changed(); await tick();
+  f.requests[1].resolve(catalog); await tick();
+  assert.equal(f.label.textContent, '模型不存在');
+  assert.equal(f.controls.modelCatalogState().blocked, true);
+  assert.deepEqual(f.choices, []);
+  f.controls.destroy();
+});
+
+test('settling a device picker before activation waits for the click without an extra catalog read', async () => {
+  const choice = deferred(), f = fixture({ runtimeWait: () => choice.promise });
+  Object.assign(f.state, { devicePage: true, devicePreview: true, draftOnly: true });
+  f.controls.render();
+  let settled = false;
+  const waiting = f.controls.waitForSelection().then(ok => { settled = true; return ok; });
+  await tick();
+  assert.equal(settled, false);
+  choice.resolve(true);
+  assert.equal(await waiting, true);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.runtimeCalls.length, 0);
   f.controls.destroy();
 });

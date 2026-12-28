@@ -8,14 +8,23 @@ const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { check, hash, ROOT } = require('../../tools/check-third-party.cjs');
 const { collect, packages, distributionReview } = require('../scripts/prepare-third-party.cjs');
+const mitText = fs.readFileSync(path.join(ROOT, 'third-party/licenses/pi-LICENSE.txt'), 'utf8');
 function temp(t) { const root = fs.mkdtempSync(path.join(os.tmpdir(), 'license-test-')); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; }
 function write(root, name, text) { const dest = path.join(root, name); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, text); return dest; }
 function pkg(root, name, extra = {}) { const dir = path.join(root, 'node_modules', name); write(dir, 'package.json', JSON.stringify({ name, version: '1.0.0', license: 'MIT', ...extra })); return dir; }
 function manifest() { return { notices: [], runtimeNoticeOverrides: [], runtimeNoticeReviews: [] }; }
 test('reviewed repository notice snapshots and release wiring are intact', () => assert.deepEqual(check().errors, []));
+test('desktop metadata and the packaged license follow the project license', () => {
+  const pkg = require('../package.json');
+  assert.equal(pkg.license, 'SEE LICENSE IN LICENSE');
+  assert.equal(require('../package-lock.json').packages[''].license, pkg.license);
+  assert.equal(hash(path.join(ROOT, 'client/LICENSE')), hash(path.join(ROOT, 'LICENSE')));
+  assert.ok(pkg.build.files.includes('LICENSE'));
+  assert.ok(pkg.build.extraResources.some(row => row.from === '../LICENSE' && row.to === 'LICENSE.txt'));
+});
 test('complete README license is preserved verbatim, not reduced to SPDX metadata', t => {
   const root = temp(t), dir = pkg(root, 'readme-license');
-  const original = '# Usage\n' + fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8');
+  const original = '# Usage\n' + mitText;
   write(dir, 'README.md', original);
   const rows = collect([dir], root, path.join(root, 'out'), manifest());
   assert.equal(rows[0].status, 'notice-collected');
@@ -30,8 +39,7 @@ test('truncated README license phrases are not treated as complete permission', 
 
 test('wrapped original MIT text with single quotes remains complete and is copied verbatim', t => {
   const root = temp(t), dir = pkg(root, 'wrapped-license');
-  const original = fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8')
-    .replace(/"AS IS"/g, "'AS IS'").replace(/ /g, '\n');
+  const original = mitText.replace(/"AS IS"/g, "'AS IS'").replace(/ /g, '\n');
   write(dir, 'README.md', original);
   const rows = collect([dir], root, path.join(root, 'out'), manifest());
   assert.equal(fs.readFileSync(path.join(root, 'out', rows[0].notices[0]), 'utf8'), original);
@@ -57,7 +65,7 @@ test('packaging hook checks distribution before downloads and records internal b
   write(root, 'third-party/manifest.json', JSON.stringify({...manifest(), piVersion: '1.0.0'}));
   for (const name of ['@earendil-works/pi-coding-agent', '@cordisjs/core', 'cosmokit', 'openai', 'ssh2', 'asn1', 'bcrypt-pbkdf', 'safer-buffer', 'tweetnacl']) {
     const dir = pkg(client, name);
-    write(dir, 'LICENSE', fs.readFileSync(path.join(ROOT, 'LICENSE')));
+    write(dir, 'LICENSE', mitText);
   }
   const env = {}, exported = {exports: {}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../scripts/prepare-third-party.cjs'), 'utf8'), {

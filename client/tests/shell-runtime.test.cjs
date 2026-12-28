@@ -91,6 +91,29 @@ function temporary(t) {
 
 const healthy = () => ({ status: 0, stdout: 'SODUWORK_SHELL_OK\n' });
 
+test('idle warmup never launches the configured or PATH shell when the bundle is missing', async t => {
+  const root = temporary(t);
+  const configuredPath = fixture(root, 'custom/bash.exe');
+  const launches = [];
+  const options = { resourceRoot: root, clientRoot: root, platform: 'win32', configuredPath,
+    env: { PATH: path.dirname(configuredPath) },
+    run: async file => { launches.push(file); return healthy(); } };
+  await runtime.resolveAsync({ ...options, bundledOnly: true });
+  assert.deepEqual(launches, []);
+  assert.equal((await runtime.resolveAsync(options)).shellPath, configuredPath);
+  assert.deepEqual(launches, [configuredPath]);
+});
+
+test('idle warmup skips Bash startup scripts', async t => {
+  const root = temporary(t);
+  fixture(root, 'shell/bin/bash.exe');
+  let launches = 0;
+  await runtime.resolveAsync({ resourceRoot: root, clientRoot: root, bundledOnly: true,
+    platform: 'win32', env: { Bash_Env: 'startup.sh' },
+    run: async () => { launches++; return healthy(); } });
+  assert.equal(launches, 0);
+});
+
 test('async preparation prefers the bundle, hides its probe and does not launch discovery', async t => {
   const root = temporary(t);
   const bundled = fixture(root, 'resources/shell/bin/bash.exe');

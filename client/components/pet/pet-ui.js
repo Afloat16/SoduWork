@@ -26,8 +26,13 @@ function _humanErr(e, fallback) {
 let bubbleTimer = null;
 let bubbleUndoTimer = null;
 let bubbleVisible = false;
+let bubbleEventId = '';
 function hidePetBubble() {
   bubbleVisible = false;
+  if (bubbleEventId) {
+    bubbleEventId = '';
+    globalThis.syncPetAction?.();
+  }
   const bubble = document.getElementById('petBubble');
   if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
   if (bubbleUndoTimer) { clearTimeout(bubbleUndoTimer); bubbleUndoTimer = null; }
@@ -55,9 +60,19 @@ function _petViewportIntersection(area) {
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
 }
 
-function showPetNotice(msg, dur = 5000) {
+function showPetNotice(msg, dur = 5000, eventId = '') {
   if (!canShowPetNotice()) { hidePetBubble(); return false; }
-  return _showPetBubble(msg, dur);
+  const shown = _showPetBubble(msg, dur);
+  if (shown && bubbleVisible && typeof eventId === 'string' && eventId) {
+    bubbleEventId = eventId;
+    const target = globalThis.syncPetAction?.();
+    // A newly assigned reviewer may get the invitation without a task update.
+    // The store coalesces reads and only publishes the current account's tasks.
+    if (!target && eventId.startsWith('review:') && typeof Store !== 'undefined') {
+      void Store.refreshTasks?.();
+    }
+  }
+  return shown;
 }
 
 function _showPetBubble(msg, dur) {
@@ -262,17 +277,6 @@ function playRemindChime() {
   } catch (e) { /* Continue silently when audio is unavailable. */ }
 }
 
-/* Blink animation. */
-function blink() {
-  pet.classList.add('blinking');
-  setTimeout(() => pet.classList.remove('blinking'), 130);
-}
-let _blinkTimer = null;
-function _scheduleBlink() {
-  const delay = 3000 + Math.random() * 4500;
-  _blinkTimer = setTimeout(() => { blink(); _scheduleBlink(); }, delay);
-}
-
 /* Stable layout dimensions also work while the pet is display:none. Reserve its
    full awake size rather than clamping against a transient idle animation. */
 function _petPositionSize() {
@@ -281,8 +285,13 @@ function _petPositionSize() {
   const style = getComputedStyle(pet);
   const baseWidth = pet.offsetWidth || parseFloat(style.width) || 72;
   const baseHeight = pet.offsetHeight || parseFloat(style.height) || 72;
-  return { width: baseWidth * scale, height: baseHeight * scale,
-    insetX: (baseWidth - baseWidth * scale) / 2, insetY: (baseHeight - baseHeight * scale) / 2 };
+  // Persist all styles relative to the original 72px box. Switching to a
+  // portrait keeps the bottom center fixed, including across window sync.
+  const shiftX = pet.dataset?.companionId ? (72 - baseWidth) / 2 : 0;
+  const shiftY = pet.dataset?.companionId ? (72 - baseHeight) * (1 + scale) / 2 : 0;
+  return { width: baseWidth * scale, height: baseHeight * scale, shiftX, shiftY,
+    insetX: shiftX + (baseWidth - baseWidth * scale) / 2,
+    insetY: shiftY + (baseHeight - baseHeight * scale) / 2 };
 }
 
 function _petPositionDisplay(x, y, size) {
@@ -345,10 +354,27 @@ function _placePetPosition(x, y, display, size, persist) {
     persist = false;
   }
   const nx = point.x, ny = point.y;
-  pet.style.right = 'auto';
-  pet.style.bottom = 'auto';
-  pet.style.left = nx + 'px';
-  pet.style.top = ny + 'px';
+  if (dragging) {
+    // Move the existing layer directly. The independent translate property
+    // composes with the pet's UI scale and bypasses its transform transition.
+    const delta = (nx + size.shiftX - _dragLeft) + 'px ' + (ny + size.shiftY - _dragTop) + 'px';
+    if (pet.style.translate !== delta) pet.style.translate = delta;
+    // Only a visible notice needs layout. Coalesce its measurement separately
+    // so the pointer never waits for a frame or forces a synchronous reflow.
+    if (bubbleVisible && _dragBubbleFrame === null) {
+      _dragBubbleFrame = requestAnimationFrame(() => {
+        _dragBubbleFrame = null;
+        positionPetBubble();
+      });
+    }
+    return;
+  }
+  if (pet.style.translate) pet.style.translate = '';
+  const left = (nx + size.shiftX) + 'px', top = (ny + size.shiftY) + 'px';
+  if (pet.style.right !== 'auto') pet.style.right = 'auto';
+  if (pet.style.bottom !== 'auto') pet.style.bottom = 'auto';
+  if (pet.style.left !== left) pet.style.left = left;
+  if (pet.style.top !== top) pet.style.top = top;
   if (persist) {
     const anchor = display.id != null ? { displayId: display.id, offsetX: nx - area.x, offsetY: ny - area.y,
       displayX: display.x, displayY: display.y, scaleX: display.scaleX || 1, scaleY: display.scaleY || 1,
@@ -357,7 +383,7 @@ function _placePetPosition(x, y, display, size, persist) {
     cfg.hubX = nx; cfg.hubY = ny;
     if (anchor) cfg.petAnchor = anchor;
     else delete cfg.petAnchor;
-    if (persist === 'user') { if (changed) saveCfg(); }
+    if (persist === 'user') { if (changed) saveCfg('hubX', 'hubY'); }
     else _persistPetPlacementLocally({ hubX: nx, hubY: ny, petAnchor: anchor || undefined });
   }
   positionPetBubble();
@@ -365,10 +391,13 @@ function _placePetPosition(x, y, display, size, persist) {
 
 /* Save only primary work-area positions; pointer capture and drag thresholds stay
    with the existing gesture handlers. Gaps and taskbars are not resting places. */
-function setPetPos(x, y) {
+function setPetPos(x, y, commit = true) {
   if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
-  const size = _petPositionSize(), display = _petPositionDisplay(x, y, size);
-  _placePetPosition(x, y, display, size, typeof hasOverlayDisplayInfo !== 'function' || hasOverlayDisplayInfo() ? 'user' : false);
+  // Drag frames only paint. Measure again on release before saving the final anchor.
+  const size = commit ? _petPositionSize() : (_dragSize ??= _petPositionSize());
+  const display = _petPositionDisplay(x, y, size);
+  const persist = commit && (typeof hasOverlayDisplayInfo !== 'function' || hasOverlayDisplayInfo());
+  _placePetPosition(x, y, display, size, persist ? 'user' : false);
 }
 
 function clampPetIntoView() {
@@ -382,7 +411,7 @@ function clampPetIntoView() {
 function _keepRingOnScreen() {
   if (!pet) return;
   const btns = pet.querySelectorAll('.ring-btn');
-  if (!btns.length) return;
+  if (!btns.length || !btns[0].getClientRects().length) return;
   /*
    * Compute final button centers from layout coordinates and scaled ring offsets. Measuring
    * during the opening animation would underestimate their final extent.
@@ -416,19 +445,38 @@ let petPointerId = null;
 let releasePetPointer = null;
 let dragOX = 0, dragOY = 0;       /* Initial pointer coordinates. */
 let dragPX = 0, dragPY = 0;       /* Initial pet coordinates. */
-let dragEndTime = 0;
-let _dragFrame = null;
+let _dragLeft = 0, _dragTop = 0;  /* Fixed layout origin until release. */
+let _dragBubbleFrame = null;
+let _dragSize = null;
 let _pendX = 0, _pendY = 0;
 let _downOnRing = false;   /* Track whether pointerdown targeted a ring action. */
+let _pressedPetAction = null;
+
+function _isPetControlClick(e) {
+  return e.ctrlKey && /Mac/.test(globalThis.navigator?.platform || '');
+}
 
 function _onPetPointerDown(e) {
-  if (e.button !== 0 || petPointerId !== null) return;
+  if (e.button !== 0 || petPointerId !== null || _isPetControlClick(e)) return;
+  if (e.target?.closest?.('#petUnreadBadge')) return;
+  if (e.target?.closest?.('#petActionBadge')) {
+    _pressedPetAction = globalThis.CompanionActivity?.action(bubbleEventId);
+    return;
+  }
   petPointerId = e.pointerId;
   dragOX = e.clientX;
   dragOY = e.clientY;
-  const rect = pet.getBoundingClientRect();
-  dragPX = rect.left;
-  dragPY = rect.top;
+  _dragLeft = pet.offsetLeft;
+  _dragTop = pet.offsetTop;
+  if (pet.dataset?.companionId && typeof _petPositionSize === 'function') {
+    _dragSize = _petPositionSize();
+    dragPX = _dragLeft - _dragSize.shiftX;
+    dragPY = _dragTop - _dragSize.shiftY;
+  } else {
+    const rect = pet.getBoundingClientRect();
+    dragPX = rect.left;
+    dragPY = rect.top;
+  }
   dragging = false;
   _downOnRing = !!(e.target && e.target.closest && e.target.closest('#petRing'));
   /*
@@ -464,37 +512,37 @@ function _onPetPointerMove(e) {
      */
     if (typeof beginOverlayDrag === 'function') beginOverlayDrag();
     pet.classList.add('dragging');
+    globalThis.CompanionHost?.drag(true);
     if (typeof armGrabCursor === 'function') armGrabCursor(true);   /* Activate the drag cursor immediately once dragging starts. */
     pet.classList.remove('ring-open'); /* Hide the action ring while dragging. */
     pet.style.transform = '';          /* Clear the temporary ring offset before moving the pet. */
   }
   _pendX = dragPX + dx;
   _pendY = dragPY + dy;
-  /* Throttle updates to animation frames. */
-  if (_dragFrame) return;
-  _dragFrame = requestAnimationFrame(() => {
-    _dragFrame = null;
-    /* Use the same scaled primary-work-area constraint during every drag frame. */
-    setPetPos(_pendX, _pendY);
-    /* Move the task area with the pet without moving the pet back from task layout. */
-
-  });
+  setPetPos(_pendX, _pendY, false);
 }
 
 /*
  * Task-area visibility participates in Electron's existing interactive hit-testing; avoid
  * unpaired overlay-depth changes for simple clicks.
  */
-let _clickTimer = null;
-
 function _onPetPointerUp(e) {
   if (petPointerId === null || (e && e.pointerId !== petPointerId)) return;
+  // Chromium can deliver the release ahead of the last move. A cancellation,
+  // blur or missing button must still use the last known pressed position.
+  if (dragging && e?.type === 'pointerup' && e.button === 0 &&
+      Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+    const x = dragPX + (e.clientX - dragOX), y = dragPY + (e.clientY - dragOY);
+    if (x !== _pendX || y !== _pendY) {
+      _pendX = x;
+      _pendY = y;
+      setPetPos(x, y, false);
+    }
+  }
   petPointerId = null;
   const wasDragging = dragging;
-  // A release can arrive before the next animation frame; retain its last move.
-  if (wasDragging) {
-    setPetPos(_pendX, _pendY);
-  }
+  if (_dragBubbleFrame !== null) { cancelAnimationFrame(_dragBubbleFrame); _dragBubbleFrame = null; }
+  _dragSize = null;
   dragging = false;
   dragOX = dragOY = 0;
   pet.classList.remove('dragging');
@@ -508,42 +556,75 @@ function _onPetPointerUp(e) {
    * Shrink only after an actual drag to balance expandForOverlay. Shrinking before a click
    * would reenable passthrough and swallow ring actions.
    */
-  if (wasDragging && typeof endOverlayDrag === 'function') endOverlayDrag();
-  if (wasDragging) shrinkFromOverlay();
   if (wasDragging) {
-    dragEndTime = Date.now();
-    /*
-     * Keep the pet visible after dragging and move the task area with it; task controls own
-     * task-view visibility.
-     */
-
+    if (typeof endOverlayDrag === 'function') endOverlayDrag();
+    shrinkFromOverlay();
+    globalThis.CompanionHost?.drag(false);
+    // Replace the temporary translation with the saved layout position once.
+    setPetPos(_pendX, _pendY);
+  } else if (!_downOnRing && e?.type === 'pointerup' && e.button === 0) {
+    globalThis.CompanionHost?.click();
   }
-  /*
-   * The pet body does not toggle task views. Ring actions control task visibility;
-   * double-click opens notifications. Preserve _downOnRing for drag handling.
-   */
-  if (_dragFrame) { cancelAnimationFrame(_dragFrame); _dragFrame = null; }
 }
 
 function _onPetPointerBlur() {
   _onPetPointerUp();
 }
 
-/* Double-click opens notifications; dock actions own task and creation entry points. */
-function _onPetDblClick(e) {
-  if (Date.now() - dragEndTime < 350) return; /* Ignore double-click immediately after dragging. */
-  if (e && e.target && e.target.closest && e.target.closest('#petRing')) return;
-  /* Cancel any pending single-click timer to avoid double-click flicker. */
-  if (_clickTimer) { clearTimeout(_clickTimer); _clickTimer = null; }
+function _onPetContextMenu(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (petPointerId !== null || dragging || ((e.buttons & 1) && !_isPetControlClick(e)) ||
+      e.target?.closest?.('#petRing, #petUnreadBadge, #petActionBadge')) return;
+  globalThis.CompanionHost?.resetClicks?.();
+  globalThis.CompanionMenu?.open(e);
+}
+
+function _onPetBadgeClick(e) {
+  e.stopPropagation();
+  if (e.currentTarget.hidden || e.detail > 1 || petPointerId !== null || dragging) return;
+  globalThis.CompanionHost?.resetClicks?.();
   if (typeof openNoticeEntry === 'function') openNoticeEntry();
   else if (typeof openNoticePanel === 'function') openNoticePanel();
+}
+
+function syncPetAction() {
+  const badge = document.getElementById('petActionBadge');
+  if (!badge) return;
+  const target = globalThis.CompanionActivity?.action(bubbleEventId);
+  if (badge.hidden !== !target) badge.hidden = !target;
+  if (!target) return;
+  const label = target.kind === 'review' ? '查看待验收需求' : target.kind === 'chat' ? '打开待确认会话' : '查看待办';
+  const title = globalThis.SoduWorkI18n?.translateText(label) || label;
+  if (badge.title !== title) {
+    badge.title = title;
+    badge.setAttribute('aria-label', title);
+  }
+  return target;
+}
+
+function _onPetActionClick(e) {
+  e.stopPropagation();
+  const pressed = _pressedPetAction;
+  _pressedPetAction = null;
+  if (e.currentTarget.hidden || e.detail > 1 || petPointerId !== null || dragging) return;
+  const target = globalThis.CompanionActivity?.action(bubbleEventId);
+  // A new delivery can replace the pending review without changing the task ID.
+  if (!target || (e.detail && (pressed?.kind !== target.kind || pressed.id !== target.id ||
+      pressed.reviewRequestId !== target.reviewRequestId || pressed.reviewArtifactId !== target.reviewArtifactId))) return;
+  globalThis.CompanionHost?.resetClicks?.();
+  if (target.kind === 'chat') return void globalThis.openPiChatEntry?.(target.id);
+  const route = { requirementId: target.id, focusApproval: true };
+  if (target.reviewRequestId) route.reviewRequestId = target.reviewRequestId;
+  if (target.reviewArtifactId) route.reviewArtifactId = target.reviewArtifactId;
+  if (!globalThis.WinSync?.routeToWorkWindow('history', route)) globalThis.openDetailEntry?.(target.id);
 }
 
 /* Update pet state. */
 function updatePet() {
   if (!pet) return;
   const unfinished = tasks.filter(t => t.status === 'todo' || t.status === 'doing');
-  const doing = tasks.filter(t => t.status === 'doing');
+  const doing = tasks.some(t => t.status === 'doing' && globalThis.CompanionActivity?.canReportTaskWork(t) !== false);
   const allDone = tasks.length > 0 && unfinished.length === 0;
 
   const remind = cfg.remind && cfg.remind !== 'off' && unfinished.length > 0;
@@ -556,9 +637,11 @@ function updatePet() {
   /* Rebuild the SVG when character or gender changes. */
   renderPetSVG(cfg.gender);
 
-  /* Render lightweight branded feedback from the same authoritative task state. */
+  /* Static orbs keep their existing task and reminder behavior. */
+  const soduWorkState = allDone ? 'complete' : (doing ? 'working' : (unfinished.length ? 'ready' : 'resting'));
+  if (globalThis.CompanionActivity) globalThis.CompanionActivity.sync(tasks);
+  else globalThis.CompanionHost?.sync(soduWorkState);
   if (typeof SoduWorkPetSkin !== 'undefined' && SoduWorkPetSkin.setState) {
-    const soduWorkState = allDone ? 'complete' : (doing.length ? 'working' : (unfinished.length ? 'ready' : 'resting'));
     SoduWorkPetSkin.setState(soduWorkState);
   }
 
@@ -570,15 +653,23 @@ function updatePet() {
 
 /* The task ring action toggles the task UI and sidebar while keeping the pet visible. */
 function _toggleTasks() {
-  cfg.tasksOn = (cfg.tasksOn === false);   /* Toggle false to true; all other values, including undefined, become false. */
-  saveCfg();
+  cfg.dockVisible = !(cfg.dockVisible === true && cfg.tasksOn !== false);
+  cfg.tasksOn = true;
+  saveCfg('dockVisible', 'tasksOn');
 
   _syncSidebar();
-  if (typeof petSay === 'function') petSay(cfg.tasksOn === false ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
+  if (typeof petSay === 'function') petSay(!cfg.dockVisible ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
 }
 /* Restore saved position and visibility state. */
 function restorePetPos() {
   if (!pet) return;
+  // A resize, style change or late startup restore must keep the live drag point
+  // and remeasure its bounds without restoring or saving stale coordinates.
+  if (dragging) {
+    _dragSize = null;
+    setPetPos(_pendX, _pendY, false);
+    return;
+  }
   /* Clear obsolete cfg.docked state so legacy edge docking cannot hide the pet. */
   if (cfg.docked) { cfg.docked = false; _persistPetPlacementLocally({ docked: false }); }
   const size = _petPositionSize(), saved = Number.isFinite(cfg.hubX) && Number.isFinite(cfg.hubY);
@@ -607,7 +698,9 @@ function restorePetPos() {
     y + size.insetY + size.height <= area.y + area.height + rounding;
   // Legacy secondary-screen locations and invalid points use the same friendly
   // primary-screen default as first launch. Valid primary positions stay put.
-  if (!saved || anchor && !sameDisplay || !inside) {
+  const canClampPortrait = size.shiftY && x >= area.x && y >= area.y &&
+    x < area.x + area.width && y < area.y + area.height;
+  if (!saved || anchor && !sameDisplay || (!inside && !canClampPortrait)) {
     x = area.x + area.width - 24 - size.width - size.insetX;
     y = area.y + area.height - 24 - size.height - size.insetY;
   }
@@ -623,6 +716,7 @@ function _bindPetEvents() {
     soduWorkAPI.onOverlayWindowBlur(() => {
 
       closeDockMore();
+      globalThis.CompanionMenu?.close();
       const menu = document.querySelector('.ctx-menu.show');
       if (menu) menu.classList.remove('show');
       if (typeof _syncSidebar === 'function') _syncSidebar();
@@ -638,7 +732,9 @@ function _bindPetEvents() {
    * Register document pointer listeners on pointerdown so dragging continues outside the
    * pet's bounds.
    */
-  pet.addEventListener('dblclick', _onPetDblClick);
+  pet.addEventListener('contextmenu', _onPetContextMenu);
+  document.getElementById('petUnreadBadge')?.addEventListener('click', _onPetBadgeClick);
+  document.getElementById('petActionBadge')?.addEventListener('click', _onPetActionClick);
   /* Prevent native image and selection dragging. */
   pet.addEventListener('dragstart', e => e.preventDefault());
   pet.addEventListener('transitionend', positionPetBubble);
@@ -659,9 +755,10 @@ function _bindPetEvents() {
 
 /* Global dragend cleanup removes stale drag styles. */
 document.addEventListener('dragend', () => {
-  dragging = false;
-  dragOX = dragOY = 0;
-  if (_dragFrame) { cancelAnimationFrame(_dragFrame); _dragFrame = null; }
+  if (petPointerId !== null) {
+    _onPetPointerBlur();
+    return;
+  }
   document.querySelectorAll('.dragging').forEach(el => el.classList.remove('dragging'));
   shrinkFromOverlay();
 });
@@ -687,11 +784,9 @@ if (document.readyState === 'loading') {
     _bindPetEvents();
     _syncSidebar();
     restorePetPos();
-    _scheduleBlink();
   });
 } else {
   _bindPetEvents();
   _syncSidebar();
   restorePetPos();
-  _scheduleBlink();
 }

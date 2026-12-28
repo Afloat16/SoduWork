@@ -1,0 +1,4 @@
+.ws-fork-history.nchat-inner { margin:0 auto; background:none; color:inherit; line-height:inherit; border-radius:0 }
+.ws-fork-page { display:contents }
+.ws-fork-page [data-turn-hidden],
+.ws-fork-page [data-turn-process]:not(:has(.ndelivery,.noutput-library,[data-output-image],[data-output-video])) { display:none!important }

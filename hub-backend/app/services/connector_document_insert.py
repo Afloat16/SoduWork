@@ -1,10 +1,10 @@
 """Single-record Redis and MongoDB writes on a scoped database connection."""
 import json
 
-from .connector_database_extra import InputError
+from .connector_database_extra import InputError, mongo_id_options
 
 
-def create_text(conn, key, text, ttl):
+def create_text(conn, key, text, ttl, *, allow_read=False):
     from redis.exceptions import (
         AuthenticationError,
         ConnectionError,
@@ -19,6 +19,8 @@ def create_text(conn, key, text, ttl):
     except ResponseError:
         raise InputError("Redis 拒绝新增，请检查账号在该前缀的写入权限和实例写入状态") from None
     except (ConnectionError, TimeoutError):
+        if not allow_read:
+            raise InputError("Redis 新增结果待确认，未授权回读，请核对原键，不要重复新增") from None
         try:
             current = conn.getrange(key, 0, len(text.encode("utf-8")))
             matches = current == text.encode("utf-8")
@@ -58,7 +60,7 @@ def validation_hint(detail, path=""):
     return f"字段 {path[:160]} 不符合集合规则" if path else ""
 
 
-def insert_document(db, name, document):
+def insert_document(db, name, document, *, allow_read=False):
     from bson import ObjectId, json_util
     from bson.errors import InvalidDocument
     from pymongo.errors import (
@@ -105,8 +107,11 @@ def insert_document(db, name, document):
     except (InvalidDocument, OverflowError):
         raise InputError("字段值无法保存为 BSON，请检查字段名称和数值范围") from None
 
+    if not allow_read:
+        raise InputError("MongoDB 新增结果待确认，未授权回读，请核对原文档，不要重复新增")
     try:
-        found = collection.find_one({"_id": record["_id"]}, {"_id": 1}) is not None
+        key = record["_id"]
+        found = collection.find_one({"_id": key}, {"_id": 1}, **mongo_id_options(key)) is not None
     except PyMongoError:
         found = False
     if generated_id and found:

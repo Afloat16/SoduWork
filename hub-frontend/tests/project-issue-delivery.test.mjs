@@ -129,3 +129,33 @@ test('project delivery serializes settings and manual synchronization through th
   assert.deepEqual(calls[1], ['sync', 'fixture-repository'])
   assert.match(JSON.stringify(page.render()), /本次已同步 2 条新需求/)
 })
+
+test('project delivery chart includes items awaiting review and excludes closed items from progress', async t => {
+  setLocale('zh-CN')
+  const tasks = [
+    { status: 'done' }, { status: 'done', archivedAt: 100 }, { status: 'cancel' },
+    { status: 'doing', requirementStage: 'reviewing' }, { status: 'doing' },
+    { status: 'todo', requirementStage: 'intake' }, { status: 'todo', requirementStage: 'ready' },
+  ].map((task, id) => ({ ...task, id }))
+  const page = await createComponentHarness(new URL('../src/screens/Projects.jsx', import.meta.url), {
+    exportName: 'ProjectOverview', privateExports: ['ProjectOverview'],
+    props: { project: { tasks }, repos: [], owners: [] },
+    dependencies: {
+      './repository-catalog-search.js': {}, '../api.js': {}, '../BusinessRecords.jsx': {},
+      '../FilterControls.jsx': {}, '../ui.jsx': { Icon: 'Icon' }, './DevFlowCfg.jsx': {},
+      './Skills.jsx': {}, './ProjectIssueDelivery.jsx': {}, './project-governance.css': {},
+      './project-detail.css': {},
+      './requirement-governance.js': await import('../src/screens/requirement-governance.js'),
+    },
+  })
+  t.after(page.unmount)
+  page.render()
+  const segmentTotals = () => Object.fromEntries(page.nodes(node => node.type === 'span' && node.props['data-phase'])
+    .map(node => [node.props['data-phase'], node.props.style.flexGrow]))
+  const progress = () => page.nodes(node => node.props.role === 'progressbar')[0].props['aria-valuenow']
+  assert.equal(progress(), 20)
+  assert.deepEqual(segmentTotals(), { delivered: 1, reviewing: 1, delivering: 1, ready: 1, preparing: 1 })
+  page.render({ project: { tasks: [] }, repos: [], owners: [] })
+  assert.equal(progress(), 0)
+  assert.deepEqual(segmentTotals(), {})
+})

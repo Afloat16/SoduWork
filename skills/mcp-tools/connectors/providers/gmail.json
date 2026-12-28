@@ -1,9 +1,23 @@
 {
   "schemaVersion": 1,
   "id": "gmail",
+  "accountLogin": {
+    "family": "google",
+    "scopes": ["openid", "https://www.googleapis.com/auth/gmail.readonly"],
+    "pinned": true
+  },
+  "conversationResult": {
+    "list": "list_messages",
+    "items": "messages",
+    "id": "id",
+    "get": "get_message",
+    "argument": "message_id",
+    "page": { "argument": "page_token", "next": "nextPageToken" }
+  },
+  "conversationWriteTool": "send_message",
   "name": "Gmail",
   "category": "沟通协作",
-  "description": "Gmail 通用连接器：标签列表、邮件列表、邮件详情、发送邮件。基于 Gmail API v1，OAuth 访问令牌由用户安全填入。",
+  "description": "Gmail 通用连接器：标签列表、邮件列表、邮件详情、发送邮件。基于 Gmail API v1，支持浏览器登录只读访问或手动填写访问令牌。",
   "officialDocs": [
     "https://developers.google.com/gmail/api/reference/rest/v1/users.labels/list",
     "https://developers.google.com/gmail/api/reference/rest/v1/users.messages/list",
@@ -160,6 +174,18 @@
             "type": "string",
             "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
             "description": "已授权 Gmail 账号的发件地址"
+          },
+          "reply": {
+            "type": "object",
+            "description": "回复时由宿主根据原邮件填写。新邮件省略，禁止猜测原邮件标识。",
+            "additionalProperties": false,
+            "properties": {
+              "messageId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10,128}$", "maxLength": 128 },
+              "threadId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{10,128}$", "maxLength": 128 },
+              "inReplyTo": { "type": "string", "minLength": 5, "maxLength": 512 },
+              "references": { "type": "string", "minLength": 5, "maxLength": 4096 }
+            },
+            "required": ["messageId", "threadId", "inReplyTo", "references"]
           }
         },
         "required": [
@@ -174,7 +200,8 @@
         "to": "$to",
         "subject": "$subject",
         "body": "$body",
-        "from": "$from"
+        "from": "$from",
+        "reply": "$reply"
       },
       "readOnly": false,
       "bodyEncoding": "gmail"
@@ -182,7 +209,7 @@
   ],
   "limitations": [
     "静态定义并经格式与来源核验，未做真实连接实测。",
-    "访问令牌约 1 小时过期，需用户安全填入并手动更新；自动续期为宿主侧适配项，本连接器未实现。",
+    "浏览器登录仅支持读取，由 Hub 自动续期。发送邮件需要另用具有发信权限的手动令牌，过期后须自行更新。",
     "send_message 的 raw 参数由运行器将 to/subject/body 组装为 RFC 2822 消息后 base64url 编码，不得以明文注入。",
     "发送需要 gmail.send scope，读取需要 gmail.readonly；scope 不足时 API 返回 403。",
     "send_message 为写入操作，必须获得用户明确授权后由运行器执行；本定义不执行任何请求。"

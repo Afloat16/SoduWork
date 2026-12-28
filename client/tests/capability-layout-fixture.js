@@ -75,7 +75,7 @@
   window.fixtureState = {
     skills: empty ? [] : skills, templates: empty ? [] : templates, plugins: empty ? [] : plugins,
     categories, mcp: { company: empty ? [] : company, personal: empty ? [] : personal,
-      enabledCompany: empty ? [] : ['企业知识库', '团队日历'] }, mcpSubmissions: [], skillSubmissions: {},
+      enabledCompany: empty ? [] : ['企业知识库', '团队日历'] }, skillSubmissions: {},
   };
   const state = window.fixtureState;
   const catalog = () => clone({ skills: state.skills, mcpTemplates: state.templates,
@@ -128,11 +128,6 @@
         type: 'http', url: 'https://import.fixture.invalid/mcp', enabled: false, canEdit: true, canDelete: true };
       state.mcp.personal.push(item); return { imported: [clone(item)], importedRows: [clone(item)] };
     },
-    shareMyMcp: async (id, name) => {
-      record('shareMyMcp', { id, name }); const item = { id, name, status: 'pending', note: '' };
-      state.mcpSubmissions.push(item); return { item: clone(item) };
-    },
-    myMcpSubmissions: async () => ({ items: clone(state.mcpSubmissions) }),
     deleteMyMcpServer: async id => {
       const item = state.mcp.personal.find(row => row.id === id);
       if (!item?.canDelete || item.builtIn) throw Error('内置连接不能删除');

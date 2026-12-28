@@ -1,7 +1,4 @@
-/*
- * AI-team shell, task-workspace states, and notifications. Office layout and execution
- * conversations have separate stylesheets.
- */
+/* Shared workspace panel and notification styles. */
 .desk-panel{
   /* Use the full workspace window. Native topmost behavior is managed separately from this layout. */
   position:fixed;z-index:66;
@@ -11,46 +8,6 @@
   opacity:0;pointer-events:none;transition:opacity .16s ease;
 }
 .desk-panel.show{opacity:1;pointer-events:auto}
-.dk-main{flex:1;display:flex;min-height:0}
-.dk-body{
-  flex:1;min-width:0;min-height:0;overflow:auto;
-  padding:14px 26px 28px;scrollbar-width:thin;
-}
-.dk-body::-webkit-scrollbar{width:5px}
-.dk-body::-webkit-scrollbar-thumb{background:var(--bg-3);border-radius:3px}
-.dk-body>*{max-width:1180px;margin-left:auto;margin-right:auto}
-/* Explain why the view is empty and how to populate it. */
-.dk-blank{
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
-  padding:80px 20px;text-align:center;color:var(--ink-4);line-height:1.7;
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
-}
-.dk-blank b{color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-md) * var(--font-scale,1)))}
-.dk-lost p{max-width:420px;margin:0}
-.dk-lost-open{
-  margin-top:6px;padding:7px 16px;border:1px solid var(--line-2);border-radius:8px;
-  background:var(--bg-1);color:var(--ink-2);
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
-}
-.dk-lost-open:hover{background:var(--bg-2)}
-.dk-blank span{color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)))}
-/* Return from task details. */
-.dk-back{
-  border:none;background:none;color:var(--ink-4);padding:0 0 12px;font-family:inherit;
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
-}
-.dk-back:hover{color:var(--accent)}
-
-
-
-.dk-head{display:flex;align-items:center;justify-content:space-between;padding:16px 22px 13px;border-bottom:1px solid var(--line-2);flex-shrink:0}
-.dk-title{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-lg) * var(--font-scale,1)));font-weight:700;color:var(--ink)}
-.dk-sub{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:400;color:var(--ink-4);margin-left:8px}
-.dk-close{border:none;background:none;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-md) * var(--font-scale,1)));padding:3px 7px;border-radius:var(--r-sm)}
-.dk-close:hover{background:var(--bg-2);color:var(--ink-2)}
-
-/* Shared TaskTrace renders execution history. */
-.dk-detail{display:flex;flex-direction:column}
 
 .notice-panel{
   position:fixed;z-index:66;top:50%;left:50%;
@@ -79,9 +36,6 @@
 .np-read{color:var(--s-done)}.np-delivered{color:var(--accent)}.np-accepted{color:var(--ink-5)}
 .np-body::-webkit-scrollbar{width:5px}
 .np-body::-webkit-scrollbar-thumb{background:var(--bg-3);border-radius:3px}
-
-
-
 
 html[data-desk-panel="workspace"] .np-body{padding:14px 26px 30px}
 html[data-desk-panel="workspace"] :is(.np-day,.np-row){max-width:760px;margin-left:auto;margin-right:auto}

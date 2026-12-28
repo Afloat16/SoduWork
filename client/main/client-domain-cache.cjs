@@ -130,7 +130,7 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
     }
     finally { if (entry.running === work) entry.running = null; schedule(domain, entry, captured); }
   }
-  async function read(domain, expected, report = () => {}, fresh = false) {
+  async function read(domain, expected, report = () => {}, fresh = false, options = {}) {
     if (!Object.hasOwn(DOMAINS, domain)) throw Error('不支持的同步目录');
     const captured = await capture(expected);
     const pushed = () => domain === 'models' && discovery.modelCatalog?.(captured.identity);
@@ -145,7 +145,14 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
     let entry = entries.get(domain);
     if (!entry) { entry = { version: 0, loadedVersion: -1, usedAt: now(), at: 0, timer: null, running: null }; entries.set(domain, entry); }
     entry.usedAt = now();
-    if (entry.error && entry.errorUntil > now()) throw entry.error;
+    if (entry.error && entry.errorUntil > now()) {
+      if (domain === 'models' && options.allowStale === true && entry.value !== undefined) {
+        return structuredClone({ ...entry.value, catalogStale: true,
+          catalogErrorCode: entry.error.code || 'MODEL_CATALOG_UNAVAILABLE',
+          catalogRetryAt: entry.errorUntil });
+      }
+      throw entry.error;
+    }
     const ttl = confirmed ? reconcileMs : DOMAINS[domain].legacyMs;
     // Inbox authorization can change without an account/device change or push.
     // Revalidate explicit message reads before their revision is used to prune
@@ -162,6 +169,10 @@ function create({ identityOf, fetch = fetchWithDeviceAuthRetry, discovery = requ
       const catalog = pushed();
       if (catalog) return structuredClone(catalog);
       if (typeof error.networkOnline === 'boolean') report(error.networkOnline);
+      if (domain === 'models' && options.allowStale === true && entry.value !== undefined) {
+        return structuredClone({ ...entry.value, catalogStale: true,
+          catalogErrorCode: error.code || 'MODEL_CATALOG_UNAVAILABLE', catalogRetryAt: entry.errorUntil });
+      }
       throw error;
     }
   }
@@ -234,11 +245,17 @@ function install({ app, ipcMain, webContents, deviceAuth, modelsChanged = () => 
         await cache.recoverModelFailure(expected);
         return { ok: true };
       }
-      const value = action === 'read' ? await cache.read(domain, expected, value => { online = value; }, domain === 'models' && (options === true || options?.fresh === true))
+      const value = action === 'read' ? await cache.read(domain, expected, value => { online = value; }, domain === 'models' && (options === true || options?.fresh === true),
+        { allowStale: domain === 'models' && options?.allowStale === true })
         : await cache.invalidate(domain, expected);
       return { ok: true, value, online };
     }
-    catch (error) { return { ok: false, reason: error.message, status: error.status, code: error.code, body: error.httpBody, online }; }
+    catch (error) {
+      // A cached network failure may be retried without reporting a new
+      // connectivity event. Never infer an outage from a missing HTTP status.
+      return { ok: false, reason: error.message, status: error.status, code: error.code, body: error.httpBody, online,
+        ...(domain === 'models' && error.networkOnline === false ? { networkFailure: true } : {}) };
+    }
   });
   app.once('will-quit', () => cache.close());
   return cache;

@@ -43,6 +43,7 @@ for (const input of ['omitted', 'empty']) test('Runner pins an ' + input + ' loc
     assert.equal(resumed.snapshot().modelSelection.name, first, change);
     if (deleted) {
       assert.equal(resumed.snapshot().modelSelection.model.unavailable, true);
+      assert.equal(resumed.snapshot().modelSelection.model.missing, undefined, 'an unreadable store cannot prove removal');
       const rejected = await resumed.send({ text: 'Do not silently change this model' }).completion;
       assert.equal(rejected.ok, false); assert.match(rejected.reason, /已删除或不可用/);
       assert.equal(rpc.some(row => row.op === 'job.dispatch' || row.op === 'job.comment'), false);
@@ -119,6 +120,7 @@ for (const input of ['omitted', 'empty']) test('real Pi SDK persists an ' + inpu
     assert.equal(handle.snapshot().modelSelection.name, a, change);
     if (change === 'deleted') {
       assert.equal(handle.snapshot().modelSelection.model.unavailable, true);
+      assert.equal(handle.snapshot().modelSelection.model.missing, true);
       const rejected = await handle.submit('Keep the deleted model blocked', []).completion;
       assert.equal(rejected.ok, false); assert.match(rejected.reason, /已删除或不可用/);
     }

@@ -14,6 +14,7 @@ const shareArchive = require('./zip-archive');
 const pluginDrafts = require('../pi-session/plugin-draft-candidates');
 const draftPages = require('./draft-page-preview.cjs');
 const versions = require('./runtime-artifacts.cjs');
+const { epoch } = require('./message-time');
 const screenshotEvidence = require('./screenshot-evidence');
 const artifactTitle = require('./artifact-title');
 const selection = require('./delivery-selection');
@@ -25,9 +26,13 @@ const { root: deliveryRoot } = require('./delivery-workspace.cjs');
 const facadeSources = new WeakMap();
 const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
+const replyFiles = new WeakMap();
 const continuationArchives = new WeakMap();
+const previewRecovery = new WeakMap();
 const archiveReaders = new WeakMap();
 const duplicateVersions = new WeakMap();
+const imageScans = new WeakMap();
+const imageBatches = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -85,16 +90,45 @@ function recoveredFiles(session) {
 function draftDiscovery(session, scanned, continued) {
   // A later self-check can have an empty journal. Only this handle's own
   // completed checks can recover a draft outside the normal time window.
-  const checkedRevisions = new Map(require('../pi-session/plugin-generation-gate.cjs').records(session)
-    .filter(row => row.state === 'ready').map(row => [row.relative, row.revision]));
+  const checkedRevisions = new Map(versions.pluginChecks(session)
+    .filter(row => row.state === 'ready' || versions.isPluginRejection(row))
+    .map(row => [row.relative, row.revision]));
   return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
 }
 
-async function snapshotAsync(session, verified) {
+async function snapshotAsync(session, verified, shareImages = false) {
   if (!session) return null;
   if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
+  // A gallery can request many images in one turn. Share only the live
+  // inventory in flight, never file reads, archive grants or settled results.
+  const pending = shareImages && imageScans.get(session);
+  if (pending && pending.current()) return pending.request;
   const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace), sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
   const asynchronous = session.outputSnapshotAsync, synchronous = session.outputSnapshot, list = session.outputs;
+  const source = archiveSource(session), changes = session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges;
+  const current = () => deliveryRoot(session.cwd, session.deliveryWorkspace) === cwd && session.sessionId === sessionId &&
+    session.deliveryOwner === owner && session.artifactHistory === history && session.outputSnapshotAsync === asynchronous &&
+    session.outputSnapshot === synchronous && session.outputs === list && (!shareImages || !session.historyArtifacts &&
+      archiveSource(session) === source && (session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges) === changes);
+  const request = scanLive(session, { cwd, history, asynchronous, synchronous, list, current });
+  if (!shareImages) return request;
+  imageScans.set(session, { current, request });
+  try { return await request; }
+  finally { if (imageScans.get(session)?.request === request) imageScans.delete(session); }
+}
+
+function retainedDrafts(cwd, history, continued) {
+  if (!Array.isArray(history?.items)) return [];
+  // Probe only potential package receipts before validation. Keep competing
+  // IDs in order. The final snapshot still revalidates every retained file.
+  const draft = file => file?.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file?.relative);
+  const ids = new Set(history.items.filter(row => draft(row.metadata)).map(row => row.metadata.artifactId));
+  if (!ids.size) return [];
+  const items = history.items.filter(row => ids.has(row.metadata?.artifactId));
+  return versions.restore(cwd, { ...history, items }).filter(file => !continued?.paths.includes(file.path) && draft(file));
+}
+
+async function scanLive(session, { cwd, history, asynchronous, synchronous, list, current }) {
   const recovered = recoveredFiles(session);
   let scanned = typeof asynchronous === 'function'
     ? await asynchronous.call(session)
@@ -104,8 +138,7 @@ async function snapshotAsync(session, verified) {
   if (continued) await continued.refresh(scanned?.fileChanges);
   const discovery = draftDiscovery(session, scanned, continued);
   const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
-  const retained = versions.restore(cwd, history).filter(file =>
-    !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
+  const retained = retainedDrafts(cwd, history, continued);
   if (retained.length) {
     // Recheck only exact retained package paths, including their current
     // resource revisions. A saved validation receipt is never authority.
@@ -125,8 +158,7 @@ async function snapshotAsync(session, verified) {
   const validation = await require('../pi-session/plugin-generation-gate.cjs').inspect({ handle: session, snapshot: scanned,
     files: merged.filter(file => !continued?.paths.includes(file.path)) });
   scanned = { ...scanned, pluginValidation: validation };
-  if (deliveryRoot(session.cwd, session.deliveryWorkspace) !== cwd || session.sessionId !== sessionId || session.deliveryOwner !== owner || session.artifactHistory !== history ||
-      session.outputSnapshotAsync !== asynchronous || session.outputSnapshot !== synchronous || session.outputs !== list)
+  if (!current())
     throw Object.assign(Error('会话成果来源已变化，请刷新后重试'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   return sessionSnapshot(session, scanned, recovered, merged);
 }
@@ -158,25 +190,85 @@ function verifiedImages(scanned, receipt, evidence) {
   }
   return verified;
 }
+const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
+
+// Older clients sometimes sealed a scratch copy between native calls of
+// one user request. Only coalesce the list. Keep both readers (and their
+// independent website dependencies) available to issued version IDs.
+function intermediateBackups(session, files) {
+  const hidden = new Set();
+  if (files.length < 2 || session.taskRef || session.taskId || session.taskIds?.length || session.requirementPreview ||
+      !files.some(provisional)) return hidden;
+  const snapshot = session.snapshot?.();
+  if (!snapshot?.messages?.length || snapshot.history?.truncated || snapshot.history?.messageStart ||
+      snapshot.history?.totalMessages > snapshot.messages.length || snapshot.historyRecovery?.incomplete ||
+      snapshot.cloudHandoff?.taskId || snapshot.taskId || snapshot.acceptanceReview || snapshot.requirementContext) return hidden;
+  const turns = new Map();
+  let turn;
+  for (const [index, message] of snapshot.messages.entries()) {
+    if (message?.role === 'user') {
+      const start = epoch(message.sentAt), position = snapshot.history?.messageIndices?.[index] ?? index;
+      // sentAt is recorded at enqueue time. With overlapping requests a
+      // scratch file could still belong to the preceding user.
+      if (!start || turns.has(position) || turn && (!turn.end || turn.end >= start)) return hidden;
+      turn = { start, end: 0 };
+      turns.set(position, turn);
+    }
+    if (turn && message?.role === 'assistant') turn.end = epoch(message.completedAt);
+  }
+  const ordinary = files.filter(file => {
+    const source = file.historicalSource;
+    return source?.sessionId && source.adapterId && file.originalArtifactId && file.relative && file.versionHash &&
+      !source.requirementTurn && !source.failedTurn &&
+      !source.workingNote && file.primary && !file.processEvidence && !file.matePlugin && !file.pluginRelativePath &&
+      !file.previewOf && !file.handoffFiles?.length && file.role !== 'supporting' &&
+      ['document', 'website', 'pdf', 'presentation', 'spreadsheet'].includes(file.kind);
+  });
+  const key = file => JSON.stringify([file.historicalSource.sessionId, file.historicalSource.adapterId,
+    file.originalArtifactId, file.kind, file.relative]);
+  const latest = new Map();
+  for (const file of ordinary) {
+    // When another file changes the archive can recopy this unchanged
+    // version. currentStamps is supplied only for a verified matching hash.
+    if (!versions.same(file.historicalVersion, file.currentStamps?.[1]) &&
+        Math.round(Number(file.currentStamps?.[0]?.[3]) / 1e6) !== file.at) continue;
+    if (file.historicalSource.completedTurn && turns.has(file.userMessageIndex) ||
+        provisional(file) && turns.size === 1) latest.set(key(file), file);
+  }
+  for (const file of ordinary) {
+    if (!provisional(file) || Number.isSafeInteger(file.userMessageIndex)) continue;
+    const final = latest.get(key(file));
+    if (!final || final === file || provisional(final) && file.versionHash !== final.versionHash) continue;
+    const owner = provisional(final) ? turns.values().next().value : turns.get(final.userMessageIndex);
+    const copiedAt = Number(file.historicalVersion?.[3]) / 1e6;
+    if (owner.start > 0 && owner.start <= file.at && file.at <= Math.round(copiedAt) &&
+        copiedAt < final.at && final.at <= owner.end) hidden.add(file);
+  }
+  return hidden;
+}
+
 // Only the interactive output index and its read actions consult archived bytes.
-async function viewSnapshotAsync(session) {
+async function viewSnapshotAsync(session, { historyFirst = false } = {}) {
   // The current and per-turn inventories may describe the same archived
   // files. A fresh list shares their checks only until its own reply.
   const verified = session?.historyArtifacts ? new Map() : undefined;
-  const current = await appendArchivedItems(session, await snapshotAsync(session, verified));
+  const inventory = historyFirst && session?.historyArtifacts
+    ? session.historyArtifacts.snapshotAsync(verified, true) : snapshotAsync(session, verified);
+  const current = await appendArchivedItems(session, await inventory);
   if (!turnArchives.has(archiveSource(session)) || !current) return current;
   const archived = await turnArtifacts(session, { purpose: 'list', verified });
-  const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
+  const intermediate = intermediateBackups(session, archived);
   const revision = file => JSON.stringify([file.relative, file.at, file.versionHash]);
   // A later native replay can identify the turn that produced a previously
   // unassigned backup. Keep issued IDs readable, but show that revision once.
   const located = new Set(archived.filter(file => !provisional(file)).map(revision));
   // Old Pi archives may contain both a submission and its native replay.
-  // Coalesce verified receipts only for display so issued version IDs still open.
+  // A replay may have a different mtime for the same bytes. Its exact
+  // session and visible turn identify the submission. Both IDs still open.
   const piRevision = file => JSON.stringify([file.piTurnReceipt.sessionId, file.piTurnReceipt.index,
-    file.relative, file.at, file.versionHash]);
+    file.relative, file.versionHash]);
   const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
-  const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
+  const visible = archived.filter(file => !intermediate.has(file) && !(provisional(file) && located.has(revision(file))) &&
     !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
   // Live and replica indexes may point at the same verified version. Keep
   // both IDs usable, exposing only the matching version ID for display.
@@ -204,14 +296,15 @@ async function turnArtifacts(session, { ids, purpose, verified }) {
   const turns = await getTurns(purpose === 'image' ? requested : purpose, verified);
   for (const { reader, turnId, userMessageIndex } of turns) {
     if (!checked.has(reader.authorize)) { await reader.authorize(); checked.add(reader.authorize); }
-    // Targeted readers include this turn's manifests so loose app pages retain
-    // their resource scope. Older readers expose only the complete snapshot.
-    const items = requested && reader.findVersions ? reader.findVersions(requested) : reader.snapshot(verified).items;
-    await draftPages.annotateFrozen(items, reader);
+    // A raster read needs just its own receipt. Website and package actions
+    // still resolve loose resources against this turn's verified manifests.
+    const imageOnly = purpose === 'image';
+    const items = requested && reader.findVersions ? reader.findVersions(requested, { imageOnly }) : reader.snapshot(verified).items;
+    if (!imageOnly) await draftPages.annotateFrozen(items, reader);
     for (const file of items) {
       // An obsolete direct link stays readable. A list or multi-file package
       // only contains the effective revisions, as when enumerating the turn.
-      if (file.supersededBy && requested?.size !== 1 || !/^[a-f0-9]{64}$/.test(file.versionId) ||
+      if (file.supersededBy && !imageOnly && requested?.size !== 1 || !/^[a-f0-9]{64}$/.test(file.versionId) ||
           !turnId || requested && !requested.has(file.versionId)) continue;
       const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
         turnId, userMessageIndex, changedInTurn: false, matePlugin: file.matePlugin || file.pluginDraft, pluginDraft: false, actions: ['open'] };
@@ -239,6 +332,8 @@ async function appendArchivedItems(session, current) {
   const reader = await getArchive();
   if (!reader) return current;
   await reader.authorize();
+  // Fallback readers belong to this request, not the shared live inventory.
+  current = { ...current, items: [...current.items] };
   const ids = new Set(current.items.map(item => item.artifactId));
   const relative = new Set(current.items.map(item => item.relative));
   for (const item of reader.snapshot().items) {
@@ -368,6 +463,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     if (legacy >= 0) items[legacy] = item; else items.push(item);
     indexed.add(path.resolve(file.path));
   }
+  const rejected = drafts.length ? versions.pluginRejections(session) : null;
   for (const file of drafts) {
     const checked = recorded.get(file.path);
     if (continued?.paths.includes(file.path) ? !checked || checked.pluginRevision !== file.pluginRevision
@@ -384,6 +480,9 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
       artifactId: checked?.artifactId || previous?.artifactId || (file.historical && file.artifactId) || deliveryContract._artifactId('file', file.relative),
       kind: 'file', primary: previous ? previous.primary !== false : false,
       preview: false, actions: ['open', 'reveal'] };
+    // A continued device segment may also have a generic static receipt.
+    if (item.pluginValidation.state === 'ready' || item.pluginValidation.state === 'pending')
+      item.pluginValidation = versions.rejectedPlugin(item, rejected) || item.pluginValidation;
     if (existing >= 0) items[existing] = item; else items.push(item);
   }
   draftPages.annotate(items, drafts);
@@ -429,23 +528,46 @@ async function resolveAsync(session, artifactId) {
   return resolveSnapshot(session, artifactId, await snapshotAsync(session));
 }
 
-async function resolveView(session, artifactId, actionName) {
+// Match the gallery's four concurrent slots. Collect IDs only until the
+// lookup starts. Neither authorization nor image bytes carry over to a later request.
+async function galleryVersion(session, artifactId) {
+  let batch = imageBatches.get(session);
+  if (!batch || batch.ids.length >= 4 || !batch.current()) {
+    const current = imageSource(session), ids = [];
+    const lookup = new Promise(resolve => setImmediate(resolve)).then(async () => {
+      if (imageBatches.get(session) === batch) imageBatches.delete(session);
+      if (!current()) throw imageSourceChanged();
+      return turnArtifacts(session, { ids, purpose: 'image' });
+    });
+    batch = { current, ids, lookup };
+    imageBatches.set(session, batch);
+  }
+  batch.ids.push(artifactId);
+  const items = await batch.lookup;
+  if (!batch.current()) throw imageSourceChanged();
+  return items.find(item => item.artifactId === artifactId);
+}
+
+async function resolveView(session, artifactId, actionName, authorized) {
   if (typeof artifactId === 'string' && artifactId.startsWith('version:')) {
-    const purpose = actionName === 'image' || actionName === 'image-full' ? 'image' : undefined;
-    const [item] = /^version:[a-f0-9]{64}$/.test(artifactId)
-      ? await turnArtifacts(session, { ids: [artifactId], purpose }) : [];
+    if (!/^version:[a-f0-9]{64}$/.test(artifactId)) return { ok: false, reason: '成果文件已改变或无法读取' };
+    const item = actionName === 'image' || actionName === 'image-full'
+      ? await galleryVersion(session, artifactId) : (await turnArtifacts(session, { ids: [artifactId] }))[0];
     const reader = archiveReaders.get(item);
     if (!reader || !reader.verify(item.path)) return { ok: false, reason: '成果文件已改变或无法读取' };
     let snapshot;
     return { ok: true, item, path: item.path, stat: fs.statSync(item.path),
       get snapshot() { return snapshot ||= reader.snapshot(); },
-      previewRoot: reader.rootFor?.(item) || reader.root, historyArtifacts: reader };
+      get previewRoot() { return reader.rootFor?.(item) || reader.root; }, historyArtifacts: reader };
   }
   // Older saved links use the ordinary artifact ID. Resolve just that receipt
   // even when the list has never been opened, and verify its bytes as usual.
   const history = session?.historyArtifacts;
   if (history?.findImage && (actionName === 'image' || actionName === 'image-full')) {
-    const item = await history.findImage(artifactId);
+    // action() already authorized this exact reader. Its synchronous index
+    // still checks ownership and the file stamp. A replacement must authorize itself.
+    const item = history === authorized && history.indexedImage
+      ? history.indexedImage(artifactId) : await history.findImage(artifactId);
     if (item) {
       if (history.prepare && !await history.prepare(item.path))
         return { ok: false, reason: '成果文件已改变或无法读取' };
@@ -454,7 +576,7 @@ async function resolveView(session, artifactId, actionName) {
     if (!continuationArchives.has(archiveSource(session)))
       return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
   }
-  const current = await snapshotAsync(session);
+  const current = await snapshotAsync(session, undefined, actionName === 'image' || actionName === 'image-full');
   const selected = current?.items.find(row => row.artifactId === artifactId);
   if (selected) {
     if (session.historyArtifacts?.prepare && !await session.historyArtifacts.prepare(selected.path))
@@ -682,7 +804,12 @@ async function authorizeRequest(record) {
 
 async function serve(record, request, response) {
   if (record.historyArtifacts) {
-    try { await authorizeRequest(record); } catch (_) { sendError(response, 404, 'Not found'); return; }
+    try { await authorizeRequest(record); }
+    catch (_) {
+      if (record.recoveredView) response.once('finish', () => stopRecord(record));
+      sendError(response, 404, 'Not found');
+      return;
+    }
   }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
@@ -749,6 +876,9 @@ async function serve(record, request, response) {
 function stopRecord(record) {
   if (!record) return;
   record.closed = true;
+  const view = record.recoveredView;
+  record.recoveredView = null;
+  if (view) void view.close().catch(() => {});
   if (RECORDS.get(record.key) === record) RECORDS.delete(record.key);
   try { record.server.close(); } catch (_) { /* already closed */ }
   record.server.closeAllConnections?.();
@@ -786,8 +916,7 @@ function previewReader(found) {
     ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
 }
 
-async function startResolvedPreview(found, ref, artifactId, session) {
-  const key = keyOf(ref, artifactId);
+async function startResolvedPreview(found, ref, artifactId, session, key = keyOf(ref, artifactId)) {
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
@@ -804,7 +933,7 @@ async function startResolvedPreview(found, ref, artifactId, session) {
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
     download: needsArchiveDownload(found),
-    packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
+    packagePage, entries, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
@@ -856,6 +985,39 @@ async function preview(session, ref, artifactId) {
   return promise;
 }
 
+// Only desktop tab operations can request a new reader. A request to an
+// expired preview URL must never trigger reauthorization.
+async function recoverPreview(session, ref, artifactId) {
+  if (!/^version:[a-f0-9]{64}$/.test(artifactId)) return;
+  const reopen = previewRecovery.get(archiveSource(session));
+  if (!reopen) return;
+  const previous = RECORDS.get(keyOf(ref, artifactId));
+  const fresh = await reopen();
+  if (!fresh) return;
+  const key = Symbol('history preview');
+  let retained = false;
+  try {
+    const found = await resolveView(fresh, artifactId);
+    if (!found.ok || found.item.kind !== 'website' || found.item.artifactId !== artifactId) return;
+    const entries = previewReader(found)?.packageFiles?.(found.item);
+    if (!entries?.length || previous && (!isDeepStrictEqual(previous.entries, entries) ||
+        !isDeepStrictEqual(previous.frozenAppFiles, found.item.frozenAppFiles))) return;
+    const started = await startResolvedPreview(found, ref, artifactId, fresh, key);
+    const record = RECORDS.get(key);
+    if (!started.ok || !record) return;
+    await record.historyArtifacts.authorize();
+    if (record.closed) return;
+    record.recoveredView = fresh;
+    retained = true;
+    return { url: started.url, close: () => stopRecord(record) };
+  } finally {
+    if (!retained) {
+      stopRecord(RECORDS.get(key));
+      await fresh.close();
+    }
+  }
+}
+
 async function previewInput(session, ref, rawTarget, cacheAccess) {
   if (!session || (!session.cwd && !cacheAccess)) return { ok: false, reason: '这条会话已经结束' };
   const target = path.resolve(String(rawTarget || ''));
@@ -882,11 +1044,92 @@ async function previewInput(session, ref, rawTarget, cacheAccess) {
   return promise;
 }
 
+function imageSource(session) {
+  const { sessionId, deliveryOwner, cwd, deliveryWorkspace, artifactHistory, historyArtifacts } = session;
+  const source = archiveSource(session), provider = turnArchives.get(source);
+  return () => session.sessionId === sessionId && session.deliveryOwner === deliveryOwner && session.cwd === cwd &&
+    session.deliveryWorkspace === deliveryWorkspace && session.artifactHistory === artifactHistory &&
+    session.historyArtifacts === historyArtifacts && archiveSource(session) === source && turnArchives.get(source) === provider;
+}
+function imageSourceChanged() {
+  return Object.assign(Error('会话成果来源已变化，请刷新后重试'), { code: 'ARTIFACT_SOURCE_CHANGED' });
+}
+
+// Read only the listed byte count, even if a producer appends to its file.
+// Keep the descriptor checks on both sides of the asynchronous read.
+async function readImageBytes(session, found) {
+  const current = imageSource(session);
+  const reader = found.historyArtifacts;
+  const changed = () => Error('成果文件已改变或无法读取');
+  const fd = await fs.promises.open(found.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  let data, after;
+  try {
+    const stat = await fd.stat({ bigint: true });
+    if (!stat.isFile() || Number(stat.size) !== found.stat.size || Number(stat.ino) !== found.stat.ino ||
+        Number(stat.dev) !== found.stat.dev || reader && !reader.verify(found.path, stat)) throw changed();
+    data = Buffer.alloc(found.stat.size);
+    let size = 0;
+    while (size < data.length) {
+      const { bytesRead } = await fd.read(data, size, data.length - size, size);
+      if (!bytesRead) throw changed();
+      size += bytesRead;
+    }
+    after = await fd.stat({ bigint: true });
+    if (!versions.same(versions.stamp(stat), versions.stamp(after))) throw changed();
+  } finally { await fd.close(); }
+  if (!current()) throw imageSourceChanged();
+  if (reader ? !reader.verify(found.path, after) :
+      !versions.same(versions.stamp(after), versions.stamp(fs.statSync(found.path, { bigint: true })))) throw changed();
+  return data;
+}
+
+// Cache only the conversion, never a read grant. A hit still requires the
+// session's authorized file bytes. At most 24 * 512 KiB of encoded payload.
+const thumbnails = new Map();
+function inlineThumbnail(session, ref, target, bytes, mimeType, nativeImage) {
+  // Chromium preserves animation. NativeImage would flatten it to one frame.
+  if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') return;
+  if (mimeType === 'image/png' && screenshotEvidence.raster(bytes, '.png') &&
+      (bytes.readUInt32BE(16) <= 720 && bytes.readUInt32BE(20) <= 560 || bytes.includes('acTL'))) return;
+  const key = JSON.stringify([session.deliveryOwner, session.sessionId || ref, target,
+    crypto.createHash('sha256').update(bytes).digest('hex')]);
+  const cached = thumbnails.get(key);
+  if (cached) {
+    thumbnails.delete(key);
+    thumbnails.set(key, cached);
+    return cached;
+  }
+  const image = nativeImage.createFromBuffer(bytes);
+  if (image.isEmpty()) return;
+  const { width, height } = image.getSize();
+  if (width * height > 40000000) return { ok: false, reason: '图片像素过大，请在原生应用中打开' };
+  // Twice the inline frame size. The workbench requests the original separately.
+  const scale = Math.min(720 / width, 560 / height);
+  if (scale >= 1) return;
+  const thumb = image.resize({ width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)), quality: 'good' });
+  // PNG encoding dominates preview time on busy screenshots. Preserve alpha
+  // whenever the resized bitmap contains transparent or translucent pixels.
+  const pixels = mimeType === 'image/png' && thumb.toBitmap();
+  let opaque = true;
+  if (pixels) {
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 255) { opaque = false; break; }
+  }
+  const result = { ok: true, mimeType: opaque ? 'image/jpeg' : 'image/png',
+    data: (opaque ? thumb.toJPEG(90) : thumb.toPNG()).toString('base64') };
+  if (result.data.length <= 512 * 1024) {
+    thumbnails.set(key, result);
+    if (thumbnails.size > 24) thumbnails.delete(thumbnails.keys().next().value);
+  }
+  return result;
+}
+
 async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
-  if (session?.historyArtifacts) {
-    await session.historyArtifacts.authorize();
-    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'location'].includes(actionName))
+  const history = session?.historyArtifacts;
+  if (history) {
+    await history.authorize();
+    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'open-media-copy', 'location'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'preview') return preview(session, ref, artifactId);
@@ -904,9 +1147,14 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   // Referencing a vector uses the same indexed revision as the image preview.
   const svgSource = actionName === 'svg-source';
-  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName);
+  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName, history);
   if (!found.ok) return found;
-  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+  const mediaCopy = actionName === 'open-media-copy';
+  if (mediaCopy && (!archiveReaders.has(found.item) || !found.historyArtifacts || !found.item.versionId ||
+      !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|m4v|webm|mov|ogv)$/i.test(found.path))) {
+    return { ok: false, reason: '仅支持打开已核验的图片或视频副本' };
+  }
+  if (mediaCopy || (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()])) {
     if (needsArchiveDownload(found)) {
       const opened = await preview(session, ref, artifactId);
       if (opened.ok) {
@@ -981,22 +1229,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
     if (!/^image\/(?:png|jpeg|gif|webp|x-icon|svg\+xml)$/.test(mimeType || ''))
       return { ok: false, reason: '这份成果不是支持内嵌预览的图片' };
     if (found.stat.size > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB，请在原生应用中打开' };
-    let data;
-    if (found.historyArtifacts) {
-      const fd = openVerified(found);
-      try {
-        data = Buffer.alloc(found.stat.size);
-        let size = 0;
-        while (size < data.length) {
-          const read = fs.readSync(fd, data, size, data.length - size, size);
-          if (!read) break;
-          size += read;
-        }
-        if (size !== data.length || !found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
-          throw Error('成果文件已改变或无法读取');
-      } finally { fs.closeSync(fd); }
-    } else data = fs.readFileSync(found.path);
-    if (data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB' };
+    const data = await readImageBytes(session, found);
     if (svgSource) {
       if (found.historyArtifacts) await found.historyArtifacts.authorize();
       return { ok: true, name: path.basename(found.path), mimeType, size: data.length, data: data.toString('base64') };
@@ -1010,18 +1243,19 @@ async function action(session, ref, artifactId, rawAction, deps) {
       return { ok: true, path: found.path, ...png };
     }
     if (actionName === 'image' && deps.nativeImage) {
-      const image = deps.nativeImage.createFromBuffer(data);
-      if (!image.isEmpty()) {
-        const dims = image.getSize();
-        if (dims.width * dims.height > 40000000) return { ok: false, reason: '图片像素过大，请在原生应用中打开' };
-        const thumb = dims.width > 960 || dims.height > 640
-          ? image.resize({ width: Math.max(1, Math.round(dims.width * Math.min(960 / dims.width, 640 / dims.height))), quality: 'good' }) : image;
-        return { ok: true, path: found.path, mimeType: 'image/png', data: thumb.toPNG().toString('base64') };
-      }
+      const thumb = inlineThumbnail(session, ref, found.path, data, mimeType, deps.nativeImage);
+      if (thumb) return thumb.ok ? { path: found.path, ...thumb } : thumb;
     }
     return { ok: true, path: found.path, mimeType, data: data.toString('base64') };
   }
   return { ok: false, reason: '不支持这个成果动作' };
+}
+
+function hasPreview(ref) {
+  const value = String(ref || '');
+  for (const key of PENDING.keys()) if (key.startsWith(value + ':')) return true;
+  for (const record of RECORDS.values()) if (record.ref === value) return true;
+  return false;
 }
 
 function closeRef(ref) {
@@ -1043,6 +1277,7 @@ function previewLocation(ref, rawUrl) {
 }
 
 function closeAll() {
+  thumbnails.clear();
   [...RECORDS.values()].forEach(stopRecord);
   PENDING.clear();
 }
@@ -1061,9 +1296,15 @@ module.exports = {
     const source = facadeSources.get(facade);
     facadeSources.delete(facade);
     turnArchives.delete(source);
+    previewRecovery.delete(source);
+    replyFiles.delete(source);
     continuationArchives.delete(source);
   },
+  recoverPreview,
+  bindPreviewRecovery(handle, reopen) { previewRecovery.set(archiveSource(handle), reopen); },
   bindTurnArchives(handle, readers) { turnArchives.set(archiveSource(handle), readers); },
+  bindReplyFiles(handle, access) { replyFiles.set(archiveSource(handle), access); },
+  replyFiles(handle, token) { return replyFiles.get(archiveSource(handle))?.(token); },
   bindContinuationArchive(handle, reader) { continuationArchives.set(archiveSource(handle), reader); },
   snapshotAsync,
   decorate,
@@ -1077,6 +1318,7 @@ module.exports = {
   previewInput,
   previewLocation,
   action,
+  hasPreview,
   closeRef,
   closeAll,
   _candidate: candidate,

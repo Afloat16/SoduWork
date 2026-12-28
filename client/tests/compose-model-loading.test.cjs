@@ -63,6 +63,17 @@ function fixture() {
       return context.ComposeDirectoryPreferences;
     },
     start() { picker.bind({ api: () => bridge, onChange: value => notices.push(value) }); },
+    startComposer(probe) {
+      context.document.addEventListener = () => {};
+      context.WorkComposer = { bindMoreKeyboard() {}, bindScreenshot() {} };
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), context);
+      context.ComposeSurface.create({
+        _setupApi: () => bridge, _pickedModel: '',
+        _capabilityKey() { return [agent, this._pickedModel, location].join('\0'); },
+        _loadCapabilities(force) { probe(this._pickedModel, force); },
+        _bindSetup() {}, _loadSetup() {}, _loadMorePlugins() {},
+      })._bind({ querySelector: selector => selector === '.cp-mid' ? null : element() });
+    },
     remount() { for (const id of Object.keys(nodes)) nodes[id] = element(); },
     agent(value) { agent = value; }, location(value) { location = value; },
     owner(value, event = 'soduwork-data-scope-changed') { owner = value; if (event) listeners.get(event)?.(); },
@@ -82,6 +93,27 @@ function fixture() {
     },
   };
 }
+
+test('a new Pi draft probes the confirmed default once without first probing a temporary empty model', async () => {
+  const f = fixture(), probes = [];
+  f.startComposer((model, force) => probes.push([model, force]));
+  f.reply(0, 'first'); await f.picker.ready();
+  assert.deepEqual(probes, [['', undefined], ['first', true]]);
+  for (const name of ['first', 'second']) {
+    probes.length = 0;
+    const pending = f.picker.resetNewDraft();
+    assert.deepEqual(probes, []);
+    f.reply(f.requests.length - 1, name);
+    await pending;
+    assert.deepEqual(probes, [[name, true]]);
+  }
+  f.agent('codex');
+  probes.length = 0;
+  const native = f.picker.resetNewDraft();
+  assert.deepEqual(probes, [['', true]], 'native default may legitimately have no model name');
+  f.requests.at(-1).resolve({ ok: true, nativeDefaultAvailable: true, models: [] });
+  await native;
+});
 
 test('dual-source picker separates identically named enterprise and vendor models and intersects their effort levels', async () => {
   const f = fixture(); f.agent('hybrid'); f.start(); await tick();
@@ -406,6 +438,55 @@ test('unknown alias thinking is service-controlled while explicit and canonical 
       assert.match(f.nodes.cpModelPop.innerHTML, /由服务决定 · 未确认/);
       assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /不支持|已关闭|data-thinking-toggle/);
     } else assert.match(f.nodes.cpModelPop.innerHTML, /不支持/);
+  }
+});
+
+test('Pi MiniMax wire identities start and reset at low, and restore only legal efforts', async () => {
+  for (const model of [
+    { name: 'MiniMax-M4', providerKind: 'openai-compat', thinkingMode: 'auto' },
+    { name: 'gateway/minimax-m4-highspeed', thinkingFormat: 'openrouter' },
+    { name: 'local:model-' + 'a'.repeat(32), modelName: 'MiniMax-M3.1-Flash', config: { thinkingFormat: 'openai' } },
+    { name: 'alias', wireModelId: 'MiniMax-M4', thinkingMode: 'always' },
+  ]) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve({ usable: [model] });
+    await f.picker.ready();
+    assert.equal(f.picker.value().thinkingLevel, 'low', model.name);
+    assert.match(f.nodes.cpModelPop.innerHTML, /max="4" step="1" value="0" data-effort-slider/);
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    for (const [index, level] of levels.entries()) {
+      f.effort(index);
+      assert.equal(f.picker.value().thinkingLevel, level);
+    }
+    f.nodes.cpModelPop.click({ stopPropagation() {}, target: { closest: selector => selector === '[data-effort-reset]' } });
+    assert.equal(f.picker.value().thinkingLevel, 'low');
+    for (const level of ['off', 'minimal', 'high', 'max']) {
+      assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: model.name, thinkingLevel: level }), true);
+      assert.equal(f.picker.value().thinkingLevel, levels.includes(level) ? level : 'low');
+    }
+  }
+});
+
+test('Pi MiniMax honors restricted levels, aliases and explicit protocol or effort policies', async () => {
+  const f = fixture(); f.start();
+  const restricted = { name: 'MiniMax-M4', thinkingMode: 'controllable',
+    thinkingLevels: ['off', 'minimal', 'low', 'high', 'max'], thinkingLevelMap: { off: 'none', minimal: 'low', low: null } };
+  f.requests[0].resolve({ usable: [restricted, { name: 'other' }] });
+  await f.picker.ready();
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  f.effort(1); assert.equal(f.picker.value().thinkingLevel, 'max');
+  f.choose('other'); assert.equal(f.picker.value().thinkingLevel, '');
+  f.choose(restricted.name); assert.equal(f.picker.value().thinkingLevel, 'high');
+  for (const override of [
+    { name: 'gateway', label: 'MiniMax-M4' }, { wireModelId: 'gateway' }, { name: 'minimax-m4-preview' },
+    { thinkingMode: 'none' }, { reasoning: false }, { config: { supportsReasoningEffort: false } },
+    { providerKind: 'anthropic' }, { thinkingFormat: 'qwen' }, { thinkingLevels: ['off', 'minimal'] },
+  ]) {
+    const g = fixture(); g.start();
+    g.requests[0].resolve({ usable: [{ name: 'MiniMax-M4', ...override }] });
+    await g.picker.ready();
+    assert.equal(g.picker.value().thinkingLevel, '', JSON.stringify(override));
+    assert.doesNotMatch(g.nodes.cpModelPop.innerHTML, /data-effort-slider/);
   }
 });
 

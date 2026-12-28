@@ -4,6 +4,7 @@
   'use strict';
   const pending = new Map();
   const acceptanceSessions = new Map();
+  const requirementKinds = ['requirement', 'bug', 'ticket', 'improvement', 'other'];
   let generation = 0;
   const text = value => String(value || '').trim();
   const reviewKey = (id, approval, mode) => JSON.stringify([text(id), text(approval), mode || 'manual']);
@@ -11,14 +12,24 @@
     if (payload.navigation === false || payload.reuseCurrent || payload.forceNew ||
         payload.acceptanceSession || payload.acceptanceExecutionSession ||
         ['acceptance', 'rework', 'task-add', 'task-create', 'task-dispatch'].includes(payload.source)) return '';
-    if (!['requirement', 'bug', 'ticket', 'improvement', 'other'].includes(task?.kind) ||
-        task.canViewExecution === false) return '';
+    if (!requirementKinds.includes(task?.kind) || task.canViewExecution === false) return '';
     const { executionContext = {}, issueDelivery = {} } = task.workRouting || {};
     const workflow = issueDelivery?.state === 'started' && text(issueDelivery.runId);
     const direct = task.status !== 'todo' && executionContext?.location?.mode === 'remote' &&
       text(executionContext.runner?.runnerId);
     // The Hub workflow owns the Runner session even before a desktop opens it.
     return workflow || direct ? 'task-execution:' + text(task.id) : '';
+  }
+  function useLocalExecution(payload, task) {
+    // The default history window contains only the 50 most recent chats.
+    // On the execution device, let the exact archive open verify the Hub receipt.
+    return task.ownerClientId && task.ownerClientId === global.SoduWorkAPI?.clientId &&
+      task.canViewExecution === true && task.canContinueExecution === true && !task.archivedAt &&
+      requirementKinds.includes(task.kind) && ['doing', 'paused', 'done'].includes(task.status) &&
+      [undefined, 'requirement', 'task-list', 'task-live'].includes(payload.source) &&
+      payload.navigation !== false && !payload.forceNew && !payload.reuseCurrent && !payload.reuseConversation &&
+      !payload.focusApproval && !payload.acceptanceSession && !payload.acceptanceExecutionSession &&
+      !payload.reuseExecutionSession && !payload.reworkSession;
   }
   function taskIds(row) {
     return [row.taskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(x => x.taskId)].map(text);
@@ -268,7 +279,8 @@
         if (result.ok === false) throw new Error('无法读取会话记录，请重试');
         history = result.chats || [];
       }
-    } else if ((!payload.acceptanceSession || probeExecution) && !payload.chatId && hubTurnId) {
+    } else if ((!payload.acceptanceSession || probeExecution) && !payload.chatId && hubTurnId &&
+        !useLocalExecution(payload, task)) {
       /*
        * Hub conversation receipts do not guarantee a local archive. Probe locally before
        * opening; when absent, use the task-details approval card backed by Hub data.

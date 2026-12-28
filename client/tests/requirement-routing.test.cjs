@@ -46,7 +46,6 @@ function fixture({ parsed = {}, mates = { mates: [mate] }, execution = options }
     SoduWorkAPI: { parseTaskText: async (...args) => { calls.push(['parse', ...args]); return typeof parsed === 'function' ? parsed(...args) : parsed; },
       taskExecutionOptions: async body => { calls.push(['options', body]); return typeof execution === 'function' ? execution(body) : execution; },
       listTeammates: async () => typeof mates === 'function' ? mates() : mates,
-      workCatalog: async () => { calls.push(['catalog']); return { scenarios: [{ key: 'bug', name: '缺陷修复' }] }; },
       createAssignedTask: async body => { calls.push(['assign', body]); return { task: { id: 'created', title: body.title } }; } } };
   ctx.window = ctx; vm.createContext(ctx);
   for (const file of ['task-priority.js', '../requirements/requirement-fields.js', 'task-execution-client.js', 'requirement-routing.js', 'panels-compose-submit.js', 'panels-compose-draft.js']) {

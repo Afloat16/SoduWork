@@ -6,44 +6,6 @@
   background: var(--surface);
 }
 
-.publication-evaluation-head {
-  margin: 0;
-  padding: 18px 20px 15px;
-  border-bottom: 1px solid var(--line-2);
-}
-
-.publication-evaluation-head h3 {
-  margin: 3px 0 0;
-  font-size: 17px;
-  font-weight: 640;
-}
-
-.publication-evaluation-head p {
-  margin: 5px 0 0;
-  color: var(--ink-3);
-  font-size: max(var(--font-min-readable, 14.5px), 12.5px);
-}
-
-.evaluation-gate {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--warn) 28%, var(--line));
-  border-radius: 999px;
-  color: var(--warn);
-  background: var(--warn-soft);
-  font-size: max(var(--font-min-readable, 14.5px), 12px);
-}
-
-.evaluation-gate.passed {
-  border-color: color-mix(in srgb, var(--ok) 28%, var(--line));
-  color: var(--ok);
-  background: var(--ok-soft);
-}
-
-.evaluation-gate svg { width: 14px; height: 14px; }
-
 .evaluation-brief {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto auto;
@@ -443,8 +405,6 @@
   .evaluation-brief-count { grid-column: 2; }
   .evaluation-brief-copy p { white-space: normal; }
   .evaluation-details > summary { padding-inline: 14px; }
-
-  .publication-evaluation-head { align-items: flex-start; flex-direction: column; }
   .evaluation-case { padding-inline: 14px; }
   .evaluation-case-top { grid-template-columns: 30px minmax(0, 1fr); }
   .evaluation-state { grid-column: 2; justify-self: start; }

@@ -2,7 +2,8 @@
 // A local, authenticated lifecycle channel used by SoduWork's desktop Skill.
 // It carries no prompts, screenshots, keystrokes or file contents.
 const http = require('node:http'), crypto = require('node:crypto'), path = require('node:path');
-const ACTIONS = new Set(['focus', 'move', 'click', 'dblclick', 'rclick', 'type', 'key', 'batch']);
+const CLICK_ACTIONS = new Set(['click', 'dblclick', 'rclick', 'batch']);
+const ACTIONS = new Set(['focus', 'move', 'type', 'key', ...CLICK_ACTIONS]);
 const inside = (root, target) => { const relative = path.relative(path.resolve(root), path.resolve(target)); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
 
 function create({ overlay, sessions = () => [], stopRunner = async () => {}, now = Date.now, leaseMs = 5000 }) {
@@ -84,13 +85,18 @@ function create({ overlay, sessions = () => [], stopRunner = async () => {}, now
       finally { row.pending--; }
       if (closed || revoked.has(scope) || scopes.get(scope) !== row) return { ok: false, cancelled: true, reason: 'Computer control was cancelled' };
       const leaseId = crypto.randomUUID();
-      row.leases.add(leaseId); row.at = now(); leases.set(leaseId, { scope, at: now(), pid: input.pid });
+      row.leases.add(leaseId); row.at = now();
+      leases.set(leaseId, { scope, at: row.at, pid: input.pid, canClick: CLICK_ACTIONS.has(input.action) });
       return { ok: true, leaseId, scope, cancelled: false };
     }
     const lease = leases.get(input.leaseId), row = lease && scopes.get(lease.scope);
     const valid = lease && row && input.scope === lease.scope && !row.cancelled && !revoked.has(input.scope);
     if (route === '/status') {
-      if (valid && now() - lease.at <= leaseMs && ownerRunning(row)) { lease.at = now(); return { ok: true, cancelled: false }; }
+      if (valid && now() - lease.at <= leaseMs && ownerRunning(row)) {
+        lease.at = now();
+        if (lease.canClick && input.click === true) overlay.click?.();
+        return { ok: true, cancelled: false };
+      }
       if (row) stop(row);
       return { ok: true, cancelled: true };
     }

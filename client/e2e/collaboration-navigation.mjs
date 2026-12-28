@@ -55,19 +55,14 @@ try {
     await screenshot(key);
     report.checks.push(key + ': one-click navigation, visible matching heading, home mode');
   }
-  await click('[data-rail-menu="more"]');
-  assert.equal(await p.run(() => document.querySelectorAll(
-    '#wsRailMoreMenu [data-rail-view="aidesk"], #wsRailMoreMenu [data-rail-view="briefs"], #wsRailMoreMenu [data-rail-view="team"]'
-  ).length), 0);
-  await click('[data-rail-menu="more"]');
-  await click('#wsMine');
+  assert.equal(await p.run(() => document.querySelectorAll('[data-rail-menu="more"], #wsMine').length), 0);
+  await click('#wsRailMine');
   await p.waitFor(() => document.querySelector('#workspaceShell')?.dataset.mode === 'settings', null, 10000);
-  assert.equal((await navigation()).flatMap(group => group.entries).some(entry => entry.key === 'briefs'), false);
   assert.ok((await navigation()).every(group => group.entries.length > 0));
   await screenshot('mine');
   await click('#wsBack');
   await p.waitFor(() => document.querySelector('#workspaceShell')?.dataset.view === 'history', null, 10000);
-  report.checks.push('AI Team, Team and Briefs menus hidden; no empty groups; return home restores requirements');
+  report.checks.push('Only requirements in collaboration, no empty groups, return home restores requirements');
   await p.call('Page.reload', { ignoreCache: true });
   await p.waitFor(() => window.SoduWorkAPI?.online && document.querySelector('#wsNav [data-view="history"]'), null, 30000);
   assert.deepEqual((await navigation()).find(group => group.label === '协作').entries, expected);

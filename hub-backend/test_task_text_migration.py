@@ -101,6 +101,16 @@ class TaskTextMigrationTests(unittest.TestCase):
                     id="legacy-flow", task_id="legacy", plugin_id="fixture",
                     plugin_version_id="v1", state="waiting_human"))
                 old_workflow = connection.execute(workflow).one()
+                connection.execute(text(
+                    "INSERT INTO conversation_handoff (id, owner_client_id, owner_user_id, transfer_id, "
+                    "task_id, phase, sha256, request_hash, storage_key, backend, options, source, receipt, error) "
+                    "VALUES ('old-chat', 'device', 'owner', 'transfer', 'legacy', 'committed', "
+                    "'', '', '', '', '{}', '{}', '{}', '')"
+                ))
+                connection.execute(text(
+                    "INSERT INTO automation_plugin_catalog_policy (plugin_id, cover_url) "
+                    "VALUES ('legacy-plugin', 'https://example.org/cover.png')"
+                ))
                 connection.execute(text("DROP TABLE alembic_version"))
             async def adopt():
                 try:
@@ -111,7 +121,14 @@ class TaskTextMigrationTests(unittest.TestCase):
             asyncio.run(adopt())
             with engine.connect() as connection:
                 assert connection.execute(text("SELECT title,source FROM task WHERE id='legacy'")).one() == (title, source)
+                assert connection.execute(text(
+                    "SELECT cover_url, cover_image FROM automation_plugin_catalog_policy "
+                    "WHERE plugin_id='legacy-plugin'"
+                )).one() == ("https://example.org/cover.png", None)
                 assert connection.execute(workflow).one() == old_workflow
+                assert connection.execute(text(
+                    "SELECT task_id, phase, history_hidden FROM conversation_handoff WHERE id='old-chat'"
+                )).one() == ("legacy", "committed", False)
                 assert connection.execute(text(
                     "SELECT last_polled_at FROM automation_workflow_run WHERE id='legacy-flow'"
                 )).one() == (None,)

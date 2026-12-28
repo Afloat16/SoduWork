@@ -1,7 +1,7 @@
 'use strict';
 
 const { accountScopeKey } = require('./device-auth-request');
-const LEGACY_TOPICS = new Set(['remote-screen', 'personal-relay']);
+const LEGACY_TOPICS = new Set(['remote-screen']);
 const EXTENDED_TOPICS = new Set(['automation-inbox', 'cloud-execution-sync', 'conversation-projects',
   'models', 'config', 'team-messages', 'quota']);
 function scopeOf(identity) {
@@ -11,7 +11,7 @@ function scopeOf(identity) {
     identity?.clientId || '', accountScopeKey(identity), version]);
 }
 
-// Uses the authenticated account-sync socket, never a renderer event or another
+// Uses the authenticated device socket, never a renderer event or another
 // connection. Model metadata can be delivered on this socket. Execution
 // authorization and short-lived tickets still come from the Hub at admission.
 function create({ now = Date.now, setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout } = {}) {
@@ -110,8 +110,7 @@ function create({ now = Date.now, setTimeout: later = setTimeout, clearTimeout: 
           entry.catalogWaitUntil = now() + 1500;
           // Reconcile the gap before this authenticated connection was ready.
           for (const item of consumers.values()) if (EXTENDED_TOPICS.has(item.topic)) item.wake();
-          // Old Hubs ignore this frame, so a confirmation is required before
-          // extending the relay poll beyond its legacy 30-second presence TTL.
+          // Keep screen polling on the shorter interval until the Hub confirms push support.
           void heartbeat(entry);
         } else if (value?.type === 'native-discovery-ready' && value.protocol === 1) {
           void current(entry).then(ok => {

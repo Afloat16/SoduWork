@@ -54,7 +54,7 @@ test('account history keeps display links separate from lifecycle, recomputes th
   const f = await fixture(t), item = f.account('acct-owned', 'native');
   let current = f.actor;
   const sync = createSync({ app: f.app, identityOf: () => current, localIdentityOf: () => current,
-    store: { jobs: () => [] }, resolveNativeSource: () => assert.fail('Account list scanned SDK archives'),
+    resolveNativeSource: () => assert.fail('Account list scanned SDK archives'),
     resolveDisplayLinks: (rows, actor) => f.history.accountDisplayLinks(rows, actor),
     fetch: async () => new Response(JSON.stringify({ items: [item], hasMore: false })) });
   t.after(() => sync.close());
@@ -89,13 +89,13 @@ test('late display linking cannot publish an old account response and a failed l
   let current = f.actor, release, started;
   const entered = new Promise(resolve => { started = resolve; });
   const sync = createSync({ app: f.app, identityOf: () => current, localIdentityOf: () => current,
-    store: { jobs: () => [] }, resolveDisplayLinks: async () => { started(); return new Promise(resolve => { release = resolve; }); },
+    resolveDisplayLinks: async () => { started(); return new Promise(resolve => { release = resolve; }); },
     fetch: async () => new Response(JSON.stringify({ items: [f.account('acct-a', 'native')], hasMore: false })) });
   t.after(() => sync.close());
   const pending = sync.history({ source: 'account' }); await entered;
   current = identity('two'); release([['acct-a', 'native']]);
   assert.equal((await pending).ok, false);
-  const failed = createSync({ app: f.app, identityOf: () => f.actor, store: { jobs: () => [] },
+  const failed = createSync({ app: f.app, identityOf: () => f.actor,
     resolveDisplayLinks: async () => { throw Error('index unavailable'); },
     fetch: async () => new Response(JSON.stringify({ items: [f.account('acct-a', 'native')], hasMore: false })) });
   t.after(() => failed.close());
@@ -113,7 +113,7 @@ test('production capture and account pagination preserve display proof without i
   const native = Array.from({ length: 73 }, (_, i) => f.native('paged-' + i, { at: i + 1 }));
   await f.history.register(native);
   let requests = 0;
-  const sync = createSync({ app: f.app, identityOf: () => f.actor, store: { jobs: () => [] },
+  const sync = createSync({ app: f.app, identityOf: () => f.actor,
     resolveDisplayLinks: (items, actor) => f.history.accountDisplayLinks(items, actor),
     resolveNativeSource: () => assert.fail('Pagination cannot scan native runtimes'),
     fetch: async () => { requests++; return new Response(JSON.stringify({

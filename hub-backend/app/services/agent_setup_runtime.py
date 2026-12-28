@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
+from pathlib import Path
 
-from .local_base import _WIN, _bundled_pi_node, _npm_root
-from . import agent_npm_runtime
+from . import agent_npm_runtime, agent_version_probe
+from .local_base import _WIN, _bundled_pi_cli_js, _bundled_pi_node, _npm_root
 
 
 def _kill_probe_tree(proc: subprocess.Popen) -> None:
@@ -38,7 +38,39 @@ def _kill_probe_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
+def bundled_pi_issue(*, refresh: bool = False) -> str:
+    """Check the desktop CLI without starting a model session or using a global Pi."""
+    cli, node = _bundled_pi_cli_js(), _bundled_pi_node()
+    if not cli or not node:
+        return "找不到内置 Pi，请更新或重新安装 SoduWork。" if refresh else ""
+    package = Path(cli).parent.parent
+    files = [package / "package.json", package / "dist", package / "node_modules"]
+    if package.parent.parent.name == "node_modules":
+        files.extend([package.parent.parent, package.parent])
+
+    def run(executable, args, *, timeout):
+        timed_out = False
+
+        def record_timeout():
+            nonlocal timed_out
+            timed_out = True
+
+        version = _short(executable, args, timeout=timeout, on_timeout=record_timeout)
+        return agent_version_probe.ProbeResult(version, timed_out)
+
+    # Inventory refreshes every five minutes. Recheck changes immediately and
+    # bound the lifetime of evidence for edits deep inside the dependency tree.
+    result = agent_version_probe.probe_result(
+        node, [cli, "--version"], run=run, files=map(str, files), timeout=12,
+        ttl=900, refresh=refresh, failure_ttl=15)
+    if result.version:
+        return ""
+    if result.timed_out:
+        return "内置 Pi 启动检查超时，请重新检查。"
+    return "内置 Pi 启动检查未通过，请更新或重新安装 SoduWork 后重新检查。"
+
+
+def _short(exe: str | None, args: list[str], timeout: int = 12, *, on_launch_error=None, on_timeout=None) -> str:
     """Run a bounded one-line probe; a broken CLI must not stall the Runner."""
     if not exe:
         return ""
@@ -56,20 +88,27 @@ def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
         elif os.path.basename(exe).lower() in {"node", "node.exe"}:
             from .agent_installation import prepend_node_path
             prepend_node_path(env, exe)
-        options = {}
+        options: dict = {}
         if _WIN:
             options["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0) |
                                         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         else:
             options["start_new_session"] = True
-        proc = subprocess.Popen(
-            [exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-            env=env, **options)
+        try:
+            proc = subprocess.Popen(
+                [exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                env=env, **options)
+        except OSError as exc:
+            if on_launch_error:
+                on_launch_error(exe, exc)
+            return ""
         try:
             out, err = proc.communicate(timeout=max(1, int(timeout)))
         except subprocess.TimeoutExpired:
             _kill_probe_tree(proc)
+            if on_timeout:
+                on_timeout()
             try:
                 proc.communicate(timeout=2)
             except Exception:  # noqa: BLE001
@@ -89,9 +128,9 @@ def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
         return ""
 
 
-def _codex_native_name() -> str:
+def _codex_native_name(*, key: str = "codex-harness") -> str:
     """Official platform package used by the Codex App Server binary."""
-    system, arch = agent_npm_runtime.runtime_target(key="codex-harness")
+    system, arch = agent_npm_runtime.runtime_target(key=key)
     system = system if system in {"win32", "linux", "darwin"} else ""
     return f"@openai/codex-{system}-{arch}" if system and arch else ""
 
@@ -123,8 +162,8 @@ def _codex_dependency_version() -> str:
     return ""
 
 
-def _codex_native_spec(version: str) -> str:
-    name = _codex_native_name()
+def _codex_native_spec(version: str, *, key: str = "codex-harness") -> str:
+    name = _codex_native_name(key=key)
     if not (name and version):
         return ""
     target = name.removeprefix("@openai/codex-")

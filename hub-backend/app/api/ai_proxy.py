@@ -556,6 +556,14 @@ def _protocol_guidance(conf):
             "原配置可保留给支持其协议的 Agent。")
 
 
+def _zhipu_search(conf: dict, runtime: str) -> bool:
+    # A model label cannot establish the API dialect or permission to bill
+    # an additional search. Only opt in exact, platform-funded Pi routes.
+    return (runtime == "pi" and conf.get("kind") == "openai-compat"
+            and conf.get("quotaScope") == "platform"
+            and (conf.get("provider"), conf.get("model")) in settings.zhipu_web_search_models)
+
+
 @router.get("/config")
 async def proxy_config(
     model: str = "",
@@ -650,6 +658,10 @@ async def proxy_config(
     }
     if thinking_config.get("thinkingMode") == "always":
         thinking_fields["thinkingAlwaysOn"] = True
+    profile = dict(conf.get("capabilityProfile") or {})
+    profile.pop("webSearch", None)
+    if _zhipu_search(conf, cli):
+        profile["webSearch"] = {"state": "supported", "format": "zhipu"}
     return {"ok": True, "path": PROXY_PATH,
             "quotaVersion": model_quota.VERSION, "quotaScope": conf.get("quotaScope", "platform"),
             "personalQuotaSupported": True,
@@ -664,7 +676,7 @@ async def proxy_config(
             "input": ["text", "image"] if image_routing == "native" else ["text"],
             "imageRouting": image_routing,
             "visionFallbackAvailable": bool(conf.get("visionFallbackAvailable")),
-            "capabilityProfile": conf.get("capabilityProfile") or {},
+            "capabilityProfile": profile,
             "maxOutputTokens": conf.get("maxOutputTokens") or model_capabilities.DEFAULT_OUTPUT,
             "configRevision": conf.get("configRevision") or "",
             "runtimeRevision": conf.get("runtimeRevision") or "",
@@ -895,6 +907,18 @@ async def chat_completions(
     payload = dict(body)
     payload["model"] = conf["model"]
     stream = bool(body.get("stream"))
+    if "soduwork_web_search" in payload:
+        # Recheck the actual route after admission. A cached config cannot
+        # enable a search on a changed provider or after policy revocation.
+        query = payload.pop("soduwork_web_search")
+        if not _zhipu_search(conf, getattr(client, "_proxy_quota_runtime", "")):
+            return _err(403, "当前模型服务未启用联网查询")
+        if stream or not isinstance(query, str) or not 1 <= len(query) <= 100 or not query.strip():
+            return _err(400, "联网查询参数无效")
+        payload["tools"] = [{"type": "web_search", "web_search": {
+            "enable": True, "search_engine": "search_std", "search_query": query,
+            "search_result": True, "require_search": True,
+        }}]
     log.info("[ai-proxy] %s → %s（%s，%s）", client.id, conf["model"],
              conf.get("provider") or "", "流式" if stream else "整包")
     async def _observe(images, context):

@@ -2,7 +2,9 @@
 
 [简体中文](NOTICE.zh-CN.md) · **English** · [Documentation](docs/README.md)
 
-Project-owned source uses the [MIT license](LICENSE). Third-party code, fonts, assets, and any separately imported skills retain their original terms. See the [third-party manifest](third-party/manifest.json), [desktop notices](client/THIRD_PARTY_NOTICES.md), and any component-specific LICENSE, UPSTREAM.md, or ADAPTATIONS.md.
+The [MITNC-1.0 (MIT + NO CLAUDE) license](LICENSE) covers material MDiRi owns or has permission to license under these terms. The [previous MIT notice](third-party/licenses/soduwork-legacy-MIT.txt) applies only to material already distributed under MIT. Prior contributions retain their original terms unless the rights holders authorize a change.
+
+Third-party code, fonts, assets and separately licensed skills retain their original terms. See the [third-party manifest](third-party/manifest.json), [desktop notices](client/THIRD_PARTY_NOTICES.md), and any component-specific LICENSE, UPSTREAM.md, or ADAPTATIONS.md.
 
 The [connector icon inventory](client/assets/connector-brands/sources.json) lists the source of each icon. An asset license does not grant a third-party trademark endorsement.
 

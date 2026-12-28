@@ -31,6 +31,24 @@ test('availableRuntimes probes every registered adapter, keeps Pi, and separates
   await bridge.dispose();
 });
 
+test('an unsupported platform adapter cannot mask a cold Runner or cache transient absence', async t => {
+  let online = false;
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: [
+      adapter('freehand', { ok: false, state: 'unsupported' }),
+      adapter('qwen', () => online ? { ok: true } : { ok: false, state: 'error' }),
+    ],
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  assert.equal((await bridge.availableRuntimes(null)).retryable, true);
+  online = true;
+  const ready = await bridge.availableRuntimes(null);
+  assert.deepEqual(ready.availableRuntimes.map(row => row.id), ['pi', 'qwen']);
+  assert.strictEqual(await bridge.availableRuntimes(null), ready);
+});
+
 test('chooser probes stay within Runner discovery capacity and preserve catalog order', async () => {
   const ids = ['opencode', 'codex', 'qwen', 'dsh', 'kimi'];
   let active = 0, peak = 0;
@@ -154,4 +172,31 @@ test('installation invalidation bypasses cached absence and late probes cannot r
   const removed = bridge.availableRuntimes(null); pending[2]({ok:false,state:'missing'});
   assert.deepEqual((await removed).availableRuntimes.map(row=>row.id),['pi']);
   await bridge.dispose();
+});
+
+test('picker discovery follows account and configuration changes while non-picker freshness stays bounded', async t => {
+  let calls = 0, now = 100000, scope = 'owner-a';
+  const app = {};
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(require('../main/device-auth'), 'localOwner', () => scope);
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', {ok:true}),
+    runnerAdapters: [adapter('opencode', () => ({ok:true, version:String(++calls)}))],
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const warm = await bridge.availableRuntimes(app);
+  now += 3600000;
+  assert.equal(await bridge.availableRuntimes(app, {picker:true}), warm);
+  assert.equal(calls, 1);
+  assert.notEqual(await bridge.availableRuntimes(app), warm);
+  assert.equal(calls, 2);
+  scope = 'owner-b';
+  await Promise.all([bridge.availableRuntimes(app, {picker:true}), bridge.availableRuntimes(app, {picker:true})]);
+  assert.equal(calls, 3);
+  bridge.invalidateRuntimes();
+  await bridge.availableRuntimes(app, {picker:true});
+  assert.equal(calls, 4);
+  await bridge.availableRuntimes(app, {picker:true, force:true});
+  assert.equal(calls, 5);
 });

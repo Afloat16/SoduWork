@@ -15,6 +15,7 @@
   if (typeof api.workPreview.onAppsManage === 'function') {
     api.workPreview.onAppsManage(async (payload) => {
       try {
+        if (await global.WorkspaceSidebarApps?.returnAfterClose?.(payload?.pluginId)) return;
         if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') await global.WorkspaceHost.open('apps');
         if (payload?.pluginId && global.SoduWorkApps?.settingsById) await global.SoduWorkApps.settingsById(payload.pluginId);
       } catch (error) {

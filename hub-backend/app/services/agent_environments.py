@@ -202,17 +202,50 @@ def under(path, directory):
 
 @contextmanager
 def staging_npm(key):
-    from .managed_agents import _atomic_json
+    from .managed_agents import _atomic_json, _atomic_write
     base = agent_root(key) / "npm"
     directory = base / ("release-" + uuid.uuid4().hex)
     directory.mkdir(parents=True)
     published = False
-    def publish():
+    receipt = base / "active.json"
+
+    def read_receipt() -> bytes | None:
+        # A damaged receipt must not block repair. Keep its exact bytes for
+        # change detection and rollback, even when it cannot be decoded.
+        try:
+            return receipt.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def publish(*, verify=None):
         nonlocal published
-        _atomic_json(base / "active.json", {"directory": directory.name, "version": recipe(key)[1]})
+        record = {"directory": directory.name, "version": recipe(key)[1]}
+        if verify and read_receipt() != previous:
+            raise RuntimeError("安装选择已更改，请重新探测。")
+        _atomic_json(receipt, record)
         published = True
+        if verify:
+            # Still under install_lock. Resolve via the actual receipt, without
+            # the stage override. Never delete a possibly active release.
+            reset = _INSTALLING.set(None)
+            try:
+                verify()
+                if _binding(key) != record:
+                    raise RuntimeError("安装选择已更改，请重新探测。")
+            except BaseException:
+                if _binding(key) == record:
+                    if previous is None:
+                        receipt.unlink()
+                    else:
+                        _atomic_write(receipt, previous)
+                    published = False
+                raise
+            finally:
+                _INSTALLING.reset(reset)
+
     token = _INSTALLING.set((key, directory))
     try:
+        previous = read_receipt() if key == "codex" else None
         yield publish
     finally:
         _INSTALLING.reset(token)

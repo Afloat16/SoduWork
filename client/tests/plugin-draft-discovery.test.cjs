@@ -54,6 +54,42 @@ test('draft candidates preserve the output inventory millisecond boundary', asyn
   }
 });
 
+test('only the native edit copy can recover a resource-only update before the manifest time boundary', async t => {
+  const { cwd, app } = fixture(t);
+  const draft = { ...body, template: 'app', ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
+    resources: [{ path: 'ui/index.html', kind: 'ui' }] };
+  function seed(key) {
+    const folder = path.join(cwd, 'jiyong-development', key + '-' + require('node:crypto').randomUUID());
+    fs.mkdirSync(path.join(folder, 'ui'), { recursive: true });
+    const file = path.join(folder, drafts.DRAFT_NAME);
+    fs.writeFileSync(file, JSON.stringify({ ...draft, key }));
+    fs.writeFileSync(path.join(folder, 'ui/index.html'), '<p>Initial</p>');
+    return file;
+  }
+  const edit = seed('gallery'), sibling = seed('other');
+  const since = Date.now() + 3000;
+  const snapshot = { since: 0, pluginSince: since, files: [edit, sibling].map(path => ({ path, at: since + 5000 })) };
+  const session = handle(cwd);
+  session.outputSnapshotAsync = async () => ({ ...snapshot, appEditDraft: edit });
+  for (const collect of [candidates.collect, candidates.collectAsync])
+    assert.deepEqual(await collect(cwd, await session.outputSnapshotAsync()), []);
+  for (const file of [edit, sibling]) {
+    const page = path.join(path.dirname(file), 'ui/index.html');
+    fs.writeFileSync(page, '<p>Updated</p>');
+    fs.utimesSync(page, new Date(since + 1000), new Date(since + 1000));
+  }
+  for (const collect of [candidates.collect, candidates.collectAsync]) {
+    assert.deepEqual(await collect(cwd, snapshot), [], 'another conversation cannot borrow the edit');
+    assert.deepEqual((await collect(cwd, await session.outputSnapshotAsync())).map(item => item.path), [edit]);
+    assert.deepEqual((await collect(cwd, { since, files: [], appEditDraft: edit })).map(item => item.path), [edit]);
+  }
+  const [card] = (await runtime.snapshotAsync(session)).items.filter(item => item.pluginDraft);
+  assert.equal(card.pluginValidation.state, 'ready');
+  assert.equal((await drafts.readSessionAsync(session, card.artifactId, app, undefined, card.pluginRevision)).ok, true);
+  fs.writeFileSync(path.join(path.dirname(edit), 'ui/index.html'), '<p>Replaced</p>');
+  assert.equal((await drafts.readSessionAsync(session, card.artifactId, app, undefined, card.pluginRevision)).ok, false);
+});
+
 test('a validated nested app survives a slow filesystem clock and two read-only follow-ups in its own session', async t => {
   const { cwd, app } = fixture(t), since = Date.now() - 3000;
   const journal = require('../main/conversation/file-change-journal');

@@ -9,3 +9,9 @@ function renderSoon() {
   if (petRefreshTimer) return;
   petRefreshTimer = setTimeout(render, 110);
 }
+
+// A verified snapshot can change on reconnect without a separate task event.
+// Ignore offline transitions and unchanged refreshes, including completion echoes.
+window.addEventListener('soduwork-task-source', event => {
+  if (event.detail?.online && event.detail.tasksChanged) renderSoon();
+});

@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const durableFiles = require('../verified-file-replace.cjs');
+const remoteHistory = require('./remote-history.cjs');
 const { connectionScope: scope } = require('../platform-connections/runtime.cjs');
 const attachmentContract = require('../pi-session/attachment-contract');
 const secretFile = require('../../core/connector-secret-file');
@@ -94,7 +95,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       canAbort: reply.canAbort === true,
       ...(reply.deliveryMode === 'git' ? { deliveryPresentation: 'summary', codeDelivery: reply.codeDelivery || { kind: 'git' } } : {}),
       target: reply.target || null, error: reply.error || '', at: Date.now(),
-      remoteState: ['running', 'queued', 'done', 'completed', 'failed', 'stopped'].includes(reply.status) ? reply.status : 'queued' };
+      remoteState: remoteHistory.directoryState(reply.status) };
     await save(next);
     return { ok: reply.phase === 'committed', sessionId: record.sessionId, handoff: publicRecord(next),
       reason: reply.phase === 'committed' ? '' : reply.error || '正在确认云端是否已接收，请重试核对，消息不会重复派发' };
@@ -145,7 +146,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     })().finally(() => pending.delete(key));
     pending.set(key, job); return job;
   }
-  async function history(hiddenTasks) {
+  async function history(hiddenTasks, executions) {
     const current = await identity(), owner = scope(current);
     const syncOwner = require('./cloud-execution-sync').scope(current);
     const entries = await fs.readdir(root).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -159,35 +160,52 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
         if (record.taskId) hiddenTasks?.add(record.taskId);
         continue;
       }
+      if (record.phase === 'committed' && record.ref && record.taskId) {
+        executions?.set(record.sessionId, { ref: record.ref, runnerId: record.target?.runnerId,
+          stateAt: Math.max(Number(record.at) || 0, Number(record.remoteStateAt) || 0) });
+      }
       // The receipt's `cwd` is a private cache on this computer.  It is only
       // used to replay remote artifacts and must never be exposed as a local
       // working directory or inherited by the next local conversation.
       rows.push({ id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
-        at: record.at, cwd: '',
-        workspaceName: '云端环境', workspaceLabel: '云端环境', locationMode: 'remote',
-        location: 'cloud', adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
-        cloud: true, needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
+        at: record.at, ...remoteHistory.locationFields(record.target),
+        adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
+        needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
         outputPending: Boolean(record.syncArtifactsPending), outputError: record.syncArtifactError || '',
         historyGap: record.syncSnapshot?.historyGap || (record.syncRecovery?.historyGap ? { reason: 'local-cache-recovery' } : null), cloudApprovals: record.cloudApprovals || [] });
     }
     return { ok: true, chats: rows };
   }
-  async function forget(id) {
+  async function forget(id, { accountWide = false } = {}) {
     const record = read(id);
     if (!record || record.entryKind !== 'cloud') return { ok: false, notFound: true };
     const current = await identity(record);
     if (!record.taskId) throw Error('请先核对这条云端请求是否已接收');
+    let supportsHide = record.supportsHistoryHide === true;
     // Let Hub resolve the current execution. Deletion does not need transcript events.
     const cursor = '?since=2147483647';
     let page;
-    if (record.syncId) {
-      const details = await request(current, '/cloud-execution-sync/' + encodeURIComponent(record.syncId) + cursor + '&limit=1');
-      if (!details?.ok || details.conversation?.id !== record.syncId ||
+    const syncId = record.syncId || (record.remoteProjection && record.historyHandoffId);
+    if (syncId) {
+      // Directory-only entries on another device have no native task access.
+      // Resolve them through the same account-bound endpoint as a synced copy.
+      const details = await request(current, '/cloud-execution-sync/' + encodeURIComponent(syncId) + cursor + '&limit=1');
+      if (!details?.ok || details.conversation?.id !== syncId ||
           details.conversation?.receipt?.taskId !== record.taskId) throw Error('无法核对这条云端会话，请刷新后重试');
       if (details.messages?.length || details.approvals?.length) throw Error('这条云端会话还有待处理的消息或审批，请先处理后再删除');
       page = details.page;
+      if (accountWide && supportsHide && details.supportsHistoryHide !== true)
+        throw Error('云端会话隐藏未确认，请刷新后重试');
+      supportsHide = details.supportsHistoryHide === true;
     } else {
       page = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-session' + cursor);
+      // A direct start can be deleted before its first sync assigned a syncId.
+      if (accountWide && !record.remoteProjection) {
+        await identity(record);
+        const directory = await request(current, '/cloud-conversations?limit=1');
+        if (!Array.isArray(directory?.chats)) throw Error('云端会话隐藏未确认，请刷新后重试');
+        supportsHide = directory.supportsHistoryHide === true;
+      }
     }
     const settledAtHub = page?.persisted && page.taskId === record.taskId && page.finishedAt;
     if (!page?.ok || !page.ref || (page.taskId && page.taskId !== record.taskId) || (page.liveError && !settledAtHub)) {
@@ -198,7 +216,22 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       throw Error('暂时无法确认最近一轮的执行状态，请稍后重试');
     }
     await identity(record);
-    await save({ ...read(id), hidden: true }); // Keep the durable execution fence.
+    if (accountWide && supportsHide) {
+      const hidden = await request(current, '/cloud-conversations/' + encodeURIComponent(record.taskId) + '/hide', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref: page.ref }),
+      });
+      await identity(record);
+      if (hidden?.ok !== true || hidden.hidden !== true || hidden.taskId !== record.taskId)
+        throw Error('云端会话隐藏未确认，请刷新后重试');
+    }
+    // A failed account operation must leave the entry visible for retry.
+    // Remote projections are directory-only and must not become local receipts.
+    if (!record.remoteProjection) {
+      const latest = read(id);
+      if (!latest || latest.taskId !== record.taskId || latest.transferId !== record.transferId)
+        throw Error('云端会话归属不明确，请刷新后重试');
+      await save({ ...latest, hidden: true }); // Keep the durable execution fence.
+    }
     return { ok: true, id };
   }
   return { start, history, forget, retry: submit, readTurnFiles: items => files(items, 16 * 1024 * 1024) };

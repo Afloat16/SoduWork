@@ -428,11 +428,318 @@ class UserDepartmentConcurrencyTests(AdminUserTestCase):
                 self.assertEqual((await session.get(models.User, saved.json()["id"])).org_id, org_id)
 
 
-class OrgDeleteGuardTests(AdminUserTestCase):
+class ScenarioReferenceTests(AdminUserTestCase):
+    path = "/orgs/origin/scenario-references"
+    move = {"scenarioId": "legacy", "targetOrgId": "dest",
+            "positionReplacements": {"local": "replacement"}}
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        from app.api import work_catalog
-        self.app.include_router(work_catalog.admin_router)
+        async with self.sessions() as session:
+            (await session.get(models.Role, "manager")).permissions = ["org.manage", "work.catalog.manage"]
+            session.add_all([
+                models.OrgUnit(id="origin", name="Origin", parent_id="child"),
+                models.OrgUnit(id="dest", name="Destination", parent_id="team"),
+                models.OrgUnit(id="archived", name="Archived", parent_id="team", is_archived=True),
+                models.OrgUnit(id="test-org", name="Test", parent_id="team", data_source="test"),
+                models.Position(id="p_dev", name="Developer", is_system=True),
+                models.Position(id="local", name="Legacy", org_id="origin", category="Old",
+                                description="  keep  ", competencies=["A", "A"], data_source="business"),
+                models.Position(id="replacement", name="New", org_id="team"),
+                models.Position(id="retired", name="Retired", org_id="team", is_archived=True),
+                models.WorkScenario(id="default", key="shared", name="Default", is_system=True,
+                                    position_ids=["p_dev"]),
+                models.WorkScenario(id="legacy", key="shared", name="Legacy", org_id="origin",
+                                    position_ids=["local", "p_dev"], enabled=False,
+                                    default_plugin_key="workflow", output_contract={"legacy": True}),
+            ])
+            await session.commit()
+
+    async def assert_unchanged(self):
+        async with self.sessions() as session:
+            self.assertEqual((await session.get(models.Position, "local")).org_id, "origin")
+            scene = await session.get(models.WorkScenario, "legacy")
+            self.assertEqual((scene.org_id, scene.position_ids, scene.enabled),
+                             ("origin", ["local", "p_dev"], False))
+            self.assertIsNone(await session.scalar(select(models.AuditLog.id)))
+
+    async def test_both_permissions_and_both_organization_scopes_required(self):
+        for perm in ("org.manage", "work.catalog.manage"):
+            async with self.sessions() as session:
+                (await session.get(models.Role, "reader")).permissions = [perm]
+                await session.commit()
+            for method, path, body in (("GET", self.path, None), ("POST", self.path + "/move", self.move)):
+                r = await self.request(method, path, who="reader", json=body)
+                self.assertEqual(r.status_code, 403, r.text)
+        for who, dest in (("outsider", "outside"), ("target", "dest"), ("super", "outside")):
+            for method, path, body in (
+                ("POST", self.path + "/move", {**self.move, "targetOrgId": dest}),
+                ("PATCH", "/positions/local", {"orgId": dest}),
+            ):
+                r = await self.request(method, path, who=who, json=body)
+                self.assertEqual(r.status_code, 403, r.text)
+        denied = await self.request("GET", self.path, who="outsider")
+        self.assertEqual(denied.status_code, 403)
+        await self.assert_unchanged()
+
+    async def test_reference_filter_finds_reorganized_departments_within_managed_company(self):
+        async with self.sessions() as session:
+            for org in ("dest", "outside"):
+                session.add(models.WorkScenario(id=org, name=org, key="another", org_id=org,
+                                                position_ids=["local"]))
+            await session.commit()
+        listed = await self.request("GET", self.path)
+        self.assertEqual(listed.json(), {"items": [{
+            "id": "legacy", "orgId": "origin", "key": "shared", "name": "Legacy",
+            "enabled": False, "positionIds": ["local", "p_dev"],
+        }]})
+        for who, expected in (("super", {"dest", "legacy"}), ("actor", {"dest", "legacy"}),
+                              ("target", {"legacy"})):
+            r = await self.request("GET", self.path, who=who, params={"positionId": "local"})
+            self.assertEqual({row["id"] for row in r.json()["items"]}, expected)
+        invalid = await self.request("GET", self.path, params={"positionId": "replacement"})
+        self.assertEqual(invalid.status_code, 404)
+
+    async def test_move_disabled_override_keeps_history_and_releases_delete_guards(self):
+        from app.services import work_catalog
+
+        blocked = await self.request("DELETE", "/positions/local")
+        self.assertEqual(blocked.status_code, 400)
+        moved = await self.request("POST", self.path + "/move", json=self.move)
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["positionIds"], ["replacement", "p_dev"])
+        self.assertEqual(moved.json()["orgId"], "dest")
+        self.assertFalse(moved.json()["enabled"])
+        async with self.sessions() as session:
+            row = await session.get(models.WorkScenario, "legacy")
+            self.assertEqual((row.default_plugin_key, row.output_contract), ("workflow", {"legacy": True}))
+            self.assertEqual((await session.get(models.WorkScenario, "default")).position_ids, ["p_dev"])
+            self.assertEqual([s.id for s in await work_catalog.scenario_rows(session, "origin")], ["default"])
+            self.assertEqual(await work_catalog.scenario_rows(session, "dest"), [])
+            entry = (await session.scalars(select(models.AuditLog))).one()
+            self.assertEqual((entry.action, entry.target_id, entry.actor_id), ("work_scenario.update", "legacy", "actor"))
+            self.assertEqual((entry.detail["orgFrom"], entry.detail["orgTo"]), ("origin", "dest"))
+            self.assertEqual(entry.detail["positionReplacements"], {"local": "replacement"})
+        for path in ("/positions/local", "/orgs/origin"):
+            deleted = await self.request("DELETE", path)
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+
+    async def test_replace_only_then_move_without_rewriting_references(self):
+        replaced = await self.request("POST", self.path + "/move", json={**self.move, "targetOrgId": "origin"})
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        self.assertEqual(replaced.json()["orgId"], "origin")
+        self.assertEqual((await self.request("DELETE", "/positions/local")).status_code, 200)
+        blocked = await self.request("DELETE", "/orgs/origin")
+        self.assertEqual(blocked.headers["X-Error-Code"], "org.delete.has_scenarios")
+        moved = await self.request("POST", self.path + "/move", json={"scenarioId": "legacy", "targetOrgId": "dest"})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["positionIds"], replaced.json()["positionIds"])
+
+    async def test_failed_replacement_or_move_never_changes_references_or_protected_profiles(self):
+        for patch_body, status in (
+            ({"scenarioId": "default"}, 404), ({"scenarioId": "missing"}, 404),
+            ({"targetOrgId": "archived"}, 409), ({"targetOrgId": "test-org"}, 409),
+            ({"targetOrgId": "missing"}, 400), ({"targetOrgId": ""}, 422), ({"enabled": True}, 422),
+            ({"positionReplacements": {}}, 409), ({"positionReplacements": {"bad": "replacement"}}, 400),
+            ({"positionReplacements": {"local": "retired", " local ": "replacement"}}, 422),
+            ({"positionReplacements": {"local": "replacement "}}, 422),
+            ({"positionReplacements": {"p_dev": "replacement"}}, 403),
+            ({"positionReplacements": {"local": "p_dev"}}, 409),
+            ({"positionReplacements": {"local": "retired"}}, 409),
+            ({"positionReplacements": {"local": "missing"}}, 409),
+            ({"targetOrgId": "origin", "positionReplacements": {}}, 400),
+        ):
+            r = await self.request("POST", self.path + "/move", who="super", json={**self.move, **patch_body})
+            self.assertEqual(r.status_code, status, (patch_body, r.text))
+        await self.assert_unchanged()
+
+    async def test_super_can_only_repair_foreign_and_missing_references_in_place(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.Position(id="foreign", name="External", org_id="outside"),
+                models.Position(id="global", name="Legacy platform"),
+                models.Position(id="orphan", name="Unknown owner", org_id="gone"),
+                models.WorkScenario(id="broken", name="Broken", org_id="origin", key="broken",
+                                    position_ids=["missing", "foreign", "local"], enabled=False),
+                models.WorkScenario(id="protected", name="Protected", org_id="origin", key="protected",
+                                    position_ids=["p_dev", "global", "orphan"]),
+            ])
+            await session.commit()
+        # Foreign references must not expand either company's query scope.
+        listed = await self.request("GET", "/orgs/outside/scenario-references", who="super",
+                                    params={"positionId": "foreign"})
+        self.assertEqual(listed.json(), {"items": []})
+        body = {"scenarioId": "broken", "targetOrgId": "origin",
+                "positionReplacements": {"missing": "replacement", "foreign": "p_dev"}}
+        for old in ("missing", "foreign", "p_dev", "global", "orphan"):
+            protected = old not in body["positionReplacements"]
+            attempt = {**body, "scenarioId": "protected" if protected else "broken",
+                       "positionReplacements": {old: "replacement"}}
+            for who, target in (("actor", "origin"), ("super", "origin" if protected else "dest")):
+                r = await self.request("POST", self.path + "/move", who=who, json={**attempt, "targetOrgId": target})
+                self.assertEqual(r.status_code, 403, (old, who, r.text))
+        for unavailable in ("retired", "foreign"):
+            r = await self.request("POST", self.path + "/move", who="super", json={
+                **body, "positionReplacements": {"missing": unavailable, "foreign": "p_dev"}})
+            self.assertEqual(r.status_code, 409, r.text)
+        await self.assert_unchanged()
+        fixed = await self.request("POST", self.path + "/move", who="super", json=body)
+        self.assertEqual(fixed.status_code, 200, fixed.text)
+        self.assertEqual(fixed.json()["positionIds"], ["replacement", "p_dev", "local"])
+        self.assertFalse(fixed.json()["enabled"])
+        async with self.sessions() as session:
+            foreign = await session.get(models.Position, "foreign")
+            self.assertEqual((foreign.org_id, foreign.name), ("outside", "External"))
+            self.assertEqual((await session.get(models.WorkScenario, "default")).position_ids, ["p_dev"])
+            self.assertEqual((await session.get(models.WorkScenario, "protected")).position_ids,
+                             ["p_dev", "global", "orphan"])
+            entry = (await session.scalars(select(models.AuditLog))).one()
+            self.assertEqual((entry.actor_id, entry.target_id), ("super", "broken"))
+            self.assertEqual((entry.detail["orgFrom"], entry.detail["orgTo"]), ("origin", "origin"))
+            self.assertEqual(entry.detail["invalidPositionIds"], ["foreign", "missing"])
+            self.assertEqual(entry.detail["positionReplacements"], body["positionReplacements"])
+
+    async def test_conflicting_destination_rows_and_local_workflows_are_never_overwritten(self):
+        from app.automation_models import Plugin
+
+        for enabled in (True, False):
+            async with self.sessions() as session:
+                session.add(models.WorkScenario(id="other", name="Other", org_id="dest",
+                                                key="shared", enabled=enabled))
+                await session.commit()
+            r = await self.request("POST", self.path + "/move", json=self.move)
+            self.assertEqual(r.status_code, 409, r.text)
+            async with self.sessions() as session:
+                other = await session.get(models.WorkScenario, "other")
+                self.assertEqual(other.enabled, enabled)
+                await session.delete(other)
+                await session.commit()
+        async with self.sessions() as session:
+            session.add(Plugin(name="Local", key="workflow", org_id="origin", enabled=True))
+            await session.commit()
+        r = await self.request("POST", self.path + "/move", json=self.move)
+        self.assertEqual(r.status_code, 409, r.text)
+        await self.assert_unchanged()
+
+    async def test_profile_move_validates_assignments_and_preserves_legacy_attributes(self):
+        # Even a disabled scenario blocks a move which would break its inheritance.
+        denied = await self.request("PATCH", "/positions/local", json={"orgId": "dest"})
+        self.assertEqual(denied.status_code, 409, denied.text)
+        self.assertIn("历史工作场景", denied.json()["detail"])
+        async with self.sessions() as session:
+            (await session.get(models.User, "target")).positions = ["local"]
+            await session.commit()
+        denied = await self.request("PATCH", "/positions/local", json={"orgId": "dest"})
+        self.assertEqual(denied.status_code, 409, denied.text)
+        self.assertIn("员工", denied.json()["detail"])
+        await self.assert_unchanged()
+        moved = await self.request("PATCH", "/positions/local", json={"orgId": "child"})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()["orgId"], "child")
+        self.assertEqual(moved.json()["category"], "Old")
+        self.assertEqual(moved.json()["description"], "  keep  ")
+        self.assertEqual(moved.json()["competencies"], ["A", "A"])
+        retry = await self.request("PATCH", "/positions/local", json={"orgId": "child"})
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json(), moved.json())
+        for who, body, status in (
+            ("outsider", {"orgId": "child"}, 403),
+            ("actor", {"orgId": "child", "category": "Old"}, 400),
+        ):
+            denied = await self.request("PATCH", "/positions/local", who=who, json=body)
+            self.assertEqual(denied.status_code, status, denied.text)
+        async with self.sessions() as session:
+            entry = (await session.scalars(select(models.AuditLog))).one()
+            self.assertEqual((entry.action, entry.target_id), ("profession.update", "local"))
+            self.assertEqual((entry.detail["orgFrom"], entry.detail["orgTo"]), ("origin", "child"))
+
+    async def test_profile_move_rejects_invalid_targets_duplicate_and_protected_rows(self):
+        async with self.sessions() as session:
+            session.add(models.Position(id="collision", name="lEgAcY", org_id="team"))
+            await session.commit()
+        for profile, body, status in (
+            ("local", {"orgId": "team"}, 400), ("local", {"orgId": "missing"}, 400),
+            ("local", {"orgId": "archived"}, 409), ("local", {"orgId": "test-org"}, 409),
+            ("local", {"orgId": "child", "dataSource": "test"}, 400),
+            ("local", {"orgId": "child", "enabled": False}, 409),
+            ("local", {"orgId": None}, 400), ("local", {"orgId": []}, 400),
+            ("p_dev", {"orgId": "child"}, 400), ("retired", {"orgId": "child"}, 409),
+        ):
+            r = await self.request("PATCH", "/positions/" + profile, who="super", json=body)
+            self.assertEqual(r.status_code, status, (body, r.text))
+        await self.assert_unchanged()
+
+    async def test_archived_source_blocks_both_migrations(self):
+        async with self.sessions() as session:
+            (await session.get(models.OrgUnit, "origin")).is_archived = True
+            await session.commit()
+        for method, path, body in (
+            ("PATCH", "/positions/local", {"orgId": "child"}),
+            ("POST", self.path + "/move", self.move),
+        ):
+            r = await self.request(method, path, json=body)
+            self.assertEqual(r.status_code, 409, r.text)
+        await self.assert_unchanged()
+
+    async def test_audit_failure_rolls_back_both_migrations(self):
+        with patch("app.services.audit.add", side_effect=RuntimeError("audit unavailable")):
+            for method, path, body in (
+                ("PATCH", "/positions/local", {"orgId": "child"}),
+                ("POST", self.path + "/move", self.move),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                    await self.request(method, path, json=body)
+                await self.assert_unchanged()
+
+
+class ProfileMaintenanceTests(AdminUserTestCase):
+    async def test_managed_list_reveals_local_delete_blockers_only_to_authorized_admins(self):
+        async with self.sessions() as session:
+            (await session.get(models.Role, "manager")).permissions = ["work.catalog.manage"]
+            session.add_all([
+                models.Position(id="arch", name="Archived", org_id="child", is_archived=True),
+                models.Position(id="test", name="Test", org_id="child", data_source="test"),
+                models.Position(id="own", name="Own", org_id="child", data_source="business"),
+                models.Position(id="parent", name="Parent", org_id="team", data_source="business"),
+                models.Position(id="platform", name="Platform", is_system=True, data_source="business"),
+                models.Position(id="other", name="Other", org_id="outside"),
+            ])
+            await session.commit()
+        for who, params, status in (
+            ("reader", {"orgId": "child"}, 403), ("outsider", {"orgId": "child"}, 403),
+            ("actor", {}, 400), ("super", {"orgId": "unknown"}, 400),
+        ):
+            response = await self.request("GET", "/positions", who=who, params={**params, "includeManaged": True})
+            self.assertEqual(response.status_code, status, response.text)
+        for who in ("actor", "super"):
+            response = await self.request("GET", "/positions", who=who, params={"orgId": "child", "includeManaged": True})
+            self.assertEqual(response.status_code, 200, response.text)
+            rows = {row["id"]: row for row in response.json()}
+            self.assertEqual(set(rows), {"arch", "test", "own"})
+            self.assertTrue(rows["arch"]["isArchived"])
+            self.assertEqual(rows["test"]["dataSource"], "test")
+        for params in ({}, {"orgId": "child"}, {"orgId": "child", "includeManaged": False}):
+            response = await self.request("GET", "/positions", params=params)
+            self.assertEqual({row["id"] for row in response.json()}, {"own", "parent", "platform"})
+
+
+class OrgDeleteGuardTests(AdminUserTestCase):
+    async def test_historical_scenario_protects_profession(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.OrgUnit(id="history", name="History"),
+                models.Position(id="historical-position", name="Profile", org_id="history", is_system=False),
+                models.WorkScenario(id="historical-scene", org_id="history", key="history",
+                                    name="History", position_ids=["historical-position"]),
+            ])
+            await session.commit()
+        blocked = await self.request("DELETE", "/positions/historical-position", who="super")
+        self.assertEqual(blocked.status_code, 400, blocked.text)
+        self.assertIn("历史工作场景", blocked.json()["detail"])
+        async with self.sessions() as session:
+            self.assertIsNotNone(await session.get(models.Position, "historical-position"))
+            scene = await session.get(models.WorkScenario, "historical-scene")
+            self.assertEqual(scene.position_ids, ["historical-position"])
 
     async def test_delete_blocks_on_each_soft_reference_and_reports_counts(self):
         async with self.sessions() as session:
@@ -457,8 +764,11 @@ class OrgDeleteGuardTests(AdminUserTestCase):
             self.assertEqual(r.status_code, 400, r.text)
             self.assertEqual(r.headers["X-Error-Code"], "org.delete." + reason, r.text)
             self.assertIn("1", r.json()["detail"])
-            if reason in ("has_positions", "has_scenarios"):
+            if reason == "has_positions":
                 self.assertIn("转移或删除", r.json()["detail"])
+            if reason == "has_scenarios":
+                self.assertIn("历史工作场景", r.json()["detail"])
+                self.assertNotIn("转移或删除", r.json()["detail"])
                 self.assertNotIn("工作目录", r.json()["detail"])
             async with self.sessions() as session:
                 await session.delete(await session.get(model, row_id))
@@ -476,36 +786,6 @@ class OrgDeleteGuardTests(AdminUserTestCase):
         self.assertEqual(r.json()["sort"], 7)
         async with self.sessions() as session:
             self.assertIsNone(await session.get(models.OrgUnit, "empty"))
-
-    async def test_profession_and_scenario_move_between_orgs(self):
-        async with self.sessions() as session:
-            session.add_all([models.OrgUnit(id="dest", name="Dest"),
-                             models.Position(id="pos-move", name="Mover", org_id="team"),
-                             models.WorkScenario(id="scene-move", org_id="team", key="scene-key", name="Mover scene",
-                                                 intent_hints=["方案"],
-                                                 output_contract={"kind": "artifact", "summary": "s",
-                                                                  "deliverables": ["d"], "acceptance": ["a"]})])
-            await session.commit()
-        for kind, row_id in (("professions", "pos-move"), ("scenarios", "scene-move")):
-            r = await self.request("PATCH", "/work-catalog/" + kind + "/" + row_id,
-                                   who="super", json={"orgId": "dest"})
-            self.assertEqual(r.status_code, 200, r.text)
-            self.assertEqual(r.json().get("orgId"), "dest", r.text)
-        async with self.sessions() as session:
-            self.assertEqual((await session.get(models.Position, "pos-move")).org_id, "dest")
-            self.assertEqual((await session.get(models.WorkScenario, "scene-move")).org_id, "dest")
-
-    async def test_profession_transfer_rejects_unknown_org_and_keeps_org_when_omitted(self):
-        async with self.sessions() as session:
-            session.add(models.Position(id="pos-scope", name="Scoped", org_id="team"))
-            await session.commit()
-        r = await self.request("PATCH", "/work-catalog/professions/pos-scope",
-                               who="super", json={"orgId": "missing"})
-        self.assertEqual(r.status_code, 404, r.text)
-        r = await self.request("PATCH", "/work-catalog/professions/pos-scope", who="super", json={"name": "Scoped2"})
-        self.assertEqual(r.status_code, 200, r.text)
-        async with self.sessions() as session:
-            self.assertEqual((await session.get(models.Position, "pos-scope")).org_id, "team")
 
     async def test_project_create_adopts_optional_org_and_update_moves_repos(self):
         r = await self.request("POST", "/projects", who="super",

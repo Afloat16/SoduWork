@@ -1,13 +1,14 @@
 {
   "name": "soduwork",
   "productName": "SoduWork",
-  "version": "1.14.3",
+  "version": "1.15.0",
   "description": "SoduWork - 企业级 AI Native 工作平台",
   "main": "main.js",
   "scripts": {
     "start": "node scripts/start-client.cjs",
     "start:raw": "electron .",
     "test": "node scripts/run-tests.cjs tests/*.test.cjs tests/*.test.js tests/integration/device-*.test.cjs main/agent-runtime/*.test.js main/agent-runtime/*.test.cjs main/conversation/*.test.js main/pi-session/*.test.js main/conversation/*.test.cjs main/*.test.cjs",
+    "check:theme": "node scripts/check-theme.cjs",
     "check:branding": "node ../tools/brand-keyword-gate.cjs",
     "check:layout": "node ../tools/check-repository-layout.cjs",
     "check:source-size": "node ../tools/check-source-size.cjs",
@@ -17,6 +18,7 @@
     "test:e2e:user": "node e2e/user-journeys.mjs",
     "test:e2e:user:isolated": "node e2e/account-five-users.cjs --user-journeys",
     "test:e2e:local": "node e2e/verify-local.cjs",
+    "test:e2e:mac-update": "node e2e/update-macos-automatic.cjs",
     "test:e2e:runtime-process": "node e2e/agent-runtime-process.cjs && node e2e/agent-runtime-storage.cjs",
     "test:e2e:local-models": "node e2e/local-model-privacy.cjs && node e2e/local-model-admission.cjs",
     "test:e2e:runtime-stream": "node e2e/agent-runtime-stream-performance.cjs",
@@ -41,7 +43,7 @@
   },
   "homepage": "",
   "author": "SoduWork",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "desktopName": "soduwork.desktop",
   "dependencies": {
     "@cordisjs/core": "3.18.1",
@@ -80,6 +82,13 @@
       "app-window-chrome.html",
       "app-composer-launcher.html",
       "sdk/**/*",
+      {
+        "from": "sdk",
+        "to": "sdk",
+        "filter": [
+          "soduwork-app.d.ts"
+        ]
+      },
       "desk-boot.js",
       "desk-window.css",
       "api.js",
@@ -89,6 +98,7 @@
       "distributions.json",
       "update-trust.json",
       "scripts/patch-pi-extension-cache.cjs",
+      "LICENSE",
       "THIRD_PARTY_NOTICES.md",
       "icon.ico",
       "icon.png",
@@ -104,6 +114,11 @@
       "!**/*.test.cjs",
       "!components/team/node_modules/**",
       "!node_modules/**"
+    ],
+    "asarUnpack": [
+      "main/desktop-plugins/dsh-market-worker.cjs",
+      "main/desktop-plugins/dsh-market-runtime.cjs",
+      "main/agent-runtime/process-rpc.js"
     ],
     "extraResources": [
       {
@@ -295,6 +310,12 @@
       "hardenedRuntime": true,
       "identity": null,
       "artifactName": "SoduWork-${version}-mac-${arch}.${ext}",
+      "extraFiles": [
+        {
+          "from": "runner/soduwork-update-swap",
+          "to": "MacOS/soduwork-update-swap"
+        }
+      ],
       "extraResources": [
         {
           "from": "runner",

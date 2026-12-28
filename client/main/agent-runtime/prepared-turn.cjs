@@ -7,8 +7,9 @@ async function send(context) {
   invalidateObservation();
   state.preparingPlugins = true;
   state.status = 'streaming';
-  state.statusText = next.options.skills?.length ? '正在加载所选技能…'
-    : pluginTurn.requestedIds(next.options).length ? '正在加载所选插件…' : '正在检查连接器…';
+  if (next.options.skills?.length) state.statusText = '正在加载所选技能…';
+  else if (pluginTurn.requestedIds(next.options).length) state.statusText = '正在加载所选插件…';
+  else state.statusText = next.attachments?.length ? '正在加载材料…' : '正在准备…';
   emit('changed');
   const selectedSkills = await skillTurn.prepareRunner(opts, next.options);
   // Use current turn permissions over the opening snapshot so a read-only revision cannot issue connector tickets.
@@ -22,9 +23,9 @@ async function send(context) {
   state.preparingPlugins = false;
   let imageGrant;
   try {
-    if (cancelled()) {
+    if (cancelled() || prepared.cancelled) {
       state.status = 'aborted'; state.statusText = '已停止';
-      return { ok: true, cancelled: true };
+      return prepared.cancelled ? { ok: true, cancelled: true, notSent: true, reason: prepared.reason } : { ok: true, cancelled: true };
     }
     if (!prepared.ok) {
       if (prepared.failureKind === 'skill-selection') context.onSkillFailure(prepared);

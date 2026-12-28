@@ -35,6 +35,7 @@ export const share = (value, total, digits = 0) => {
   const percent = ratio(value, total)
   const threshold = 10 ** -digits
   if (percent > 0 && percent < threshold) return '<' + threshold.toLocaleString(getLocale()) + '%'
+  if (percent < 100 && percent > 100 - threshold / 2) return '>' + (100 - threshold).toLocaleString(getLocale()) + '%'
   return percent.toLocaleString(getLocale(), { maximumFractionDigits: digits }) + '%'
 }
 

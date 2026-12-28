@@ -5,9 +5,9 @@
    Native sessions/history own messages and execution, never this UI record. */
 
 const WORKSPACE_VIEWS = new Set([
-  'create', 'history', 'aidesk', 'account', 'settings', 'shortcuts', 'archive', 'skin', 'notices',
-  'team', 'inbox', 'daily', 'schedules', 'skills', 'library', 'models',
-  'model-editor', 'agents', 'cloud', 'codeacct', 'usage', 'memory', 'briefs',
+  'create', 'history', 'account', 'settings', 'shortcuts', 'archive', 'skin', 'companions', 'notices',
+  'inbox', 'schedules', 'skills', 'library', 'models',
+  'model-editor', 'agents', 'cloud', 'codeacct', 'usage', 'memory',
   'approvals', 'add', 'workitems',
 ]);
 
@@ -21,7 +21,7 @@ function create({ ownerOf = () => '' } = {}) {
 
   function context() {
     const next = String(ownerOf() || '');
-    if (next !== owner) { owner = next; generation++; last = null; }
+    if (next !== owner) { owner = next; generation++; if (!last?.deviceHistory) last = null; }
     return { owner, generation };
   }
 
@@ -34,17 +34,22 @@ function create({ ownerOf = () => '' } = {}) {
   }
 
   function set(value) {
-    const current = context();
     const row = typeof value === 'string' ? { view: value } : value;
     if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
-    if (typeof value !== 'string' && (row.owner !== current.owner || row.generation !== current.generation)) return false;
     const view = valid(row.view);
     if (!view) return false;
     const chatId = view === 'create' ? String(row.chatId || '') : '';
-    if (chatId && (!owner || !/^[A-Za-z0-9._:-]{1,200}$/.test(chatId))) return false;
+    // This in-memory bookmark belongs to this process's data directory. Only
+    // device history may cross account changes, and never with a live handle.
+    const deviceHistory = chatId && row.deviceHistory === true;
+    if (!deviceHistory) {
+      const current = context();
+      if (typeof value !== 'string' && (row.owner !== current.owner || row.generation !== current.generation)) return false;
+    }
+    if (chatId && ((!owner && !deviceHistory) || !/^[A-Za-z0-9._:-]{1,200}$/.test(chatId))) return false;
     const reading = row.reading;
-    last = { view, ...(chatId ? { chatId } : {}) };
-    if (chatId && typeof row.restoreRef === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(row.restoreRef))
+    last = { view, ...(chatId ? { chatId } : {}), ...(deviceHistory ? { deviceHistory: true } : {}) };
+    if (chatId && !deviceHistory && typeof row.restoreRef === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(row.restoreRef))
       last.restoreRef = row.restoreRef;
     if (chatId && reading && Number.isFinite(reading.top) && reading.top >= 0 && typeof reading.follow === 'boolean') {
       last.reading = { top: Math.min(reading.top, 20_000_000), follow: reading.follow };
@@ -64,7 +69,7 @@ function create({ ownerOf = () => '' } = {}) {
   }
 
   function resolve(payload = {}) {
-    const current = context();
+    const current = last?.deviceHistory ? {} : context();
     // A deliberate destination never inherits fields from the previous one.
     if (Object.keys(payload).some(key => key !== 'panel')) {
       const out = { ...payload, view: valid(payload.view) || 'create' };

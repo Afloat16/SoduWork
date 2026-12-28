@@ -8,3 +8,8 @@
 .cap-connector-save:not([hidden]){display:flex;align-items:center;gap:10px;color:var(--ink-3);font-size:var(--font-min-readable,12px)}
 
 .cap-platform-disconnect{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg-1)}.cap-platform-disconnect[hidden]{display:none}.cap-platform-disconnect>b{font-weight:500}.cap-platform-disconnect p{margin:8px 0 12px;color:var(--ink-3);line-height:1.7}.cap-platform-disconnect>div{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+
+.cap-platform-help:not([hidden]){display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.cap-platform-help summary{color:var(--accent);cursor:pointer}
+.cap-platform-help details{flex:1;min-width:7em}
+.cap-platform-help .cap-platform-note{margin-top:6px}

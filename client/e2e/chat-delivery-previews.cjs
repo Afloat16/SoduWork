@@ -329,6 +329,25 @@ if (typeof electron === 'string') {
     assert.deepEqual(patchedScope,{reused:true,before:['first','version:legacy','true'],after:['second',false,false],
       sameOwner:'second',nextOwnerRetained:false},'a reused message must carry only its own decorated preview scope');
     report.cases.push('Keyed history and streaming patches keep preview scope on its original turn');
+    await js(fs.readFileSync(path.resolve(__dirname, '../components/panels/chat-decorate-carry.js'), 'utf8'));
+    const carried = await js(`(()=>{
+      const host = document.createElement('div');
+      host.innerHTML = '<article data-message-owner="1" data-delivery-current="false" data-delivery-final="true"></article>';
+      const reply = host.firstElementChild;
+      for (const id of ['version:site', 'version:other-page']) {
+        const card = document.createElement('section');
+        card.className = 'ndelivery';
+        card.dataset.historyFile = id;
+        card.textContent = '同名网页';
+        reply.append(card);
+      }
+      const captured = ChatDecorateCarry.capture(host);
+      reply.innerHTML = '<section class="ndelivery" data-delivery="group"><button data-delivery-export-version="version:site"></button></section>';
+      for (let i = 0; i < 2; i++) ChatDecorateCarry.reconcile(host, [], captured);
+      return [...reply.children].map(card => card.dataset.delivery || card.dataset.historyFile);
+    })()`);
+    assert.deepEqual(carried, ['group', 'version:other-page']);
+    report.cases.push('Rebuilding a reply keeps one card per archived webpage and preserves a separate same-title page');
     report.ok = true; fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report)); win.destroy(); app.quit();
   }).catch(error => { report.error = error.stack; fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2)); console.error(error); app.exit(1); });

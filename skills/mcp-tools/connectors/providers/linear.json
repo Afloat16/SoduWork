@@ -1,10 +1,17 @@
 {
   "schemaVersion": 1,
   "id": "linear",
+  "accountLogin": {
+    "family": "linear",
+    "scopes": ["read"],
+    "pinned": true
+  },
+  "conversationWriteTool": "create_issue",
   "name": "Linear",
   "category": "项目管理",
-  "description": "Linear 通用连接器：当前用户、团队与 Issue 列表、创建 Issue。Linear 仅有 GraphQL API，固定查询白名单 + $param 变量；Personal API Key 走原始 Authorization 头（无 Bearer）。",
+  "description": "Linear 通用连接器：查看当前用户、团队和 Issue。使用个人密钥并获得写入授权后可创建 Issue。",
   "officialDocs": [
+    "https://linear.app/docs/mcp",
     "https://developers.linear.app/docs/graphql/working-with-the-graphql-api",
     "https://studio.apollographql.com/public/Linear-API/variant/current/schema"
   ],
@@ -164,7 +171,7 @@
     "静态定义并经格式与来源核验，未做真实连接实测。",
     "Personal API Key 鉴权为 Authorization: <apiKey>（无 Bearer 前缀）；Bearer 仅用于 OAuth access token，运行器按 auth.prefix 缺省处理。",
     "GraphQL 仅允许固定 query 白名单 + variables 限 $param 引用（first/after/title/teamId/description）；调用方不得改写 query 字符串。",
-    "OAuth2 授权流（浏览器授权 + 自动刷新）当前客户端不支持，待宿主适配；本定义按 Personal API Key。",
+    "管理员开启试点后，可在对话中登录 Linear，通过官方 MCP 只读访问。个人密钥继续使用 GraphQL。",
     "create_issue 为写入操作，必须获得用户明确授权后由运行器执行；本定义不执行任何请求。"
   ]
 }

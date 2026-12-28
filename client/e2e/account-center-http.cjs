@@ -58,7 +58,7 @@ if (typeof electron === 'string') {
   async function mount(mode) {
     await js(`window.view?.dispose();document.querySelectorAll('.ac-mask').forEach(e=>e.remove());gate.hidden=false;document.documentElement.classList.add('soduwork-auth-pending');successes.length=0;lastChallenge=null;
       window.view=EmailAuth.mount(gate,{api:()=>SoduWorkAPI,retry:()=>{},success:r=>{successes.push(r);gate.hidden=true;document.documentElement.classList.remove('soduwork-auth-pending')}});view.setPolicy(policy);void 0;`);
-    if (mode) await click('[data-auth-mode="' + mode + '"]');
+    if (mode && mode !== 'password') await click('[data-auth-mode="' + mode + '"]');
   }
   async function codeForChallenge() {
     await until('!!lastChallenge'); const id = await js('lastChallenge'); const deadline = Date.now() + 20000;
@@ -98,31 +98,35 @@ if (typeof electron === 'string') {
     await win.loadFile(fixture);
     await initializeRenderer();
     assert.equal(await js('policy.mailReady'), true); record('live policy has actual configured local SMTP and legal documents');
-    await mount('emailCode');
+    await mount('register');
     const emptyMail = await fixtureRequest('GET', 'mail-counts');
     await fill('#soduWorkAuthAccount', 'not-an-email'); await click('[data-send-code]');
     assert.equal(await js('challengeRequests.length'), 0);
-    assert.match(await js("document.querySelector('.soduwork-auth-status').textContent"), /有效的邮箱/);
-    assert.equal(await js("document.querySelector('.ac-auth-tabs').hidden"), false);
+    assert.match(await js("document.querySelector('#acAccountError:not([hidden])').textContent"), /有效的邮箱/);
+    assert.equal(await js("document.querySelector('[data-auth-consent]').hidden"), false);
     assert.deepEqual(await fixtureRequest('GET', 'mail-counts'), emptyMail);
-    record('invalid email is rejected before requesting a code or changing the login mode');
+    record('invalid email is rejected before requesting a code or changing the registration form');
     await fill('#soduWorkAuthAccount', 'invalid..address@example.test'); await click('[data-send-code]');
     await until("document.querySelector('.soduwork-auth-status').classList.contains('is-error') && !document.querySelector('[data-send-code]').disabled");
     assert.equal(await js('challengeRequests.length'), 1);
-    assert.equal(await js("document.querySelector('.ac-auth-tabs').hidden"), false);
+    assert.equal(await js("document.querySelector('[data-auth-consent]').hidden"), false);
     assert.deepEqual(await fixtureRequest('GET', 'mail-counts'), emptyMail);
     record('server email validation rejects malformed local parts without a challenge or queued mail');
+    await click('.ac-auth-back');
     await fill('#soduWorkAuthAccount', 'account-http@example.test');
-    const unknownLoginRequestedAt = Date.now(); await click('[data-send-code]');
+    await fill('#soduWorkAuthPassword', 'Unknown-fixture-password'); await click('[type="submit"]');
+    await until("document.querySelector('#soduWorkAuthAccount').getAttribute('aria-invalid') === 'true'");
+    assert.equal(await js("document.querySelector('#soduWorkAuthPassword').value"), '');
+    await click('[data-auth-mode="register"]');
     await until("document.querySelector('h1').textContent==='创建你的账号' && !document.querySelector('[data-send-code]').disabled");
     assert.equal(await js("document.querySelector('#soduWorkAuthAccount').value"), 'account-http@example.test');
     assert.equal(await js('lastChallenge'), null);
-    assert.equal(await js('challengeRequests.length'), 2, 'Navigation must not request a registration code automatically');
+    assert.equal(await js('challengeRequests.length'), 1, 'Navigation must not request a registration code automatically');
     assert.equal(await js("document.querySelector('#acEmailCode').value"), '');
     assert.equal(await js("document.querySelector('#acConsent').checked"), false);
     assert.equal(await js("document.querySelector('[data-auth-consent]').hidden"), false);
     assert.deepEqual(await fixtureRequest('GET', 'mail-counts'), emptyMail);
-    record('unknown login email opens explicit registration with the same email and no code, consent or mail side effects');
+    record('after a rejected password login the user can explicitly open registration with the same email and no code, consent or mail side effects');
     await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     report.registrationScreenshot = path.join(out, 'unregistered-email-registration.png');
     fs.writeFileSync(report.registrationScreenshot, (await win.webContents.capturePage()).toPNG());
@@ -139,20 +143,18 @@ if (typeof electron === 'string') {
     await js('SoduWorkAPI.clientLogout().then(()=>{})'); await mount('password'); await fill('#soduWorkAuthAccount', 'legacy.email@example.test'); await fill('#soduWorkAuthPassword', 'Legacy-password-2026'); await click('[type="submit"]'); await until('successes.length===1');
     const legacy = await js('SoduWorkAPI.clientAuthMe().then(r=>r.user)');
     assert.equal(legacy.id, 'fixture-legacy-email-user'); assert.equal(legacy.emailVerified, false); record('email-shaped legacy username still logs in using its original password');
-    await js('SoduWorkAPI.clientLogout().then(()=>{})'); await mount('emailCode'); await fill('#soduWorkAuthAccount', 'legacy.email@example.test');
-    const mailBeforeLegacy = await fixtureRequest('GET', 'mail-counts'); await click('[data-send-code]');
-    await until("document.querySelector('.soduwork-auth-status').textContent.includes('原密码') && !document.querySelector('[data-send-code]').disabled");
+    await js('SoduWorkAPI.clientLogout().then(()=>{})'); await mount('password'); await fill('#soduWorkAuthAccount', 'legacy.email@example.test');
+    const mailBeforeLegacy = await fixtureRequest('GET', 'mail-counts');
+    const legacyCode = await js('SoduWorkAPI.clientAccountAction("emailChallenge",{purpose:"login",email:"legacy.email@example.test"})');
+    assert.equal(legacyCode.code, 'LEGACY_EMAIL_BINDING_REQUIRED');
     assert.equal(await js('lastChallenge'), null);
     assert.deepEqual(await fixtureRequest('GET', 'mail-counts'), mailBeforeLegacy);
     assert.equal(await js('successes.length'), 0); assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user'), null);
-    assert.equal(await js("document.querySelector('.ac-auth-tabs').hidden"), false);
+    assert.equal(await js("document.querySelector('[data-auth-code]').hidden"), true);
     record('unverified legacy username cannot request a login code or enter registration in place of password authentication');
     await js('SoduWorkAPI.clientLogout().then(()=>{})'); await mount('password'); await fill('#soduWorkAuthAccount', 'account-http@example.test'); await fill('#soduWorkAuthPassword', password); await click('[type="submit"]'); await until('successes.length===1');
     assert.equal(await js('successes[0].user.id'), registered.id); record('password login returns the registered account');
-    // The registration lookup consumes the shared login request budget even without sending mail.
-    await delay(Math.max(0, unknownLoginRequestedAt + (await js('policy.codeRetryAfter')) * 1000 + 1000 - Date.now()));
-    await js('SoduWorkAPI.clientLogout().then(()=>{})'); await mount('emailCode'); await fill('#soduWorkAuthAccount', 'account-http@example.test'); await click('[data-send-code]'); await fill('#acEmailCode', await codeForChallenge()); await click('[type="submit"]'); await until('successes.length===1');
-    assert.equal(await js('successes[0].user.id'), registered.id); record('email-code login returns same account through actual mailbox delivery');
+
     await js('AccountCenter.open();void 0;'); await js('AccountCenter.openProfileEditor();void 0;');
     await fill('.ac-profile-editor [name="displayName"]', '邮箱集成用户'); await click('.ac-profile-editor [type="submit"]');
     await until("!document.querySelector('.ac-profile-editor') && SoduWorkAPI.clientAuthMe().then(r=>r.user.displayName==='邮箱集成用户')");
@@ -238,7 +240,11 @@ if (typeof electron === 'string') {
     const oldSessionResponse = await fetch(connection.hub + '/api/v1/client-auth/me', { headers: { Authorization: 'Device ' + oldSession } });
     assert.ok([401, 403].includes(oldSessionResponse.status)); record('deleted account session cannot read its profile again');
     await fill('#soduWorkAuthAccount', 'account-http@example.test'); await fill('#soduWorkAuthPassword', password); await click('[type="submit"]');
-    await until("document.querySelector('.soduwork-auth-status').classList.contains('is-error') && !document.querySelector('[type=submit]').disabled");
+    // The cleanup worker can erase the email between revocation and this login.
+    await until(`!document.querySelector('[type=submit]').disabled && (
+      document.querySelector('.soduwork-auth-status.is-error')?.textContent.includes('账号已被停用') ||
+      document.querySelector('#acAccountError:not([hidden])')?.textContent.includes('未找到该账号'))`);
+    assert.equal(await js("document.querySelector('#soduWorkAuthPassword').value"), '');
     assert.equal(await js('ClientAuth.snapshot().user'), null); assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user'), null);
     record('deleted account cannot sign in again with its previous password');
     let deletedState;

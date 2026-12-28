@@ -369,6 +369,7 @@ class PluginPublisherKey(Base):
         Index("ix_plugin_publisher_key_key_id", "key_id"),
         Index("ix_plugin_publisher_key_fingerprint", "fingerprint"),
         Index("ix_plugin_publisher_key_status", "status"),
+        Index("ix_plugin_publisher_owner_org", "owner_user_id", "org_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
@@ -379,6 +380,9 @@ class PluginPublisherKey(Base):
     public_key: Mapped[str] = mapped_column(String(64))
     fingerprint: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="active")
+    # The administrator who registered the key does not establish its owner.
+    owner_user_id: Mapped[str | None] = mapped_column(String(36), default=None)
+    signer_kind: Mapped[str] = mapped_column(String(16), default="legacy", server_default="legacy")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -456,6 +460,7 @@ class PluginCatalogPolicy(Base):
     authentication: Mapped[str] = mapped_column(String(24), default="on_use")
     featured: Mapped[bool] = mapped_column(Boolean, default=False)
     cover_url: Mapped[str] = mapped_column(String(2048), default="", server_default="")
+    cover_image: Mapped[str | None] = mapped_column(Text, nullable=True)
     sort: Mapped[int] = mapped_column(Integer, default=0)
     updated_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(

@@ -7,7 +7,7 @@ const initialized = new WeakMap();
 // initial session_start. Use the public host binding API once per SDK session;
 // keep Pi's headless UI (hasUI=false, confirmations denied) unchanged.
 function initialize(session, options = {}) {
-  require('./tool-lifecycle').install(session);
+  require('./tool-lifecycle').install(session, options.currentReportPath);
   if (initialized.has(session)) return initialized.get(session);
   const promise = Promise.resolve().then(async () => {
     if (typeof session?.bindExtensions !== 'function') throw Error('Pi extension lifecycle binding is unavailable');

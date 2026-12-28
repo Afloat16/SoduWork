@@ -155,6 +155,103 @@ test('sent image attachments render as clickable previews even when clipboard MI
   assert.match(html, /2\.0 KB/);
 });
 
+function historyThumbnails() {
+  let observer, scope = 'viewer';
+  const handlers = {};
+  const context = { window: {
+    addEventListener(type, handler) { handlers[type] = handler; },
+    SoduWorkAPI: { taskStorageKey: () => scope },
+    IntersectionObserver: class {
+      constructor(notify) { this.notify = notify; this.observed = new Set(); observer = this; }
+      observe(target) { this.observed.add(target); }
+      unobserve(target) { this.observed.delete(target); }
+      disconnect() { this.observed.clear(); }
+      show(nodes, isIntersecting = true) { this.notify(nodes.map(target => ({ target, isIntersecting }))); }
+    },
+  } };
+  for (const file of ['chat-media.js', 'conversation-attachments.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'components/panels', file), 'utf8'), context);
+  }
+  const card = token => ({ token, isConnected: true, dataset: {}, classList: { add() {}, remove() {} },
+    image: { hidden: true, removeAttribute(name) { delete this[name]; } },
+    getAttribute() { return this.token; }, querySelector() { return this.image; } });
+  const nodes = Array.from({ length: 24 }, (_, i) => card('att.' + i));
+  const calls = [], flush = () => new Promise(resolve => setImmediate(resolve));
+  const options = { ref: 'history', api: { attachmentImage(ref, token, mode) {
+    assert.equal(ref, 'history'); assert.equal(mode, 'thumbnail');
+    return new Promise(resolve => calls.push({ token, resolve }));
+  } } };
+  const hydrate = () => context.window.ConversationAttachments.hydrateMessageImages({ querySelectorAll: () => nodes }, options);
+  return { nodes, calls, card, flush, hydrate, get observer() { return observer; },
+    changeViewer() { scope = 'another-viewer'; },
+    reset() { context.window.ConversationAttachments.resetMessageImages(); },
+    scopeChanged() { handlers['soduwork-data-scope-changed'](); } };
+}
+
+test('history thumbnails skip distant rows, bound reads and retain cached pixels on repaint', async () => {
+  const f = historyThumbnails();
+  const { nodes, calls, card, flush, hydrate } = f;
+  hydrate(); hydrate(); await flush();
+  const { observer } = f;
+  assert.equal(calls.length, 0);
+  assert.equal(observer.observed.size, nodes.length);
+  observer.show(nodes.slice(0, 8)); await flush();
+  assert.deepEqual(calls.map(x => x.token), ['att.0', 'att.1', 'att.2', 'att.3']);
+  observer.show(nodes.slice(4, 6), false);
+  nodes[6].isConnected = false;
+  nodes[7].token = 'replaced';
+  observer.show(nodes.slice(-2));
+  const reply = { ok: true, mimeType: 'image/png', data: 'AA==' };
+  calls[0].resolve(reply); await flush();
+  assert.deepEqual(calls.slice(4).map(x => x.token), ['att.22']);
+  assert.equal(nodes[0].image.src, 'data:image/png;base64,AA==');
+  nodes[0].isConnected = false;
+  nodes[0] = card('att.0');
+  hydrate(); await flush();
+  assert.equal(nodes[0].image.hidden, false, 'a warm thumbnail needs no observer tick or queue slot');
+  assert.equal(calls.length, 5);
+  nodes[1].isConnected = false;
+  nodes[2].token = 'updated';
+  calls[1].resolve(reply); calls[2].resolve(reply); await flush();
+  assert.equal(nodes[1].image.hidden, true);
+  assert.equal(nodes[2].image.hidden, true);
+  assert.deepEqual(calls.slice(5).map(x => x.token), ['att.23']);
+  f.changeViewer();
+  calls.forEach(call => call.resolve(reply)); await flush();
+  assert.equal(nodes[23].image.hidden, true);
+  hydrate();
+  assert.equal(nodes[0].image.src, undefined, 'a reused node cannot retain another account’s pixels');
+  observer.show([nodes[0], nodes[4]]); await flush();
+  assert.deepEqual(calls.slice(6).map(x => x.token), ['att.0', 'att.4']);
+  calls.slice(6).forEach(call => call.resolve(reply)); await flush();
+  assert.equal(nodes[4].image.src, 'data:image/png;base64,AA==');
+});
+
+test('leaving a conversation releases offscreen thumbnail targets and isolates late reads from the next view', async () => {
+  for (const action of ['reset', 'scopeChanged']) {
+    const f = historyThumbnails();
+    const reply = { ok: true, mimeType: 'image/png', data: 'AA==' };
+    f.hydrate();
+    const old = f.observer;
+    old.show(f.nodes.slice(0, 5)); await f.flush();
+    f.calls[0].resolve(reply); await f.flush();
+    assert.equal(old.observed.size, 19);
+    assert.equal(f.nodes[0].image.hidden, false);
+    f[action]();
+    assert.equal(old.observed.size, 0);
+    f.hydrate();
+    assert.equal(f.nodes[0].image.hidden, true, 'pixels from the previous view must not be reused');
+    f.observer.show(f.nodes.slice(0, 4)); await f.flush();
+    assert.equal(f.calls.length, 9, 'the new view has all four slots while four old reads are still pending');
+    for (const call of f.calls.slice(1, 5)) call.resolve(reply);
+    await f.flush();
+    assert.equal(f.nodes[1].image.hidden, true);
+    for (const call of f.calls.slice(5)) call.resolve({ ...reply, data: 'AQ==' });
+    await f.flush();
+    assert.equal(f.nodes[1].image.src, 'data:image/png;base64,AQ==');
+  }
+});
+
 test('sent files expose the action for their type and send only the active handle and recorded reference', async () => {
   const context = { window: {} };
   for (const source of ['core/input-attachment-types.js', 'components/panels/conversation-attachments.js']) {
@@ -325,6 +422,7 @@ test('initial and follow-up composers accept clipboard files and forward attachm
   assert.match(chat, /const submissionRef = retainedRef \|\| (?:ctx\.)?_ref/);
   assert.match(chat, /ConversationAttachments\.openMessageImage/);
   assert.match(chat, /ConversationAttachments\.hydrateMessageImages/);
+  assert.match(chat, /ConversationAttachments\?\.resetMessageImages\?\.\(\)/);
   assert.match(chat, /const turnOptions = \{\s*plugins: resolvedPlugins,\s*sentAt,\s*projectId:/);
   assert.match(chat, /api\.send\(submissionRef, text, attachmentRefs, turnOptions\)/);
   assert.match(preload, /pi-session-send', ref, text, attachments/);

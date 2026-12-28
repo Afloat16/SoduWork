@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const journal = require('../main/conversation/task-output-journal');
 const replay = require('../main/conversation/requirement-runner-history.cjs');
-const { window } = require('../main/conversation/requirement-history-preview.cjs');
+const { window, create } = require('../main/conversation/requirement-history-preview.cjs');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-requirement-receipt-')), ref = 'native-runner';
@@ -34,6 +34,38 @@ function fixture(t) {
 
 const card = (after, key) => ({ kind: 'message', role: 'assistant', taskId: 'req', after,
   text: 'Accepted', completedAt: 800, taskOutputKey: key });
+
+test('only an empty requirement preview waiting for a busy Runner requests an automatic retry', async t => {
+  const f = fixture(t), app = { getPath: () => f.root };
+  const user = require('./helpers/platform-session-fixture.cjs').identity();
+  const captured = require('../main/conversation/history-access').actor(app, user);
+  const store = require('../main/conversation/replica-store.cjs').create(':memory:');
+  const cache = require('../main/conversation/history-preview-cache.cjs').create();
+  t.after(() => { cache.clear(); store.close(); });
+  const [row] = store.register([{ id: f.ref, adapterId: 'qwen', taskId: 'req', nativeSessionStarted: true,
+    creator: { account: 'one', hub: user.hub }, workOwner: captured.owner, workOnly: true, historyProtection: 'account' }]);
+  const open = materialize => create({ app, row, captured, currentActor: () => captured, store, cache, materialize });
+  for (const code of ['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'RUNNER_HISTORY_BUSY']) {
+    const view = await open(async () => { throw Object.assign(Error('unavailable'), { code }); });
+    const snapshot = view.uiSnapshot();
+    assert.equal(snapshot.messages.length, 0);
+    assert.equal(snapshot.execution.canContinueOnDevice, false);
+    assert.equal(snapshot.historyRecovery.retryable, code === 'RUNNER_HISTORY_BUSY' ? true : undefined);
+    assert.deepEqual(view.snapshot().historyRecovery, snapshot.historyRecovery);
+    await view.close();
+  }
+  const busy = Object.assign(Error('busy'), { code: 'RUNNER_HISTORY_BUSY' });
+  await assert.rejects(open(async () => { throw Object.assign(Error('denied'), { code: busy.code, historyAccessFailure: true }); }),
+    { historyAccessFailure: true });
+  const recovered = await open(async () => {
+    // A concurrent writer can publish a readable snapshot before the generation recheck.
+    assert.equal(store.saveDeviceHistory(row.id, f.body, { expectedRevision: row.replicaRevision }).ok, true);
+    throw busy;
+  });
+  assert.equal(recovered.uiSnapshot().messages[0].text, 'first');
+  assert.equal(recovered.uiSnapshot().historyRecovery?.retryable, undefined);
+  await recovered.close();
+});
 
 test('terminal requirement cards reopen and page in the same turn even after the Runner archive is removed', t => {
   const f = fixture(t);

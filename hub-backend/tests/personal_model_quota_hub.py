@@ -96,7 +96,35 @@ async def completions(request: Request):
         calls_after_user.extend(message.get("tool_calls") or [])
     count = len(calls_after_user)
     result = {"text": "Fixture model response."}
-    if "quota fixture draft" in str(user):
+    if "B29 media" in str(user) and "Quoted conversation" not in str(user) and (root / "media").is_dir():
+        if count == 0:
+            result = {"tool": "write", "args": {"path": "media-ready.txt", "content": "ready"}}
+        else:
+            # Simulate an encoder producing binary files during the real Pi turn.
+            base = root / "soduwork-account-five-b29" / "workspace"
+            marker, = base.glob("temp/chat-*/media-ready.txt")
+            folder = marker.parent
+            if not folder.resolve().is_relative_to(root) or folder.resolve() != folder:
+                raise HTTPException(409, "Unexpected media folder")
+            for name in ("tone.mp3", "orbit.mp4", "proof.pdf", "sun.png"):
+                with (folder / name).open("xb") as output:
+                    output.write((root / "media" / name).read_bytes())
+            result = {"text": "[tone.mp3](tone.mp3)\n\n[orbit.mp4](orbit.mp4)\n\n[proof.pdf](proof.pdf)\n\n![sun.png](sun.png)"}
+    elif "B29 later parent" in str(user):
+        if count == 0:
+            result = {"tool": "write", "args": {"path": "middle.js", "content": "const stage = 'LATER_PARENT_ONLY';"}}
+        elif count == 1:
+            result = {"tool": "write", "args": {"path": "later.md", "content": "# LATER_PARENT_ONLY"}}
+        else:
+            result = {"text": "LATER_PARENT_ONLY [middle.js](middle.js) and [later.md](later.md)"}
+    elif "B29 materials" in str(user) and "Quoted conversation" not in str(user):
+        if count == 0:
+            result = {"tool": "write", "args": {"path": "middle.js", "content": "const stage = 'INHERITED_INTERMEDIATE';"}}
+        elif count == 1:
+            result = {"tool": "write", "args": {"path": "result.md", "content": "# INHERITED_FINAL"}}
+        else:
+            result = {"text": "Fixture model response. [middle.js](middle.js) and [result.md](result.md)\n\n[Web](https://example.org/)"}
+    elif "quota fixture draft" in str(user):
         result = ({"tool": "write", "args": {"path": "plugin-draft.txt",
                    "content": "QUOTA_DRAFT_MARKER: keep this task and its tool output.\n"}}
                   if count == 0 else {"text": "Draft saved. Continue this plugin in the same conversation."})
@@ -214,6 +242,7 @@ async def main():
             models.ModelProvider(id="fixture-platform", name="Fixture platform", kind="openai-compat",
                                  base_url=provider_url + "/v1", api_key=platform_key),
             models.ModelDef(id="fixture-platform:platform-model", provider_id="fixture-platform",
+                            config={"imageRouting": "native"} if os.getenv("SODUWORK_FORK_FILES") == "1" else {},
                             name="platform-model", label="Platform fixture model"),
             models.ModelDef(id="fixture-platform:platform-other", provider_id="fixture-platform",
                             name="platform-other", label="Another platform fixture model"),
@@ -249,4 +278,9 @@ async def main():
 
 
 app.mount("/", production_app)
-asyncio.run(main())
+if sys.platform == "win32" and os.getenv("SODUWORK_FORK_E2E") == "1":
+    # A cancelled loopback connection can stop Proactor accepts with WinError 64.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(main())
+else:
+    asyncio.run(main())

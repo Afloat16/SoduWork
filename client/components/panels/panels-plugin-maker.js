@@ -146,6 +146,8 @@
     const preservedResources = clone(draft.resources || []);
     const preservedUi = clone(draft.ui || { contributions: [] });
     const versions = Array.isArray(existingVersions) ? existingVersions : [];
+    // A new local edit has no fresh Hub snapshot. Resolve its base at review time.
+    if (versions.length) delete draft.baseVersionId;
     const editing = Boolean(draft.key && draft.version);
     const originalVersion = String(draft.version || '');
     const pluginKey = String(draft.key || '');
@@ -281,7 +283,7 @@
       try {
         const catalog = await ctx.api.myMcpServers();
         const rows = [...(catalog && catalog.personal || []), ...(catalog && catalog.company || [])]
-          .filter(item => item && item.enabled !== false && item.name).slice(0, 100);
+          .filter(item => item && item.enabled !== false && item.name && !global.SoduWorkConnectorTags?.isManaged?.(item.templateKey)).slice(0, 100);
         const names = [...new Set(rows.map(item => String(item.name).trim()).filter(Boolean))];
         mcpPicker.innerHTML = '<option value="">从连接中心选择</option>' + names.map(name => '<option value="' + h(name) + '">' + h(name) + '</option>').join('');
         const list = layer.querySelector('#capPluginMcpOptions');
@@ -417,6 +419,7 @@
       return {
         template, entrypoints: { ...entrypoints }, ...(pluginKey ? { key: pluginKey } : {}), ...raw,
         ...(draft.sourcePluginId ? { sourcePluginId: draft.sourcePluginId } : {}),
+        ...(draft.sourcePluginId && draft.baseVersionId ? { baseVersionId: draft.baseVersionId } : {}),
         inputs: fieldEditor.inputs(),
         setup: fieldEditor.setup(),
         ui: clone(preservedUi),

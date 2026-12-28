@@ -75,7 +75,7 @@ test('native windows accept the additional locale packs and use translated copy'
 });
 
 test('account deletion confirmation and retry guidance use the selected native locale', () => {
-  const detail = '该会话将从当前账号的会话列表中删除，其他设备也会同步；需求和成果文件不会删除。';
+  const detail = '该会话将从当前账号的会话列表中删除。需求和成果文件会保留。';
   const failure = '删除没有完成。账号会话已归档，请在归档会话中重试。';
   const source = '账号或服务已切换，请重新打开会话';
   const reason = 'EBUSY: D:/work/保存.jsonl';

@@ -63,7 +63,7 @@ function client(name, profile = name) {
   const app = { getPath: () => dir };
   const store = createWorker(path.join(dir, 'account-sync.json'));
   const sync = create({ app, store, identityOf: async () => identity, localIdentityOf: () => identity,
-    fetch: http, realtime: false, retryMs: 60000 });
+    fetch: http, realtime: false });
   syncs.add(sync);
   const scope = JSON.stringify([hub, accountScopeKey(identity), identity.clientId]);
   return { sync, store, identity, scope, async close() { await sync.close(); syncs.delete(sync); } };
@@ -74,7 +74,10 @@ async function main() {
   const source = client('source'), second = client('second');
   const initial = await source.sync.history(); // No caller-supplied limit or options.
   assert.equal(initial.ok, true, 'Default history() must pass the real FastAPI query validator');
-  assert.deepEqual(initial.chats, []);
+  assert.equal(initial.chats.length, 1);
+  const id = initial.chats[0].id;
+  assert.equal(id, 'legacy-http-contract');
+  assert.equal(initial.chats[0].sourceSessionId, 'native-http-contract');
   assert.deepEqual(requests[0], { method: 'GET', path: '/api/v1/account-conversations',
     query: { after: '0', limit: '100' }, status: 200 });
   // Negative control proves this is the real bounded query contract, not a
@@ -83,52 +86,63 @@ async function main() {
   assert.equal(invalid.status, 422); await invalid.body.cancel();
   record('default history() sends limit=100 and returns HTTP 200; limit=200 is rejected');
 
-  const messages = [{ id: 'u1', role: 'user', text: 'Synthetic conversation', sentAt: 1700000000000, done: true }];
-  const handle = { sessionId: 'native-http-contract', snapshot: () => ({ title: 'HTTP lifecycle fixture', status: 'completed', messages }) };
-  const bound = source.sync.bind(handle, source.identity);
-  await bound.ready;
-  assert.equal((await source.sync.flush()).ok, true);
-  assert.equal((await source.store.jobs()).length, 0, 'Real SQLite outbox must receive the Hub ACK');
-  const created = await source.sync.history({ force: true });
-  assert.equal(created.ok, true); assert.equal(created.chats.length, 1);
-  const id = created.chats[0].id;
-  assert.equal(created.chats[0].sourceSessionId, handle.sessionId);
-  const otherView = await second.sync.history();
-  assert.equal(otherView.chats[0].id, id);
-  assert.equal(otherView.chats[0].sourceClientId, source.identity.clientId);
-  record('real source checkpoint and durable ACK appear on a second device in the same account');
+  // Exercise the retired endpoint directly without enabling local uploads.
+  async function rejectUpload() {
+    const response = await http(source.identity, hub + '/api/v1/account-conversations/sync', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceSessionId: 'native-http-contract', messages: [] }),
+    });
+    assert.equal(response.status, 410);
+    assert.equal((await response.json()).detail.code, 'LOCAL_CONVERSATION_SYNC_DISABLED');
+  }
+  await rejectUpload();
+  for (const other of [second, client('stranger')]) {
+    const directory = await other.sync.history({ force: true });
+    assert.equal(directory.ok, true);
+    assert.deepEqual(directory.chats, []);
+    assert.deepEqual(directory.lifecycle, []);
+    for (const suffix of ['source', 'messages', 'lifecycle']) {
+      const response = await http(other.identity, hub + '/api/v1/account-conversations/' + id + '/' + suffix,
+        suffix === 'lifecycle' ? { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'archive', expectedRevision: initial.chats[0].revision }) } : {});
+      assert.ok([403, 404].includes(response.status), 'Other devices must not access ' + suffix);
+      await response.body.cancel();
+    }
+  }
+  record('Neither a second device nor a different account can list, read or mutate the source entry');
+  assert.equal(requests.filter(r => r.path.endsWith('/sync')).length, 1, 'Only the explicit rejection probe may upload');
+  record('Local upload is retired and the source device retains its pre-upgrade entry');
 
-  const archived = await second.sync.setLifecycle(id, 'archive');
+  const archived = await source.sync.setLifecycle(id, 'archive');
   assert.equal(archived.ok, true, archived.reason); assert.equal(archived.archived, true);
   assert.ok(archived.lifecycleRevision > 0);
   assert.equal((await source.sync.history({ force: true })).chats.length, 0);
-  messages.push({ id: 'a1', role: 'assistant', text: 'Checkpoint after archive', sentAt: 1700000001000, done: true });
-  assert.equal((await source.sync.flush()).ok, true);
+  await rejectUpload();
   const archivedAgain = await source.sync.history({ archived: true, force: true });
   assert.equal(archivedAgain.chats[0].id, id);
   assert.equal(archivedAgain.chats[0].lifecycleRevision, archived.lifecycleRevision);
   assert.equal((await source.sync.history()).chats.length, 0);
-  record('archive propagates across devices; ordinary source sync cannot restore it');
+  record('The source archive survives a rejected upload');
 
-  const restored = await second.sync.setLifecycle(id, 'restore');
+  const restored = await source.sync.setLifecycle(id, 'restore');
   assert.equal(restored.ok, true, restored.reason); assert.equal(restored.archived, false);
   assert.ok(restored.lifecycleRevision > archived.lifecycleRevision);
   assert.equal((await source.sync.history({ force: true })).chats[0].id, id);
   assert.equal((await source.sync.history({ archived: true })).chats.length, 0);
   record('explicit restore returns the conversation to active history');
 
-  const deleted = await second.sync.setLifecycle(id, 'delete');
+  const deleted = await source.sync.setLifecycle(id, 'delete');
   assert.equal(deleted.ok, true, deleted.reason); assert.equal(deleted.deleted, true);
-  messages.push({ id: 'a2', role: 'assistant', text: 'Late checkpoint after delete', sentAt: 1700000002000, done: true });
-  assert.equal((await source.sync.flush()).ok, true);
+  await rejectUpload();
   const afterDelete = await source.sync.history({ force: true });
   assert.equal(afterDelete.chats.length, 0);
   assert.equal((await source.sync.history({ archived: true })).chats.length, 0);
   assert.equal(afterDelete.lifecycle.find(row => row.id === id).deleted, true);
   assert.equal(afterDelete.lifecycle.find(row => row.id === id).lifecycleRevision, deleted.lifecycleRevision);
-  record('delete creates a persistent tombstone; late source sync cannot resurrect it');
+  record('A late upload cannot resurrect a deleted entry');
+  assert.deepEqual((await second.sync.history({ force: true })).lifecycle, []);
 
-  const fresh = client('reinstalled');
+  const fresh = client('source', 'fresh-profile');
   const freshHistory = await fresh.sync.history();
   assert.equal(freshHistory.ok, true); assert.equal(freshHistory.chats.length, 0);
   assert.equal(freshHistory.lifecycle.find(row => row.id === id).deleted, true);
@@ -136,21 +150,13 @@ async function main() {
   const saved = await fresh.store.directory(fresh.scope);
   assert.equal(saved.items.find(row => row.id === id).deleted, true);
   await fresh.close();
-  const restarted = client('reinstalled');
+  const restarted = client('source', 'fresh-profile');
   assert.equal((await restarted.store.directory(restarted.scope)).items.find(row => row.id === id).deleted, true);
   assert.equal((await restarted.sync.history()).chats.length, 0);
-  record('empty-profile/reinstalled device and reopened SQLite store retain the deletion tombstone');
+  record('A fresh profile on the source device and a reopened SQLite store retain the tombstone');
 
-  const stranger = client('stranger');
-  assert.equal((await stranger.sync.history()).chats.length, 0);
-  for (const suffix of ['source', 'messages', 'lifecycle']) {
-    const response = await http(stranger.identity, hub + '/api/v1/account-conversations/' + id + '/' + suffix,
-      suffix === 'lifecycle' ? { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'restore', expectedRevision: deleted.conversation.revision }) } : {});
-    assert.ok([403, 404].includes(response.status), 'Different account must not access ' + suffix);
-    await response.body.cancel();
-  }
-  record('different account cannot list, read or mutate the conversation (403/404)');
+  assert.deepEqual(requests.filter(r => r.path.endsWith('/sync')).map(r => r.status), [410, 410, 410],
+    'Only the three explicit rejection probes may reach the old endpoint');
   const directoryRequests = requests.filter(row => row.path === '/api/v1/account-conversations' && row.query.limit !== '200');
   assert.ok(directoryRequests.length >= 5);
   assert.ok(directoryRequests.every(row => row.query.limit === '100' && row.status === 200));

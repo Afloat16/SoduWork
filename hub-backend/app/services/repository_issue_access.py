@@ -62,14 +62,17 @@ def linked_clause():
     return select(Link.id).where(Link.task_id == models.Task.id).exists()
 
 
-def claimable_clause():
+def claimable_clause(user_id=None):
+    # A mapped Issue can already have an assignee while waiting for a device.
     return and_(models.Task.owner_client_id.is_(None), models.Task.status == "todo",
+                or_(models.Task.assignee_user_id.is_(None), models.Task.assignee_user_id == user_id),
                 models.Task.archived_at.is_(None),
                 models.Task.triage_stage.in_(("intake", "clarifying", "ready")))
 
 
-def _claimable(task):
-    return (task.owner_client_id is None and task.status == "todo" and not task.archived_at
+def _claimable(task, user_id):
+    return (task.owner_client_id is None and task.assignee_user_id in (None, user_id)
+            and task.status == "todo" and not task.archived_at
             and (task.triage_stage or "ready") in {"intake", "clarifying", "ready"})
 
 
@@ -131,7 +134,7 @@ async def decorate(session, client, task, api, *, prepared=None):
     if not data:
         return api
     api["repositoryIssue"] = data["source"]
-    api["canClaim"] = bool(data["member"] and _claimable(task))
+    api["canClaim"] = bool(data["member"] and _claimable(task, client.user_ref))
     if data["member"]:
         role = "organization_member" if data["source"]["provider"] == "github" else "repository_member"
         api["myRoles"] = list(dict.fromkeys(list(api.get("myRoles") or []) + [role]))
@@ -151,9 +154,9 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "not_found"}
     if not await is_member(session, client, task):
         return {"ok": False, "reason": "out_of_scope"}
-    if task.owner_client_id is not None:
+    if task.owner_client_id is not None or task.assignee_user_id not in (None, uid):
         return {"ok": False, "reason": "already_claimed"}
-    if not _claimable(task):
+    if not _claimable(task, uid):
         return {"ok": False, "reason": "not_claimable"}
     assignment = {"owner_client_id": client.id, "owner_user_id": uid, "assignee_user_id": uid,
                   "pool_org_id": None, "triage_stage": "ready"}
@@ -174,7 +177,7 @@ async def claim(session, client, tid):
                     assignment.update(repo_id=repo.id, project_id=project.id)
     claimed = await session.execute(update(models.Task).where(models.Task.id == tid,
         models.Task.repo_id == task.repo_id, models.Task.project_id == task.project_id,
-        claimable_clause(), visible_clause(client)).values(**assignment)
+        claimable_clause(uid), visible_clause(client)).values(**assignment)
         .returning(models.Task.id).execution_options(synchronize_session=False))
     # SQLite reports rowcount=-1 for WITH ... UPDATE; RETURNING also keeps the
     # conditional ownership result reliable on PostgreSQL.

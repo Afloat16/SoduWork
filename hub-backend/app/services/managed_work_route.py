@@ -34,13 +34,12 @@ def direct_requested(body: dict) -> bool:
 
 
 def is_managed(task) -> bool:
+    # A malformed legacy contract cannot override an explicit project or repository.
+    if getattr(task, "project_id", None) or getattr(task, "repo_id", ""):
+        return True
     routing = dict(getattr(task, "work_routing", None) or {})
     contract = dict(routing.get("outputContract") or {})
-    return bool(
-        getattr(task, "project_id", None)
-        or getattr(task, "repo_id", "")
-        or contract.get("kind") == "repository-change"
-    )
+    return contract.get("kind") == "repository-change"
 
 
 def execution_from_assignee(aid: str = "", model: str = "") -> dict:

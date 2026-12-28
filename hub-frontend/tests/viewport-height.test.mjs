@@ -34,6 +34,18 @@ test('genuinely tall pages retain a usable scroll region and natural document ov
 
 // Synthetic geometry exercises resize/observer behavior; this is not a browser
 // rendering test. Content height changes with the list, like the admin shell.
+test('card lists reserve only the native scrollbar width and release it on cleanup', (t) => {
+  const f = layoutFixture(t)
+  Object.assign(f.element, { offsetWidth: 1210, clientWidth: 1200 })
+  f.observer.callback(); f.flush()
+  assert.equal(f.props.get('--viewport-inline-inset'), '10px')
+  f.element.clientWidth = 1210
+  f.observer.callback(); f.flush()
+  assert.equal(f.props.get('--viewport-inline-inset'), '0px')
+  f.stop()
+  assert.equal(f.props.has('--viewport-inline-inset'), false)
+})
+
 function layoutFixture(t) {
   const dimensions = { top: 290, tail: 68, content: 1200, visible: true }
   const props = new Map(), frames = new Map(), listeners = new Map(), visualListeners = new Map()

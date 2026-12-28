@@ -49,6 +49,13 @@ def expected(original, old):
         raise HTTPException(409, "连接刚被其他管理员修改，请刷新后重试")
 
 
+def restore(raw, old):
+    try:
+        return mcp.restore(raw, old)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 async def save_one(session, body):
     raw = body.get("server")
     if not isinstance(raw, dict) or not str(raw.get("id") or "").strip() or len(str(raw["id"])) > 36:
@@ -60,7 +67,7 @@ async def save_one(session, body):
         expected(original, old)
     elif original is not None:
         raise HTTPException(409, "连接已删除，请刷新后重试")
-    restored = mcp.restore(raw, old or {})
+    restored = restore(raw, old or {})
     if not str(restored.get("name") or "").strip():
         raise HTTPException(400, "请填写连接名称")
     following = [restored if row["id"] == raw["id"] else row for row in rows]
@@ -89,7 +96,7 @@ async def legacy_save(session, body):
     rows = await locked_rows(session)
     supplied = body.get("revision")
     old = {row["id"]: row for row in rows}
-    raw = [mcp.restore(row, old.get(str(row.get("id") or ""), {}))
+    raw = [restore(row, old.get(str(row.get("id") or ""), {}))
            for row in body["servers"] if isinstance(row, dict)]
     if len(raw) != len(body["servers"]):
         raise HTTPException(400, "连接条目格式不正确")

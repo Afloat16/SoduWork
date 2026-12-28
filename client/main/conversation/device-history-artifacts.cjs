@@ -192,7 +192,7 @@ async function journalFiles(root, journal, maxFileBytes, named, allowMedia) {
   return files;
 }
 
-async function capture({ row, workRoot, workspace, previous, retained, journal, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, snapshot, executionCwd }) {
+async function capture({ row, workRoot, workspace, previous, retained, journal, rejectedPlugins, pendingPlugins, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, snapshot, executionCwd }) {
   if (!row.cwd || !path.isAbsolute(row.cwd)) return null;
   let root;
   try { root = realpath(row.cwd); } catch (_) { return previous || null; }
@@ -317,6 +317,8 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       }
       const recorded = records.get(relative);
       if (recorded && versions.same(recorded.stamp, entry.stamp)) {
+        if (recorded.metadata.rejectedPluginRevision) entry.metadata.rejectedPluginRevision = recorded.metadata.rejectedPluginRevision;
+        if (recorded.metadata.pendingPluginCheck) entry.metadata.pendingPluginCheck = recorded.metadata.pendingPluginCheck;
         const { piTurnReceipt } = require('./artifact-versions.cjs');
         const replay = piTurnReceipt(entry.source), saved = piTurnReceipt(recorded.source);
         if (!entry.source?.turnId || replay?.replay && saved && !saved.replay &&
@@ -338,6 +340,14 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
     }
   }
   if (!records.size && !window) return null;
+  for (const [relative, revision] of rejectedPlugins || []) {
+    const row = records.get(relative);
+    if (row) records.set(relative, { ...row, metadata: { ...row.metadata, rejectedPluginRevision: revision } });
+  }
+  for (const [relative, pendingPluginCheck] of pendingPlugins || []) {
+    const row = records.get(relative);
+    if (row) records.set(relative, { ...row, metadata: { ...row.metadata, pendingPluginCheck } });
+  }
   const all = [...records.values()];
   return { version: 1, packageRecordedUntil: Math.max(window?.end || 0, packageUntil),
     packageTurnId: (completeJournal && journal.turnId) || prior?.packageTurnId || '', root, items: all.filter(entry => deliverable(entry.metadata.relative) || namedOutput(entry.metadata)),
@@ -387,11 +397,13 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
       (!stat || versions.same(record.stamp, versions.stamp(stat))));
   }
   const verified = new Map();
-  async function prepare(target) {
+  async function prepare(target, fallback) {
     guard();
+    // Route a missing archive receipt to the workspace in the same pass.
+    // A failed hash check on a matching receipt must never fall through.
+    if (!matches(target)) return fallback ? fallback(target) : false;
     const entry = byPath.get(target);
-    if (!entry?.receiptHash) return matches(target);
-    if (!matches(target)) return false;
+    if (!entry.receiptHash) return true;
     if (!verified.has(entry)) verified.set(entry, (async () => {
       let fd;
       try {
@@ -424,7 +436,9 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     const candidates = items.filter(item => cards.get(item.relative)).map(item => {
       const card = cards.get(item.relative);
       Object.assign(item, card, { pluginRevisionAt: card.pluginRevisionAt || item.at, pluginSuperseded: false });
-      if (card.pluginValidation.state === 'ready' && !verifyPlugin(item))
+      const rejected = versions.rejectedPlugin(item);
+      if (rejected) item.pluginValidation = rejected;
+      else if (card.pluginValidation.state === 'ready' && !matchesPlugin(item))
         item.pluginValidation = { ...card.pluginValidation, state: 'invalid', diagnostic: { message: '随包文件已改变，请重新生成' } };
       return item;
     });
@@ -438,16 +452,35 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     const delivery = { schemaVersion: 1, source: 'history', items: items.filter(item => item.primary && !item.processEvidence) };
     return { got: { files: [], delivery }, items, delivery };
   }
-  async function snapshotAsync(verifiedFiles) {
+  // Only share inspection for identical candidates in this immutable receipt
+  // set. Each caller still authorizes and builds its own gallery snapshot.
+  const inspections = new Map();
+  async function snapshotAsync(verifiedFiles, historyFirst = false) {
     await authorize();
     const initial = snapshot(history, verifiedFiles);
     const candidates = initial.items.filter(item => (drafts.SKILL_ARCHIVE.test(item.relative) || packages.candidate(item.relative)) && !cards.has(item.relative));
+    if (!candidates.length) return initial;
+    const key = JSON.stringify(candidates.map(item => item.relative));
+    let pending = inspections.get(key);
+    if (!pending) {
+      pending = inspectPackages(candidates).finally(() => inspections.delete(key));
+      inspections.set(key, pending);
+    }
+    if (historyFirst) {
+      // The follow-up call joins this work, or retries if the reader expired.
+      void pending.catch(() => {});
+      return { ...initial, pendingPackages: true };
+    }
+    await pending;
+    return snapshot(history, verifiedFiles);
+  }
+  async function inspectPackages(candidates) {
     const files = [];
     for (const item of candidates) {
       if (byPath.get(item.path)?.receiptHash && !await prepare(item.path)) continue;
-      files.push({ relative: item.relative, stamp: item.historicalVersion });
+      files.push({ relative: item.relative, stamp: item.historicalVersion, pendingPluginCheck: item.pendingPluginCheck });
     }
-    if (!files.length) return initial;
+    if (!files.length) return;
     const skillRuntimeEntry = require('./skill-frontmatter').runtimeEntry(undefined, true);
     const checked = new Map();
     // Limit each worker request to a few packages and their recorded resources.
@@ -465,7 +498,6 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     }
     await authorize();
     for (const [name, card] of checked) cards.set(name, card);
-    return snapshot(history, verifiedFiles);
   }
   function readSkill(item) {
     guard();
@@ -486,8 +518,7 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
       });
     });
   }
-  function verifyPlugin(item) {
-    guard();
+  function matchesPlugin(item) {
     const entry = byPath.get(item.path);
     if (!matches(item.path) || entry?.receiptHash && verified.get(entry) !== true) return false;
     return (cards.get(item.relative)?.dependencies || []).every(name => {
@@ -497,7 +528,7 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   }
   async function readPlugin(item, profile) {
     guard();
-    if (!packages.candidate(item.relative) || !verifyPlugin(item) || byPath.get(item.path)?.metadata.artifactId !== item.artifactId)
+    if (!packages.candidate(item.relative) || !matchesPlugin(item) || byPath.get(item.path)?.metadata.artifactId !== item.artifactId)
       throw Error('插件成果已改变');
     return require('../app-resource-cache.cjs').request({ action: 'read-history-package', root: history.root, profile,
       relative: item.relative, receipts: packageReceipts([item]), mediaOrigins:[...mediaOrigins], skillRuntimeEntry: require('./skill-frontmatter').runtimeEntry(undefined, true) });
@@ -516,6 +547,7 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
   // The image action distinguishes a missing receipt from an existing unsupported MIME type.
   const artifactNames = id => (index ||= artifactIndex(history?.items)).names(id);
   const namedSnapshot = names => snapshot({ ...history, items: (index ||= artifactIndex(history?.items)).rows(names) });
+  const indexedImage = id => namedSnapshot(artifactNames(id)).items.find(item => item.artifactId === id);
   // Export only the files in this reader's receipt set. The packaging worker
   // rechecks the opened descriptor and any recorded digest before using bytes.
   function packageFiles() {
@@ -538,12 +570,9 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
       return matches(target, stat) && (!entry.receiptHash || verified.get(entry) === true);
     }, snapshot: verifiedFiles => snapshot(history, verifiedFiles),
     snapshotRows: items => snapshot({ ...history, items: items.filter(item => retainedItems.has(item)) }),
-    artifactNames, namedSnapshot,
-    async findImage(artifactId) {
-      await authorize();
-      return namedSnapshot(artifactNames(artifactId)).items.find(item => item.artifactId === artifactId);
-    },
-    snapshotAsync, readSkill, readPlugin, verifyPlugin, authorize };
+    artifactNames, namedSnapshot, indexedImage,
+    async findImage(id) { await authorize(); return indexedImage(id); },
+    snapshotAsync, readSkill, readPlugin, verifyPlugin(item) { guard(); return matchesPlugin(item); }, authorize };
 }
 
 function archivedView(profile, id, cwd, history, guard, authorize) {
@@ -560,29 +589,33 @@ function archivedView(profile, id, cwd, history, guard, authorize) {
     const present = new Set(archivedItems.map(row => row.relative));
     const items = [...archivedItems, ...live.items.filter(row => !present.has(row.relative))];
     const delivery = { ...copy.delivery, items: items.filter(row => row.primary && !row.processEvidence) };
-    return { ...copy, items, delivery, got: { ...copy.got, delivery } };
+    return { ...copy, items, delivery, got: { ...copy.got, delivery }, ...(live.pendingPackages ? { pendingPackages: true } : {}) };
   }
   const owner = item => archived.verify(item.path) ? archived : original;
-  return { authorize,
-    async findImage(artifactId) {
-      await authorize();
-      const names = original.artifactNames(artifactId);
-      const index = combine(original.namedSnapshot(names), archived.namedSnapshot(names));
-      return index.items.find(item => item.artifactId === artifactId);
-    },
+  function indexedImage(artifactId) {
+    const names = original.artifactNames(artifactId);
+    const copy = archived.namedSnapshot(names);
+    // A unique, available archive receipt wins unless a newer live replacement
+    // can take precedence. Avoid a second workspace scan in the common case.
+    if (names.size === 1 && copy.items.length === 1 && !fallbackNames.has(copy.items[0].relative) &&
+        copy.items[0].artifactId === artifactId) return copy.items[0];
+    return combine(original.namedSnapshot(names), copy).items.find(item => item.artifactId === artifactId);
+  }
+  return { authorize, indexedImage,
+    async findImage(id) { await authorize(); return indexedImage(id); },
     missingOutputs: items => original.missingOutputs(items),
     packageFiles: item => owner(item).packageFiles(item),
     mediaSource: (draft, name) => owner(draft).mediaSource(draft, name),
     contains: file => archived.contains(file) || original.contains(file),
-    prepare: file => archived.contains(file) ? archived.prepare(file) : original.prepare(file),
+    prepare: file => archived.prepare(file, original.prepare),
     verify: (file, stat) => archived.verify(file, stat) || original.verify(file, stat),
     snapshot() {
       const copy = archived.snapshot();
       return copy.items.length === history.items.length ? copy : combine(original.snapshot(), copy);
     },
-    async snapshotAsync(verifiedFiles) {
-      const copy = await archived.snapshotAsync(verifiedFiles);
-      return copy.items.length === history.items.length ? copy : combine(await original.snapshotAsync(verifiedFiles), copy);
+    async snapshotAsync(verifiedFiles, historyFirst) {
+      const copy = await archived.snapshotAsync(verifiedFiles, historyFirst);
+      return copy.items.length === history.items.length ? copy : combine(await original.snapshotAsync(verifiedFiles, historyFirst), copy);
     },
     readSkill: item => owner(item).readSkill(item),
     readPlugin: (item, profile) => owner(item).readPlugin(item, profile),

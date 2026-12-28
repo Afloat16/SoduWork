@@ -3,7 +3,7 @@
  'use strict';
  function open(ctx,options={}){
   const {api,h,openModal,errorText}=ctx;
-  const rows=(ctx.mcp.personal||[]);
+  const rows=(ctx.mcp.personal||[]).filter(item=>!global.SoduWorkConnectorTags?.isManaged?.(item.templateKey));
   const selected=new Set(options.ids||rows.map(x=>x.id));
   const owner=api.taskStorageKey?.('ops');
   const layer=openModal('导出连接配置','可在另一台电脑导入，使用前需要重新配置授权。',

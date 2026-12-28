@@ -10,7 +10,7 @@ const ERRORS = localeMap(() => ({ SMTP_AUTH_FAILED: '授权失败，请检查客
 const PRIVACY_STATES = localeMap(() => ({ queued: '等待处理', running: '处理中', processing: '处理中', completed: '已完成', ready: '已就绪', failed: '处理失败', expired: '已过期' }))
 
 export default function MailSettings() {
-  useLocale()
+  const locale = useLocale()
   const [form, setForm] = useState(EMPTY)
   const [legal, setLegal] = useState({ operatorName: '', contactEmail: '' })
   const [canEditLegal, setCanEditLegal] = useState(false)
@@ -28,11 +28,22 @@ export default function MailSettings() {
   const deliveryRevision = useRef(0)
   const [privacyRequests, setPrivacyRequests] = useState(null)
   const [privacyError, setPrivacyError] = useState('')
+  const privacyRevision = useRef(0)
   useEffect(() => {
     let live = true
-    api.accountPrivacyRequests().then(result => { if (live) setPrivacyRequests(result.items || []) })
-      .catch(e => { if (live && e.status !== 403) setPrivacyError(e.message) })
-    return () => { live = false }
+    const stamp = ++privacyRevision.current
+    api.accountPrivacyRequests().then(result => {
+      if (live && stamp === privacyRevision.current) {
+        setPrivacyRequests(result.items || [])
+        setPrivacyError('')
+      }
+    }).catch(e => {
+      if (live && stamp === privacyRevision.current) {
+        setPrivacyRequests(null)
+        if (e.status !== 403) setPrivacyError(e.message)
+      }
+    })
+    return () => { live = false; privacyRevision.current++ }
   }, [])
   useEffect(() => {
     let live = true
@@ -112,15 +123,26 @@ export default function MailSettings() {
   }
   async function privacyRefresh(id = '') {
     setBusy(id ? 'retry' : 'privacy'); setPrivacyError('')
+    // Clear protected records before every explicit read so stale failures cannot be retried.
+    const stamp = ++privacyRevision.current
+    setPrivacyRequests(null)
     try {
       if (id) await api.retryAccountPrivacyRequest(id)
-      setPrivacyRequests((await api.accountPrivacyRequests()).items || [])
+      const result = await api.accountPrivacyRequests()
+      if (stamp !== privacyRevision.current) return
+      setPrivacyRequests(result.items || [])
       if (id) toast(tx('已重新排队，清理将在后台继续'))
-    } catch (e) { setPrivacyError(e.message) } finally { setBusy('') }
+    } catch (e) {
+      if (stamp === privacyRevision.current) {
+        setPrivacyRequests(null)
+        setPrivacyError(e.message)
+      }
+    } finally { if (stamp === privacyRevision.current) setBusy('') }
   }
-  if (busy === 'loading') return <section className="mail-settings cap-panel"><p className="muted">{tx('正在读取邮件服务…')}</p></section>
-  return <section className="mail-settings cap-panel" aria-label={tx('账号邮件服务')}>
-    <header className="mail-section-head"><div><h3><Icon name="send" />{tx('账号邮件服务')}</h3><p>{tx('注册、邮箱验证码登录与找回密码共用此发件服务。')}</p></div>
+  if (busy === 'loading') return <section className="mail-settings"><p className="muted">{tx('正在读取邮件服务…')}</p></section>
+  return <section className="mail-settings" aria-label={tx('账号邮件服务')}>
+    <header className="mail-section-head">
+      <h3 title={tx('注册、邮箱验证码登录与找回密码共用此发件服务。')}><Icon name="send" />{tx('账号邮件服务')}</h3>
       <span className={'mail-status ' + (saved?.ready ? 'ready' : '')}>{saved?.ready ? tx('已配置') : tx('待配置')}</span></header>
     {settingsError && <div className="mail-error" role="alert">{settingsError} <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => setSettingsAttempt(value => value + 1)}>{tx('重试')}</button></div>}
     {error && <div className="mail-error" role="alert">{error}</div>}
@@ -146,11 +168,11 @@ export default function MailSettings() {
     </Modal>}
     <div className="mail-layout">
       <div className="mail-card">
-        <div className="mail-card-heading"><h4>{tx('发件设置')}</h4><div className="mail-presets"><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.126.com', port: 465, security: 'ssl' }))}>{tx('填入 126 邮箱配置')}</button><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.qiye.aliyun.com', port: 465, security: 'ssl' }))}>{tx('填入阿里邮箱配置')}</button></div></div>
+        <div className="mail-card-heading"><h4><Icon name="key" />{tx('发件设置')}</h4><div className="mail-presets"><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.126.com', port: 465, security: 'ssl' }))}>{tx('填入 126 邮箱配置')}</button><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.qiye.aliyun.com', port: 465, security: 'ssl' }))}>{tx('填入阿里邮箱配置')}</button></div></div>
         <form id="mail-transport" onSubmit={event => { event.preventDefault(); save() }}>
         <div className="mail-fields">
           <label className="mail-wide"><span>{tx('发件邮箱')} <b aria-hidden="true">*</b></span><input className="f-in" type="email" autoComplete="off" required aria-required="true" {...field('username')} placeholder="name@example.com" /></label>
-          <label className="mail-wide"><span>{tx('SMTP 授权码 / 密码')}{form.enabled && !form.passwordConfigured && ' *'}</span><input className="f-in" type="password" autoComplete="new-password" required={form.enabled && !form.passwordConfigured} aria-required={String(form.enabled && !form.passwordConfigured)} {...field('password')} placeholder={form.passwordConfigured ? tx('已设置，留空保持不变') : tx('填写 SMTP 授权码或密码')} /><small>{tx('请填写邮箱服务商提供的 SMTP 授权码或密码；开启三方客户端安全密码时使用该密码。')}</small></label>
+          <label className="mail-wide"><span>{tx('SMTP 授权码 / 密码')}{form.enabled && !form.passwordConfigured && ' *'}</span><input className="f-in" type="password" autoComplete="new-password" required={form.enabled && !form.passwordConfigured} aria-required={String(form.enabled && !form.passwordConfigured)} {...field('password')} placeholder={form.passwordConfigured ? tx('已设置，留空保持不变') : tx('填写 SMTP 授权码或密码')} />{!form.passwordConfigured && <small>{tx('请填写邮箱服务商提供的 SMTP 授权码或密码；开启三方客户端安全密码时使用该密码。')}</small>}</label>
           <label><span>{tx('SMTP 服务器')} <b aria-hidden="true">*</b></span><input className="f-in" required aria-required="true" {...field('host')} /></label>
           <label><span>{tx('端口')} <b aria-hidden="true">*</b></span><input className="f-in" type="number" min="1" max="65535" required aria-required="true" {...field('port')} /></label>
           <label><span>{tx('连接安全')}</span><SelectMenu className="f-in" {...field('security')}><option value="ssl">SSL / TLS</option><option value="starttls">STARTTLS</option></SelectMenu></label>
@@ -160,18 +182,19 @@ export default function MailSettings() {
         <footer className="mail-card-actions"><label className="mail-enable"><input type="checkbox" checked={form.enabled} disabled={!!busy || !saved} onChange={e => setForm(old => ({ ...old, enabled: e.target.checked }))} />{tx('启用账号邮件')}</label><button className="btn btn-primary" disabled={!!busy || !saved} type="submit">{busy === 'save' ? tx('保存中…') : tx('保存配置')}</button></footer>
         </form>
       </div>
-      <div className="mail-card"><h4>{tx('发送测试邮件')}</h4><p>{tx('使用已保存的配置，向下方指定邮箱发送固定测试邮件。')}</p>
+      <div className="mail-card">
+        <h4 className="mail-test-head" title={tx('使用已保存的配置，向下方指定邮箱发送固定测试邮件。')}><Icon name="send" />{tx('发送测试邮件')}</h4>
         <form id="mail-test" onSubmit={event => { event.preventDefault(); test() }}><label className="mail-test-label"><span>{tx('收件邮箱')} <b aria-hidden="true">*</b></span><input className="f-in" type="email" required aria-required="true" value={recipient} disabled={!!busy} onChange={e => setRecipient(e.target.value)} placeholder={tx('输入接收测试邮件的地址')} /></label>
-        <button className="btn btn-primary mail-test-button" disabled={!!busy || !saved?.ready} type="submit">{busy === 'test' ? tx('正在提交…') : tx('发送测试邮件')}</button></form>
-        <p className="mail-hint">{tx('SMTP 接收成功不代表已进入收件箱，请同时检查垃圾邮件。')}</p>
-        <div className="mail-history-head"><h4>{tx('最近发送记录')}</h4><button className="btn btn-ghost xs" disabled={!!busy} onClick={refreshDeliveries}>{tx('刷新')}</button></div>
+        <button className="btn btn-primary mail-test-button" disabled={!!busy || !saved?.ready} title={tx('使用已保存的配置，向下方指定邮箱发送固定测试邮件。')} type="submit">{busy === 'test' ? tx('正在提交…') : tx('发送测试邮件')}</button></form>
+        {deliveries.some(row => row.state === 'sent') && <p className="mail-hint">{tx('SMTP 接收成功不代表已进入收件箱，请同时检查垃圾邮件。')}</p>}
+        <div className="mail-history-head"><h4 title={tx('授权码与验证码不会显示在发送记录中。')}><Icon name="activity" />{tx('最近发送记录')}</h4><button className="btn btn-ghost xs" disabled={!!busy} onClick={refreshDeliveries}>{tx('刷新')}</button></div>
         {deliveryError && <p className="mail-error" role="alert">{deliveryError}</p>}
-        <div className="mail-history">{deliveries.length ? deliveries.slice(0, 8).map(row => <article key={row.id}><div><b>{row.recipient}</b><span>{STATES[row.state] || row.state}</span></div><small>{ERRORS[row.errorCode] ? ERRORS[row.errorCode] : row.createdAt ? new Date(row.createdAt).toLocaleString() : '—'}</small></article>) : <p className="muted">{tx('暂无发送记录')}</p>}</div>
+        <div className="mail-history">{deliveries.length ? deliveries.slice(0, 8).map(row => <article key={row.id}><div><b>{row.recipient}</b><span className="mail-delivery-state" data-state={row.state}>{STATES[row.state] || row.state}</span></div><small>{ERRORS[row.errorCode] ? ERRORS[row.errorCode] : row.createdAt ? new Date(row.createdAt).toLocaleString(locale) : '—'}</small></article>) : <p className="muted">{tx('暂无发送记录')}</p>}</div>
       </div>
     </div>
-    <form id="mail-legal" className="mail-card mail-legal" onSubmit={event => { event.preventDefault(); saveLegal() }}><div><h4>{tx('协议与运营信息')}</h4><p>{tx('已发布的正文保持不变。运营信息变更后，请在协议管理中更新草稿并重新发布。')}</p></div><div className="mail-fields"><label><span>{tx('运营主体名称')} <b aria-hidden="true">*</b></span><input className="f-in" required aria-required="true" pattern={'.*\\S.*'} value={legal.operatorName} disabled={!!busy || legalLoading || !canEditLegal} maxLength="120" onChange={e => setLegal(old => ({ ...old, operatorName: e.target.value }))} /></label><label><span>{tx('隐私联系邮箱')} <b aria-hidden="true">*</b></span><input className="f-in" type="email" required aria-required="true" value={legal.contactEmail} disabled={!!busy || legalLoading || !canEditLegal} onChange={e => setLegal(old => ({ ...old, contactEmail: e.target.value }))} /></label></div><footer className="mail-card-actions"><span className="muted">{tx('授权码与验证码不会显示在发送记录中。')}</span><button className="btn btn-primary" disabled={!!busy || legalLoading || !canEditLegal} type="submit">{tx('保存运营信息')}</button></footer></form>
-    {(privacyRequests !== null || privacyError) && <div className="mail-card mail-legal"><div className="mail-card-heading"><div><h4>{tx('个人数据处理请求')}</h4><p>{tx('查看导出与注销处理进度；清理失败后可重新排队。')}</p></div><button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh()}>{tx('刷新处理状态')}</button></div>
+    <form id="mail-legal" className="mail-card mail-legal" onSubmit={event => { event.preventDefault(); saveLegal() }}><div><h4><Icon name="file" />{tx('协议与运营信息')}</h4><p>{tx('已发布的正文保持不变。运营信息变更后，请在协议管理中更新草稿并重新发布。')}</p></div><div className="mail-fields"><label><span>{tx('运营主体名称')} <b aria-hidden="true">*</b></span><input className="f-in" required aria-required="true" pattern={'.*\\S.*'} value={legal.operatorName} disabled={!!busy || legalLoading || !canEditLegal} maxLength="120" onChange={e => setLegal(old => ({ ...old, operatorName: e.target.value }))} /></label><label><span>{tx('隐私联系邮箱')} <b aria-hidden="true">*</b></span><input className="f-in" type="email" required aria-required="true" value={legal.contactEmail} disabled={!!busy || legalLoading || !canEditLegal} onChange={e => setLegal(old => ({ ...old, contactEmail: e.target.value }))} /></label></div><footer className="mail-card-actions"><button className="btn btn-primary" disabled={!!busy || legalLoading || !canEditLegal} type="submit">{tx('保存运营信息')}</button></footer></form>
+    {(privacyRequests !== null || privacyError) && <div className="mail-card mail-legal"><div className="mail-card-heading"><div><h4><Icon name="shield" />{tx('个人数据处理请求')}</h4><p>{tx('\u67e5\u770b\u4e2a\u4eba\u6570\u636e\u5bfc\u51fa\u548c\u8d26\u53f7\u6ce8\u9500\u8fdb\u5ea6\u3002\u6ce8\u9500\u6e05\u7406\u5931\u8d25\u65f6\uff0c\u53ef\u91cd\u65b0\u5904\u7406\u3002')}</p></div><button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh()}>{tx('刷新处理状态')}</button></div>
       {privacyError && <p className="mail-error" role="alert">{privacyError}</p>}
-      <div className="mail-history">{privacyRequests?.length ? privacyRequests.map(row => <article key={row.id}><div><b>{row.kind === 'deletion' ? tx('账号注销') : tx('数据导出')} · {row.id.slice(0, 8)}</b><span>{PRIVACY_STATES[row.status] || row.status}</span></div><small>{row.errorCode || (row.createdAt ? new Date(row.createdAt).toLocaleString() : '')}</small>{row.kind === 'deletion' && row.status === 'failed' && <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh(row.id)}>{tx('重新处理')}</button>}</article>) : <p className="muted">{tx('暂无个人数据处理请求')}</p>}</div></div>}
+      {privacyRequests !== null && <div className="mail-history">{privacyRequests.length ? privacyRequests.map(row => <article key={row.id}><div><b>{row.kind === 'deletion' ? tx('账号注销') : tx('数据导出')} · {row.id.slice(0, 8)}</b><span>{PRIVACY_STATES[row.status] || row.status}</span></div><small>{row.errorCode || (row.createdAt ? new Date(row.createdAt).toLocaleString(locale) : '')}</small>{row.kind === 'deletion' && row.status === 'failed' && <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh(row.id)}>{tx('重新处理')}</button>}</article>) : <p className="muted">{tx('暂无个人数据处理请求')}</p>}</div>}</div>}
   </section>
 }

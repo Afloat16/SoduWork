@@ -46,7 +46,11 @@
     get restoreReadImageSnapshot() { return restoreReadImageSnapshot; },
   };
   const controls = global.ChatWorkspaceControls || (typeof require === 'function' ? require('./chat-workspace-controls') : null);
-  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, referenceSvg, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
+  const {
+    normalizedPath, matchesInput, fileChangeFor, fileKey, fileLocation, referenceSvg, promoteFileTab,
+    restoreFileView, isCodeFile, destroyEditor, mountEditor, tabBody, closeTab, bindWorkbench,
+    hydrateRemoteMedia,
+  } = controls.create(controlsContext);
   const links = global.ChatOutputLinks || (typeof require === 'function' ? require('./chat-output-links') : null);
   const split = global.ChatWorkspaceSplit || (typeof require === 'function' ? require('./chat-workspace-split') : null);
   const tools = global.ChatTools;
@@ -212,7 +216,7 @@
   async function openExternalFile(file) {
     const current = previewOwner();
     try {
-      const reply = await artifactRequest(sessionApi(), context().ref, file, 'open');
+      const reply = await artifactRequest(sessionApi(), global.LocalChatFork?.fileRef?.(file) || context().ref, file, 'open');
       if (reply?.ok === false) throw Error(reply.reason || '文件暂时不可用');
     } catch (error) { if (current()) global.petSay?.(error.message || '文件暂时不可用'); }
   }
@@ -297,9 +301,54 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
+  function openReplyFile(file, pending, ref = context().ref) {
+    const owner = previewOwner(), key = 'reply:' + file.token;
+    const tab = pending || addTab({ key, kind: 'pending-output', label: baseName(file.relative), autoPreview: false }, true);
+    delete tab.pendingOutput;
+    tab.key = key;
+    WB.manualClosed = false;
+    const request = tab.replyRequest = {};
+    const current = () => owner() && WB.tabs.includes(tab) && tab.replyRequest === request;
+    paint();
+    void sessionApi().readReplyFile(ref, file.token).then(result => {
+      if (!current()) return;
+      if (!result?.ok || result.relative !== file.relative || typeof result.text !== 'string') throw Error();
+      if (!WB.open || WB.manualClosed) { closeTab(tab.id); return; }
+      const readSnapshot = { id: key, text: result.text, revision: ++readImageRevision };
+      const name = baseName(file.relative);
+      const md = previewKind({ name }) === 'markdown';
+      Object.assign(tab, { kind: md ? 'markdown' : 'text', file: { name, relative: file.relative, readSnapshot },
+        view: md ? 'preview' : 'code' });
+      paint();
+    }).catch(() => {
+      if (!current()) return;
+      closeTab(tab.id);
+      global.petSay?.('无法读取当时的原件，请检查会话权限或重新打开会话');
+    });
+    return true;
+  }
+  function replyTarget(message, path) {
+    return links.workspaceFileTarget(path, (WB.replyFiles || []).filter(row => String(row.messageIndex) === message));
+  }
   function openOutput(target, { source } = {}) {
     const value = String(target || '');
     if (!value) return false;
+    const page = global.LocalChatFork?.pageFor?.(source);
+    if (page) {
+      const owner = source.closest('[data-message-owner]')?.dataset.messageOwner;
+      const reply = page.snapshot.replyFiles.find(f => String(f.messageIndex) === owner && 'reply:' + f.token === value);
+      if (reply?.write) return global.LocalChatFork.openWrite(reply.write);
+      if (reply) return openReplyFile(reply, null, page.ref);
+      const file = page.files.find(f => f.artifactId === value);
+      if (file) return openIndexedOutput(file);
+      global.petSay?.('找不到可核验的历史原件，无法还原当时的版本');
+      return false;
+    }
+    if (value.startsWith('reply:')) {
+      const message = outputReply(source)?.dataset.messageOwner;
+      const file = WB.replyFiles?.find(row => String(row.messageIndex) === message && 'reply:' + row.token === value);
+      return file ? openReplyFile(file) : false;
+    }
     if (deferOutput(value, source)) return true;
     const row = source?.closest('.noutput-library-row');
     const cardAttachment = row && links.taskOutputId(row.dataset?.outputTaskId, row.dataset?.outputAttachmentId);
@@ -433,9 +482,10 @@
     const recorded = scoped.find(file => fileKey(file) === value) || links.workspaceFileTarget(target, scoped) ||
       links.workspaceFileTarget(target, WB.files.filter(file => file.journalOrigin));
     const currentReply = !WB.historyPreview && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored;
-    if (ctx.ref && recorded && (!recorded.journalOrigin || currentReply)) return false;
+    if (ctx.ref && recorded && !ctx.prepareDeviceOutputs && (!recorded.journalOrigin || currentReply)) return false;
     const version = source.dataset?.openApp === value && value.startsWith('version:') ? value : '';
-    const path = recorded?.artifactId === value ? recorded.relative : target;
+    const path = recorded?.artifactId === value ? recorded.relative :
+      ctx.prepareDeviceOutputs && !recorded && !tools.hasExternalFileExtension(target) ? deferredPath(value) : target;
     const change = recorded?.change;
     const journal = change && recorded.journalOrigin && { journalOrigin: recorded.journalOrigin,
       change: { path: change.path, after: { exists: change.after?.exists, path: change.after?.path, hash: change.after?.hash } } };
@@ -443,10 +493,27 @@
         !recorded && previewKind({ name: path }) === 'external' && !tools.hasExternalFileExtension(path))) return false;
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const pending = { sessionId: ctx.sessionId, scope, message: reply.dataset.messageOwner, path, version, journal };
+    if (ctx.prepareDeviceOutputs) {
+      pending.device = { epoch: ctx.viewEpoch, task: reply.dataset.outputTask || '' };
+    }
     WB.manualClosed = false;
-    addTab({ key: 'pending:' + JSON.stringify(pending), kind: 'pending-output',
+    const tab = addTab({ key: 'pending:' + JSON.stringify(pending), kind: 'pending-output',
       label: baseName(path) || source.textContent, pendingOutput: pending, autoPreview: false }, true);
     paint();
+    if (pending.device) {
+      const fail = () => {
+        if (!WB.tabs.includes(tab) || tab.pendingOutput !== pending || context().outputsReady) return;
+        tab.dispose?.();
+        pending.failed = true;
+        paint();
+      };
+      // Opening the history view and fetching its index are separate requests.
+      // A resolved open does not guarantee the second one will settle.
+      tab.dispose?.();
+      const timeout = setTimeout(fail, 35000);
+      tab.dispose = () => clearTimeout(timeout);
+      void ctx.prepareDeviceOutputs().then(ok => { if (!ok) fail(); }, fail);
+    }
     return true;
   }
   function restoreArchivedOutput(tab) {
@@ -455,8 +522,15 @@
     const ctx = context();
     if (!ctx.ref || ctx.sessionId !== pending.sessionId ||
         pending.scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return;
+    if (pending.device && (ctx.viewEpoch !== pending.device.epoch || !ctx.outputsReady || ctx.openBlocked)) return;
+    if (pending.device) {
+      tab.dispose?.();
+      delete tab.dispose;
+      delete pending.failed;
+    }
     const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + pending.message + '"]');
     if (!reply) return;
+    if (pending.device && (reply.dataset.outputTask || '') !== pending.device.task) return;
     const archivedIds = (reply.dataset.deliveryArchiveIds || '').split(' ');
     const scoped = links.scoped(reply, WB.files).filter(file => file.artifactId && !file.deleted);
     const versions = scoped.filter(file => file.versionId && (file.turnId && file.turnId === reply.dataset.deliveryTurn ||
@@ -467,6 +541,16 @@
     if (!file && !pending.version && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored &&
         !versions.some(item => links.workspaceFileTarget(pending.path, [item], cwd))) {
       file = links.workspaceFileTarget(pending.path, scoped.filter(item => !item.versionId && item.changedInTurn), cwd);
+    }
+    if (!file && !pending.version) {
+      const snapshot = replyTarget(pending.message, pending.path);
+      if (snapshot) return openReplyFile(snapshot, tab);
+      // An older device transcript may have no turn IDs. Accept only a
+      // unique, indexed match in the reply's own scope. Never read a raw path.
+      if (pending.device && !reply.dataset.deliveryRestored && !versions.length) {
+        const own = scoped.filter(item => !item.versionId && (item.taskId || item.cloudTaskId || '') === pending.device.task);
+        file = links.workspaceFileTarget(pending.path, own, cwd);
+      }
     }
     if (!file) return;
     if (requiresExternalOpen(file, previewKind(file))) {
@@ -493,7 +577,7 @@
   function deferOutput(value, source) {
     const ctx = context(), reply = outputReply(source);
     if (ctx.openBlocked) return false;
-    if (reply && (reply.dataset.deliveryTurn || reply.dataset.deliveryArchiveIds || reply.dataset.deliveryRestored || String(value).startsWith('version:') ||
+    if (reply && (ctx.prepareDeviceOutputs || reply.dataset.deliveryTurn || reply.dataset.deliveryArchiveIds || reply.dataset.deliveryRestored || String(value).startsWith('version:') ||
         tools.hasExternalFileExtension(links.markdownPath(value))))
       return deferArchivedOutput(value, source);
     if (!ctx.sessionId || ctx.ref && ctx.outputsReady !== false ||
@@ -521,6 +605,12 @@
     if (!request) return false;
     if (!deferredOutputCurrent(request)) { clearDeferredOutput(); return false; }
     const ctx = context();
+    if (ctx.prepareDeviceOutputs) {
+      const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + request.messageOwner + '"]');
+      if (!reply || (reply.dataset.outputTask || '') !== request.taskId) return false;
+      clearDeferredOutput();
+      return deferArchivedOutput(request.target, reply);
+    }
     if (!ctx.ref || ctx.outputsReady !== true) return false;
     const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + request.messageOwner + '"]');
     if (!reply || (reply.dataset.outputTask || '') !== request.taskId) {
@@ -536,6 +626,11 @@
       ? indexed.filter(file => !ownerOf(file) && !file.attachmentId)
       : scoped;
     const file = links.workspaceFileTarget(request.target, candidates, ctx.cwd);
+    const snapshot = replyTarget(request.messageOwner, request.target);
+    if (snapshot && !file?.versionId) {
+      clearDeferredOutput();
+      return openReplyFile(snapshot);
+    }
     if (!file || (requiresExternalOpen(file, previewKind(file)) && !isTaskPreview(file))) return false;
     clearDeferredOutput();
     return openIndexedOutput(file);
@@ -569,6 +664,85 @@
         kind: 'browser', label, url: target.url, mediaType, autoPreview: false }, true);
     }
     paint();
+    return true;
+  }
+  function openConnectorWebsite(website, onIssuer) {
+    if (!nativeApi() || !WB.root || typeof onIssuer !== 'function') return;
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'connector-site:' + workScope(), kind: 'browser', label: '原网站登录页',
+      url: website, connectorPreview: true, onIssuer, autoPreview: false }, true);
+    paint();
+    return () => { if (WB.tabs.includes(tab)) closeTab(tab.id); };
+  }
+  function openConnectorPreview({ target, issuer, scopes, redirect, header, register, title, next, onLogin, onSettings }) {
+    if (!WB.root) return;
+    const content = global.document.createElement('section');
+    content.className = 'connector-login-preview';
+    const add = (tag, text) => {
+      const node = global.document.createElement(tag);
+      node.textContent = text;
+      content.append(node);
+      return node;
+    };
+    add('h3', tr('核对登录授权'));
+    for (const [label, value] of [['MCP 服务地址', target], ['Issuer', issuer], ['Scopes', scopes.join(' ')],
+      ['回调地址', redirect]]) {
+      add('small', tr(label));
+      add('div', value).dir = 'ltr';
+    }
+    if (header) {
+      add('small', tr('额外密钥请求头'));
+      add('div', header).dir = 'ltr';
+    }
+    if (register) add('p', tr('继续后将在登录服务注册公开客户端。'));
+    add('p', tr(next));
+    const actions = add('div', '');
+    actions.className = 'connector-login-actions';
+    for (const [label, run, style] of [[title, onLogin, 'sw-btn sw-btn-primary'], ['授权设置', onSettings, 'sw-btn']]) {
+      const button = global.document.createElement('button');
+      button.textContent = tr(label);
+      button.type = 'button';
+      button.className = style;
+      button.addEventListener('click', () => {
+        if (content.isConnected && tab.content === content && WB.active === tab.id) run();
+      });
+      actions.append(button);
+    }
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'connector:' + workScope(), kind: 'connector', label: '网页登录',
+      content, autoPreview: false }, true);
+    paint();
+    return () => { if (tab.content === content && WB.tabs.includes(tab)) closeTab(tab.id); };
+  }
+  function openDshExtension({ pluginId, name }, input) {
+    // The starter shares this plugin picker with chat. Never attach a starter
+    // selection to a previous conversation that happens to remain mounted.
+    const api = global.soduWorkAPI?.dshExtensions;
+    if (!WB.root?.contains(input) || !api?.request || !global.SoduWorkExtensionPanel?.render) return false;
+    const current = previewOwner();
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'dsh:' + workScope() + ':' + pluginId, kind: 'dsh', label: name, autoPreview: false }, true);
+    if (tab.loading) { paint(); return true; }
+    const content = global.document.createElement('section');
+    content.className = 'ncw-extension-panel';
+    content.setAttribute('aria-live', 'polite');
+    content.textContent = tr('加载中…');
+    tab.content = content;
+    tab.loading = true;
+    paint();
+    async function load() {
+      try {
+        const reply = await api.request('status');
+        if (!current() || !WB.tabs.includes(tab)) return;
+        const panel = reply?.ok && reply.data?.panels?.find(row =>
+          row.state === 'running' && row.action?.type === 'compose' && row.action.pluginId === pluginId);
+        if (!panel) throw Error('DSH_PANEL_UNAVAILABLE');
+        content.innerHTML = global.SoduWorkExtensionPanel.render(panel, esc);
+      } catch {
+        if (current() && WB.tabs.includes(tab)) content.textContent = tr('无法加载 DSH 扩展，请重新打开。');
+      } finally { tab.loading = false; }
+    }
+    void load();
     return true;
   }
   function openSavedDelivery(id, options = {}) {
@@ -644,6 +818,11 @@
   function openPath(value, hint) {
     const p = normalizedPath(value);
     if (!p) return false;
+    // Old local receipts may have no indexed output, or a newer file at the same
+    // path. Show only the recorded edit without resolving the path on disk.
+    if (WB.historyPreview && hint?.change && (hint.change.before?.text || hint.change.after?.text)) {
+      hint = { readSnapshot: { id: 'edit:' + (hint.toolId || p), text: hint.change.after?.text || '', change: hint.change } };
+    }
     if (hint?.readSnapshot) {
       const readSnapshot = { ...hint.readSnapshot };
       const hasImages = Boolean(readSnapshot.imageCount || readSnapshot.images?.length || readSnapshot.imagesTruncated);
@@ -654,8 +833,9 @@
       const file = { name: p.split('/').pop() || p, relative: p, readSnapshot };
       WB.manualClosed = false;
       if (!WB.open) { resetSplit(WB.root); WB.open = true; }
+      const diff = readSnapshot.change && readSnapshot.change.action !== 'created';
       addTab({ key: 'tool-read:' + workScope() + ':' + fileKey(file), kind: hasImages ? 'image' : 'text',
-        label: file.name, file, view: hasImages ? 'preview' : 'code', autoPreview: false }, true);
+        label: file.name, file, view: hasImages ? 'preview' : diff ? 'diff' : 'code', autoPreview: false }, true);
       paint();
       return true;
     }
@@ -774,7 +954,7 @@
     let html = '<button type="button" class="ncw-tooltab" data-wb-files' + (WB.active && tabById(WB.active)?.kind === 'files' ? ' aria-pressed="true"' : '') + ' title="打开文件面板（Ctrl+Shift+O）">' + ICONS.file + '<span>文件</span></button>';
     html += WB.tabs.map((tab) => '<span class="ncw-tabwrap"><button type="button" role="tab" data-wb-tab="' +
       esc(tab.id) + '" aria-selected="' + (WB.active === tab.id) + '">' + tabIcon(tab) +
-      '<span data-wb-tab-label="' + esc(tab.id) + '"' + (tab.file || tab.kind === 'service' || tab.url ? ' data-user-content' : '') + '>' + esc(tab.label) + '</span></button>' +
+      '<span data-wb-tab-label="' + esc(tab.id) + '"' + (tab.file || tab.kind === 'service' || tab.kind === 'dsh' || tab.url ? ' data-user-content' : '') + '>' + esc(tab.label) + '</span></button>' +
       '<button type="button" class="ncw-tabclose" data-wb-tab-close="' + esc(tab.id) +
       '" aria-label="关闭 ' + esc(tab.label) + '">×</button></span>').join('');
     return html + '<button type="button" class="ncw-newtab" data-wb-new aria-label="新建浏览页签">＋</button>';
@@ -856,9 +1036,10 @@
       const rect = slot.getBoundingClientRect();
       if (rect.width < 32 || rect.height < 32) { hideNative(); return; }
       const payload = {
-        tabId: tab.id, ref: context().ref, label: tab.label,
+        tabId: tab.id, ref: global.LocalChatFork?.fileRef?.(tab.file) || context().ref, label: tab.label,
         bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
       };
+      if (tab.connectorPreview) payload.connectorPreview = true;
       slot.setAttribute('data-native-preview-tab', tab.id);
       if (!tab.nativeReady) {
         if (tab.reloadNative) payload.reload = true;
@@ -908,6 +1089,12 @@
     // Tab IDs remain unique across resets; never cache an unknown owner's data.
     const tab = state && tabById(state.tabId);
     if (!tab || tab.mediaType) return;
+    if (tab.connectorPreview && state.loginIssuer && tab.onIssuer) {
+      const accept = tab.onIssuer;
+      tab.onIssuer = null;
+      accept(state.loginIssuer);
+      return;
+    }
     if (state && state.downloadBlocked) {
       // When the main process blocks direct attachment navigation, direct the user to the delivery card without adding canvas state.
       if (typeof global.petSay === 'function') global.petSay(state.downloadBlocked);
@@ -1020,8 +1207,13 @@
       (global.requestAnimationFrame || ((fn) => setTimeout(fn, 0)))(() => mountEditor(tab));
     }
   }
-  function renderWorkbench(root, snapshot, files) {
+  function renderWorkbench(root, snapshot, files, replyFiles = []) {
     WB.root = root; ensure(root);
+    if (WB.replyFiles !== replyFiles) {
+      WB.replyFiles = replyFiles;
+      for (const tab of WB.tabs) if (tab.replyRequest && !replyFiles.some(row => 'reply:' + row.token === tab.key))
+        closeTab(tab.id);
+    }
     WB.historyPreview = snapshot?.localReplica === true;
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
@@ -1086,7 +1278,7 @@
     ]; WB.services = nextServices;
     WB.tabs.forEach((tab) => {
       if (tab.pendingOutput) restoreArchivedOutput(tab);
-      if (tab.file && !tab.file.readSnapshot) {
+      if (tab.file && !tab.file.readSnapshot && !global.LocalChatFork?.fileRef?.(tab.file)) {
         const next = WB.files.find((item) => artifactKey(item) === artifactKey(tab.file) ||
           (tab.inputFile && matchesInput(item, tab.inputFile))) || promoteFileTab(tab, WB.files);
         if (next) {
@@ -1193,7 +1385,7 @@
     Object.assign(WB, {
       open: false, maximized: false, manualClosed: false, autoOpened: false,
       autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
-      active: '', files: [], summaryFiles: [], changes: [], services: [],
+      active: '', files: [], replyFiles: [], summaryFiles: [], changes: [], services: [],
       tabs: [], states: Object.create(null), signature: '', previewKey: '', previewText: '', previewError: '',
       previewRequest: null, cloudOpenRequest: null, openingTaskFiles: new Set(),
       previewLoading: false, linkJournal: null, editor: null, editorDrafts: Object.create(null),
@@ -1252,8 +1444,14 @@
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
                            restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
-                           openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
+                           openOutput, openInput, openLink, openPath, openSavedDelivery, openDshExtension, openConnectorPreview, openConnectorWebsite, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);
+  global.addEventListener?.('soduwork:plugins-changed', event => {
+    if (event.detail?.dshChanged) for (const tab of WB.tabs) if (tab.kind === 'dsh') closeTab(tab.id);
+  });
+  global.addEventListener?.('soduwork-client-auth-required', () => {
+    for (const tab of WB.tabs) if (tab.replyRequest || tab.kind === 'dsh') closeTab(tab.id);
+  });
   // Re-translate the cached, protected labels when the client language changes
   // mid-session; the DOM adapter never touches them (user content).
   global.addEventListener?.('soduwork-locale-change', () => {

@@ -66,18 +66,17 @@ def store_company(client, rows):
 
 
 # Keep the service vocabulary and matching rules aligned with client/core/connector-tags.js.
-_DATABASES = {"mysql", "postgres", "mongodb", "redis", "sqlite", "clickhouse", "elasticsearch"}
 _ALIASES = {
     "feishu": ("飞书", "feishu", "lark"), "wecom": ("企业微信", "wecom"),
     "dingtalk": ("钉钉", "dingtalk"), "postgres": ("postgresql", "postgres", "pg"),
-    "mongodb": ("mongodb", "mongo"), "google-drive": ("google drive", "google-drive"),
+    "mongodb": ("mongodb", "mongo"), "google-drive": ("google drive", "google-drive", "谷歌云盘", "谷歌硬盘", "谷歌云端硬盘"),
     "ga4": ("ga4", "google analytics"), "microsoft-teams": ("microsoft-teams", "microsoft teams", "teams"),
     **{key: (key,) for key in ("mysql", "redis", "sqlite", "elasticsearch", "clickhouse", "gmail", "outlook")},
 }
 _HASH = re.compile(r"(?<![a-z0-9_/=])#(?:\[([^\]\n]+)\]|([\w.-]+))")
 _REFERENCE = re.compile(
     r"(?:^|[^a-z0-9_])(?:prs?|pull requests?|issues?|mrs?|merge requests?|工单|议题|合并请求|拉取请求)\s*:?\s*$")
-_NEGATED = re.compile(r"不要用|别用|不用|排除|不要选|除了|do not use|except ")
+_NEGATED = re.compile(r"不要用|别用|不用|排除|不要选|除了|不要使用|不使用|别选|do not use|don't use|except |exclude ")
 
 
 class SelectionRequired(ValueError):
@@ -106,6 +105,22 @@ def _mentions(text, label):
     return bool(re.search(left + re.escape(label) + right, text))
 
 
+def _database_provider(row):
+    """A generic database request must not match a user-chosen display name."""
+    if (row.get("apiDefinition") or row.get("type") not in (None, "", "stdio")
+            or row.get("command") not in (None, "", "soduwork-connector")):
+        return None
+    args = row.get("args") or []
+    if not isinstance(args, list) or len(args) > 1:
+        return None
+    key = row.get("templateKey")
+    if not key:
+        return args[0] if args and row.get("command") == "soduwork-connector" else None
+    if not key.startswith("connector-") or args and args != [key.removeprefix("connector-")]:
+        return None
+    return key.removeprefix("connector-")
+
+
 def match(text: str, rows: list[dict]) -> dict | None:
     """Match against the visible catalog before intersecting with authorized instances."""
     if not text:
@@ -127,17 +142,21 @@ def match(text: str, rows: list[dict]) -> dict | None:
     candidates = [(_kind(row), row) for row in rows]
     # Keep absent providers in the vocabulary so an explicit service request
     # cannot fall through to a different service with the same label.
-    from . import capability_catalog
+    from . import capability_catalog, connector_catalog
     aliases = dict(_ALIASES)
+    databases = set()
     for template in capability_catalog.MCP_TEMPLATES:
         key = template.get("providerId") or template["key"]
+        if connector_catalog.database_template(template):
+            databases.add(key)
         aliases[key] = (*aliases.get(key, (key, key.replace("-", " "))), _fold(template["name"]))
     providers = {key for key in set(aliases).union(key for key, _ in candidates)
                  if any(_mentions(prose, alias) for alias in aliases.get(key, (key, key.replace("-", " "))))}
     database = not providers and ("数据库" in prose or _mentions(prose, "database"))
-    kinds = providers or (_DATABASES if database else set())
+    if database:
+        candidates = [(key, row) for key, row in candidates if _database_provider(row) in databases]
     pool = [(row, {_fold(label) for label in row.get("tags", [])})
-            for key, row in candidates if not kinds or key in kinds]
+            for key, row in candidates if not providers or key in providers]
     needed = explicit
     if not needed:
         found = {label for _, labels in pool for label in labels if _mentions(prose, label)}
@@ -153,7 +172,7 @@ def match(text: str, rows: list[dict]) -> dict | None:
         if label in (choice, prose.strip()) or (len(providers) == 1 and label != key and _mentions(prose, label)):
             named.append((row, labels))
     negative = _NEGATED.search(prose)
-    if len(named) > 1 or (named and negative):
+    if len(named) > 1 or (negative and (named or providers or database or needed)):
         raise SelectionRequired()
     if named and not explicit:
         return named[0][0]

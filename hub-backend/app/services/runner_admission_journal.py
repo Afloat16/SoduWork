@@ -2,7 +2,8 @@
 
 One atomic record per operation; no second scheduler or replay engine. Payloads
 may contain provider credentials, so Windows seals them to the current user with
-DPAPI; POSIX uses an owner-only directory and files. Corruption fails closed.
+DPAPI. POSIX seals records with an owner-only, per-identity key. Corruption
+fails closed.
 """
 import ctypes
 import errno
@@ -10,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import uuid
 from ctypes import wintypes
 from dataclasses import asdict
@@ -139,14 +141,69 @@ class Journal:
             raise ValueError("Invalid Runner admission sequence")
         return value
 
+    def _posix_cipher(self, *, create):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        # Use a separate key per Runner identity. A desktop account change or
+        # Hub signing-key rotation must not strand already acknowledged tasks.
+        keys = self.root.parent / ".keys"
+        if keys.is_symlink():
+            raise OSError("Runner key directory must not be a symlink")
+        keys.mkdir(mode=0o700, exist_ok=True)
+        info = keys.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError("Runner key directory is not private")
+        path = keys / self.root.name
+        if create and not path.exists():
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(AESGCM.generate_key(bit_length=256))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                fd = os.open(keys, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            # Missing encryption keys must not be interpreted as absent receipts.
+            raise OSError("Runner queue key is unavailable") from None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise OSError("Runner queue key is not private")
+            key = stream.read(33)
+        if len(key) != 32:
+            raise ValueError("Invalid Runner queue key")
+        return AESGCM(key)
+
+    def _seal(self, data):
+        if os.name == "nt":
+            return b"DPAPI\n" + _protect(data)
+        nonce = os.urandom(12)
+        cipher = self._posix_cipher(create=True)
+        return b"GCM1\n" + nonce + cipher.encrypt(nonce, data, self.root.name.encode())
+
     def _encode(self, item):
         data = json.dumps({"schema": 1, "item": asdict(item)}, ensure_ascii=False,
                           separators=(",", ":")).encode()
-        return b"DPAPI\n" + _protect(data) if os.name == "nt" else b"JSON\n" + data
+        return self._seal(data)
 
     def _decode(self, blob):
         if blob.startswith(b"DPAPI\n") and os.name == "nt":
             raw = _protect(blob[6:], decrypt=True)
+        elif blob.startswith(b"GCM1\n") and os.name != "nt":
+            from cryptography.exceptions import InvalidTag
+            try:
+                raw = self._posix_cipher(create=False).decrypt(blob[5:17], blob[17:], self.root.name.encode())
+            except InvalidTag:
+                raise ValueError("Invalid Runner queue authentication") from None
         elif blob.startswith(b"JSON\n") and os.name != "nt":
             raw = blob[5:]
         else:
@@ -200,6 +257,9 @@ class Journal:
             row = self._decode(blob)
             if self.path(row["key"]) != path:
                 raise ValueError("Runner queue record identity mismatch")
+            if blob.startswith(b"JSON\n"):
+                # Upgrade pre-encryption records while the queue owner holds its lease.
+                durable_file.write_bytes(path, self._seal(blob[5:]))
             rows.append(row)
         return rows
 

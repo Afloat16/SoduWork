@@ -39,14 +39,14 @@ def chk(name, cond, extra=""):
 
 async def main():
     await init_db()
-    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    now = datetime.now(timezone.utc)
     async with SessionLocal() as s:
         s.add(models.Client(id="c-sx", name="机"))
         s.add(models.AiSchedule(id="s-sx", title="会失败的计划", every="daily",
-                                at_hour=9, at_minute=0, time_zone="Asia/Shanghai",
+                                at_hour=now.hour, at_minute=now.minute, time_zone="UTC",
                                 owner_client_id="c-sx", assignee_id="a-sx",
                                 enabled=True, retry_limit=2, retry_delay_minutes=5,
-                                created_at=yesterday))
+                                created_at=now - timedelta(minutes=5)))
         await s.commit()
 
     real_run_one = sch.run_one
@@ -68,7 +68,7 @@ async def main():
         # Refresh them before reading schedule attributes.
         # Commit alone would not reproduce that state with the configured session behavior.
         await session.rollback()
-        return {"ok": False, "error": "执行机不在线（模拟）"}
+        return {"ok": False, "error": "执行机派发异常（模拟）"}
 
     sch.run_one = failing_run_one
     pushed = []

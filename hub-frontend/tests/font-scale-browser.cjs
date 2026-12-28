@@ -178,11 +178,11 @@ if (!process.versions.electron) {
       assert.equal(await js('document.querySelector(".scale-level").textContent'), '+1')
     })
     await navigate('models')
-    await wait('!!document.querySelector(".model-provider-grid")', 'real model catalog')
+    await wait('!!document.querySelector(".model-catalog .btn-primary:enabled")', 'model catalog ready to create a provider')
 
     await check('create a synthetic model service through production form and Hub', async () => {
       if (await js('!!document.querySelector(".profile-menu")')) await click('.side-foot')
-      await click('.content .btn-primary')
+      await click('.model-catalog .btn-primary:enabled')
       await wait('!!document.querySelector(".modal-body input")', 'provider form')
       for (const [index,value] of [[1,'font-scale-fixture'],[2,'Font layout fixture'],[3,'http://127.0.0.1:9/v1']]) {
         await click(`.modal-body > div:nth-child(${index === 3 ? 4 : index}) > input`)
@@ -245,6 +245,9 @@ if (!process.versions.electron) {
       assert.equal(await js('document.querySelector(".model-config-form input[type=checkbox]").checked'),!wasChecked)
       fs.writeFileSync(path.join(output,'model-editor-largest.png'),(await win.webContents.capturePage()).toPNG())
       await key('Escape','Escape',27)
+      await wait('!!document.querySelector(".modal-compact .modal-confirm-copy")', 'unsaved model edits require confirmation')
+      assert.ok(await js('!!document.querySelector(".model-config-form")'), 'model editor stays open until discard is confirmed')
+      await click('.modal-compact .btn-danger')
       await wait('!document.querySelector(".model-config-form")', 'model editor dismisses')
     })
     await check('color theme is preserved while font changes and returns to standard', async () => {

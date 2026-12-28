@@ -20,18 +20,17 @@ const TABS = localeMap(() => ([
 ]))
 
 export default function IntegrationsHub(props) {
-  const uiLocale = useLocale();
+  useLocale()
   const tabs = TABS.filter(([, , , perm]) => !perm || can(perm))
   const [tab, setTab] = useState(() => tabs[0]?.[0] || '')
-  const active = tabs.some(([key]) => key === tab) ? tab : (tabs[0]?.[0] || '')
-  const Comp = (tabs.find(([key]) => key === active) || tabs[0])?.[2]
+  const [active, , Comp] = tabs.find(([key]) => key === tab) || tabs[0] || []
 
   if (!Comp) return <div className="card"><div className="empty">{tx("当前角色没有可管理的系统集成能力。")}</div></div>
   return (
     <div className="integrations-hub">
-      <div className="hubtabs">
+      <div className="hubtabs" role="group" aria-label={tx("系统集成")}>
         {tabs.map(([key, label]) => (
-          <button key={key} className={'hubtab' + (active === key ? ' on' : '')}
+          <button key={key} type="button" aria-pressed={active === key} className={'hubtab' + (active === key ? ' on' : '')}
             onClick={() => setTab(key)}>{label}</button>
         ))}
       </div>

@@ -449,13 +449,42 @@
     work.finally(() => { if (requests.get(key) === work) requests.delete(key); }).catch(() => {});
     return work;
   }
+  async function requestRead(id) {
+    const result = await api().markMateMessageRead(id);
+    if (!result || result.ok === false || result.status !== 'read') throw new Error('已读状态未获服务确认，请重试');
+    return { serverId: id, receipt: result };
+  }
   async function markRead(serverId) {
     const token = capture(), id = String(serverId || '');
     if (!rows('received').some(row => row.kind !== 'mate_receipt' && row.serverMessageId === id)) return false;
-    const result = await api().markMateMessageRead(id);
+    const { receipt } = await requestRead(id);
     if (!current(token)) return false;
-    if (!result || result.ok === false || result.status !== 'read') throw new Error('已读状态未获服务确认，请重试');
-    return updateReceipt(id, result, token);
+    return updateReceipt(id, receipt, token);
+  }
+  async function markAllRead() {
+    // Freeze the inbox before the first await, including rows below "load more".
+    const token = capture(), local = new Set(), remote = [];
+    for (const row of rows('received')) {
+      if (row.read) continue;
+      if (row.serverMessageId) remote.push(row.serverMessageId);
+      else local.add(row.id);
+    }
+    if (local.size) await modify(token, () => {
+      const next = readRows().map(row => !row.serverMessageId && folderOf(row) === 'received' &&
+        local.has(row.id) && !row.read ? { ...row, read: true } : row);
+      return commit(next, token);
+    });
+    // Bound concurrent receipts and persist each successful group, even when a peer fails.
+    let failed = 0;
+    for (let offset = 0; offset < remote.length; offset += 8) {
+      if (!current(token)) return;
+      const results = await Promise.allSettled(remote.slice(offset, offset + 8).map(requestRead));
+      if (!current(token)) return;
+      const updates = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+      failed += results.length - updates.length;
+      if (updates.length) await updateReceipts(updates, token);
+    }
+    if (failed && current(token)) throw new Error('部分通知未能标为已读，请再次点击「全部已读」。');
   }
   function confirmedRead(messageId, readAt) {
     const token = capture(), key = String(messageId || '');
@@ -580,7 +609,7 @@
       messageId: event.clientMessageId }], folder, capture());
     return refresh(folder, true);
   }
-  global.MateNoticeSync = { rows, refresh, markRead, markLocalRead, clear, tick, handle, canPresent, present,
+  global.MateNoticeSync = { rows, refresh, markRead, markAllRead, markLocalRead, clear, tick, handle, canPresent, present,
     restore, withLocalNoticeRecord, cachedRows, ready, confirmedRead,
     persistent: Boolean(persistence), dismissedId: id => hasMarker(metadata().ids, id) };
   global.addEventListener?.('soduwork-work-task-change', repaint);

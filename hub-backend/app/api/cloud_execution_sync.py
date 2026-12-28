@@ -12,8 +12,10 @@ router = APIRouter(prefix="/api/v1/cloud-execution-sync", tags=["cloud-conversat
 @identity_only
 async def directory(after: str = Query(default="", max_length=80),
                     limit: int = Query(default=50, ge=1, le=100),
+                    include_hidden: bool = Query(default=False, alias="includeHidden"),
                     client=Depends(current_client), session=Depends(get_session)):
-    return await service.directory(session, client, after=after, limit=limit)
+    return await service.directory(session, client, after=after, limit=limit,
+                                   include_hidden=include_hidden is True)
 
 
 @router.get("/{handoff_id}")

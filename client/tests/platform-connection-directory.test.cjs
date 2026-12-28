@@ -59,8 +59,66 @@ function dataFixture() {
  const bridge={status(key){calls.push(key);return handler(key);},refresh(){throw Error('目录不能刷新授权');},connect(){throw Error('目录不能发起授权');}};
  const window={soduWorkAPI:{platformConnections:bridge},SoduWorkPlatformConnections:{openProvider(key,ctx,options){actions={key,ctx,...options};return actions;}}};
  vm.runInNewContext(source,{window,Date:{now:()=>clock}});
- return {api:window.SoduWorkPlatformDirectory,calls,setHandler(fn){handler=fn;},advance(n){clock+=n;},get actions(){return actions;}};
+ return {api:window.SoduWorkPlatformDirectory,bridge,calls,setHandler(fn){handler=fn;},advance(n){clock+=n;},get actions(){return actions;}};
 }
+test('uninstall invalidates stale lists and dialogs without changing sibling accounts',async()=>{
+ const f=dataFixture();
+ const first={ok:true,provider:'wecom',connectionId:'default',state:'needs_auth',added:true,removalToken:'first'};
+ const second={...first,connectionId:'second',state:'connected',connected:true,removalToken:'second'};
+ const rows=key=>({ok:true,items:key==='wecom'?[first,second]:[]});
+ f.bridge.list=async key=>rows(key);
+ await f.api.load();
+ const target=f.api.entries()[0];
+ f.api.open('wecom',{},target);
+ let finish;
+ f.bridge.list=key=>key==='wecom'?new Promise(resolve=>{finish=()=>resolve(rows(key));}):rows(key);
+ const pending=f.api.load({force:true});
+ await tick();
+ f.bridge.uninstall=async(provider,args)=>{
+   assert.equal(provider,'wecom');
+   assert.deepEqual({...args},{connectionId:'default',removalToken:'first'});
+   return {ok:true,removed:true,provider,connectionId:args.connectionId};
+ };
+ await f.api.uninstall(target);
+ finish();
+ await pending;
+ f.actions.onState(first);
+ assert.deepEqual([...f.api.entries()].filter(row=>row.added).map(row=>row.connectionId),['second']);
+ assert.equal(f.api.connectedCount({}),1);
+ await assert.rejects(f.api.uninstall(target));
+});
+
+test('a concurrent list during uninstall cannot leave a cleanup row behind',async()=>{
+ const f=dataFixture();
+ let rows=[{ok:true,provider:'wecom',connectionId:'default',state:'connected',connected:true,added:true,removalToken:'before'}];
+ f.bridge.list=async key=>({ok:true,items:key==='wecom'?rows:[]});
+ await f.api.load();
+ f.bridge.uninstall=async()=>{
+   rows=[{...rows[0],connected:false,disconnected:true,state:'disconnected',removalToken:'cleanup'}];
+   await f.api.load({force:true});
+   rows=[{ok:true,provider:'wecom',connectionId:'default',state:'needs_auth',added:false}];
+   return {ok:true,provider:'wecom',connectionId:'default',removed:true};
+ };
+ await f.api.uninstall(f.api.entries()[0]);
+ assert.equal(f.api.entries()[0].added,false);
+});
+
+test('a previous session cannot apply an uninstall receipt to a replacement default account',async()=>{
+ const f=dataFixture();
+ const row={ok:true,provider:'wecom',connectionId:'default',state:'connected',connected:true,added:true,removalToken:'before'};
+ f.bridge.list=async key=>({ok:true,items:key==='wecom'?[{...row}]:[]});
+ await f.api.load();
+ let finish;
+ f.bridge.uninstall=()=>new Promise(resolve=>{finish=()=>resolve({ok:true,provider:'wecom',connectionId:'default',removed:true});});
+ const old=f.api.entries()[0], pending=f.api.uninstall(old);
+ f.api.reset();
+ row.removalToken='after';
+ await f.api.load();
+ finish();
+ await pending;
+ assert.equal(f.api.entries()[0].removalToken,'after');
+ await assert.rejects(f.api.uninstall(old));
+});
 test('企业微信普通授权说明区分插件访问与手机远程任务', () => {
  const wecom = dataFixture().api.entries().find(row => row.key === 'wecom');
  assert.match(wecom.description, /对话和插件/);
@@ -136,4 +194,18 @@ test('仅安装运行环境而从未授权的平台不计入我的连接',async(
  assert.equal(f.api.entries().find(row=>row.key==='wecom').added,false);
  f.actions.onState({ok:true,provider:'wecom',state:'connecting',installed:true,added:true});
  assert.equal(f.api.entries().find(row=>row.key==='wecom').added,true);
+});
+
+test('only the selected verified platform account can resume a chat with its registration',()=>{
+ const f=dataFixture(),received=[];let closed=0;
+ f.api.open('feishu',{onConnected:row=>{received.push(row.registrationId);return true;},
+   closeModal:()=>{closed++;}},{connectionId:'selected'});
+ const row={ok:true,provider:'feishu',state:'connected',connected:true,connectionId:'selected',registrationId:'fixture'};
+ f.actions.onState({...row,connectionId:'other'});
+ f.actions.onState({...row,state:'needs_auth'});
+ f.actions.onState(row);
+ f.api.reset();
+ f.actions.onState(row);
+ assert.deepEqual(received,['fixture']);
+ assert.equal(closed,1);
 });

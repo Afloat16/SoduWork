@@ -253,7 +253,7 @@ if (typeof electron === 'string') {
       key.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await click('#md-models-tab');
-    await click('[data-mdeditor] > summary');
+    await click('[data-mdadd]');
     await js(`(() => {
       const name = document.querySelector('[data-padd]');
       name.value = 'synthetic-added-model';

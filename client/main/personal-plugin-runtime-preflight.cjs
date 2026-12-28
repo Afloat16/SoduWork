@@ -31,7 +31,8 @@ function select(node, handle, plugin, runtimeCatalog = catalog) {
 function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, runtime,
   assertOwner = () => {}, runtimeCatalog = catalog, fetchModel = (...args) => models.fetchModel(...args),
   resolveCapabilities = options => capabilities.resolve(options),
-  probeConnectors = (...args) => connectorProbe.probe(...args), validatePlugin,
+  localBindings, probeConnectors = (owner, names) => connectorProbe.probe(owner, names, { localPlugin: true, localBindings }),
+  validatePlugin,
   probePi = () => require('./agent-runtime/process-session').probe(app) }) {
   const selection = node => select(node, handle, plugin, runtimeCatalog);
   async function identity(record) {

@@ -5,7 +5,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { messages } from '../src/locales/messages.js'
 import { dictionary } from '../src/locales/shell.js'
-import { getLocale, setLocale, normalizeLocale, translateText as tx, localeMap, localeOptions, subscribeLocale, useLocale, detectLocale } from '../src/i18n.js'
+import { timeAgoMs, getLocale, setLocale, normalizeLocale, translateText as tx, localeMap, localeOptions, subscribeLocale, useLocale, detectLocale } from '../src/i18n.js'
 import { count, duration, when, calendarTrend } from '../src/screens/usage-center-format.js'
 import { serverMessage } from '../src/i18n.js'
 
@@ -21,6 +21,14 @@ test('server descriptors localize templates while preserving business names and 
   }
   assert.equal(serverMessage({key: 'plugin.skills.ready', params: {count: 3, bundled: 2}}, '', 'en-US'),
     '3 skills ready; 2 pinned with the plugin.')
+})
+
+test('relative timestamps share units across clients and integrations', () => {
+  const now = 100_000_000
+  assert.equal(timeAgoMs(null, now), '—')
+  assert.equal(timeAgoMs(now + 500, now), '0 seconds ago')
+  assert.equal(timeAgoMs(now - 120_000, now), '2 minutes ago')
+  assert.equal(timeAgoMs(now - 7_200_000, now), '2 hours ago')
 })
 
 test('normalizes supported languages and safely falls back', () => {

@@ -10,8 +10,6 @@
     folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
     summary: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7H12m4 0h4.5M3.5 12H7m4 0h9.5M3.5 17H13m4 0h3.5"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>',
     pane: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M13.5 4v16"/></svg>',
-    more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
-    edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>',
   };
 
@@ -28,7 +26,6 @@
   const SUMMARY_FILE_LIMIT = 12;
   const READ_PAGE_SIZE = 40;
   let readLimit = READ_PAGE_SIZE;
-  let titleMenuOpen = false;
   let renameDialog = null;
   let unbindDocument = null;
 
@@ -39,15 +36,10 @@
   function header() {
     const appChat = global.__deskPanel === 'chatbar';
     return '<header class="nchat-head">' +
-      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : ICONS.folder) + '<span>' +
+      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : '') + '<span>' +
         (appChat ? '<button type="button" class="nchat-app-title" data-app-chat-history-title title="历史对话" aria-haspopup="dialog" aria-expanded="false">' : '') +
         '<b id="nchatTitle">新对话</b>' + (appChat ? '</button>' : '') + '</span>' +
-        (appChat ? '' : '<div class="nchat-title-tools"><button type="button" class="nchat-head-icon" data-chat-menu disabled' +
-          ' aria-label="会话操作" title="会话操作" aria-haspopup="menu" aria-controls="nchatTitleMenu" aria-expanded="false">' + ICONS.more + '</button>' +
-          '<div class="nchat-title-menu" id="nchatTitleMenu" role="menu" aria-label="会话操作" hidden>' +
-            '<button type="button" role="menuitem" data-chat-rename>' + ICONS.edit + '<span>重命名</span><kbd>Ctrl+Alt+R</kbd></button>' +
-            '<button type="button" role="menuitem" data-chat-cloud hidden>' + (global.ChatCloudHandoff?.ICON || ICONS.pane) + '<span>云端会话</span></button>' +
-          '</div></div>') + '</div>' +
+        (appChat ? '' : '<div class="nchat-runtimes" role="img" data-user-attributes="title aria-label" hidden></div>') + '</div>' +
       '<div class="nchat-head-actions">' +
         '<button type="button" class="nchat-head-icon" data-chat-open-location aria-label="打开位置" title="打开当前工作位置">' +
           ICONS.folder + '</button>' +
@@ -169,6 +161,42 @@
     }
   }
 
+  function runtimeMark(id) {
+    const mark = global.AgentBrand?.element?.(id, { document });
+    if (mark) {
+      // The stack has one tooltip with all names, including covered marks.
+      mark.removeAttribute('title');
+      return mark;
+    }
+    const fallback = document.createElement('span');
+    fallback.className = 'agent-brand';
+    fallback.dataset.agentBrand = id;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    path.setAttribute('d', 'm12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10');
+    svg.append(path);
+    fallback.append(svg);
+    return fallback;
+  }
+
+  function refreshRuntimes() {
+    const stack = root?.querySelector('.nchat-runtimes');
+    if (!stack) return;
+    const { ids = [], label = '' } = global.WorkspaceShell?.chatRuntimes?.() || {};
+    const key = ids.join(',');
+    if (stack.dataset.runtimes !== key) {
+      stack.dataset.runtimes = key;
+      stack.style.setProperty('--runtime-steps', String(Math.max(1, ids.length - 1)));
+      stack.replaceChildren(...ids.map(runtimeMark));
+      stack.hidden = !ids.length;
+    }
+    if (stack.title !== label) {
+      stack.title = label;
+      stack.setAttribute('aria-label', label);
+    }
+  }
+
   function paint() {
     if (!root) return;
     root.classList.toggle('nchat-summary-open', summaryOpen);
@@ -179,11 +207,7 @@
     const summary = root.querySelector('[data-chat-summary]');
     const pane = root.querySelector('[data-chat-pane]');
     const pop = root.querySelector('[data-chat-summary-pop]');
-    const menuButton = root.querySelector('[data-chat-menu]');
-    const titleMenu = root.querySelector('#nchatTitleMenu');
     if (titleNode) { titleNode.toggleAttribute('data-user-content', !!sessionId || !!pendingHistory || title !== '新对话'); if (titleNode.textContent !== title) titleNode.textContent = title; if (titleNode.title !== title) titleNode.title = title; }
-    if (menuButton) { menuButton.disabled = !sessionId; menuButton.setAttribute('aria-expanded', String(titleMenuOpen)); }
-    if (titleMenu) titleMenu.hidden = !titleMenuOpen;
     if (location) location.title = workspace.dir ? ('打开 ' + workspace.dir) : '打开当前工作位置';
     if (summary) {
       summary.classList.toggle('active', summaryOpen);
@@ -213,6 +237,7 @@
   function bind(nextRoot, context) {
     root = nextRoot;
     getContext = context;
+    refreshRuntimes();
     global.SoduWorkAppConversations?.bind(root);
     mountSummary();
     if (!root || root.dataset.chatChromeBound) { paint(); return; }
@@ -232,7 +257,6 @@
     }
     if (unbindDocument) unbindDocument();
     const outside = event => {
-      if (titleMenuOpen && !event.target.closest('.nchat-title-tools')) closeTitleMenu();
       if (summaryOpen && !event.target.closest('[data-chat-summary-pop],[data-chat-summary]')) closeSummary();
     };
     const keyboard = event => {
@@ -240,8 +264,6 @@
       if (event.isComposing || event.keyCode === 229) return;
       if (sessionId && (event.ctrlKey || event.metaKey) && event.altKey && event.key.toLowerCase() === 'r') {
         event.preventDefault(); openRename();
-      } else if (titleMenuOpen && event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation(); closeTitleMenu(true);
       } else if (summaryOpen && event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation(); closeSummary(true);
       }
@@ -249,34 +271,12 @@
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', keyboard);
     unbindDocument = () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboard); };
-    root.addEventListener('keydown', event => {
-      if (!event.target.closest('.nchat-title-tools')) return;
-      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-        if (!sessionId) return;
-        event.preventDefault(); titleMenuOpen = true; paint();
-        const items = [...root.querySelectorAll('#nchatTitleMenu [role="menuitem"]')];
-        const current = items.indexOf(document.activeElement);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-          : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-        items[next]?.focus();
-      } else if (event.key === 'Tab' && titleMenuOpen) closeTitleMenu(true);
-    });
     root.addEventListener('click', (event) => {
-      const hit = event.target.closest('[data-chat-menu],[data-chat-rename],[data-chat-cloud],[data-chat-cloud-status],[data-chat-execution],[data-chat-open-location],[data-chat-summary],[data-chat-summary-close],[data-chat-pane],[data-chat-summary-expand],' +
+      const hit = event.target.closest('[data-chat-execution],[data-chat-open-location],[data-chat-summary],[data-chat-summary-close],[data-chat-pane],[data-chat-summary-expand],' +
         '[data-chat-open-file],[data-wb-file],[data-wb-service],[data-wb-tool]');
       if (!hit) return;
-      if (hit.hasAttribute('data-chat-menu')) {
-        if (!sessionId) return;
-        titleMenuOpen = !titleMenuOpen; paint();
-        if (titleMenuOpen) root.querySelector('[data-chat-rename]')?.focus();
-        return;
-      }
-      if (hit.hasAttribute('data-chat-rename')) { openRename(); return; }
       if (hit.hasAttribute('data-chat-execution')) {
         void global.ChatCloudHandoff?.select(hit.dataset.chatExecution, getContext?.()); return;
-      }
-      if (hit.hasAttribute('data-chat-cloud') || hit.hasAttribute('data-chat-cloud-status')) {
-        closeTitleMenu(); global.ChatCloudHandoff?.open(getContext?.()?.ref); return;
       }
       if (hit.hasAttribute('data-chat-open-location')) {
         if (nextRoot === root) void openLocation();
@@ -312,15 +312,9 @@
     paint();
   }
 
-  function closeTitleMenu(restoreFocus = false) {
-    titleMenuOpen = false; paint();
-    if (restoreFocus) root?.querySelector('[data-chat-menu]')?.focus({ preventScroll: true });
-  }
-
-  function openRename(id = sessionId, value = title) {
+  function openRename(id = sessionId, value = title, restoreTarget = document.activeElement) {
     if (global.__deskPanel === 'chatbar') return;
     if (!id || !root) return;
-    closeTitleMenu();
     if (renameDialog) renameDialog.dismiss(false);
     const targetId = String(id), original = String(value || '');
     const dialog = document.createElement('dialog');
@@ -342,7 +336,9 @@
       if (dialog.open) dialog.close();
       dialog.remove();
       if (renameDialog === dialog) renameDialog = null;
-      if (restoreFocus && root?.isConnected) root.querySelector('[data-chat-menu]')?.focus({ preventScroll: true });
+      if (restoreFocus && restoreTarget?.isConnected && restoreTarget.getClientRects?.().length) {
+        restoreTarget.focus({ preventScroll: true });
+      }
     };
     dialog.querySelectorAll('[data-rename-cancel]').forEach(button => button.addEventListener('click', () => dialog.dismiss()));
     dialog.addEventListener('cancel', event => { event.preventDefault(); dialog.dismiss(); });
@@ -390,7 +386,6 @@
     const id = String(value);
     if (id !== sessionId) {
       resetReadLog();
-      titleMenuOpen = false;
       if (renameDialog) renameDialog.dismiss(false);
     }
     sessionId = id;
@@ -432,7 +427,7 @@
     resetReadLog();
     if (renameDialog) renameDialog.dismiss(false);
     if (unbindDocument) unbindDocument();
-    unbindDocument = null; titleMenuOpen = false;
+    unbindDocument = null;
     root = null; getContext = null; title = '新对话'; workspace = { name: '准备工作区', dir: '' };
     sessionId = '';
     if (global.WorkspaceShell && typeof global.WorkspaceShell.setActiveChat === 'function') {
@@ -442,7 +437,7 @@
     pendingHistory = null; workbench = { open: false, maximized: false, count: 0, has: false, summary: {} };
   }
 
-  global.ChatChrome = { header, bind, begin, identify, confirmHistory, cancelPending, resume, rename, openRename, setWorkspace,
+  global.ChatChrome = { header, bind, begin, identify, confirmHistory, cancelPending, resume, rename, openRename, setWorkspace, refreshRuntimes,
     get sessionTitle() { return sessionId && title !== '新对话' ? title : ''; },
     get workspace() { return { ...workspace }; }, workbenchState, openSummary, reset };
 })(window);

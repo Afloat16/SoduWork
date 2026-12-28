@@ -168,12 +168,19 @@ def _prepare_dependencies(binary: str, say: Callable[[str], None]):
 
 
 def _atomic_json(path: Path, value: dict) -> None:
+    _atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _atomic_write(path: Path, content: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Keep the JSON suffix. Windows file filters can place files with unknown
     # extensions on a different backing volume, breaking a same-directory rename.
     temp = path.with_name(path.stem + ".next-" + uuid.uuid4().hex + path.suffix)
     try:
-        temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        if isinstance(content, bytes):
+            temp.write_bytes(content)
+        else:
+            temp.write_text(content, encoding="utf-8")
         os.replace(temp, path)
     finally:
         try:

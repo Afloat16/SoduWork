@@ -32,3 +32,5 @@ const Page = new URLSearchParams(window.location.search).get('view') === 'public
 createRoot(document.getElementById('root')).render(<Page />)
 
 import './admin-polish.css'
+import './admin-primary.css'
+import './admin-motion.css'

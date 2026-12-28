@@ -1,10 +1,34 @@
 {
   "schemaVersion": 1,
   "id": "postgres",
+  "conversationWriteTool": "insert_row",
   "name": "PostgreSQL",
   "category": "数据库",
-  "description": "查看 PostgreSQL 表、字段和数据，向已授权的普通表新增单条记录。",
+  "description": "PostgreSQL · 查询表和记录，按授权增删改记录、建表、增删列和删表。",
   "runtimeKind": "postgres",
+  "setup": {
+    "kind": "database",
+    "parser": "postgres",
+    "schemes": [
+      "postgres",
+      "postgresql"
+    ],
+    "host": "PG_HOST",
+    "port": "PG_PORT",
+    "database": "PG_DATABASE",
+    "user": "PG_USER",
+    "auth": {
+      "mode": "required",
+      "password": "PG_PASSWORD"
+    },
+    "tls": {
+      "mode": "disable",
+      "key": "DISABLE_TLS",
+      "local": "LOCAL_TLS",
+      "ca": "TLS_CA_PEM"
+    },
+    "writeHint": "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。"
+  },
   "officialDocs": [
     "https://www.postgresql.org/docs/current/information-schema.html",
     "https://www.postgresql.org/docs/current/sql-set-transaction.html",
@@ -20,7 +44,7 @@
       "label": "数据库主机",
       "secret": false,
       "required": true,
-      "pattern": "^[a-zA-Z0-9._-]{1,253}$",
+      "pattern": "^(?:[a-zA-Z0-9._-]{1,253}|::1)$",
       "example": ""
     },
     {
@@ -65,6 +89,15 @@
       "default": "false"
     },
     {
+      "key": "LOCAL_TLS",
+      "label": "本机连接使用 TLS",
+      "type": "boolean",
+      "secret": false,
+      "required": false,
+      "pattern": "^(true|false)$",
+      "default": "false"
+    },
+    {
       "key": "TLS_CA_PEM",
       "label": "TLS CA PEM（用于验证证书，换行写作\\n）",
       "secret": false,
@@ -73,11 +106,43 @@
     },
     {
       "key": "PG_INSERT_TABLES",
-      "label": "允许新增的表（默认 public，可填 schema.表名，多个用英文逗号分隔）",
+      "label": "仅新增的表（可选）",
       "secret": false,
       "required": false,
-      "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62})*$",
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62})*)$",
       "example": "city, product"
+    },
+    {
+      "key": "READ_TABLES",
+      "label": "可读表和视图（逗号分隔，默认 public，可填 schema.表名，留空不额外限制）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "example": "public.orders, reporting.summary"
+    },
+    {
+      "key": "VERIFY_TABLE",
+      "label": "只读测试表（可选）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}$",
+      "example": "public.orders"
+    },
+    {
+      "key": "DATA_WRITE_SCOPE",
+      "label": "允许增删改记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "SCHEMA_WRITE_SCOPE",
+      "label": "允许创建、修改和删除的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
     }
   ],
   "auth": {
@@ -87,7 +152,7 @@
   "tools": [
     {
       "name": "list_tables",
-      "description": "列出最多 100 张基础表，不执行任意 SQL。 支持 offset（0-10000）按表名分页。",
+      "description": "列出最多 100 张基础表，限定可读范围时包含获准视图。 支持 offset（0-10000）按表名分页。",
       "method": "GET",
       "path": "/schemas/{schema}/tables",
       "inputSchema": {
@@ -157,7 +222,7 @@
     },
     {
       "name": "read_rows",
-      "description": "按行读取表数据（宿主固定 SELECT * FROM schema.table LIMIT n，参数化拼接 + 标识符白名单校验 + 只读事务）。分页：limit（1-100）与 offset（0-10000）；分页必须指定唯一的 order_by 字段。出处：https://www.postgresql.org/docs/current/sql-select.html",
+      "description": "按 where 对象等值筛选，columns 数组选择业务字段。最多 100 行，翻页请指定唯一 order_by。",
       "method": "GET",
       "path": "/schemas/{schema}/tables/{table}/rows",
       "inputSchema": {
@@ -196,6 +261,17 @@
             "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
             "maxLength": 63,
             "description": "用于升序排列的唯一字段，例如主键；offset 大于 0 时必填。"
+          },
+          "where": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64
           }
         },
         "required": [
@@ -242,10 +318,70 @@
           "values"
         ]
       }
+    },
+    {
+      "name": "database_change",
+      "description": "一次确认一项操作，不接受脚本。insert 提供 values；update 提供 where 和 values；delete 提供 where。where 必须是完整主键等值对象。create_table 提供 columns（列名到 integer、text、real、date 的映射）和 primary_key 列名。add_column 提供单列 columns，drop_column 提供 column，drop_table 仅指定目标表。",
+      "method": "POST",
+      "path": "/change",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "insert",
+              "update",
+              "delete",
+              "create_table",
+              "add_column",
+              "drop_column",
+              "drop_table"
+            ]
+          },
+          "table": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "where": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "columns": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "primary_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "column": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+          }
+        },
+        "required": [
+          "operation",
+          "table"
+        ]
+      }
     }
   ],
   "limitations": [
-    "默认只读。单行新增需要开启写入并明确列出目标表；支持文本、整数、定点小数、日期等常用字段。不能修改或删除记录，不接受任意 SQL。",
+    "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。",
+    "可读范围最多填写 64 个名称，同时限制列表、结构和读取。只读测试表用于验证，不能代替范围设置。",
     "需要数据库账号具备目标表的 SELECT 和 INSERT 权限；序列型自增列还需相应序列权限。",
     "远程连接默认使用 TLS 并校验证书与主机名。数据库未启用 TLS 时，可在高级设置中选择明文连接。",
     "Runner 需要包含 pg8000 驱动。每次查询最多 100 行，结果不超过 2 MB。",

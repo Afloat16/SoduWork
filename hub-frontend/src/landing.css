@@ -148,51 +148,6 @@
 .public-footer nav button:hover {color:var(--p-teal)}
 .public-footer>small {font:12px var(--mono);color:var(--p-muted)}
 
-/* Login shares the public surface; form and credentials keep their existing contract. */
-.public-login {min-height:100vh;display:grid;grid-template-columns:minmax(0,1.04fr) minmax(0,.96fr);padding:20px;gap:20px}
-.public-login .login-story {min-height:calc(100vh - 40px);background:#163f46;border-radius:20px;padding:40px clamp(36px,4.5vw,76px);color:#f5fcfa;overflow:hidden;position:relative;display:flex;flex-direction:column}
-.public-login .login-story::after {display:none}
-.public-login .login-story>.public-brand {position:relative;z-index:1}
-.public-login .login-story-copy {position:relative;z-index:1;max-width:540px;margin:auto 0;padding-block:60px 38px}
-.public-login .login-story-copy>.public-eyebrow {color:#b5d7d3;font-weight:500;letter-spacing:.02em}
-.public-login .login-story h2 {font-family:var(--p-display);font-size:clamp(32px,3.7vw,52px);font-weight:600;line-height:1.38;letter-spacing:-.035em;margin:22px 0}
-.public-login .login-story-copy p {font-size:15px;line-height:1.95;color:#c0d6d7;max-width:400px;margin:0}
-.login-story-ledger {position:relative;padding:25px 0 18px;border-top:1px solid #477078;display:flex;flex-direction:column;gap:20px;margin-bottom:auto}
-.login-story-ledger>div {display:flex;gap:14px;align-items:center;color:#e7f1ee;font-size:15px}
-.login-story-ledger>div>span:first-child {display:grid;place-items:center;flex-shrink:0;width:33px;height:33px;border:1px solid #628b8e;border-radius:9px;color:#c9e4de;font-size:13px;font-family:var(--mono)}
-.login-story-ledger small {display:block;margin-top:3px;font-size:12px;color:#abc7c9}
-.login-story-bottom {display:flex;align-items:center;gap:9px;margin-top:56px;color:#abc7c9;font-size:12px}
-.login-story-bottom>i {width:6px;height:6px;border-radius:50%;background:#a2d5c1}
-.public-login-main {display:flex;flex-direction:column;min-width:0;padding:20px 25px}
-.public-login-back {display:inline-flex;gap:10px;align-items:center;align-self:flex-start;background:none;border:0;color:var(--p-copy);padding:8px 0;font-size:14.5px}
-.public-login-back:hover {color:var(--p-teal)}
-.public-login .login-card {align-self:center;width:min(400px,100%);margin:auto;padding:50px 0;border:0;border-radius:0;background:none;box-shadow:none;gap:0;display:flex;flex-direction:column}
-.public-login .login-head {display:block;margin-bottom:32px}
-.public-login .login-head .public-eyebrow {font-size:12px;letter-spacing:.1em}
-.public-login .login-title {font-family:var(--p-display);font-weight:650;font-size:32px;letter-spacing:-.04em;line-height:1.4;margin:12px 0}
-.public-login .login-sub {color:var(--p-copy);font-size:14.5px;line-height:1.8}
-.public-login .login-field {margin-bottom:22px}
-.public-login .f-lbl {font-size:14.5px;color:var(--p-ink);font-weight:550;display:block;margin-bottom:9px}
-.public-login .f-in {font:inherit;width:100%;min-height:52px;padding:12px 15px;color:var(--p-ink);background:var(--p-surface);border:1px solid #cddcde;border-radius:9px;outline:none;box-shadow:none;line-height:1.5}
-.public-login .f-in::placeholder {color:#64777d;opacity:1}
-.public-login .f-in:focus {border-color:var(--p-teal);box-shadow:0 0 0 3px #12777b1a}
-.login-password {position:relative}
-.public-login .login-password input {padding-right:68px}
-.login-password-toggle {position:absolute;inset:4px 5px 4px auto;min-width:52px;border:0;background:none;color:var(--p-teal);border-radius:6px;font-size:13px!important}
-.public-login .login-submit {min-height:52px;display:flex;justify-content:center;align-items:center;gap:10px;font-weight:600;background:var(--p-teal);color:#fff;border:0;border-radius:9px;box-shadow:none;margin-top:4px}
-.public-login .login-submit:hover {background:#09666a}
-.public-login .login-error {color:#923d3b;background:#fcf0ee;border:1px solid #efd4d0;border-radius:9px;padding:12px 14px;font-size:14.5px;line-height:1.7;margin-bottom:22px}
-.public-login .login-sso {display:flex;flex-direction:column;gap:10px;margin-bottom:22px}
-.public-login .login-sso-button {display:flex;align-items:center;gap:12px;min-height:50px;background:var(--p-surface);border:1px solid var(--p-line);border-radius:9px;color:var(--p-ink);padding:10px 14px;line-height:1.5}
-.public-login .login-sso-button:hover {border-color:var(--p-teal)}
-.public-login .login-sso-button>b {margin-left:auto}
-.public-login .login-sso-mark {width:26px;height:26px;display:grid;place-items:center;background:var(--p-teal-soft);color:var(--p-teal);border-radius:6px;font-size:13px}
-.public-login .login-divider {display:flex;align-items:center;gap:15px;color:var(--p-muted);font-size:13px;margin-top:15px}
-.public-login .login-divider::before,.public-login .login-divider::after {content:"";height:1px;background:var(--p-line);flex:1}
-.login-help {margin-top:23px;color:var(--p-muted);font-size:13px;text-align:center;line-height:1.8}
-.public-login-footer {text-align:center;color:var(--p-muted);font-size:12px;padding:16px 0 12px}
-.login-mobile-brand {display:none}
-
 @media (min-width:1600px) {.public-hero {gap:80px;padding-block:100px}.public-hero h1 {font-size:62px}}
 @media (max-width:1150px) {
   .public-wrap {width:calc(100% - 72px)}
@@ -206,8 +161,6 @@
   .public-enterprise {gap:56px}.public-governance {padding-inline:24px}
   .public-capability-grid {gap:0 28px}.public-section-head>p {max-width:320px}
   .public-footer {flex-wrap:wrap}.public-footer>small {width:100%}
-  .public-login {grid-template-columns:minmax(0,.9fr) minmax(0,1fr)}
-  .public-login .login-story {padding:35px}.public-login .login-story h2 {font-size:38px}
 }
 @media (max-width:900px) {
   .public-nav {min-height:76px;gap:18px}.public-nav nav {display:none}
@@ -231,11 +184,6 @@
   .public-download-platform {display:grid;grid-template-columns:160px 1fr;gap:16px}
   .public-platform-head {align-self:start;padding-block:6px}
   .public-download-help {align-items:flex-start;flex-direction:column;gap:14px}
-  .public-login {grid-template-columns:minmax(0,1fr);padding:0;min-height:100vh}
-  .public-login .login-story {display:none}
-  .public-login-main {padding:25px 36px;min-height:100vh}
-  .public-login .login-card {padding-block:42px}
-  .login-mobile-brand {display:block;margin-bottom:24px}
 }
 @media (max-width:540px) {
   .public-wrap {width:calc(100% - 40px)}
@@ -262,7 +210,6 @@
   .public-governance>footer {font-size:12px}
   .public-downloads {padding-block:50px}.public-download-platform {grid-template-columns:1fr;padding:20px;gap:6px}
   .public-footer {align-items:flex-start;padding-block:35px 85px;gap:25px}.public-footer nav {margin-left:0;width:100%;gap:20px;font-size:13px}
-  .public-login-main {padding:20px 26px}.public-login .login-title {font-size:29px}.public-login .login-card {padding-block:32px}
 }
 @media (prefers-reduced-motion:no-preference) {
   .public-hero-copy,.product-stage {animation:public-arrive .65s both}
@@ -276,15 +223,12 @@
   --p-paper:#12262e;--p-surface:#1c333b;--p-ink:#e7f1ef;--p-copy:#b7cdce;--p-muted:#a9c3c7;
   --p-line:#355159;--p-teal:#91d6cb;--p-teal-soft:#294b4d;--p-blue:#a8c7fc;color-scheme:dark;
 }
-:root[data-theme="dark"] .public-theme .w-cta-fill,:root[data-theme="dark"] .public-login .login-submit {background:#237b79;color:#fff}
+:root[data-theme="dark"] .public-theme .w-cta-fill {background:#237b79;color:#fff}
 :root[data-theme="dark"] .product-stage,:root[data-theme="dark"] .public-flow {background:#1e3b41;border-color:#355159}
 :root[data-theme="dark"] .product-rail,:root[data-theme="dark"] .product-message,:root[data-theme="dark"] .public-step-number {background:#243f46;color:#c7dedc}
 :root[data-theme="dark"] .product-file-icon {background:#2c405c}
 :root[data-theme="dark"] .product-stage-foot {color:#c1d6d6}
 :root[data-theme="dark"] .product-message>span {background:#36475d;color:#dce8fa}
-:root[data-theme="dark"] .public-login .f-in {border-color:#47636a}
-
-:root[data-theme=dark] .public-login .f-in::placeholder {color:#a9c3c7}
 
 :root[data-theme=dark] .product-stage::before {border-color:#3f6065}
 :root[data-theme=dark] .product-workspace {border-color:#466169}

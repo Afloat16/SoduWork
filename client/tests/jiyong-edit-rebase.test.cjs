@@ -33,6 +33,27 @@ test('metadata versions allocated during editing no longer block install or over
  f.reconcile();
  for(let n=0;n<10;n++){fs.appendFileSync(f.script,'\nwindow.preview'+n+'=true;');assert.equal(f.reconcile().version,'1.0.9');}
 });
+test('a new metadata version keeps the enterprise source without reusing a previous review base', async t => {
+  const { app, installed } = await fixture(t);
+  const identity = { hub: 'https://hub.invalid', clientId: 'editor', session: 'fixture-session' };
+  t.mock.method(global, 'fetch', async url => {
+    assert.equal(url, identity.hub + '/api/v1/plugins/enterprise-app/permissions');
+    return Response.json({ canEdit: true });
+  });
+  const saved = personal.create(app, { ...installed.localDraft, version: '1.0.4',
+    sourcePluginId: 'enterprise-app', baseVersionId: 'original-release' }).plugin;
+  const update = options => require('../main/personal-plugin-metadata.cjs').update({
+    app, identityOf: () => identity, pluginId: saved.pluginId, options: { ...options, expectedChecksum: saved.checksum },
+  });
+  const unchanged = await update({ author: saved.authorName });
+  assert.equal(unchanged.plugin.localDraft.baseVersionId, 'original-release');
+  const changed = await update({ appCategory: 'game' });
+  assert.equal(changed.plugin.version, '1.0.5');
+  assert.equal(changed.plugin.localDraft.sourcePluginId, 'enterprise-app');
+  assert.equal(changed.plugin.localDraft.baseVersionId, undefined);
+  const previous = personal.setVersion(app, saved.pluginId, saved.version).plugin;
+  assert.equal(previous.localDraft.baseVersionId, 'original-release');
+});
 test('concurrent code edits and competing metadata changes require explicit reconciliation',async t=>{
  const f=await fixture(t);
  const competing={...f.installed.localDraft,version:'1.0.4',description:'Changed in another editor'};personal.create(f.app,competing);

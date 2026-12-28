@@ -118,6 +118,52 @@ test('skill archives remain downloadable while legacy installation wrappers stay
   assert.deepEqual(Array.from(deliveries._groupFiles(files, ''), file => file.artifactId), ['skill']);
 });
 
+test('a nested Skill Studio export represents its loose source files in live and restored chats', t => {
+  const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-skill-delivery-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const skill = 'web-optimizer', source = path.join(base, skill), out = path.join(base, 'outputs', 'skill-v1');
+  const members = ['SKILL.md', 'assets/report-template.md', 'references/performance-checklist.md', 'references/notes.md'];
+  for (const member of members) {
+    fs.mkdirSync(path.dirname(path.join(source, member)), { recursive: true });
+    fs.writeFileSync(path.join(source, member), member === 'SKILL.md'
+      ? '---\nname: web-optimizer\ndescription: Review website performance and prepare a report.\n---\n# Website review\n' : '# Example\n');
+  }
+  fs.mkdirSync(path.dirname(out));
+  const result = require('../../skills/skill-studio/scripts/skill-package.cjs').build({ source, out, targets: 'soduwork' });
+  const archive = path.join(out, result.exports[0].file);
+  const draft = require('../main/pi-session/plugin-draft-candidates').describe(base, { path: archive, artifactId: 'skill' });
+  assert.equal(draft.pluginKey, skill);
+  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+    parentElement: { removeAttribute() {}, setAttribute() {} }, append() {}, appendChild() {}, replaceWith() {},
+    replaceChildren() {}, querySelector: child });
+  const document = { createTextNode: textContent => ({ textContent }), createElement: child };
+  const deliveries = helper(document);
+  for (const localReplica of [false, true]) {
+    const cards = [], reply = { ownerDocument: document, dataset: { chatNode: 'message:1', deliveryTurn: 'create',
+      deliveryCurrent: 'true', deliveryFinal: 'true', installOnly: 'true' },
+      querySelector: () => null, querySelectorAll: () => [], appendChild: node => cards.push(node) };
+    const install = { dataset: { chatNode: 'plugin-draft:skill' }, closest: () => reply };
+    const root = { ownerDocument: document, appendChild: reply.appendChild, querySelectorAll(selector) {
+      if (selector === '.nplugin-draft[data-chat-node]') return [install];
+      return selector === '.nmsg.ai' || selector === '.nmsg.ai,[data-task-stream]' ? [reply] : [];
+    } };
+    const snapshot = { status: 'idle', localReplica, messages: [{ role: 'user', submissionId: 'create', sentAt: draft.at - 100 },
+      { role: 'assistant', done: true, completedAt: draft.at + 100 }] };
+    const file = relative => ({ relative, name: path.basename(relative), artifactId: relative,
+      at: draft.at, primary: true, changedInTurn: true, kind: 'markdown', size: 120,
+      ...(localReplica ? { turnId: 'create', versionId: relative, userMessageIndex: 0 } : {}) });
+    const files = [draft, ...members.map(name => file(skill + '/' + name))];
+    deliveries.decorate(root, files, 'chat', snapshot);
+    assert.equal(cards.length, 0, 'Skill source files should not generate a redundant delivery ZIP');
+    // Neither a second report in the same folder nor unrelated files with matching basenames belong to the skill.
+    for (const extra of [file(skill + '/report.md'), file('docs/SKILL.md')]) {
+      deliveries.decorate(root, [...files, extra], 'chat', snapshot);
+      assert.equal(cards.length, 1);
+      assert.ok(cards.pop().innerHTML.includes(extra.artifactId));
+    }
+  }
+});
+
 test('settled local and cloud outputs render a delivery card without the unused continuation arrow', () => {
   for (const remote of [false, true]) {
     const child = () => ({ textContent: '', hidden: false, dataset: {}, classList: { toggle() {} },
@@ -173,7 +219,8 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.equal(original.mtimeMs, replacement.mtimeMs);
 
   const appended = [];
-  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {},
+  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+    parentElement: { removeAttribute() {}, setAttribute() {} },
     appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
   const details = child(), card = { ...child(), querySelector: selector => selector === '.ndelivery-files' ? details : child() };
   const document = { createTextNode: textContent => ({ textContent }),
@@ -191,6 +238,21 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.deepEqual(appended, [card]);
   assert.equal(details.hidden, true);
   assert.match(card.innerHTML, /data-open-app="version:frozen"/);
+  assert.doesNotMatch(card.dataset.delivery, /"live"/);
+
+  // A journal-verified website backup can precede the per-turn receipt.
+  // Its independent export and the live result must share one presentation.
+  appended.length = 0;
+  message.dataset.deliveryArchiveIds = 'version:frozen version:second-page';
+  const site = { ...live, kind: 'website', relative: 'index.html', name: 'index.html' };
+  const backup = { ...site, artifactId: archived.artifactId, versionId: 'frozen', originalArtifactId: 'live',
+    turnId: 'pi-archive:unassigned' };
+  const other = { ...backup, artifactId: 'version:second-page', originalArtifactId: 'other', versionId: 'second-page',
+    relative: 'p8.html', name: 'p8.html' };
+  deliveries.decorate(root, [site, backup, other], 'chat', { status: 'idle' });
+  assert.equal(appended.length, 1);
+  assert.match(card.dataset.delivery, /version:frozen/);
+  assert.match(card.dataset.delivery, /version:second-page/);
   assert.doesNotMatch(card.dataset.delivery, /"live"/);
 });
 

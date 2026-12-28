@@ -9,6 +9,30 @@ function mailbox(value) {
     || value.length > 254 || value.includes('..')) throw Error('邮件地址无效，请填写单个邮箱');
   return value;
 }
+// Accept RFC 5322 dot-atom IDs only. Obsolete syntax and header folding in
+// supplied values are unsupported. Only the encoder inserts line breaks.
+function messageId(value) {
+  if (value.length > 512 || !value.startsWith('<') || !value.endsWith('>')) return false;
+  const parts = value.slice(1, -1).split('@');
+  return parts.length === 2 && parts.every(part =>
+    part.split('.').every(atom => /^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+$/.test(atom)));
+}
+function gmailReply(reply) {
+  object(reply);
+  if (Object.keys(reply).length !== 4 || !['messageId', 'threadId', 'inReplyTo', 'references'].every(
+    key => Object.hasOwn(reply, key) && typeof reply[key] === 'string') ||
+    !/^[A-Za-z0-9_-]{10,128}$/.test(reply.messageId) || !/^[A-Za-z0-9_-]{10,128}$/.test(reply.threadId) ||
+    reply.references.length > 4096) throw Error('回复邮件标识无效');
+  const ids = reply.references.split(' ');
+  if (ids.at(-1) !== reply.inReplyTo || new Set(ids).size !== ids.length || !ids.every(messageId))
+    throw Error('回复邮件引用无效');
+  const headers = ['In-Reply-To: ' + reply.inReplyTo, 'References: ' + ids[0]];
+  for (const id of ids.slice(1)) {
+    if (headers.at(-1).length + 1 + id.length > 78) headers.push(' ' + id);
+    else headers[headers.length - 1] += ' ' + id;
+  }
+  return headers;
+}
 // Use built-in encoders only; callers cannot supply MIME types or executable serialization.
 function encode(kind, payload) {
   if (kind === 'jira-issue') {
@@ -44,9 +68,12 @@ function encode(kind, payload) {
     if (current || !subjects.length) subjects.push(current);
     const encodedSubject = subjects.map(part => '=?UTF-8?B?' + Buffer.from(part).toString('base64') + '?=').join('\r\n ');
     const encodedBody = Buffer.from(body).toString('base64').match(/.{1,76}/g)?.join('\r\n') || '';
-    const lines = ['To: ' + to, 'From: ' + from, 'Subject: ' + encodedSubject,
+    const replyHeaders = Object.hasOwn(payload, 'reply') ? gmailReply(payload.reply) : [];
+    const lines = ['To: ' + to, 'From: ' + from, 'Subject: ' + encodedSubject, ...replyHeaders,
       'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', encodedBody];
-    return { body: JSON.stringify({ raw: Buffer.from(lines.join('\r\n')).toString('base64url') }), contentType: 'application/json' };
+    const message = { raw: Buffer.from(lines.join('\r\n')).toString('base64url') };
+    if (replyHeaders.length) message.threadId = payload.reply.threadId;
+    return { body: JSON.stringify(message), contentType: 'application/json' };
   }
   if (kind === 'drive-multipart') {
     object(payload);
@@ -60,4 +87,4 @@ function encode(kind, payload) {
   if (kind && kind !== 'json') throw Error('连接器编码尚未支持');
   return { body: JSON.stringify(payload), contentType: 'application/json' };
 }
-module.exports = { encode };
+module.exports = { encode, gmailReply };

@@ -112,7 +112,7 @@ async def prepare(session, schedule, client, repo, run_id, adapter, personal, *,
     run = await session.get(models.AiScheduleRun, run_id)
     if run is None:
         raise ValueError('自动化运行记录尚未建立')
-    if run.state == 'cancelled':
+    if run.state in ('cancelled', 'skipped'):
         return {'ok': True, 'deduplicated': True, 'scheduleRunId': run.id, 'scheduleRunState': run.state}
     existing = dict(run.receipt or {})
     conversation_title = str(existing.get('conversationTitle') or
@@ -269,7 +269,7 @@ async def claim(session, client, run_id, instance, *, structured=False):
     receipt = sanitize_schedule_model_payload(raw_receipt)
     keyed = (run.idempotency_key or '').startswith('manual-submission:')
     receipt_changed = receipt != raw_receipt and not keyed
-    if run.state in ('succeeded', 'failed', 'cancelled'):
+    if run.state in ('succeeded', 'failed', 'cancelled', 'skipped'):
         if receipt_changed or expired:
             run.receipt = receipt
             await session.commit()
@@ -433,7 +433,7 @@ async def acknowledge(session, client, run_id, body):
         return {'ok': True, 'state': 'succeeded'}
     if receipt.get('worker') != str(body.get('instanceId') or ''):
         raise HTTPException(409, '本次执行已由另一个客户端接管')
-    if run.state in ('succeeded', 'failed', 'cancelled'):
+    if run.state in ('succeeded', 'failed', 'cancelled', 'skipped'):
         await session.commit()
         return {'ok': True, 'state': run.state}
     keyed_start = state == 'starting' and (run.idempotency_key or '').startswith('manual-submission:')
@@ -455,7 +455,7 @@ async def acknowledge(session, client, run_id, body):
         # Only the worker whose binding was durably committed may send the first prompt.
         if not await _update_manual_worker(session, run, run.receipt or {}, receipt,
                                            state=state, error='', finished_at=None):
-            if run.state in ('succeeded', 'failed', 'cancelled'):
+            if run.state in ('succeeded', 'failed', 'cancelled', 'skipped'):
                 return {'ok': True, 'state': run.state}
             raise HTTPException(409, '本次执行已变更，请查看原运行记录')
     else:

@@ -472,7 +472,15 @@ for (const localOnly of [true, false]) {
         } else if (edit === 'model-rename') {
           f.evaluate('_mdDrafts.set(' + JSON.stringify(f.providerId) + ', {original:"saved-model"})');
           const values = { '[data-padd]': 'renamed-model', '[data-paddtype]': 'chat', '[data-paddthinking]': 'auto' };
-          f.context._mdApplyModel({ isConnected: true, dataset: { mdeditor: f.providerId },
+          const catalog = f.context.fixtureCatalog;
+          const api = f.context.SoduWorkAPI;
+          api.myModels = api.localModels = async () => ({ ...catalog, revision: localOnly ? catalog.localRevision : catalog.revision });
+          api.saveMyModels = api.saveLocalModels = async body => {
+            assert.equal(body.models.length, 1, 'unrelated unsaved provider must stay out of the write');
+            assert.equal(body.keys, undefined);
+            return { revision: localOnly ? 2 : 'hub-2', myModels: body.models, usable: [] };
+          };
+          await f.context._mdApplyModel({ isConnected: true, dataset: { mdeditor: f.providerId },
             querySelector: name => ({ value: values[name] || '' }) });
           assert.equal(f.evaluate('_mdMyModels[0].name'), 'renamed-model');
         } else {

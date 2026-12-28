@@ -64,7 +64,7 @@ def available(task, client, api):
                 and not (task.work_routing or {}).get("conversationTurn"))
 
 
-async def prepare(session, client, tid):
+async def prepare(session, client, tid, *, automation_project=None):
     # Lock and re-read both device identity and the task; a rendered permission
     # flag or stale assignment never authorizes a transfer.
     authenticated = (client.user_ref, client.auth_version)
@@ -86,6 +86,10 @@ async def prepare(session, client, tid):
         "archived_at", "reviewed_at", "triage_stage")}
     expected_routing = dict(task.work_routing or {})
     api = await tasks.task_to_api_live(session, task)
+    if automation_project and (task.project_id != automation_project or task.origin != "local"
+            or task.owner_user_id != task.created_by or task.owner_user_id == user.id or task.repo_id
+            or api.get("hasExecutionHistory") or api.get("requirementEditBlocked")):
+        raise HTTPException(409, "项目或需求执行条件已变化")
     if (task.status != "todo" or task.archived_at or api.get("requirementStage") != "ready"
             or api.get("maintenanceBlocked") or task.reviewed_at):
         raise HTTPException(409, "需求尚未准备好或已进入执行，请刷新后确认")
@@ -125,8 +129,12 @@ async def prepare(session, client, tid):
                 or latest.get("maintenanceBlocked") or latest.get("requirementStage") != "ready"):
             await session.rollback()
             raise HTTPException(409, "需求已进入执行或验收，请刷新后确认")
-        task_events.record(session, tid, "claim", {"from": previous, "to": device.id,
-                           "source": "requirement-assignee"}, user.display_name or user.username)
+        detail = {"from": previous, "to": device.id}
+        if automation_project:
+            detail.update(projectAutomation=automation_project, fromPool=False, userId=user.id, clientId=device.id)
+        else:
+            detail["source"] = "requirement-assignee"
+        task_events.record(session, tid, "claim", detail, user.display_name or user.username)
         await requirement_timeline.record_definition(session, task, previous_definition,
             int(expected["requirement_version"] or 1))
         await session.commit()

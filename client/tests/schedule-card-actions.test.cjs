@@ -470,7 +470,25 @@ test('renderer reconfirms only a lost starting reply, once, with the identical w
   }
 });
 
-test('automation run history exposes only the four user-facing states', () => {
+test('skipped timers show the scheduled time and reason without a chat or attention count', () => {
+  const c = context();
+  vm.runInContext(runs, c);
+  const slot = '2026-01-05T09:00:00Z';
+  const rows = [{state:'skipped', trigger:'timer', startedAt:'2026-01-05T11:00:00Z', durationSeconds:33,
+    receipt:{scheduledAt:slot, skipReason:'AUTOMATION_TARGET_OFFLINE'}}];
+  c.rows = rows;
+  vm.runInContext('_schRunRows.s = rows', c);
+  const html = c._schRunDrawerHtml('s');
+  assert.match(html, /已跳过/);
+  assert.match(html, /执行设备离线或尚未就绪/);
+  assert.ok(html.includes('原计划时间 · ' + c._schLocal(slot)));
+  assert.match(html, /需关注<\/small><b>0/);
+  assert.doesNotMatch(html, /data-run-chat|sch-run-error|33s/);
+  rows[0].receipt.skipReason = 'AUTOMATION_WINDOW_MISSED';
+  assert.match(c._schRunRowsHtml('s'), /已错过计划时间/);
+});
+
+test('automation run history preserves the existing execution states', () => {
   const c={globalThis:null,SCH_RUN_STATE:{
     starting:['待执行','starting'], running:['执行中','running'], waiting:['执行中','running'],
     succeeded:['完成','succeeded'], failed:['失败','failed'], cancelled:['失败','failed']

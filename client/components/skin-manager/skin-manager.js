@@ -7,10 +7,10 @@ function _getSections() {
   /*
    * Combine built-in skins into one grid group to avoid sparse per-character sections.
    */
-  const builtin = [{ key: '__builtin__', title: '内置皮肤', hint: '点击切换', builtin: true }];
+  const builtin = [{ key: '__builtin__', title: '精选皮肤', hint: '点击切换', builtin: true }];
   /* Create separate groups for new remote characters. */
   if (typeof SkinRegistry !== 'undefined') {
-    const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote);
+    const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote && s.id !== 'soduwork-signature');
     const remoteChars = Array.from(new Set(remoteSkins.map(s => s.character)));
     const known = new Set(builtin.map(b => b.key));
     remoteChars.forEach(ch => {
@@ -32,15 +32,42 @@ function _getSections() {
   }
   return builtin;
 }
-const SKIN_SECTIONS = _getSections();
+
+/* Desktop companions have their own picker. The branded companion palette remains
+   available as a theme preview, while companion selection stays on its own page. */
+function _appearanceSkins(skins) {
+  const local = skins.filter(s => !s._remote);
+  /* The branded palette can be shadowed by the companion manifest under the same ID.
+     Keep a theme-only copy in this page so its artwork and palette remain available. */
+  if (!local.some(s => s.id === 'soduwork-signature')) {
+    const branded = skins.find(s => s.id === 'soduwork-signature');
+    if (branded) local.push(Object.assign({}, branded, {
+      _remote: false,
+      _owner: undefined,
+      shot: false,
+      shotFile: undefined,
+      previewType: 'soduwork'
+    }));
+  }
+  return local;
+}
+
+function _appearanceCurrentId() {
+  return currentSkinId();
+}
 
 /* Render the skin grid. */
 function renderSkinGrid() {
-  const body = document.getElementById('skinBody');
+  const body = document.getElementById('skinCatalog') || document.getElementById('skinBody');
   if (!body) return;
-  const curId = currentSkinId();
+  const curId = _appearanceCurrentId();
   const sections = _getSections();
-  let html = '';
+  const current = SkinRegistry.getSkin(curId);
+  const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
+  const preview = document.getElementById('skinPreview');
+  const hero = current ? skinHero(current) : '';
+  if (preview) preview.innerHTML = hero;
+  let html = preview ? '' : hero;
   sections.forEach(sec => {
     let list;
     if (sec.mine) {
@@ -52,29 +79,76 @@ function renderSkinGrid() {
     } else if (sec.remote) {
       list = _getSkins().filter(s => s.character === sec.key && s._remote);
     } else if (sec.builtin) {
-      list = _getSkins().filter(s => !s._remote);
+      list = _appearanceSkins(SkinRegistry.getSelectableSkins());
     } else {
       list = _getSkins().filter(s => s.character === sec.key && !s._remote);
     }
     if (list.length === 0) return;
-    html += '<div class="skin-section">';
+    html += '<div class="skin-section" data-skin-section="' + esc(sec.key) + '">';
     /*
      * Keep the separator and hint in separate text nodes so exact-node translation can resolve
      * the hint.
      */
-    html += '<div class="skin-section-title">' + esc(sec.title) +
-      '<span class="hint">· <span>' + esc(sec.hint) + '</span></span></div>';
+    html += '<div class="skin-section-head"><div class="skin-section-title">' + esc(sec.title) +
+      (sec.builtin ? '<span class="hint skin-count">' + list.length + '</span>' :
+        '<span class="hint">· <span>' + esc(sec.hint) + '</span></span>') + '</div></div>';
     html += '<div class="skin-grid">';
     list.forEach(s => { html += renderSkinCard(s, curId); });
     html += '</div></div>';
   });
+  const controls = document.getElementById('skinAppearanceControls');
   body.innerHTML = html;
+  /* Keep the two appearance-only controls beside the featured skin heading. They stay in
+     the static DOM so settings.js can bind them before the catalog renders, then move with
+     each catalog refresh without losing their handlers or current state. */
+  const builtinHead = body.querySelector('[data-skin-section="__builtin__"] .skin-section-head');
+  if (controls && builtinHead) {
+    builtinHead.appendChild(controls);
+    controls.hidden = false;
+    // Let the locale observer translate the banner, grid and controls in one pass.
+    // Translating just the controls disconnects it and discards the pending grid updates.
+    if (typeof _syncSeg === 'function') _syncSeg('visualStyleSeg', 'style', cfg.visualStyle);
+    const motion = controls.querySelector('#titlebarMotion');
+    if (motion) motion.checked = cfg.titlebarMotion !== false;
+  }
   /* Bind selection handlers. */
   body.querySelectorAll('.skin-card').forEach(card => {
+    if (focused && focused.dataset.id === card.dataset.id) card.focus({preventScroll:true});
     card.addEventListener('click', () => {
       applySkin(card.getAttribute('data-id'));
     });
   });
+}
+
+/* Featured themes use the same text-free artwork in the large preview and cards.
+   Companion artwork stays in the separate desktop-companion picker. */
+function skinScene(s, kind = 'card') {
+  const src = typeof SkinArt !== 'undefined' && typeof SkinArt.source === 'function'
+    ? SkinArt.source(s.id, kind) : '';
+  if (!src) return '';
+  const scene = '<img class="skin-scene" src="' + esc(src) + '" alt="" draggable="false">';
+  /* Every featured card uses the same viewport.  Keeping the frame in the
+     markup makes the artwork baseline independent from the intrinsic PNG
+     dimensions and gives the alignment rules one stable target. */
+  if (kind === 'card') {
+    return '<span class="skin-scene-frame skin-scene-frame--' + esc(s.id) + '">' + scene + '</span>';
+  }
+  return scene;
+}
+
+function skinSwatches() {
+  return '<span class="skin-colors" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+}
+
+function skinHero(s) {
+  const featured = !s.legacy && (!s._remote || s.id === 'soduwork-signature');
+  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
+    ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
+    : '';
+  return '<div class="skin-hero" aria-live="polite" data-id="' + esc(s.id) + '">' + scene +
+    '<div class="skin-copy"><span class="skin-in-use"><span>正在使用</span></span><strong' +
+    (s._remote ? ' data-user-content' : '') + '>' + esc(s.name) + '</strong>' +
+    (featured ? skinSwatches() : '') + '</div></div>';
 }
 
 /* Map palette IDs to display labels; show unknown values unchanged. */
@@ -83,6 +157,11 @@ const _PALETTE_LABEL = { vivid: '活力', steady: '稳重', warm: '暖调', mini
 /* Render one skin card. */
 function renderSkinCard(s, curId) {
   const active = s.id === curId;
+  if (!s.legacy && (!s._remote || s.id === 'soduwork-signature')) {
+    return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
+      '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
+  }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;
   const ts = tubeStyles[s.tube] || tubeStyles.glass;
   const dark = s.bg && (s.bg.indexOf('#1a') >= 0 || s.bg.indexOf('#2a') >= 0);
@@ -150,7 +229,7 @@ function renderSkinCard(s, curId) {
     tags +
   '</div>';
 
-  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + s.id + '">' +
+  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + esc(s.id) + '">' +
   preview + info + '</div>';
 }
 
@@ -185,6 +264,10 @@ window.addEventListener('soduwork-locale-change', () => {
 function openSkinManager() {
   const sm = document.getElementById('skinManager');
   if (!sm) return;
+  if (typeof _syncSeg === 'function' && typeof cfg !== 'undefined') {
+    _syncSeg('scaleSeg', 'scale', cfg.uiScale || 'medium');
+    _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
+  }
   renderSkinGrid();
   sm.classList.add('show');
   if (typeof expandForOverlay === 'function') expandForOverlay();

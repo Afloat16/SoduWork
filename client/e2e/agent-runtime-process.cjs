@@ -22,13 +22,30 @@ const assert = require('node:assert/strict');
 // Windows TEMP can use an 8.3 alias; permission targets use canonical paths.
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-process-e2e-')));
 const profile = path.join(root, 'profile'), cwd = path.join(root, 'workspace');
+const reportTarget = path.join(cwd, '验收报告-observed.json');
 fs.mkdirSync(profile); fs.mkdirSync(cwd);
+const barriers = [];
+const grantDirectory = path.join(profile, 'pi-agent', 'mcp', 'grants');
+if (process.platform === 'darwin') {
+  fs.mkdirSync(grantDirectory, { recursive: true });
+  const account = path.join(profile, 'platform-connections', 'accounts', 'fixture');
+  const keys = path.join(root, 'protected keys');
+  fs.mkdirSync(account, { recursive: true });
+  fs.mkdirSync(keys);
+  process.env.SODUWORK_PRIVATE_PATHS = JSON.stringify([keys]);
+  const secret = path.join(keys, 'source-key');
+  barriers.push(path.join(account, 'state.json'), secret);
+  for (const file of barriers) fs.writeFileSync(file, 'private-test-marker');
+  const alias = path.join(cwd, 'key-alias');
+  fs.symlinkSync(secret, alias);
+  barriers.push(alias);
+}
 app.setPath('userData', profile);
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 process.env.PI_TELEMETRY = '0';
 const report = { ok: false, cases: [], root,
-  boundary: 'Real isolated Electron main, BrowserWindow, utilityProcess, production Pi session/SDK and write tool. Auth/config and model SSE are loopback fixtures. No production app, account, business data or paid model.' };
+  boundary: 'Real isolated Electron main, BrowserWindow, isolated worker, production Pi session/SDK and write tool. Auth/config and model SSE are loopback fixtures. No production app, account, business data or paid model.' };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let runtime, bridge, win, server, handle, heartbeat, ticks = 0, mode = 'normal';
 let grantCommand, beforeGrantTool;
@@ -165,11 +182,16 @@ async function createServer() {
           frame(response, {}, 'tool_calls', { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 });
           response.end('data: [DONE]\n\n'); return;
         }
-        if (mode === 'normal' && latest.role !== 'tool') {
+        if ((mode === 'normal' || mode === 'report') && latest.role !== 'tool') {
           assert.ok(body.tools.some(tool => tool.function.name === 'write'), 'real SDK write tool must be available');
-          frame(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'runtime_write_once', type: 'function',
-            function: { name: 'write', arguments: JSON.stringify({ path: 'final-report.txt', content: 'written by the isolated Pi runtime\n' }) } }] });
+          const args = mode === 'report' ? { path: reportTarget, content: '{}' }
+            : { path: 'final-report.txt', content: 'written by the isolated Pi runtime\n' };
+          frame(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'runtime_write_' + requests.length, type: 'function',
+            function: { name: 'write', arguments: JSON.stringify(args) } }] });
           frame(response, {}, 'tool_calls', { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 });
+        } else if (mode === 'report') {
+          frame(response, { role: 'assistant', content: 'Received the report tool result.' });
+          frame(response, {}, 'stop', { prompt_tokens: 35, completion_tokens: 10, total_tokens: 45 });
         } else {
           frame(response, { role: 'assistant', content: mode === 'approval'
             ? 'The requested write was denied; no file was created. ' : 'Created final-report.txt ' });
@@ -245,6 +267,7 @@ app.whenReady().then(async () => {
     activePluginIds: ['isolated-process-plugin'],
     async resolveConnectors(turn) {
       assert.equal(await turn.cancelled(), false, 'connector cancellation callback crosses back into the worker');
+      assert.deepEqual(turn.excludeServers, ['isolated-fixture']);
       grantCounts.connectors.issued++;
       return require('../main/agent-runtime/process-grants').attach({
         guide: 'This isolated connector fixture supplies no external tools.', servers: [],
@@ -253,8 +276,9 @@ app.whenReady().then(async () => {
     },
     async resolvePlugins(ids) {
       assert.deepEqual(ids, ['isolated-process-plugin']); grantCounts.plugins.issued++;
-      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
-        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: [],
+      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', capabilities: { mcpServers: ['isolated-fixture'] },
+          context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
+        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: ['isolated-fixture'],
           cleanup() { grantCounts.plugins.cleaned++; } }) };
     },
   };
@@ -274,7 +298,7 @@ app.whenReady().then(async () => {
   const diagnostics = runtime.diagnostics(app);
   assert.ok(Number.isInteger(diagnostics.pid) && diagnostics.pid > 0);
   assert.notEqual(diagnostics.pid, process.pid);
-  assert.equal(diagnostics.transport, 'utilityProcess');
+  assert.equal(diagnostics.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess');
   report.process = { mainPid: process.pid, ...diagnostics };
   assertMainHasNoSdk();
   report.cases.push('Real Pi SDK and session are created in a different utility-process PID; Electron main loads no SDK/execution module.');
@@ -598,6 +622,30 @@ app.whenReady().then(async () => {
   report.reverseCallbackLeases = { turns: 6, before: reverseBaseline, after: reverseAfter };
   report.cases.push('Six additional native SDK turns release reverse cancellation callbacks and plugin/connector grants without accumulating capability or authentication references.');
 
+  stage('Scope the acceptance report path to the active Pi worker turn');
+  mode = 'report';
+  for (const [submissionId, options] of [
+    ['wrong-report', { acceptanceReportPath: path.join(cwd, '验收报告-fixed.json') }],
+    ['ordinary-write', {}],
+    ['correct-report', { acceptanceReportPath: reportTarget }],
+  ]) {
+    const accepted = await handle.submit('Write the report fixture.', [], { submissionId, ...options });
+    assert.equal(accepted.accepted, true);
+    const result = await bounded(accepted.completion, submissionId);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    await until(() => !handle.inFlight(), submissionId + ' settles');
+    const reply = requests.at(-1).body.messages.at(-1);
+    assert.equal(reply.role, 'tool');
+    if (submissionId === 'wrong-report') {
+      assert.match(JSON.stringify(reply.content), /自动验收报告必须写入客户端指定路径/);
+      assert.equal(fs.existsSync(reportTarget), false);
+    } else {
+      assert.equal(fs.readFileSync(reportTarget, 'utf8'), '{}');
+      fs.unlinkSync(reportTarget);
+    }
+  }
+  report.cases.push('The Pi worker blocks a mismatched report, accepts the exact path and releases the guard for ordinary turns.');
+
   stage('Cancel active SSE and observe no automatic retry');
   mode = 'cancel';
   const beforeCancel = requests.length;
@@ -696,6 +744,12 @@ app.whenReady().then(async () => {
   const pidFile = path.join(cwd, 'runtime-tool-processes.json');
   fs.writeFileSync(path.join(cwd, 'runtime-long-tool.cjs'), [
     "'use strict';", "const fs = require('node:fs'), cp = require('node:child_process');",
+    "if (process.platform === 'darwin') require('node:assert/strict').throws(() => fs.readdirSync(" +
+      JSON.stringify(grantDirectory) + "), error => ['EPERM', 'EACCES'].includes(error.code));",
+    "for (const file of " + JSON.stringify(barriers) + ") {",
+    "  for (const mode of ['r', 'a']) require('node:assert/strict').throws(() => fs.openSync(file, mode),",
+    "    error => ['EPERM', 'EACCES'].includes(error.code));",
+    "}",
     "const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'soduwork-isolated-runtime-descendant'], { stdio: 'ignore' });",
     "child.once('spawn', () => fs.writeFileSync(" + JSON.stringify(pidFile) + ", JSON.stringify({ parent: process.pid, child: child.pid })));",
     'setInterval(() => {}, 1000);',
@@ -708,6 +762,7 @@ app.whenReady().then(async () => {
     if (!fs.existsSync(pidFile)) return null;
     try { return JSON.parse(fs.readFileSync(pidFile, 'utf8')); } catch (_) { return null; }
   }, 'the real Bash tool spawns the isolated Node parent and child');
+  if (barriers.length) report.cases.push('Full-access Bash descendants cannot open connector state or linked keys');
   await ownFixtureProcess(toolPids.parent); await ownFixtureProcess(toolPids.child);
   const treeWorker = runtime.diagnostics(app); await ownFixtureProcess(treeWorker.pid);
   assert.notEqual(toolPids.parent, treeWorker.pid); assert.notEqual(toolPids.child, treeWorker.pid);

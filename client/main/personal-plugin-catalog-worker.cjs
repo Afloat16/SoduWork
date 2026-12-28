@@ -10,7 +10,7 @@ if (!isMainThread && workerData?.kind === 'soduwork-plugin-catalog') {
     if (workerData.resourcesPath && process.resourcesPath !== workerData.resourcesPath)
       throw Error('Plugin resource directory changed');
     const app = { isPackaged: workerData.isPackaged, getPath: () => workerData.userData };
-    parentPort.postMessage({ items: require('./personal-plugins').catalog(app, workerData.includeDisabled) });
+    parentPort.postMessage({ items: require('./personal-plugins').catalog(app, workerData.includeDisabled, workerData.versionChecksumsOnly) });
   } catch (error) { parentPort.postMessage({ error: error.message, code: error.code }); }
 }
 
@@ -31,9 +31,9 @@ function drain() {
   }
 }
 
-function catalog(app, includeDisabled = false) {
+function catalog(app, includeDisabled = false, versionChecksumsOnly = false) {
   const data = { kind: 'soduwork-plugin-catalog', userData: app.getPath('userData'),
-    isPackaged: Boolean(app.isPackaged), resourcesPath: process.resourcesPath || '', includeDisabled };
+    isPackaged: Boolean(app.isPackaged), resourcesPath: process.resourcesPath || '', includeDisabled, versionChecksumsOnly };
   const key = JSON.stringify(data);
   if (flights.has(key)) return flights.get(key);
   if (pending.length >= 8) return Promise.reject(Error('Plugin catalog is busy'));

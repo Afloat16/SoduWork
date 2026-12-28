@@ -99,7 +99,8 @@ function Do-Click([int]$x, [int]$y, [string]$btn = 'l', [int]$times = 1) {
       [SoduWorkDesk]::mouse_event($LDOWN, 0, 0, 0, [IntPtr]::Zero)
       [SoduWorkDesk]::mouse_event($LUP, 0, 0, 0, [IntPtr]::Zero)
     }
-    Wait-DesktopControl 90
+    # Reuse the first post-release heartbeat for the visual click cue.
+    Wait-DesktopControl 90 -Clicked
   }
 }
 

@@ -63,11 +63,8 @@
   }
   const MAX_PACKAGE_BYTES = 10 * 1024 * 1024;
   async function preflightArchive(api, file) {
-    if (api && typeof api.preflightPluginArchive === 'function') {
-      try { return await api.preflightPluginArchive(file); }
-      catch (_) { /* Enterprise adapters still use the Hub preflight below. */ }
-    }
-    return api.preflightPlugin(file);
+    if (typeof api?.preflightPluginArchive !== 'function') throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装插件。');
+    return api.preflightPluginArchive(file);
   }
   async function choosePackage(api, callbacks) {
     const bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
@@ -111,10 +108,12 @@
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const packet = result.skillPackage;
     if (!packet?.base64 || !packet.name || typeof ctx.openSkillImport !== 'function') throw Error('技能安装入口不可用，请更新并重启 SoduWork');
+    const current = () => isCurrent() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    if (!current()) return false;
     const bytes = Uint8Array.from(atob(packet.base64), char => char.charCodeAt(0));
     const file = new File([bytes], packet.name, { type: 'application/zip' });
     const preview = await global.SoduWorkAPI.preflightMySkill(file);
-    if (!isCurrent() || scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return false;
+    if (!current()) return false;
     if (preview?.ok !== true) throw Error('技能包预检没有通过');
     ctx.openSkillImport(file, preview, receipt);
     return true;
@@ -157,8 +156,11 @@
       const receipt = {
         installed: global.NativeChat?.creationReceipt?.(ref, result.kind === 'skill' ? 'skill' : 'plugin'),
         async verify() {
-          const current = isCurrent() && (!revision || await api.pluginDraft(ref, target, revision));
-          if (!isCurrent() || !current || revision && !current.ok) {
+          if (!isCurrent()) throw Error('成果已变化，请重新打开最新草稿');
+          if (!revision && result.kind !== 'skill') return;
+          const current = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
+          if (!isCurrent() || !current?.ok || result.kind === 'skill' && (current.kind !== 'skill' ||
+              current.skillPackage?.name !== result.skillPackage.name || current.skillPackage?.base64 !== result.skillPackage.base64)) {
             throw Error('成果已变化，请重新打开最新草稿');
           }
         },

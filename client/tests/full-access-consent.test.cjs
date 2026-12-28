@@ -130,11 +130,11 @@ test('chat consent keeps the visible permission menu corner through zoom and dis
   const above = create(f.parent, { source, anchor }, screen);
   for (const height of [260, 360, 430]) {
     const card = above(height);
-    assert.equal(card.x + 6, 200 + 200 * 1.25);
-    assert.equal(card.y + card.height - 6, 100 + 392 * 1.25);
+    assert.equal(card.x, 200 + 200 * 1.25);
+    assert.equal(card.y + card.height, 100 + 392 * 1.25);
   }
   const below = create(f.parent, { source, anchor: { ...anchor, top: 50, menuEdge: 88 } }, screen);
-  assert.equal(below(330).y + 6, 100 + 88 * 1.25);
+  assert.equal(below(330).y, 100 + 88 * 1.25);
   const edge = create(f.parent, { source, anchor: { ...anchor, left: 695 } }, screen);
   assert.ok(edge(330).x + edge(330).width <= 1200);
 });
@@ -290,4 +290,11 @@ test('confirmation content is localized through the native source dictionary', t
     assert.equal(bot.scopeValue, 'pi · local:notes');
     for (const [key, value] of Object.entries(bot)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
   }
+});
+
+test('confirmation content preserves the scope that controls session pre-acknowledgement', () => {
+  assert.equal(content('session').scopeId, 'session');
+  assert.equal(content('fork').scopeId, 'fork');
+  assert.equal(content('default').scopeId, 'default');
+  assert.equal(content('requirement-bot', { mode: 'execute' }).scopeId, 'requirement-bot');
 });

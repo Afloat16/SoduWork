@@ -5,13 +5,14 @@ const sessionHelpers = require('./session-helpers');
 const modelErrors = require('./model-errors');
 const drawingDelivery = require('./drawing-delivery.cjs');
 const creation = require('./creation-turn.cjs');
+const pluginTurn = require('./plugin-turn');
 
 function create(ctx) {
   let openingImagesRejected = false;
   const {
     _openTiming, _pluginIds, attachmentContract, attachments, finalAnswer,
     goalFinalizer, goalLoop, goalQuality, goalReview, goalToolStages,
-    independentReview, pluginContext, runControl, sessionResources, skillTurn,
+    independentReview, runControl, sessionResources, skillTurn,
     stream, imageRouting, vision, visionContract,
   } = ctx.shared;
   const titleForTurn = value => {
@@ -20,9 +21,10 @@ function create(ctx) {
     return sessionHelpers.title({ firstMessage: text });
   };
   return {
-async send(text, turnAttachments, sendOptions) {
-        const turn = sendOptions || {};
-        let deliveryResult = null;
+    async send(text, turnAttachments, sendOptions) {
+      const turn = sendOptions || {};
+      let deliveryResult = null, selection, started = false;
+      try {
         const queuedTurn = turn.fromQueue ? ctx.turnQueue.active() : null;
         const interrupted = () => Boolean(queuedTurn?.stopRequested);
         const rawText = String(text || '');
@@ -57,7 +59,7 @@ async send(text, turnAttachments, sendOptions) {
           catch (error) { return { ok: false, retrySafe: true, reason: '权限变更未生效：' + String(error?.message || error) }; }
         }
         if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
-        if (inheritedPlugins && turn.clearPluginSelection !== true &&
+        if (inheritedPlugins && effectivePluginIds.length && turn.clearPluginSelection !== true &&
             !turn.internal && !turn.controlled && !turn.taskId && !ctx.handle.taskRef && !ctx.handle.taskIds?.length &&
             !turn.goalMode && !ctx.goalEnabled && !ctx.goalVisible && ctx.opts.intent !== 'goal' &&
             turn.source !== 'automation' && !ctx.handle.appPluginId && !ctx.opts.appContext) {
@@ -103,7 +105,9 @@ async send(text, turnAttachments, sendOptions) {
         }
         const ticket = await ctx.refreshModelTicketIfNeeded();
         if (!ticket.ok) {
-          return { ok: false, failureKind: 'model-auth', retrySafe: true, reason: ticket.reason,
+          return { ok: false, notSent: true, failureKind: 'model-auth', phase: 'ticket',
+              code: ticket.code || 'MODEL_TICKET_UNAVAILABLE', retrySafe: ticket.retryable !== false,
+              reason: ticket.reason,
               ...require('../../core/token-quota').fields(ticket) };
         }
         if (ctx.resourceActivation.required()) {
@@ -132,48 +136,13 @@ async send(text, turnAttachments, sendOptions) {
           ctx.skillSelectionFailure = selectedSkills; ctx.failedLastTurn = true;
           return { ...selectedSkills, snapshot: ctx._snapshot() };
         }
-        let resolvedPlugins = { items: [], grant: null };
-        if (effectivePluginIds.length && typeof ctx.opts.resolvePlugins !== 'function') {
-          return {
-            ok: false, failureKind: 'plugin-grant', retrySafe: true,
-            reason: '当前会话没有可用的插件授权解析器，请重新打开会话',
-          };
-        }
-        if (effectivePluginIds.length) {
-          try {
-            resolvedPlugins = await ctx.opts.resolvePlugins(effectivePluginIds, turn.projectId || '', {
-              allowUnavailableApp: !turn.taskId && !ctx.handle.taskRef && !turn.goalMode &&
-                !ctx.goalEnabled && !ctx.goalVisible && !(turnAttachments || []).length,
-            });
-          } catch (error) {
-            return {
-              ok: false, failureKind: 'plugin-grant', retrySafe: true,
-              reason: '插件没能在发送前完成授权：' + String((error && error.message) || error),
-            };
-          }
-        }
-        const turnPlugins = pluginContext.compact(resolvedPlugins.items);
-        const pluginGrant = resolvedPlugins.grant || null;
-        const pluginAuthorization = pluginContext.authorization(turnPlugins, {
-          requestedIds: effectivePluginIds,
-          capabilityIds: ctx.opts.capabilityIds,
-          readOnly: ctx.opts.readOnly,
-          mcpServers: pluginGrant && pluginGrant.servers,
+        selection = await pluginTurn.authorize(ctx.opts, turn, effectivePluginIds, {
+          allowUnavailableApp: !turn.taskId && !ctx.handle.taskRef && !turn.goalMode &&
+            !ctx.goalEnabled && !ctx.goalVisible && !(turnAttachments || []).length,
         });
-        if (!pluginAuthorization.ok) {
-          if (pluginGrant && typeof pluginGrant.cleanup === 'function') pluginGrant.cleanup();
-          return {
-            ok: false, failureKind: 'plugin-grant', retrySafe: pluginAuthorization.retrySafe !== false,
-            reason: pluginAuthorization.reason, pluginAuthorization,
-          };
-        }
+        if (!selection.ok) return selection;
         const continuing = Boolean(turn.continuing);
-        if (interrupted() || ctx.closed) {
-          pluginGrant?.cleanup?.();
-          return { ok: true, cancelled: true, manualStop: true };
-        }
-        // A rejected preflight must not make later plain messages inherit an unusable plugin.
-        if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
+        if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
         const internal = Boolean(turn.internal);
         if (!internal || !ctx.desktopControlScope) {
           ctx.desktopControlScope = 'pi:' + ctx.ref + ':' + require('node:crypto').randomUUID();
@@ -185,10 +154,6 @@ async send(text, turnAttachments, sendOptions) {
         }
         const runAsGoal = typeof turn.goalMode === 'boolean'
           ? turn.goalMode : Boolean(ctx.goalEnabled && !ctx.limitRequest);
-        if (runAsGoal) {
-          ctx.goalPluginIds = effectivePluginIds.slice();
-          ctx.goalPluginProjectId = String(turn.projectId || '').slice(0, 36);
-        }
         ctx.goalCancelled = false;
         if (!internal) {
           ctx.displayTitle = ctx.displayTitle || titleForTurn(rawText);
@@ -200,6 +165,7 @@ async send(text, turnAttachments, sendOptions) {
           ctx.run.stopReason = '';
           ctx._endGoalTurn();
         }
+        started = true;
         ctx.inFlight = true;
         ctx.failedLastTurn = false;
         // Count retries per submitted turn, not across the lifetime of a chat.
@@ -241,25 +207,39 @@ async send(text, turnAttachments, sendOptions) {
               ctx.acc.state.tools.slice(toolFrom), outputSnapshot),
           };
         };
-        let pluginGate = null;
+        let pluginGate = null, gateFinished = false;
+        // Native pauses can arrive as exceptions after the provider wrote a
+        // draft. Settle before cleanup so a resumed process sees the same hold.
+        const finishPluginGeneration = async result => {
+          if (!pluginGate || gateFinished) return result;
+          gateFinished = true;
+          const checked = await pluginGate.finish(result);
+          if (!ctx.closed) require('./plugin-generation-gate.cjs').persistRejections(ctx.handle, ctx.piSession.sessionManager);
+          return checked;
+        };
         let restoreSkills = () => {};
         let restoreTools = () => {};
         let releaseImageTool = () => {};
         let releaseSetupTool = () => {};
         let releaseReminder;
-        let connectors = null;
+        let releaseSearch;
         let modelRequestError = null;
         let checkingImageInput = false;
         try {
           const turnCancelled = () => interrupted() || ctx.closed || ctx.goalCancelled;
           const stopped = () => turnCancelled() || Boolean(ctx.run.stopReason);
-          connectors = await require('./connector-turn.cjs').prepare(creating || resolvedPlugins.applicationUnavailable
-            ? { ...ctx.opts, resolveConnectors: undefined } : ctx.opts, stopped, pluginGrant?.servers || [],
-            { text: rawText, turn, plugins: resolvedPlugins.items });
+          const prepared = await selection.activate(stopped, rawText);
           if (stopped()) return { ok: true, cancelled: true, manualStop: true };
-          if (connectors.blocked) return connectors.blocked;
+          if (!prepared.ok || prepared.cancelled) return prepared;
+          // Activation can still reject a fixed binding. Only accepted selections
+          // may be inherited by later messages or goal recovery.
+          if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
+          if (runAsGoal) {
+            ctx.goalPluginIds = effectivePluginIds.slice();
+            ctx.goalPluginProjectId = String(turn.projectId || '').slice(0, 36);
+          }
           restoreSkills = skillTurn.installPi(ctx.piSession, ctx.resources, selectedSkills, creating);
-          ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(resolvedPlugins.readRoots || []), selectedSkills.readScope);
+          ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(prepared.readRoots), selectedSkills.readScope);
           if (runAsGoal && !continuing && profile.kind !== 'conversation') {
             ctx._beginGoalTurn();
             ctx.qualityPhase = 'executing';
@@ -276,7 +256,7 @@ async send(text, turnAttachments, sendOptions) {
           if (files.length) {
             try {
               materialUnderstanding = await require('../conversation/conversation-input-preparation.cjs').prepare({
-                text: inputPrepText, files, plugins: turnPlugins,
+                text: inputPrepText, files, plugins: prepared.plugins,
                 fallback: Boolean(turn.inputPreparation?.fallback), signal: turn.signal,
               });
             } catch (error) {
@@ -289,9 +269,6 @@ async send(text, turnAttachments, sendOptions) {
           }
           const promptText = !runAsGoal && ctx.goal.intent === 'goal'
             ? goalQuality.normalPrompt(rawText) : rawText;
-          let modelPrompt = pluginContext.augment(
-            attachmentContract.augment(promptText, files), turnPlugins,
-            [resolvedPlugins.applicationGuide, pluginGrant?.guide].filter(Boolean).join('\n\n'), turn.pluginInputs);
           const visualFiles = files.filter(attachments.analysisImageMime);
           // Only local attachment checks are safe to replay. A vision service
           // or a later read tool may already have executed a request.
@@ -305,18 +282,27 @@ async send(text, turnAttachments, sendOptions) {
           const observationInputs = imageRouting.observationInputs(ctx.prep.model, visualInputs, ctx.piSession.messages,
             { allowHistoryOmission: true });
           checkingImageInput = false;
-          const ordinaryChat = !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
+          const chatTurn = !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
+          const ordinaryChat = !effectivePluginIds.length && chatTurn;
+          if (ordinaryChat && ctx.opts.recallPersonal && !files.length && !selectedSkills.skills.length) {
+            await require('../conversation/local-fork-recall.cjs').stage(ctx.piSession, inputPrepText,
+              ctx.opts.recallPersonal, ctx.acc.state.messages);
+            if (stopped()) return { ok: true, cancelled: true, manualStop: true };
+          }
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
+          ctx.questions?.prepare(chatTurn && turn.interactiveQuestions === true && !ctx.opts.ephemeral &&
+            !ctx.opts.appContext && !ctx.handle.appPluginId && !turn.taskExecution && !turn.acceptanceReportPath &&
+            ctx.prep.model?.capabilityProfile?.toolCalling?.state !== 'unsupported');
           restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
             Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
               runAsGoal && profile.kind !== 'conversation'));
           const nativeImages = Boolean(ctx.prep.model?.imageRouting === 'native' &&
             ctx.prep.model?.input?.includes('image'));
           const historyNotice = imageRouting.historyNotice(ctx.prep.model, visualInputs, ctx.piSession.messages);
-          modelPrompt = connectors.augment(modelPrompt, historyNotice);
+          let modelPrompt = prepared.augment(attachmentContract.augment(promptText, files), historyNotice);
           if (observationInputs.length) {
             const observed = await vision.analyze(ctx.identity, observationInputs, promptText);
             if (!observed.ok) throw new Error(observed.reason || '视觉模型没有完成图片识别');
@@ -324,9 +310,17 @@ async send(text, turnAttachments, sendOptions) {
           }
           if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
           const contract = require('../conversation/agent-contract');
-          const guide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
-            ctx.piSession.getActiveToolNames?.()?.includes('read')
+          const drawingTarget = ordinaryChat && drawingDelivery.target(inputPrepText);
+          const drawingRequest = drawingTarget === 'image';
+          const creationKind = ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
+            !turn.modelRecovery && require('./edit-recovery.cjs').creationKind(inputPrepText);
+          const tools = ctx.piSession.getActiveToolNames?.() || [];
+          const skillGuide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
+            tools.includes('read')
             ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
+          const sceneGuide = creationKind === 'scene' && tools.includes('write')
+            ? '制作三维场景时，先按用户要求和技能指引完成必要检查，尽早用已授权工具建立最小可运行场景。验证后分步补充细节，达到原要求再交付。' : '';
+          const guide = [skillGuide, sceneGuide].filter(Boolean).join('\n\n');
           modelPrompt = require('./input-context.cjs').augment(modelPrompt,
             [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
               materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
@@ -334,8 +328,10 @@ async send(text, turnAttachments, sendOptions) {
           await ctx.beginTurnJournal(turn);
           if (ctx.activeTurnJournal && effectivePluginIds.includes(creation.MCP_STUDIO_ID))
             ctx.activeTurnJournal.mcpStudio = true;
-          // Native recovery remains part of the original logical submission.
-          if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)
+          // Preserve the plugin baseline and repair budget across native recovery
+          // and an internal continuation of an authorized builder goal.
+          const continuingBuilder = continuing && creation.packageAuthor(effectivePluginIds);
+          if (!(internal && (turn.runtimeRecovery || continuingBuilder)) || !ctx.run.pluginGenerationTurn)
             ctx.run.pluginGenerationTurn = { permissionRevision: ctx.accessPolicy?.revision };
           const pluginGenerationTurn = ctx.run.pluginGenerationTurn;
           const startingPolicy = ctx.accessPolicy;
@@ -358,7 +354,8 @@ async send(text, turnAttachments, sendOptions) {
             // Static draft inspection reads its outputs; a model repair uses the original policy.
             validationAllowed: () => samePermissions() || approvedInPlace(),
           repairAllowed,
-            pauseConfirmed: () => Boolean(ctx.limitRequest) && !turnCancelled() && repairAllowed(),
+            pauseConfirmed: () => Boolean(ctx.limitRequest || ctx.run.stallPending || ctx.run.protocolPending) &&
+              !turnCancelled() && repairAllowed(),
             changed: () => ctx._emit({ kind: 'plugin-validation' }),
             repair: async prompt => {
               await ctx._promptComplete(prompt, { pluginRepair: true, canResume: repairAllowed });
@@ -375,20 +372,39 @@ async send(text, turnAttachments, sendOptions) {
             },
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
-          let completion, verifyDrawing = false;
-          const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
+          if (ordinaryChat && !files.length && !selectedSkills.names.length && !turn.modelRecovery &&
+              !ctx.opts.appContext && !ctx.handle.appPluginId && !ctx.opts.ephemeral) {
+            releaseSearch = require('./fresh-answer.cjs').prepare(ctx, inputPrepText);
+          }
+          let completion, verifyTarget;
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
-                fileCreation: ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
-                  !turn.modelRecovery && require('./edit-recovery.cjs').newFileRequest(inputPrepText),
+                // A replacement session must not replay a checked question
+                // as an ordinary model request after access was revoked.
+                ...(releaseSearch ? { canResume: () => false } : {}),
+                fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
-            verifyDrawing = !completion?.incomplete && drawingRequest &&
-              !stopped() && ctx.acc.status() === 'idle' && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
-            if (verifyDrawing && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
-              completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
-                { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
-              verifyDrawing = drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
+            ctx.questions?.end();
+            const finished = !completion?.incomplete && !stopped() && ctx.acc.status() === 'idle';
+            if (finished && turn.source === 'automation' && repairAllowed() && ctx.accessPolicy?.mode !== 'readonly' &&
+                !ctx.opts.readOnly && ctx.piSession.getActiveToolNames?.()?.includes('write')) {
+              const webpage = require('./automation-web-delivery.cjs');
+              const reply = webpage.pageReply(rawText, ctx.acc, initialFromMessage);
+              if (reply === 'source' && !ctx.acc.state.tools.slice(toolFrom).some(tool => tool.isError || tool.state === 'error')) {
+                completion = await ctx._promptComplete(webpage.correction,
+                  { images: [], canResume: () => !stopped() && repairAllowed() });
+              }
+              // Reuse the current-turn HTML validation after the file journal is finalized.
+              if (reply) verifyTarget = 'html';
+            }
+            if (finished && drawingTarget && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) {
+              verifyTarget = drawingTarget;
+              if (drawingRequest && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
+                completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
+                  { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
+                if (!drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) verifyTarget = '';
+              }
             }
           } catch (error) {
             const described = modelErrors.describe(error);
@@ -597,20 +613,23 @@ async send(text, turnAttachments, sendOptions) {
             goalMode: runAsGoal, request: rawText,
             pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
           });
-          deliveryResult = await pluginGate.finish({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
+          deliveryResult = await finishPluginGeneration({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
             recovering, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() });
-          if (verifyDrawing && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
+          if (verifyTarget && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
             // Finalize once so asynchronous media downloads and the ordinary
             // delivery archive share the same turn boundary and file receipts.
+            let missing = verifyTarget;
             const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
-              const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage, inputPrepText, stopped).catch(() => null);
-              if (!file || stopped()) return false;
+              const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
+                inputPrepText, stopped, verifyTarget).catch(() => null);
+              if (file?.missing) missing = file.missing;
+              if (!file || file.missing || stopped()) return false;
               if (file.link) ctx.handle.appendTaskMessage('assistant', file.link, [], '', 'drawing:' + ctx.desktopControlScope, ctx.prep.model.id);
               return true;
             });
             if (interrupted() || ctx.closed) return (deliveryResult = { ok: true, cancelled: true, manualStop: true });
             if (!stopped() && !verified) {
-              ctx.acc.markIncomplete('missing-image');
+              ctx.acc.markIncomplete(missing === 'image' ? 'missing-image' : 'missing-html');
               deliveryResult = { ok: false, failureKind: 'output-incomplete', retrySafe: false,
                 reason: ctx.acc.snapshot().statusText };
             }
@@ -638,7 +657,7 @@ async send(text, turnAttachments, sendOptions) {
               pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
             });
             if (stalled.recovering) {
-              return { ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() };
+              return await finishPluginGeneration({ ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() });
             }
             ctx.failedLastTurn = true;
             return {
@@ -658,7 +677,8 @@ async send(text, turnAttachments, sendOptions) {
               ctx._setHarness('execute', 'paused', reason);
               ctx._checkpoint('run.paused', { reason, cause: 'model-unavailable' });
             }
-            return { ok: false, failureKind: 'model-unavailable', retrySafe: true,
+            return { ok: false, failureKind: 'model-unavailable', phase: 'request',
+              code: modelRequestError.code || 'MODEL_UNAVAILABLE', retrySafe: true,
               requiresModelChange: true, failedModelName: turn.modelName ?? ctx.modelSelection.capture(),
               reason, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
           }
@@ -667,7 +687,7 @@ async send(text, turnAttachments, sendOptions) {
             pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
           });
           if (protocolRecovering) {
-            return { ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() };
+            return await finishPluginGeneration({ ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() });
           }
           if (ctx.limitRequest) {
             ctx.failedLastTurn = false;
@@ -677,7 +697,7 @@ async send(text, turnAttachments, sendOptions) {
               goalMode: runAsGoal, request: rawText,
               pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
             });
-            return { ok: true, paused: !recovering, recovering, snapshot: ctx._snapshot() };
+            return await finishPluginGeneration({ ok: true, paused: !recovering, recovering, snapshot: ctx._snapshot() });
           }
           ctx.failedLastTurn = true;
           if (runAsGoal) {
@@ -694,25 +714,37 @@ async send(text, turnAttachments, sendOptions) {
               ...require('../../core/token-quota').fields(e),
             modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
         } finally {
-          pluginGate?.dispose();
+          // An incomplete response or provider error can follow a successful
+          // file write. Retain the creator check without scheduling a repair
+          // or replacing the original error with a discovery failure.
+          try {
+            if (pluginGate && !gateFinished && pluginGate.canStart())
+              await finishPluginGeneration({ ok: false });
+          } catch { /* Preserve the provider result. */ }
+          finally { pluginGate?.dispose(); }
+          if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
+          releaseSearch?.();
           releaseReminder?.();
           releaseImageTool();
           releaseSetupTool();
-          try { restoreTools(); restoreSkills(); }
-          finally {
-            connectors?.cleanup();
-            if (pluginGrant && typeof pluginGrant.cleanup === 'function') pluginGrant.cleanup();
-            ctx.turnReadScope = undefined;
-            await ctx.finishTurnJournal(deliveryResult);
-            const capture = ctx._captureDirectDelivery(turn, deliveryResult);
-            if (capture) await capture;
-            ctx.inFlight = false;
-            ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
-            queueMicrotask(ctx._drainTurns);
-          }
+          ctx.questions?.end();
+          try { restoreTools(); } finally { restoreSkills(); }
+        }
+      } finally {
+        // Preflight can fail after issuing a grant, before a Pi turn exists.
+        selection?.cleanup?.();
+        if (started) {
+          ctx.turnReadScope = undefined;
+          await ctx.finishTurnJournal(deliveryResult);
+          const capture = ctx._captureDirectDelivery(turn, deliveryResult);
+          if (capture) await capture;
+          ctx.inFlight = false;
+          ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
+          queueMicrotask(ctx._drainTurns);
         }
       }
+    }
   };
 }
 module.exports = { create };

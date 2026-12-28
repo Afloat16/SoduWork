@@ -9,10 +9,6 @@
   padding:2px 9px;white-space:nowrap}
 .repo-cap.on{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent);
   background:color-mix(in srgb,var(--ok) 8%,transparent)}
-/* Post-execution repository, merge-target, and workspace fields. */
-.repo-auto{margin-top:10px;padding:10px;border-radius:10px;background:var(--surface-2);
-  border:1px solid var(--line)}
-.repo-auto .f-lbl{margin-bottom:8px}
 
 /* Align fixed-width field labels with external-platform field inputs. */
 .fm-row{display:flex;align-items:center;gap:10px;margin-bottom:6px}

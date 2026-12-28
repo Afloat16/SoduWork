@@ -270,7 +270,7 @@ test('an observed replay cannot turn a retained genuine failure into a recoverab
   assert.equal(f.store.get(row.id).status, 'unreachable');
 });
 
-test('terminal outcome recovery requires the owning account even when another account can read the ordinary chat', async t => {
+test('desktop recovery uses a verified local terminal outcome across accounts without changing its creator', async t => {
   const f = await fixture(t), row = f.rows[0];
   await f.history.register([{ ...row, state: 'failed', status: 'failed',
     creator: { account: 'one', hub: f.actor.hub }, runtimeUnavailable: true,
@@ -279,11 +279,17 @@ test('terminal outcome recovery requires the owning account even when another ac
       state: 'completed', status: 'idle' } }]);
   f.setIdentity(tokens.identity('two'));
   await f.history.projectRows(f.rows);
-  assert.ok((await f.states()).some(([id,state])=>id===row.id&&state==='failed'));
-  assert.equal(f.store.get(row.id).state, 'failed');
-  f.setIdentity(f.actor);
+  assert.ok((await f.states()).some(([id,state])=>id===row.id&&state==='completed'));
+  const recovered = f.store.get(row.id);
+  assert.equal(recovered.state, 'completed');
+  assert.equal(recovered.creator.account, 'one');
+  assert.equal(recovered.executionOutcome.owner, 'one');
+  const other = f.rows[1];
+  await f.history.register([{ ...other, state: 'failed', status: 'failed', creator: recovered.creator,
+    runtimeUnavailable: true, runtimeFailure: recovered.runtimeFailure,
+    executionOutcome: { ...recovered.executionOutcome, owner: 'two' } }]);
   await f.history.projectRows(f.rows);
-  assert.equal(f.store.get(row.id).state, 'completed');
+  assert.equal(f.store.get(other.id).state, 'failed', 'a different account cannot supply the original runtime outcome');
 });
 
 test('a concurrent genuine failure wins over an older lifecycle repair', async t => {
@@ -386,4 +392,67 @@ test('a local index read started after completion cannot restore a stale spinner
   };
   assert.equal(await read(running), 'completed');
   assert.equal(await read({ ...running, at:120 }), 'running');
+});
+
+test('a recovered local turn stays completed across repeated reads of its earlier failure', async () => {
+  const { ctx, api, finish } = sidebarFixture(true);
+  const failure = { id: 'chat', ref: 'native', title: 'Build a plugin', at: 100, count: 2,
+    state: 'failed', status: 'unreachable', localReplica: true };
+  api.setChats([failure]);
+  const completed = { id: 'chat', ref: 'native', title: failure.title, at: 100, count: 3,
+    state: 'completed', status: 'idle', live: true };
+  api.updateChatState({ sessionId: 'chat', presence: completed });
+  const read = async row => {
+    const loading = api.refreshLocalHistory();
+    await Promise.resolve();
+    finish({ ok: true, chats: [row], localCatalog: { workspace: 'fixture:one', revision: 1, items: [{ id: 'chat' }] } });
+    assert.equal(await loading, true);
+    return ctx.chatItems[0];
+  };
+  for (const old of [failure, failure, { ...failure, at: 90, count: 3 }]) {
+    const row = await read(old);
+    assert.equal(chatState(row), 'completed');
+    assert.equal(row.status, 'idle');
+  }
+  for (const fresh of [{ ...failure, count: 3 }, { ...failure, at: 120 }, { ...failure, ref: 'different' }]) {
+    api.updateChatState({ sessionId: 'chat', presence: completed });
+    assert.equal(chatState(await read(fresh)), 'failed');
+  }
+});
+
+test('a device history page preserves recovery only for the same local run', async t => {
+  const { app, store } = await fixture(t);
+  const reader = require('../main/conversation/desktop-history-reader.cjs').create({
+    app, store, session: {}, trusted: () => true,
+  });
+  const { ctx, api, finish } = sidebarFixture(true);
+  const failure = { id: 'chat', title: 'Build a plugin', ref: 'private-run-one', adapterId: 'pi',
+    state: 'failed', status: 'unreachable', at: 100, count: 2 };
+  const read = async (changes = {}) => {
+    await store.register([{ ...failure, ...changes }]);
+    const loading = api.refreshLocalHistory();
+    const page = await reader.list({}, {});
+    assert.equal(page.chats.find(row => row.id === 'chat').ref, undefined);
+    assert.doesNotMatch(JSON.stringify(page), /private-run-/);
+    finish(page);
+    assert.equal(await loading, true);
+    return chatState(ctx.chatItems.find(row => row.id === 'chat'));
+  };
+  assert.equal(await read(), 'failed');
+  const source = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
+  const ipc = { _app: app, conversationTitles: require('../main/conversation/titles'),
+    eventPublication: require('../main/pi-session/event-publication') };
+  vm.runInNewContext(source.slice(source.indexOf('function _send('), source.indexOf('function _publish(')), ipc);
+  const win = { isDestroyed: () => false, webContents: { send: (_, event) => api.updateChatState(event) } };
+  const completed = { ...failure, state: 'completed', status: 'idle', live: true, count: 3 };
+  const recover = () => ipc._send(win, { sessionId: 'chat', ref: failure.ref, historyRow: () => completed },
+    { kind: 'settled' }, {}, false);
+  recover();
+  assert.equal(await read(), 'completed');
+  assert.equal(await read(), 'completed');
+  assert.equal(await read({ ref: 'private-run-two' }), 'failed');
+  recover();
+  assert.equal(await read({ at: 110 }), 'failed');
+  recover();
+  assert.equal(await read({ count: 3 }), 'failed');
 });

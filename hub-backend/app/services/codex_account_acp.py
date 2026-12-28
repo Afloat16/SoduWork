@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 TRANSPORT_KEY = "_codexTransport"
 TRANSPORT = "account-acp-v1"
 PACKAGE = "@agentclientprotocol/codex-acp"
+BROKEN_ADAPTER = "Codex 安全权限适配器不完整，请在 Agent 管理中修复 Codex 后重试。"
 MISSING_ADAPTER = ("Codex 缺少安全权限适配器，请在 Agent 管理中更新 Codex 后重试。"
                    "个人账号和企业 Codex Harness 的模型配置保持独立。")
 LEGACY_MESSAGE = ("这条 Codex 历史会话使用旧版权限通道。请先切换到其他 Agent，"
@@ -29,10 +31,65 @@ def adapter_owner(selected: str) -> str:
     return "codex" if agent_environments.under(selected, agent_environments.prefix("codex")) else "codex-harness"
 
 
+def managed_adapter(selected: str) -> bool | None:
+    """True/False for known npm launchers only. Preserve opaque user wrappers.
+
+    Propagate access failures so inventory can distinguish unknown from broken.
+    """
+    from . import agent_npm_runtime as npm
+    from .agent_installation import _standard_npm_shim
+    shim = Path(selected).absolute()
+    if shim.name not in {"codex-acp.cmd", "codex-acp"}:
+        return None
+    for owner in ("codex", "codex-harness", ""):
+        prefix = Path(npm.private_prefix(key=owner, shared=not owner))
+        if shim.parent != Path(npm.private_bin_dir(str(prefix))):
+            continue
+        if prefix.resolve(strict=True) != prefix or shim.parent.resolve(strict=True) != shim.parent:
+            return None
+        package = Path(npm.private_root(key=owner, shared=not owner)) / PACKAGE
+        if package.resolve() != package or (package / "package.json").is_symlink():
+            return None
+        try:
+            info = json.loads((package / "package.json").read_text(encoding="utf8"))
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            info = None
+        bins = info.get("bin") if isinstance(info, dict) and info.get("name") == PACKAGE else None
+        entry = bins.get("codex-acp") if isinstance(bins, dict) else bins
+        target = package / entry if isinstance(entry, str) and entry and "\0" not in entry else None
+        if target and not target.resolve().is_relative_to(package):
+            target = None
+        if shim.is_symlink():
+            actual = shim.resolve()
+            if not actual.is_relative_to(package):
+                return None
+        else:
+            with shim.open("rb") as stream:
+                content = stream.read(65537)
+            legacy = b'@echo off\nnode "%~dp0node_modules\\@agentclientprotocol\\codex-acp\\dist\\index.js" %*'
+            default = package / "dist/index.js"
+            if content.replace(b"\r\n", b"\n").strip() == legacy or _standard_npm_shim(shim, default):
+                actual = default
+            elif target and _standard_npm_shim(shim, target):
+                actual = target
+            else:
+                return None
+        if not target or actual != target or target.resolve() != target:
+            return False
+        try:
+            with target.open("rb") as stream:
+                return bool(stream.read(1))
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            return False
+    return None
+
+
 def runtime_issue(selected: str | None = None) -> str:
     selected = adapter_bin() if selected is None else selected
     if not selected:
         return MISSING_ADAPTER
+    if managed_adapter(selected) is False:
+        return BROKEN_ADAPTER
     from . import agent_npm_runtime
     issue = agent_npm_runtime.node_env(adapter_owner(selected), executable=selected)
     return str((issue or {}).get("why") or "")

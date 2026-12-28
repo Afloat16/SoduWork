@@ -219,7 +219,7 @@ async def _automation(session: AsyncSession) -> dict:
             models.AiSchedule.enabled.is_(True)))).scalar() or 0
     run_rows = (await session.execute(
         select(models.AiScheduleRun.state, func.count()).where(
-            models.AiScheduleRun.started_at >= d7
+            models.AiScheduleRun.started_at >= d7, models.AiScheduleRun.state != "skipped"
         ).group_by(models.AiScheduleRun.state))).all()
     states = {state: count for state, count in run_rows}
     failed = int(states.get("failed") or 0)
@@ -314,7 +314,7 @@ async def _trend(session: AsyncSession) -> list[dict]:
         func.sum(case((state == "succeeded", 1), else_=0)),
         func.sum(case((state == "failed", 1), else_=0)),
         func.sum(case((terminal, 0), else_=1))).where(
-        models.AiScheduleRun.started_at >= start, models.AiScheduleRun.started_at < end
+        state != "skipped", models.AiScheduleRun.started_at >= start, models.AiScheduleRun.started_at < end
     ).group_by(run_day))).all()
     for day, count, completed, succeeded, failed, running in run_rows:
         buckets[str(day)].update(automationRuns=int(count), automationCompleted=int(completed),

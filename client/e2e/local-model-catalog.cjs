@@ -142,7 +142,7 @@ if (typeof electron === 'string') {
         onModelsChanged:fn=>{ipcRenderer.on('models-changed',fn);return ()=>ipcRenderer.removeListener('models-changed',fn)},
         closeDeskWindow:()=>{closeDeskWindowCalls++},
         getCloseDeskWindowCalls:()=>closeDeskWindowCalls});`);
-    const styles = ['theme/variables.css', 'components/panels/panels-schedules.css', 'components/panels/panels-agents.css',
+    const styles = ['theme/variables.css', 'theme/buttons.css', 'components/panels/panels-schedules.css', 'components/panels/panels-agents.css',
       'components/panels/panels-connections.css', 'components/panels/model-capabilities.css',
       'components/workspace/workspace-shell.css', 'components/workspace/workspace-page-layout.css', 'desk-window.css',
       'theme/workspace-experience.css', 'theme/workspace-page-heads.css'];
@@ -180,6 +180,8 @@ if (typeof electron === 'string') {
     await js(human.slice(human.indexOf('function _humanErr('), human.indexOf('/* Speech bubbles. */')));
     await click('#mdAddInline'); localId = await js('document.querySelector("[data-pname]").dataset.pname');
     assert.equal(await selectedTab(), 'connection', 'new providers open at the connection form');
+    assert.equal(await js('document.querySelector(".md-nav-item.is-selected .cfg-nav-copy b").textContent'), '未命名服务');
+    assert.equal(await js('document.querySelector("[data-pdelete]").textContent'), '取消添加');
     await fill('[data-pname]', 'Synthetic local service'); await selectTab('models'); await click('#mdSave');
     await until('!_mdSaveFlight && document.getElementById("md-url-error")?.textContent === "请填写 API 地址"');
     assert.equal(await js('notices.includes("请填写 API 地址")'), false);
@@ -191,12 +193,14 @@ if (typeof electron === 'string') {
     await js('closeModelsPanel(); openModelsPanel()'); await until('_mdLoadState === "ready"');
     assert.equal(await js('document.querySelector("[data-pname]").value'), 'Synthetic local service');
     assert.equal(await js('document.querySelector("#mdSave").disabled'), false);
-    assert.equal(await js('document.querySelector("#mdSave").textContent'), '保存');
+    assert.equal(await js('document.querySelector("#mdSave").textContent'), '保存全部设置');
     assert.equal(store.get().providers.length, 0);
     record('An incomplete service reports its field error and remains unsaved after reopening without a durable write');
     await fill('[data-purl]', 'http://127.0.0.1:1/v1');
-    await fill('[data-pkey]', key); await selectTab('models'); await click('[data-mdeditor] summary');
-    await fill('[data-padd]', 'shared-model'); await fill('[data-mdlabel]', 'Local model'); await click('[data-madd]');
+    await fill('[data-pkey]', key); await selectTab('models');
+    assert.equal(await js('document.querySelector("[data-mdeditor]")'), null);
+    await click('[data-mdsetup]');
+    assert.equal(await selectedTab(), 'connection');
     assert.equal(store.get().revision, 0, 'Add model cannot save a service draft');
     await assertLocalCount(0);
     await selectTab('connection');
@@ -205,11 +209,16 @@ if (typeof electron === 'string') {
     await until('_mdLoadState==="ready"&&!_mdSaveFlight&&_mdData.localRevision===1');
     assert.equal(await selectedTab(), 'models', 'first save opens the model list');
     assert.equal(store.get().myModels.length, 0, 'Saving the service leaves the model form unsubmitted');
-    assert.equal(await js('document.querySelector("[data-padd]").value'), 'shared-model');
-    assert.equal(await js('document.querySelector(".md-pi-guidance b").textContent'), '本地 Pi 可选的对话模型：0 个');
-    assert.equal(await js('document.activeElement.dataset.mdaddchat'), localId, 'first save reveals the next action');
-    await click('[data-mdaddchat]');
+    assert.equal(await js('document.querySelector("[data-padd]").value'), '');
+    assert.match(await js('document.querySelector("#md-models-panel").innerText'), /还没有添加模型/);
+    assert.equal(await js('document.querySelectorAll("[data-mdadd]").length'), 1);
+    assert.ok(await js('document.querySelector(".md-tab-row [data-mdadd]").offsetWidth > 0'));
+    await shot('empty-model-list');
+    assert.equal(await js('document.activeElement.dataset.mdadd'), localId, 'first save reveals the next action');
+    await click('[data-mdadd]');
+    assert.equal(await js('document.querySelector(".md-empty-list").offsetHeight'), 0);
     assert.equal(await js('document.activeElement.dataset.padd'), localId);
+    await fill('[data-padd]', 'shared-model'); await fill('[data-mdlabel]', 'Local model');
     assert.equal(await js('document.querySelector("[data-paddtype]").value'), 'chat');
     composer = new BrowserWindow({ show: false, webPreferences: {
       session: win.webContents.session, preload, sandbox: true, contextIsolation: true, backgroundThrottling: false } });
@@ -245,16 +254,14 @@ if (typeof electron === 'string') {
     await selectTab('connection');
     assert.equal(await js('document.querySelector("[data-pkey]").value'), '');
     await selectTab('models');
-    await click('[data-mdedit]'); await fill('[data-mdlabel]', 'Edited local label'); await click('[data-madd]');
+    await click('[data-mdedit]'); await fill('[data-mdlabel]', 'Edited local label'); await click('[data-madd]'); await saved(3);
     assert.equal(await js('_mdMyModels.find(row=>row.localOnly).label'), 'Edited local label');
-    await click('#mdSave'); await saved(3);
     assert.equal(store.get().myModels[0].label, 'Edited local label');
     record('Reload and same-ID editing retain one local row without treating its mirror as a duplicate');
 
-    await click('[data-mdedit]'); await fill('[data-padd]', 'renamed-local-model'); await click('[data-madd]');
+    await click('[data-mdedit]'); await fill('[data-padd]', 'renamed-local-model'); await click('[data-madd]'); await saved(4);
     await assertLocalCount(1);
     assert.equal(await js('document.querySelector(".md-model-list").textContent.includes("shared-model")'), false);
-    await click('#mdSave'); await saved(4);
     assert.equal(store.get().myModels[0].name, 'renamed-local-model');
     await js('document.querySelector(".md-model-row").scrollIntoView({block:"center"})'); await delay(80);
     await shot('local-model-single-row');
@@ -282,6 +289,7 @@ if (typeof electron === 'string') {
     await click('[data-mdselect="' + localId + '"]'); await selectTab('models'); await click('[data-mdedit]');
     await fill('[data-mdlabel]', 'Draft for removed model');
     await js('window.removedEditor=document.querySelector("[data-mdeditor]");window.removedApply=removedEditor.querySelector("[data-madd]");');
+    await click('[data-mdcancel]');
     holdLocalSaves = true; await click('[data-mdel]'); await waitForLocalSave();
     assert.equal(store.get().revision, 4, 'the deletion has not reached the production store');
     assert.equal(store.get().myModels.length, 1);
@@ -306,17 +314,19 @@ if (typeof electron === 'string') {
     record('Deleting the edited model clears its draft, rejects detached callbacks during save and stays removed after reopening');
 
     for (const name of ['retained-model', 'removed-sibling']) {
-      await click(name === 'retained-model' ? '[data-mdaddchat]' : '[data-mdeditor] summary');
+      await click('[data-mdadd]');
       await fill('[data-padd]', name); await click('[data-madd]');
     }
     await until('_mdLoadState==="ready"&&!_mdDirty&&_mdData.localRevision===7');
     await assertLocalCount(2);
     await click('[data-mdedit="' + localId + '|0"]'); await fill('[data-mdlabel]', 'Retained unsaved label');
-    await click('[data-mdel="' + localId + '|1"]'); await saved(8);
+    await click('[data-mdel="' + localId + '|1"]'); await until('_mdLoadState==="ready"&&!_mdDirty&&_mdData.localRevision===8');
+    assert.equal(await js('document.querySelectorAll(".md-inline-edit").length'), 1);
+    assert.equal(await js('document.querySelectorAll(".md-model-row").length'), 0);
     assert.equal(await js('document.querySelector("[data-padd]").value'), 'retained-model');
     assert.equal(await js('document.querySelector("[data-mdlabel]").value'), 'Retained unsaved label');
     assert.equal(await js(`_mdDrafts.get(${JSON.stringify(localId)}).original`), 'retained-model');
-    await click('[data-madd]'); await click('#mdSave'); await saved(9);
+    await click('[data-madd]'); await saved(9);
     assert.equal(store.get().myModels[0].label, 'Retained unsaved label');
     record('Deleting another row preserves the current edit draft and its unsaved fields through save and reload');
 

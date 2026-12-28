@@ -70,6 +70,7 @@
     const sources = [{ id: 'actions', categories: ['actions'], peek: () => ({ rows: actions() }), load: async () => ({ rows: actions() }) }];
     const chatRows = (items, query) => items.map(item => row('chats', item, {
         text: String(item.text || item.summary || ''), messageIndex: item.messageIndex, searchQuery: query, serverMatched: item.serverMatched === true,
+        ...(item.deviceHistory === true ? { deviceHistory: true, pageRevision: item.pageRevision } : {}),
         source: global.WorkspaceShell?.projectForChat?.(item.id)?.name || t('会话'),
       }));
     const historyRows = () => {
@@ -87,7 +88,9 @@
           return result;
         }).then(result => {
           successful = true; metadata = chatRows(result.items || result.chats || [], query);
-          partial ||= result.nextOffset != null || result.partial === true || (!!query && (result.items || result.chats || []).some(item => item.cloud || (item.adapterId && item.adapterId !== 'pi'))); publish();
+          partial ||= (result.nextOffset !== undefined && result.nextOffset !== null) || result.partial === true ||
+            (!!query && (result.items || result.chats || []).some(item =>
+              !item.deviceHistory && (item.cloud || (item.adapterId && item.adapterId !== 'pi')))); publish();
         }).catch(() => { partial = true; }),
         query && native.search ? native.search(query).then(result => {
           if (result?.ok === false) throw Error('SEARCH_HISTORY_UNAVAILABLE');
@@ -150,11 +153,13 @@
   async function open(result) {
     const owner = scope(), route = (...args) => global.WorkspaceHost.open(...args);
     if (result.type === 'chats') {
-      await route('create', { tab: 'chat', chatId: result.id, chatTitle: result.title,
+      const opened = await route('create', { tab: 'chat', chatId: result.id, chatTitle: result.title,
+        ...(result.deviceHistory === true ? { deviceHistory: true } : {}),
         ...(Number.isSafeInteger(result.messageIndex) ? { restoreReadingPosition: false } : {}) });
-      if (Number.isSafeInteger(result.messageIndex) && owner === scope()) {
+      if (opened !== false && Number.isSafeInteger(result.messageIndex) && owner === scope()) {
         await global.NativeChat?.revealSearchMatch?.(result.searchQuery,
-          () => owner === scope() && global.WorkspaceShell?.activeChatId === result.id);
+          () => owner === scope() && global.WorkspaceShell?.activeChatId === result.id,
+          result.deviceHistory ? { messageIndex: result.messageIndex, pageRevision: result.pageRevision } : undefined);
       }
     } else if (result.type === 'projects') global.WorkspaceShell.openSearchProject(result.id);
     else if (result.type === 'tasks') await route('history', { requirementId: result.id });

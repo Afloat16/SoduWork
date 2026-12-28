@@ -1,6 +1,6 @@
 'use strict';
 // Uses the same per-turn MCP files, cleanup and redaction lease as normal plugin grants.
-const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path');
 const processGrants = require('../agent-runtime/process-grants');
 const sources = new WeakMap();
 const turnBindings = new WeakMap();
@@ -92,16 +92,21 @@ async function extend({ app, ref, connection, base }) {
   const grants = require('./plugin-grant');
   const root = grants._grantRoot(app);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = base?.configFile || path.join(root, 'app-' + crypto.randomBytes(12).toString('hex') + '.json');
+  const files = grants.leaseFiles(app);
+  const file = base?.configFile || files.create(root);
   let proxy;
+  function cleanup() {
+    proxy?.cleanup();
+    try { base?.cleanup?.(); }
+    finally { grants.removeConfig(app, file); }
+  }
   try {
     proxy = await require('./app-mcp-proxy.cjs').create({ ...connection,
       readCurrent: connection.readCurrent || (() => connection) });
-    const config = base?.configFile ? JSON.parse(fs.readFileSync(file, 'utf8')) : { servers: {} };
+    const config = base?.configFile ? files.load(file) : { servers: {} };
     config.servers[connection.server] = { type: 'http', appLease: true, url: proxy.url,
       headers: { Authorization: 'Bearer ' + proxy.token }, toolTimeoutSeconds: 300 };
-    fs.writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
-    try { fs.chmodSync(file, 0o600); } catch (_) {}
+    files.save(file, config, Boolean(base?.configFile));
     const bridge = grants._bridgePath(app), q = value => JSON.stringify(String(value).replace(/\\/g, '/'));
     const viewer = path.join(path.dirname(bridge), 'app-view.mjs');
     const viewGuide = connection.inspect && fs.existsSync(viewer) ? [
@@ -131,11 +136,11 @@ async function extend({ app, ref, connection, base }) {
       guide: [base?.guide, guide,
         'MCP 凭据由宿主读取应用已保存的接入参数，与页面登录会话独立，可并发使用；无需打开页面或让用户发消息续租。HTTP 401 表示凭据或授权校验失败，按实际错误报告，不猜测为定时租约过期。',
       ].filter(Boolean).join('\n\n'),
-      cleanup: () => { proxy?.cleanup(); if (base?.cleanup) base.cleanup(); else grants.removeConfig(app, file); },
+      cleanup,
       redact: value => (base?.redact ? base.redact(value) : String(value || ''))
         .split(connection.token).join('[已隐藏凭据]').split(proxy.token).join('[已隐藏凭据]'),
     }, [...(base?.[processGrants.REDACTIONS] || []), ...[connection.token, proxy.token,...(connection.redactions || [])]
       .map(value => ({ value, replacement: '[已隐藏凭据]' }))]);
-  } catch (error) { proxy?.cleanup(); if (base?.cleanup) base.cleanup(); else grants.removeConfig(app, file); throw error; }
+  } catch (error) { cleanup(); throw error; }
 }
 module.exports = { context, forSession, extend, guardSend, bind, unbind, nativePluginId };

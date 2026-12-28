@@ -148,6 +148,27 @@ app.whenReady().then(async () => {
   await win.loadFile(file);
   await js("SoduWorkAPI.taskStorageKey=()=> 'fixture'; SoduWorkAPI.myModels=async()=>({usable:[{name:'fixture-model'}]}); void 0");
 
+  // The sidebar opens the bounded text page first, then requests its native
+  // view without a send. Hold the second IPC to exercise the actual handoff.
+  const desktop = require('../main/conversation/desktop-history-reader.cjs').create({ app, session, store,
+    trusted: event => event.sender === win.webContents, cards: async () => ({ cards: [] }) });
+  ipcMain.handle('pi-session-read-local', (event, id, options) => desktop.request(event, id, options));
+  const pendingView = Promise.withResolvers();
+  nextOpen = () => pendingView.promise;
+  assert.equal(await js(`window.WorkspaceNavigation={consumeApplicationRoute:()=>true};
+    NativeChat.enter('', 'history-medium', {passiveHistory:true, applicationRoute:{deviceHistory:true}})`), true);
+  await until(contains(list, marker('history-medium', 301)), 'Device text is readable before the detail view resolves');
+  assert.equal(await js('NativeChat.sessionInfo().devicePage'), true);
+  assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
+  await js("document.querySelector('#nchatInput').focus()");
+  await win.webContents.insertText('Next draft');
+  pendingView.resolve();
+  await until(contains('.nturn-summary', '23s'), 'The selected archive restores elapsed time without a click');
+  assert.equal(nextOpen, null);
+  assert.equal(await js("document.querySelector('#nchatInput').value"), 'Next draft');
+  assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
+  await js("delete window.WorkspaceNavigation; NativeChat.reset(); void 0");
+
   for (const row of rows) {
     assert.equal(await enter(row.id), true);
     await until(contains(list, marker(row.id, row.count - 1)), 'Latest message visible');
@@ -200,13 +221,16 @@ app.whenReady().then(async () => {
               const column=document.querySelector('.nchat-archive').getBoundingClientRect(), rect=bubble.getBoundingClientRect();
               const files=message.querySelector('.nuser-atts')?.getBoundingClientRect();
               return {width:column.width,rightGap:column.right-rect.right,bubbleWidth:rect.width,
-                maxRatio:message.classList.contains('long') ? 0.88 : 0.8,
+                long:message.classList.contains('long'), columnWidth:message.closest('.nchat-main').clientWidth,
                 attachmentRightGap:files?column.right-files.right:null,
                 rowDisplay:getComputedStyle(row).display};
             })()`);
             const context = JSON.stringify({ width, index, expanded, ...geometry });
             assert.ok(Math.abs(geometry.rightGap) <= 1, 'Historical prompts align to the right: ' + context);
-            assert.ok(geometry.bubbleWidth <= geometry.width * geometry.maxRatio + 1, 'Historical prompts retain width limits: ' + context);
+            // Long prompts follow the chat column's compact layout, including in the archive.
+            const longLimit = geometry.columnWidth <= 520 ? 0.96 : 0.88;
+            const maxRatio = geometry.long ? longLimit : 0.8;
+            assert.ok(geometry.bubbleWidth <= geometry.width * maxRatio + 1, 'Historical prompts retain width limits: ' + context);
             assert.equal(geometry.rowDisplay, 'block', 'Message owners retain the original block layout');
             if (index === 4) {
               assert.notEqual(geometry.attachmentRightGap, null, 'The historical attachment remains visible');

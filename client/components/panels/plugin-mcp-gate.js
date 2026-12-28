@@ -129,7 +129,7 @@
     options.setCatalog(catalog);
     const company = new Set(catalog.enabledCompany || []);
     const available = new Set([
-      ...(catalog.personal || []).filter(row => row.enabled).map(row => String(row.name || '')),
+      ...(catalog.personal || []).filter(row => row.enabled && !global.SoduWorkConnectorTags?.isManaged?.(row.templateKey)).map(row => String(row.name || '')),
       ...(catalog.company || []).filter(row => company.has(row.name)).map(row => String(row.name || '')),
     ]);
     const missing = required.filter(name => !available.has(name));
@@ -143,6 +143,10 @@
     };
     options.say('「' + String(item.name || '这个插件') + '」还需要连接 ' + missing.join('、'));
     const existing = (catalog.personal || []).find(row => sameName(row.name, name));
+    if (global.SoduWorkConnectorTags?.isManaged?.(existing?.templateKey)) {
+      options.say('企业授权连接仅限在普通对话中只读使用。');
+      return false;
+    }
     if (existing) {
       options.openEditor(existing, null, { onSaved: resumeWhenEnabled });
       return false;

@@ -125,6 +125,9 @@ test('execution status distinguishes an empty queue from an unavailable runtime 
   assert.match(status([], [], 'execute'), /暂无.*认领/);
   assert.match(status([{ ...task, repoId: '' }], [], 'execute'), /交付方式/);
   assert.match(status([task], [], 'execute'), /待启动/);
+  const pending = {...job, status:'waiting', preflightCode:'BRANCH_UNAVAILABLE', retryAt:Date.now()+30000};
+  assert.match(status([task], [pending], 'execute'), /远端分支.*自动重试/);
+  assert.match(status([task], [{...job,preflightCode:'ISSUE_CLOSED'}], 'execute'), /Issue 已关闭/);
   queue.reason = () => '所选底座未就绪，请检查安装和登录状态';
   assert.match(status([task], [job], 'execute'), /所选底座未就绪/);
   queue.reason = () => '';
@@ -197,12 +200,15 @@ test('a Runner review keeps its selected adapter through restoration and the Hub
   assert.equal(restored.acceptanceSession.acceptanceAdapterId, adapterId);
   const { turn } = f.sent[0];
   await turn.beforeTurn();
-  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'reject', summary: '字数不足',
+  const snapshot = f.handle.snapshot();
+  f.handle.snapshot = () => ({ ...snapshot, activePlugins: ['checker'] });
+  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'reject', summary: '字数不足', pluginId: 'from-report',
     checks: [{ criterion: 'c1', result: 'fail', evidence: '正文仅 20 字' }] }));
   assert.equal((await turn.afterTurn('completed')).verdict, 'rejected');
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].body.report.verdict, 'reject');
   assert.equal(f.writes[0].body.execution.agent, adapterId);
+  assert.equal(f.writes[0].body.execution.pluginId, 'checker');
   assert.equal(f.writes[0].body.artifactVersionId, f.task.reviewArtifactId);
 });
 

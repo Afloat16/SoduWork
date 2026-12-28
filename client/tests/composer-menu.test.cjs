@@ -14,6 +14,8 @@ function composer(){
 
 function creationMenu(activeChat = true) {
   const { window, context, api } = composer();
+  for (const file of ['core/creator-registry', 'components/panels/package-creators', 'components/panels/mcp-studio-creator'])
+    vm.runInContext(read(file + '.js'), context);
   const calls = [], disabled = new Set();
   const node = () => ({
     dataset: {}, children: [], listeners: {},
@@ -28,7 +30,7 @@ function creationMenu(activeChat = true) {
   window.SoduWorkCapabilities = { openPlatform: key => calls.push(['auth', key]) };
   api.bindCreation(button, menu, close, {
     onCreate: (kind, brief) => calls.push([kind, brief]),
-    ...(activeChat ? { scope: () => state.session, isConnecting: () => state.connected } : {}),
+    ...(activeChat ? { scope: () => state.session, activeCreator: () => state.connected ? 'connector' : undefined } : {}),
   });
   function open() {
     button.listeners.pointerdown?.();
@@ -88,9 +90,9 @@ test('Agent label retains popup semantics without a decorative chevron',()=>{
  assert.match(api.contextButton({id:'permission',popup:true}),/class="wc-chevron"/);
 });
 
-test('existing workspace uses a static label while the new-draft workspace remains a picker',()=>{
+test('read-only context labels remain inert and the new-draft workspace remains a picker',()=>{
  const {api}=composer();
- const label=api.contextButton({id:'nchatWd',valueId:'nchatWdName',label:'Work location',value:'saved-folder',readOnly:true});
+ const label=api.contextButton({id:'context',valueId:'contextName',label:'Context',value:'Saved',readOnly:true});
  assert.match(label,/^<span class="wc-context-button wc-context-static"/);
  assert.doesNotMatch(label,/<button|tabindex|aria-haspopup/);
  const picker=api.contextButton({id:'cpWorkspace',label:'Work location',popup:true});
@@ -187,10 +189,12 @@ test('pending plugin send is fenced to its original view, account and execution 
  assert.match(preparation,/await global\.ComposeModelPicker\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _capabilityPromise\.catch\(\(\) => \{\}\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _pluginSelectTask;\s*await global\.ComposeRuntime\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
- const view={_composeViewSeq:1,_submittingView:null};
+ let dismissals=0;
+ const view={_composeViewSeq:1,_submittingView:null,_pluginMention:{dismissQuestions(){dismissals++;}}};
  const advance=source.slice(source.indexOf('  function advanceStarterView()'),source.indexOf('  function _leaveStarterForHistory()'));
  vm.runInNewContext(advance+'\nadvanceStarterView();',view);
  assert.equal(view._composeViewSeq,2,'leaving a starter invalidates its pending submission');
+ assert.equal(dismissals,1,'leaving a starter clears the pending questions');
 });
 test('delete action is visible in the chat menu and preserves the existing delete handler',()=>{
  const source=read('components/workspace/workspace-shell.js');
@@ -202,4 +206,23 @@ test('delete action is visible in the chat menu and preserves the existing delet
  const css=read('components/workspace/workspace-shell.css');
  assert.match(css,/\.ws-chat-delete svg\{width:17px;height:17px;stroke-width:1\.5\}/);
  assert.match(css,/\.ws-chat-menu \.ws-chat-delete\{width:100%;height:auto/);
+});
+
+test('invalid shortcut lists do not hide creation actions or run stale callbacks', () => {
+  const chat = creationMenu(), registry = chat.window.SoduWorkCreatorRegistry;
+  chat.state.connected = true;
+  const old = registry.get('connector');
+  for (const shortcuts of [() => { throw Error(); }, async () => { throw Error(); }, () => [null]]) {
+    registry.remove(registry.get('connector'));
+    registry.register({ ...old, shortcuts });
+    assert.deepEqual(Object.keys(chat.open()), ['plugin', 'skill', 'connector']);
+    chat.menu.hidden = true;
+  }
+  registry.remove(registry.get('connector'));
+  let callback;
+  registry.register({ ...old, shortcut(item, create) { callback = create; } });
+  chat.open().dingtalk.listeners.click();
+  chat.state.session = 'other';
+  callback('connector', 'stale');
+  assert.deepEqual(chat.calls, []);
 });

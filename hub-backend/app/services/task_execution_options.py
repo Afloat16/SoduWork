@@ -391,7 +391,7 @@ async def build(
     preferred_kind = str(
         project_defaults.get("agentKind") or (flow or {}).get("agentKind") or "")
     preferred_cli = agent_naming.cli_key(preferred_kind.split(":", 1)[-1])
-    default_id = str((ai_exec.default_assignee(ctx) or {}).get("id") or "")
+    default_id = str((ai_exec.default_assignee(ctx, roster=roster) or {}).get("id") or "")
     default_cli = preferred_cli or agent_naming.cli_key(default_id.split(":", 1)[-1])
     available_substrates = [item for item in substrates if item["available"]]
     substrate = next(

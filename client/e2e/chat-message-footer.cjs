@@ -58,6 +58,8 @@ if (typeof electron === 'string') {
         preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true } });
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, callback) => callback({ cancel: true }));
       win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => callback(permission.startsWith('clipboard')));
+      ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
+      ipcMain.handle('pi-session-runtimes', () => ({ ok: true, runtimes: [{ id: 'pi' }], availableRuntimes: [{ id: 'pi' }] }));
       ipcMain.handle('pi-session-open', () => ({ ok: true, ref: 'footer', sessionId: 'footer', adapterId: 'pi', displayName: 'Pi', cwd: profile, model: { label: 'Fixture model' }, snapshot }));
       ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot }));
       for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
@@ -106,8 +108,10 @@ if (typeof electron === 'string') {
             const badges=message.querySelector('.nmessage-plugins'), badge=badges.firstElementChild;
             const footer=message.querySelector('.nmessage-footer');
             const b=bubble.getBoundingClientRect(),p=badges.getBoundingClientRect(),m=message.getBoundingClientRect();
+            const sent=getComputedStyle(bubble);
             const bodySize=parseFloat(getComputedStyle(document.querySelector('.ntext')).fontSize);
             return {gap:p.top-b.bottom,badgeHeight:badge.getBoundingClientRect().height,
+              sentFill:sent.backgroundColor,sentRadius:parseFloat(sent.borderRadius),sentBorder:sent.borderInlineEndWidth,
               direct:badges.previousElementSibling===bubble,footerLast:footer===message.lastElementChild,
               footerBelow:footer.getBoundingClientRect().top>=p.bottom,
               contained:p.left>=m.left-1&&p.right<=m.right+1,overflow:message.scrollWidth>message.clientWidth+1,
@@ -117,6 +121,9 @@ if (typeof electron === 'string') {
               title:badge.title};
           })()`);
           assert.ok(metrics.gap >= 0 && metrics.gap <= 6, JSON.stringify(metrics));
+          assert.notEqual(metrics.sentFill, 'rgba(0, 0, 0, 0)');
+          assert.ok(metrics.sentRadius > 0);
+          assert.equal(metrics.sentBorder, '0px');
           assert.equal(metrics.direct, true); assert.equal(metrics.footerLast, true); assert.equal(metrics.footerBelow, true);
           assert.equal(metrics.contained, true); assert.equal(metrics.overflow, false);
           assert.ok(metrics.badgeHeight >= 22 && metrics.badgeHeight <= 27);
@@ -190,6 +197,8 @@ if (typeof electron === 'string') {
       const copied = await copiedText();
       assert.match(copied, /第一部分/); assert.match(copied, /第二部分/);
       assert.doesNotMatch(copied, /Hidden reasoning|10:19|复制内容/);
+      // The footer remains visible while a copy button has focus.
+      await js('document.activeElement.blur()');
       win.webContents.sendInputEvent({ type: 'mouseMove', x: 1, y: 1 }); await delay(180);
       assert.deepEqual(await js('Array.from(document.querySelectorAll(".nmessage-footer")).map(e=>Number(getComputedStyle(e).opacity))'), [0, 0]);
       // An offscreen window cannot own OS focus. Chromium focus emulation lets

@@ -1,9 +1,14 @@
 {
   "schemaVersion": 1,
   "id": "microsoft-teams",
+  "accountLogin": {
+    "family": "microsoft",
+    "scopes": ["User.Read", "Team.ReadBasic.All", "Channel.ReadBasic.All", "ChannelMessage.Read.All"],
+    "pinned": false
+  },
   "name": "Microsoft Teams",
   "category": "沟通协作",
-  "description": "Microsoft Teams 通用连接器：我加入的团队与频道列表、频道消息读取、发送消息。基于 Microsoft Graph v1.0，委托式访问令牌由用户安全填入。",
+  "description": "Microsoft Teams 通用连接器：我加入的团队与频道列表、频道消息读取、发送消息。基于 Microsoft Graph v1.0，支持浏览器登录只读访问或手动填写访问令牌。",
   "officialDocs": [
     "https://learn.microsoft.com/graph/api/user-list-joinedteams",
     "https://learn.microsoft.com/graph/api/team-list-channels",
@@ -161,7 +166,7 @@
   "limitations": [
     "静态定义并经格式与来源核验，未做真实连接实测。",
     "本定义按委托权限（delegated）建模；应用权限模式读取消息需 Microsoft 政策审批，未覆盖。",
-    "访问令牌约 1 小时过期，需用户安全填入并手动更新；自动续期为宿主侧适配项，本连接器未实现。",
+    "浏览器登录仅支持读取，由 Hub 自动续期。手动填写的访问令牌过期后须自行更新。",
     "send_channel_message 为写入操作，必须获得用户明确授权后由运行器执行；本定义不执行任何请求。"
   ]
 }

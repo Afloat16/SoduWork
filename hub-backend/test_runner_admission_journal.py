@@ -2,6 +2,7 @@
 import os
 import asyncio
 import errno
+import json
 from pathlib import Path
 import stat
 import subprocess
@@ -33,16 +34,38 @@ class JournalTests(unittest.TestCase):
         queue = self.queue()
         item = self.submit(queue)
         blob = self.store.path(item.key).read_bytes()
-        if os.name == "nt":
-            self.assertTrue(blob.startswith(b"DPAPI\n"))
-            self.assertNotIn(b"secret-test-value", blob)
-        else:
+        self.assertNotIn(b"secret-test-value", blob)
+        self.assertTrue(blob.startswith(b"DPAPI\n" if os.name == "nt" else b"GCM1\n"))
+        if os.name != "nt":
             self.assertEqual(stat.S_IMODE(self.store.path(item.key).stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(self.store.root.stat().st_mode), 0o700)
         restored = self.queue().get(item.key)
         self.assertEqual(restored.payload["cfg"]["key"], "secret-test-value")
         queue.mark_running(item.key, {"ref": item.ref})
         self.assertIsNone(self.queue().get(item.key).payload)
+
+    @unittest.skipIf(os.name == "nt", "POSIX queue migration")
+    def test_legacy_connector_queue_is_sealed_and_detects_tampering_on_restart(self):
+        item = self.submit(self.queue())
+        path = self.store.path(item.key)
+        row = self.store.read()[0]
+        row["payload"]["ctx"] = {"mcpConfig": {"servers": {"work": {"env": {"DB_PASSWORD": "queue-marker"}}}}}
+        path.write_bytes(b"JSON\n" + json.dumps({"schema": 1, "item": row}).encode())
+        restored = Journal(self.tmp.name, "isolated-runner")
+        self.assertEqual(restored.read(), [row])
+        blob = path.read_bytes()
+        self.assertNotIn(b"queue-marker", blob)
+        self.assertEqual(restored.read(), [row])
+        path.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "authentication"):
+            restored.read()
+        path.write_bytes(blob)
+        key = restored.root.parent / ".keys" / restored.root.name
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+        key.unlink()
+        with self.assertRaises(OSError):
+            restored.read()
+        self.assertFalse(key.exists())
 
     def test_restart_keeps_order_priority_cancellation_and_dedup(self):
         queue = self.queue()

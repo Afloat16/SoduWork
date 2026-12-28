@@ -75,6 +75,24 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+test('sidebar activity follows the admitted conversation across navigation, never a refusal or owner change', async () => {
+  for (const outcome of ['accepted', 'queued', 'refused', 'signed-out']) {
+    const receipt = deferred(), recorded = [];
+    const f = fixture({ send: () => receipt.promise });
+    f.ctx.global.WorkspaceShell = { captureChatSend: (id, at) => (target = id) => recorded.push([target, at]) };
+    f.input.value = 'Continue A';
+    const pending = f.ctx._sendCore();
+    await flush();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(recorded, []);
+    f.switchTo('b');
+    if (outcome === 'signed-out') f.ctx._draftScopeEpoch++;
+    receipt.resolve({ ok: outcome !== 'refused', queued: outcome === 'queued' });
+    await pending;
+    assert.deepEqual(recorded, ['accepted', 'queued'].includes(outcome) ? [['archive-a', f.requests[0][3].sentAt]] : []);
+  }
+});
+
 for (const updated of ['Newer draft', 'First prompt']) test('edits during preflight stay unsent: ' + updated, async () => {
   const f = fixture(), check = deferred();
   f.ctx._composerControls = { waitForAccess: () => check.promise };
@@ -218,10 +236,12 @@ test('clearing a restored review while history opens never sends the captured re
 
 test('a creation request from history keeps the submitted text when the user starts the next message', async () => {
   const f = fixture({ files: [] }), resolving = deferred();
+  const selected = { kind: 'plugin' };
+  let used;
   f.ctx._snap = { localReplica: true, messages: [], execution: { canContinueOnDevice: true } };
   f.ctx._ensure = async () => { f.ctx._ref = 'live'; f.ctx._snap = { messages: [] }; return true; };
   f.ctx.global.SoduWorkCreation = {
-    prepare: () => ({ kind: 'plugin' }), resolve: () => resolving.promise,
+    prepare: () => selected, resolve: () => resolving.promise, sent: (_, state) => { used = state; },
     current: () => null, intent: () => null, selected: () => null,
   };
   f.input.value = '帮我创建一个插件';
@@ -232,7 +252,45 @@ test('a creation request from history keeps the submitted text when the user sta
   assert.equal(await pending, true);
   assert.deepEqual(f.requests[0].slice(0, 2), ['live', '帮我创建一个插件']);
   assert.equal(f.requests[0][3].plugins[0].pluginId, 'creator');
+  assert.equal(used, selected);
   assert.equal(f.input.value, '下一句');
+});
+
+test('a queued follow-up cannot resubmit a creator while the first receipt is pending', async () => {
+  const ack = deferred(), f = fixture({ files: [], send: () => ack.promise });
+  const state = { kind: 'skill' };
+  let picked = state;
+  f.ctx.global.SoduWorkCreation = {
+    prepare: () => picked, resolve: async () => ({ pluginId: 'local:skill-studio' }),
+    sent(_, item) { if (item === state) picked = { exit: true }; },
+    current: () => picked, intent: () => null, selected: () => false,
+  };
+  f.ctx._snap.status = 'streaming';
+  f.input.value = '创建技能';
+  const first = f.ctx._sendCore(); await flush();
+  assert.equal(f.requests.length, 1);
+  f.input.value = '普通追问';
+  const second = f.ctx._sendCore(); await flush();
+  ack.resolve({ ok: true, queued: true, queueId: 'queue' });
+  assert.equal(await first, true);
+  assert.equal(await second, true);
+  assert.equal(f.requests[0][3].plugins[0].pluginId, 'local:skill-studio');
+  assert.equal(f.requests[1][3].plugins.length, 0);
+  assert.equal(f.requests[1][3].clearPluginSelection, true);
+});
+
+test('a refused creator send keeps its original input and plugin options for retry', async () => {
+  const f = fixture({ files: [], send: async () => ({ ok: false, notSent: true, reason: 'refused' }) });
+  const pluginId = 'local:skill-studio', inputValues = { target: 'soduwork', operation: 'improve' };
+  f.ctx.global.SoduWorkCreation = {
+    prepare: () => ({ kind: 'skill' }), resolve: async () => ({ pluginId, inputValues }), sent() {},
+    current: () => null, intent: () => null, selected: () => false,
+  };
+  f.input.value = '更新技能';
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.input.value, '更新技能');
+  assert.equal(f.plugins[0][0].pluginId, pluginId);
+  assert.deepEqual(f.plugins[0][0].inputValues, inputValues);
 });
 
 test('a plugin selected for the next draft does not travel with a pending history message', async () => {
@@ -597,8 +655,8 @@ test('folded original request reaches plugin inference, send and failure receipt
     f.ctx._messageAttachments.submissionText = text => original + text;
     let inferred;
     f.ctx._pluginMention.selected = () => [{ pluginId: 'workflow' }];
-    f.ctx._pluginMention.resolve = async (_chat, _project, text) => {
-      inferred = text;
+    f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+      inferred = context.inputText;
       return { text: text + '\n\n插件参数：验证=true', items: [{ pluginId: 'workflow', inputValues: { goal: text } }] };
     };
     assert.equal(await f.ctx._sendCore(), accepted);
@@ -611,6 +669,91 @@ test('folded original request reaches plugin inference, send and failure receipt
   }
 });
 
+test('an explicit plugin-only follow-up waits for answers and keeps the visible fallback out of the draft', async () => {
+  const f = fixture({ files: [], send: async () => ({ ok: false, reason: 'fixture refusal' }) });
+  const pending = deferred(), plans = [];
+  f.ctx._messageAttachments.names = () => [];
+  const plugin = { pluginId: 'plugin-a', name: 'Meeting' };
+  f.ctx._pluginMention.selected = () => [plugin];
+  f.ctx._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plans.push({ text, inputText: context.inputText });
+    return pending.promise;
+  };
+  const first = f.ctx._sendCore();
+  await flush();
+  assert.equal(f.input.value, '');
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plans, [{ text: 'Use the selected plugin.', inputText: '' }]);
+  assert.equal(f.requests.length, 0);
+  pending.resolve({ items: [{ ...plugin, inputValues: { room: 'Sample room' } }] });
+  assert.equal(await first, false);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0][1], 'Use the selected plugin.');
+  assert.equal(f.requests[0][3].inputPreparation.userText, '');
+  assert.equal(f.requests[0][3].plugins[0].inputValues.room, 'Sample room');
+  assert.equal(f.input.value, '');
+});
+
+test('empty follow-ups cannot run an ineligible plugin, a task, a cloud chat, or a stale selection', async () => {
+  const f = fixture({ files: [] });
+  f.ctx._messageAttachments.names = () => [];
+  let pluginId = 'plugin-a', resolutions = 0;
+  f.ctx._pluginMention.selected = () => [{ pluginId }];
+  f.ctx._pluginMention.resolve = () => { resolutions++; return null; };
+  assert.equal(await f.ctx._sendCore(), false);
+  f.ctx._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  assert.equal(await f.ctx._sendCore('', { useComposer: true }), false);
+  assert.equal(await f.ctx._sendCore(undefined, { taskId: 'task' }), false);
+  f.ctx._snap.cloudHandoff = { canSend: true };
+  assert.equal(await f.ctx._sendCore(), false);
+  delete f.ctx._snap.cloudHandoff;
+  for (const text of ['', 'existing draft']) {
+    const check = deferred();
+    f.input.value = text;
+    f.ctx._composerControls = { waitForAccess: () => check.promise };
+    const pending = f.ctx._sendCore();
+    pluginId += '-replacement';
+    check.resolve(true);
+    assert.equal(await pending, false);
+    assert.equal(f.input.value, text);
+  }
+  assert.equal(resolutions, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test('a failed skill and plugin turn retains the blank user input for retry', async () => {
+  const f = fixture({ files: [], send: async () => ({ ok: false, reason: 'fixture refusal' }) });
+  f.ctx._messageAttachments.names = () => [];
+  f.ctx._skillPicker = { selected: () => ['summarize'], consume() {} };
+  f.ctx.global.ComposeSkills = { submission: (text, skills) => ({ text: text || '#summarize', skills }) };
+  const plugin = { pluginId: 'plugin-a' };
+  f.ctx._pluginMention.selected = () => [plugin];
+  let plan;
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plan = { text, inputText: context.inputText };
+    return { text, items: [plugin] };
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plan, { text: '#summarize', inputText: '' });
+  assert.equal(f.requests[0][1], '#summarize');
+  assert.equal(f.ctx._failedConversationDrafts.get('archive-a').draft.text, '');
+  assert.equal(f.input.value, '');
+});
+
+test('attachment-only follow-ups use attachment context and leave the plugin inference text blank', async () => {
+  const f = fixture();
+  f.ctx._pluginMention.selected = () => [{ pluginId: 'plugin-a' }];
+  let plan;
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plan = { ...context };
+    return null;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plan, { inputText: '', attachmentNames: ['only-a.txt'] });
+  assert.equal(f.requests.length, 0);
+});
+
 test('folded composer text takes precedence over a task fallback and is not concatenated into direct initial sends', async () => {
   const f = fixture();
   const original = '原始正文'.repeat(400) + ' FINAL';
@@ -619,6 +762,19 @@ test('folded composer text takes precedence over a task fallback and is not conc
   assert.equal(f.requests[0][1], original);
   assert.equal(await f.ctx._sendCore(original), true);
   assert.equal(f.requests[1][1], original);
+});
+
+test('annotations cannot bypass credential screening or discard an unsent composer draft', async () => {
+  const sample = '连接 Demo demo://user:fixture@db.invalid';
+  for (const [input, text] of [[sample, 'Adjust the page'], ['Draft', sample]]) {
+    const f = fixture();
+    f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+    f.ctx.ChatWorkbenchAnnotations = {format: notes => notes[0].text};
+    f.input.value = input;
+    assert.equal(await f.ctx._sendCore(undefined, {annotationBatch: {notes: [{text}]}}), false);
+    assert.equal(f.input.value, input);
+    assert.equal(f.requests.length, 0);
+  }
 });
 
 test('annotation-only submissions retain an empty composer draft instead of the generated annotation payload', async () => {
@@ -927,20 +1083,23 @@ for (const failure of ['rejected', 'transport']) {
 test('a rejected image preflight restores the original attachment without overwriting a newer draft', async () => {
   const controller = fs.readFileSync(path.join(__dirname, '../components/panels/chat-session-controller.js'), 'utf8');
   const handler = controller.slice(controller.indexOf('const followUpGuard ='), controller.indexOf('ctx._off = (api.onEventBatch'));
-  for (const newer of ['', 'My next message']) {
+  for (const [newer, first] of [['', false], ['My next message', false], ['', true]]) {
     const image = { name: 'paste.png', type: 'image/png', path: 'fixture-paste.png' };
     const f = fixture({ files: [image], attachments: Promise.resolve([image]) });
     f.ctx._messageAttachments.clear = () => { f.ctx._messageAttachments.files = () => []; };
     f.ctx._rememberConversationSnapshot = () => {};
     f.input.value = 'Describe this image';
     assert.equal(await f.ctx._sendCore(), true);
+    const submissionId = f.requests[0][3].submissionId;
+    if (first) f.ctx._submissionDrafts.get(submissionId).firstSendRetry = { intentId: 'first-image', attemptId: submissionId };
     f.input.value = newer;
     const receive = vm.runInContext(
       "const activeRef = ctx._ref, epoch = ctx._viewEpoch, firstIntentId = '', firstAttemptId = ''; " + handler + 'handleEvent', f.ctx);
-    receive({ kind: 'error', ref: f.ctx._ref, submissionId: f.requests[0][3].submissionId,
+    receive({ kind: 'error', ref: f.ctx._ref, submissionId,
       retrySafe: true, failureKind: 'image-input', reason: 'Image input unavailable', snapshot: f.ctx._snap }, {});
     assert.equal(f.input.value, newer || 'Describe this image');
     assert.equal(f.ctx._retryDraft.files[0], image);
+    if (first) assert.equal(f.ctx._failedConversationDrafts.get('archive-a')?.draft.files[0], image);
     if (newer) assert.equal(f.added.length, 0);
     else assert.equal(f.added[0][0][0], image);
   }
@@ -1536,4 +1695,183 @@ test('a local admission failure retries only its cancelled rework receipt after 
   assert.equal(starts[0].options.submissionId, '');
   assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
   assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
+});
+
+test('a creator removed while attachments are being prepared cannot reach the send bridge', async () => {
+  const prepared = deferred(), f = fixture({ attachments: prepared.promise });
+  let available = true;
+  const selection = { kind: 'skill' };
+  f.ctx.global.SoduWorkCreation = {
+    current: () => selection, prepare: () => selection, guard: () => () => available, intent: () => 'skill',
+    resolve: async () => ({ pluginId: 'local:skill-studio' }), selected: () => false,
+  };
+  f.input.value = '创建技能';
+  const sending = f.ctx._sendCore();
+  await flush();
+  assert.equal(f.input.value, '');
+  available = false;
+  prepared.resolve([{ id: 'attachment' }]);
+  assert.equal(await sending, false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, '创建技能');
+});
+
+test('sensitive drafts stay in memory even without a registered creator', () => {
+  const f = fixture({ files: [] });
+  f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+  for (const text of ['连接 PostgreSQL jdbc:postgresql://db.invalid/reports', '连接 Demo host=db.invalid user=reader',
+    '连接 Demo demo://db.invalid/reports?%70wd=x', '连接 Demo DEMO_AUTH=synthetic-only',
+    '连接 Demo\nX-MCP-Key: synthetic-only', '连接 Demo\n密码：abc']) {
+    f.input.value = text;
+    f.ctx._rememberConversationDraft();
+    assert.equal(f.ctx._conversationDrafts.get('archive-a').memoryOnly, true);
+    f.input.value = '请帮我整理周报';
+    f.ctx._rememberConversationDraft();
+    assert.equal(f.ctx._conversationDrafts.get('archive-a').memoryOnly, undefined);
+  }
+});
+
+test('a device dialogue continues from its composer without inheriting the old runtime or repeating a tool', async () => {
+  const f = fixture(), submitted = [];
+  const method = name => require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', name);
+  vm.runInContext(method('_send') + method('_openHistoryDraft'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx.global.submitHistoryContinuation = (draft, current) => {
+    assert.equal(current(), true);
+    submitted.push(structuredClone(draft));
+    return true;
+  };
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true, canForkOnDevice: true, canContinueOnDevice: false },
+    historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE' }, tools: [{ name: 'write', state: 'unknown' }] };
+  f.ctx._sessionOptions = { adapterId: 'pi', taskRef: 'old', accessMode: 'full', cwd: '/old' };
+  f.bridge.newChatWorkdir = async (ref, dialogueOnly) => {
+    assert.equal(ref, 'ref-a');
+    assert.equal(dialogueOnly, true);
+    return { ok: true, contextPrompt: 'Visible dialogue', cwd: '/old' };
+  };
+  f.input.value = 'Check what happened';
+  assert.equal(await f.ctx._send(), true);
+  assert.deepEqual(submitted, [{ newSession: true, tab: 'chat', historyDraftText: 'Check what happened',
+    contextPrompts: ['Visible dialogue'] }]);
+  assert.equal(f.requests.length, 0);
+  f.bridge.newChatWorkdir = async () => {
+    f.input.value = 'New draft';
+    return { ok: true, contextPrompt: 'Stale dialogue' };
+  };
+  assert.equal(await f.ctx._send(), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(f.input.value, 'New draft');
+});
+
+for (const outcome of ['ready', 'account changed', 'denied', 'edited']) {
+  test('a local text page has no send authority before explicit activation: ' + outcome, async () => {
+    const f = fixture({ files: [] }), activations = [];
+    f.input.value = 'Send this once';
+    f.ctx._snap = { ...f.ctx._snap, devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+    f.ctx._ref = 'device-page-one';
+    f.ctx._ensure = async (id, ref) => {
+      activations.push([id, ref]);
+      if (ref === 'device-page-one') {
+        if (outcome === 'denied') return false;
+        if (outcome === 'account changed') f.ctx._draftScopeEpoch++;
+        if (outcome === 'edited') f.input.value = 'Changed after clicking send';
+        f.ctx._snap = { ...f.ctx._snap, devicePage: false };
+        f.ctx._ref = 'account-preview';
+      } else {
+        f.ctx._ref = 'writable';
+        f.ctx._snap = { status: 'idle', messages: [] };
+      }
+      return true;
+    };
+    assert.equal(await f.ctx._sendCore(), outcome === 'ready');
+    assert.deepEqual(activations[0], ['archive-a', 'device-page-one']);
+    if (outcome === 'ready') {
+      assert.deepEqual(activations[1], ['archive-a', 'account-preview']);
+      assert.equal(f.requests.length, 1);
+      assert.deepEqual(f.requests[0].slice(0, 2), ['writable', 'Send this once']);
+    } else {
+      assert.equal(activations.length, 1);
+      assert.equal(f.requests.length, 0);
+    }
+  });
+}
+
+for (const change of ['file', 'plugin', 'unchanged']) test('device activation checks the original composer selection: ' + change, async () => {
+  const files = [{ name: 'attached.txt' }], plugins = [], actions = [], f = fixture({ files });
+  f.input.value = 'Send the original selection';
+  f.ctx._pluginMention.selected = () => plugins;
+  f.ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._composerControls = {
+    async waitForSelection() { actions.push('picker'); return true; },
+    async waitForAccess() { actions.push('access-' + f.ctx._ref); return true; },
+  };
+  f.ctx._ensure = async (id, ref) => {
+    actions.push(ref);
+    if (ref === 'device-page-one') {
+      if (change === 'file') files[0] = { name: 'replacement.txt' };
+      if (change === 'plugin') plugins.push({ pluginId: 'later' });
+      f.ctx._snap = { ...f.ctx._snap, devicePage: false };
+      f.ctx._ref = 'account-preview';
+    } else {
+      f.ctx._ref = 'writable';
+      f.ctx._snap = { status: 'idle', messages: [] };
+    }
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), change === 'unchanged');
+  assert.deepEqual(actions, ['picker', 'device-page-one', ...(change === 'unchanged' ? ['access-account-preview', 'account-preview'] : [])]);
+  assert.equal(f.requests.length, change === 'unchanged' ? 1 : 0);
+  if (change !== 'unchanged') assert.equal(f.input.value, 'Send the original selection');
+});
+
+test('empty Enter on a device page cannot activate a task or send its saved brief', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = '   ';
+  f.ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  let opens = 0;
+  f.ctx._ensure = async () => { opens++; return false; };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(opens, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test('device activation rejects a live handle whose permission is broader than selected', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = 'Keep this draft';
+  f.ctx._snap = { devicePage: true, localReplica: true, adapterId: 'pi',
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'standard' };
+  f.ctx._composerControls = { waitForSelection: async () => true, waitForAccess: async () => true };
+  f.ctx._ensure = async () => {
+    f.ctx._ref = 'live';
+    f.ctx._snap = { status: 'idle', messages: [], adapterId: 'pi', accessPolicy: { mode: 'full' } };
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Keep this draft');
+});
+
+test('device activation rejects the same model name from a different provider', async () => {
+  const f = fixture({ files: [] });
+  f.input.value = 'Keep the selected provider';
+  f.ctx._snap = { devicePage: true, localReplica: true, adapterId: 'pi',
+    modelSelection: { name: 'same-name', providerId: 'provider-a' },
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ref = 'device-page-one';
+  f.ctx._sessionOptions = { adapterId: 'pi', modelName: 'same-name', modelProviderId: 'provider-a',
+    deviceModelSelected: true };
+  f.ctx._composerControls = { waitForSelection: async () => true, waitForAccess: async () => true };
+  f.ctx._ensure = async () => {
+    f.ctx._ref = 'live';
+    f.ctx._snap = { status: 'idle', messages: [], adapterId: 'pi',
+      modelSelection: { name: 'same-name', providerId: 'provider-b' } };
+    return true;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Keep the selected provider');
 });

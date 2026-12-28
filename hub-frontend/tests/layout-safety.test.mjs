@@ -15,7 +15,7 @@ test('layout safety loads after all visual layers', () => {
 })
 
 test('shared shell lets long content shrink without hiding page overflow', () => {
-  assert.match(css, /\.side-context\s*>\s*div[\s\S]*?width:\s*0/)
+  assert.match(css, /\.env \.env-copy > \*\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere/)
   assert.match(css, /\.tablewrap[\s\S]*?overflow-x:\s*auto/)
   assert.match(css, /\.toolbar\s*>\s*\.hintline[\s\S]*?overflow-wrap:\s*anywhere/)
   assert.doesNotMatch(css, /body[^{}]*\{[^{}]*overflow-x:\s*hidden/)
@@ -26,7 +26,7 @@ test('known long-content pages have explicit containment', () => {
     assert.match(css, new RegExp(`data-screen=["']${screen}["']`), `${screen} needs a layout guard`)
   }
   assert.match(css, /\.ops-runner-name[\s\S]*?width:\s*0/)
-  assert.match(css, /\.ugc-recent-list[\s\S]*?overflow:\s*hidden/)
+  assert.match(css, /\.ugc-recent \.ugc-table-wrap\s*\{[^}]*overflow-x:\s*auto/)
   assert.match(css, /\.rc-source-id[\s\S]*?width:\s*0/)
   assert.match(css, /oi-shimmer-safe/)
 })

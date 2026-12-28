@@ -122,7 +122,15 @@
     if (retry) remove(state, keyOf(tool));
     if (view?.side) {
       const selection = ++state.selection;
-      if (!tool.detailsDeferred) { sideStatus(node, ''); return global.ChatTools.openSide(tool); }
+      if (!tool.detailsDeferred) {
+        const opened = global.ChatTools.openSide(tool);
+        if (!opened && (ctx._snap?.localReplica || tool.historyDetailsTruncated)) {
+          sideStatus(node, '<div class="nd-skip" role="status">此历史记录缺少文件内容，无法预览。</div>');
+          return true;
+        }
+        sideStatus(node, '');
+        return opened;
+      }
       sideStatus(node, loadingHtml, selection);
       void load(ctx, tool, false).then(entry => {
         if (states.get(ctx) !== state || scopeOf(ctx) !== state.scope) return;

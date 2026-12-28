@@ -64,7 +64,6 @@ if (typeof electron === 'string') {
       window.Requirements={dateTimestamp:()=>null};window.fixtureFlow={bindingId:'binding-bug149',key:'soduwork-bugfix-149',name:'Bug修复上线149',runnable:true,multiAgent:true,workflow:{nodes:[{key:'repair',type:'ai'},{key:'review',type:'ai_review'}]}};
       window.SoduWorkAPI={taskStorageKey:()=> 'isolated-user',parseTaskText:async(...args)=>{calls.push({kind:'parse',args});return parsed;},
         listTeammates:async()=>({mates:[{id:'user-lipeng',name:'高礼朋',hasBox:true,deviceCount:1}]}),
-        workCatalog:async()=>{calls.push({kind:'work-catalog'});return{scenarios:[{key:'bugfix',name:'缺陷修复',defaultPluginKey:'soduwork-bugfix-149'}]};},
         taskExecutionOptions:async body=>{calls.push({kind:'execution-options',body,blocked});return {substrates:[{key:'local:pi',name:'Pi',available:true}],workflows:blocked?[]:[fixtureFlow],blockedWorkflows:blocked?[{...fixtureFlow,runnable:false,readiness:{blockers:['需要选择代码仓库']}}]:[],repos:[{id:'repo-a',name:'可选工程',projectId:'project-a'}]};},
         createAssignedTask:async body=>{calls.push({kind:'assign-human',body});return {ok:true,task:{id:'isolated-assigned',title:body.title},targetName:'示例成员'};},
         startTaskPlugin:async(id,body)=>{calls.push({kind:'start-workflow',id,body});return {ok:true};},
@@ -112,7 +111,7 @@ if (typeof electron === 'string') {
     assert.equal(changed.before.kind,'improvement');assert.equal(changed.after.tasks[0].kind,'improvement');
     for(const value of report.cases) {
       assert.equal(value.before.executionSelectors,0);
-      assert(!value.after.calls.some(c=>['work-catalog','execution-options','start-direct-ai','start-workflow'].includes(c.kind)));
+      assert(!value.after.calls.some(c=>['execution-options','start-direct-ai','start-workflow'].includes(c.kind)));
       assert(!value.before.body.includes('工作类型'));
     }
     // Use real workspace and pet entry functions while stubbing IPC to avoid controlling live windows.
@@ -140,7 +139,7 @@ if (typeof electron === 'string') {
       const after=await js(`({calls:JSON.parse(JSON.stringify(calls)),tasks:JSON.parse(JSON.stringify(tasks)),toasts:[]})`);
       assert.equal(before.executionSelectors,0);assert.equal(after.tasks[0].kind,'bug');
       assert.equal(after.tasks[0].executionContext,null);
-      assert(!after.calls.some(c=>['legacy-add','work-catalog','execution-options','start-direct-ai','start-workflow'].includes(c.kind)));
+      assert(!after.calls.some(c=>['legacy-add','execution-options','start-direct-ai','start-workflow'].includes(c.kind)));
       report.cases.push({name:'统一创建入口：'+entry,before,after});
     }
     assert.equal(report.errors.length,0,JSON.stringify(report.errors));report.ok=true;

@@ -58,7 +58,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
-      source_commit: ${{ steps.check.outputs.package_commit }}
+      source_commit: ${{ steps.check.outputs.package_commit || steps.source.outputs.commit }}
       accepted_origin: ${{ steps.check.outputs.accepted_origin }}
       version: ${{ steps.check.outputs.version }}
       stage: ${{ steps.targets.outputs.stage }}
@@ -148,6 +148,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       reuse_source: true
+      package_checks: true
       source_commit: ${{ needs.preflight.outputs.source_commit }}
 
   security:

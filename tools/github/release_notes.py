@@ -165,11 +165,20 @@ def previous(ctx, root=ROOT):
     raise ValueError("No earlier published ancestor release; provide an explicit first-release workflow")
 
 
-def evidence(previous_sha, current, root=ROOT):
+def evidence(previous_sha, current, root=ROOT, *, covered=None):
     commits = git("rev-list", "--reverse", f"{previous_sha}..{current}", root=root).splitlines()
-    return [{"commit": sha, "message": git("show", "-s", "--format=%s", sha, root=root),
-             "files": git("diff-tree", "--root", "-m", "--first-parent", "--no-commit-id", "--name-only", "-r", sha, root=root).splitlines()}
-            for sha in commits]
+    rows = []
+    for sha in commits:
+        # Keep the complete ordered history for validation. Reviewed entries
+        # need neither a title for generation nor a diff for omission checks.
+        row = {"commit": sha}
+        if covered is None:
+            row["message"] = git("show", "-s", "--format=%s", sha, root=root)
+        if covered is None or sha not in covered:
+            row["files"] = git("diff-tree", "--root", "-m", "--first-parent", "--no-commit-id",
+                               "--name-only", "-r", sha, root=root).splitlines()
+        rows.append(row)
+    return rows
 
 
 def repeats_reviewed_branch(commit, root):
@@ -187,21 +196,29 @@ def generate(ctx, output, root=ROOT):
     if output.exists():
         return validate(read(output), ctx)
     tag, sha = previous(ctx, root)
-    changes = evidence(sha, ctx["commit"], root)
-    ids = [r["commit"] for r in changes]
     reviewed = root / "docs/releases" / (ctx["version"] + ".json")
     started, generation_failure, failure_stage = time.monotonic(), None, "model_response"
+    covered = None
     if reviewed.exists():
         result = read(reviewed)
         require(result["previousTag"] == tag and result["previousCommit"] == sha, "Reviewed notes use a different baseline")
         # Notes cannot cite their own commit or the later merge of the reviewed branch.
         covered = {s for row in result["sources"] for s in row["commits"]} | {r["commit"] for r in result["omitted"]}
+    changes = evidence(sha, ctx["commit"], root, covered=covered)
+    ids = [r["commit"] for r in changes]
+    if covered is not None:
+        missing = []
         for change in changes:
             if change["commit"] not in covered:
                 notes_only = change["files"] and all(f.startswith("docs/releases/") for f in change["files"])
-                if not notes_only:
-                    require(repeats_reviewed_branch(change["commit"], root), "Reviewed notes omit code changes")
+                if not notes_only and not repeats_reviewed_branch(change["commit"], root):
+                    missing.append(change["commit"])
+                    continue
                 result["omitted"].append({"commit": change["commit"], "reason": "maintenance" if notes_only else "duplicate"})
+        if missing:
+            # Report all uncovered Git IDs together, without logging titles or filenames.
+            print("Uncovered release commits:", *missing, flush=True)
+        require(not missing, "Reviewed notes omit code changes")
     else:
         provider.log_event("started", commit_count=len(changes))
         try:

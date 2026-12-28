@@ -169,6 +169,22 @@ test('model broadcasts supersede an in-flight HTTP read and serve every window u
   assert.equal(reads, 2);
 });
 
+test('model selection can use the last good snapshot while the shared cache backs off', async t => {
+  let reads = 0;
+  const f = fixture(t, async () => {
+    if (++reads > 1) throw Object.assign(Error('offline'), { code: 'MODEL_CATALOG_TIMEOUT' });
+    return { providers: [{ id: 'fixture' }], usable: [{ name: 'known-model' }], myModels: [] };
+  });
+  const scope = f.scope();
+  assert.equal((await f.cache.read('models', scope)).usable[0].name, 'known-model');
+  await assert.rejects(f.cache.read('models', scope, undefined, true), /offline/);
+  const stale = await f.cache.read('models', scope, undefined, false, { allowStale: true });
+  assert.equal(stale.catalogStale, true);
+  assert.equal(stale.catalogErrorCode, 'MODEL_CATALOG_TIMEOUT');
+  assert.equal(stale.usable[0].name, 'known-model');
+  assert.equal(reads, 2);
+});
+
 test('configuration keeps its exact shape and personal caches cannot cross devices', async t => {
   const f = fixture(t, async () => ({theme: 'dark', dockVisible: false}));
   f.confirm(true);

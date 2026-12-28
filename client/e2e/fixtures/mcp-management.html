@@ -1,0 +1,52 @@
+<!doctype html><html lang="zh-CN" data-theme="azure"><head><meta charset="utf-8"><base href="../../">
+<title>MCP management — isolated regression</title>
+<link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="components/panels/panels-schedules.css">
+<link rel="stylesheet" href="components/panels/panels-capabilities.css">
+<link rel="stylesheet" href="components/panels/panels-capability-mcp.css">
+<link rel="stylesheet" href="components/panels/panels-capability-plugins.css">
+<link rel="stylesheet" href="components/panels/im-remote.css">
+<link rel="stylesheet" href="components/panels/capability-hub.css">
+<link rel="stylesheet" href="components/panels/capability-library.css">
+<link rel="stylesheet" href="components/panels/capability-skills.css">
+<style>*{box-sizing:border-box}body{margin:0;font:14px/1.5 var(--font-ui);color:var(--ink);background:var(--bg-0)}
+#capPanel{inset:0;transform:none;width:100%;height:100vh;max-height:none;border:0;border-radius:0;box-shadow:none}#capPanel>.sch-head{display:none}</style>
+</head><body>
+<script>
+window.errors = [];
+window.notices = [];
+window.petSay = message => notices.push(message);
+window.__SODUWORK_TEST_HUB_CONFIG__ = { allowSwitch: true };
+window.User = { id: 'device', name: 'Test' };
+addEventListener('error', event => errors.push(event.message));
+addEventListener('unhandledrejection', event => errors.push(String(event.reason)));
+</script>
+<script src="api-library-local.js"></script>
+<script src="core/manual-schedule-submissions.js"></script>
+<script src="core/connector-tags.js"></script>
+<script src="core/plugin-platforms.js"></script>
+<script src="core/api-work-plugins.js"></script>
+<script src="api.js"></script>
+<script src="core/plugin-icon.js"></script>
+<script src="core/connector-brand.js"></script>
+<script src="components/panels/skill-catalog-sync.js"></script>
+<script src="components/panels/plugin-catalog-sync.js"></script>
+<script src="components/panels/plugin-catalog-format.js"></script>
+<script src="components/panels/plugin-publication-ux.js"></script>
+<script src="components/panels/plugin-dependency-ux.js"></script>
+<script src="components/panels/plugin-install-setup.js"></script>
+<script src="components/panels/plugin-lifecycle.js"></script>
+<script src="components/panels/plugin-presentation.js"></script>
+<script src="components/panels/panels-capability-directory.js"></script>
+<script src="components/panels/panels-capability-plugins.js"></script>
+<script src="components/panels/panels-capability-mcp.js"></script>
+<script src="components/panels/connector-export.js"></script>
+<script src="core/connector-setup.js"></script>
+<script src="components/panels/connector-config.js"></script>
+<script src="components/panels/connector-auth.js"></script>
+<script src="components/panels/connector-editor.js"></script>
+<script src="components/panels/connector-selection.js"></script>
+<script src="components/panels/connector-directory.js"></script>
+<script src="components/panels/panels-capability-editors.js"></script>
+<script src="components/panels/panels-capabilities.js"></script>
+</body></html>

@@ -59,7 +59,7 @@
         "id": "skills-bundled",
         "component": "Project-owned and reviewed upstream skill guides",
         "role": "Skill resources declared in the public source profile",
-        "license": "MIT for project-owned, Matt Pocock and Superpowers skills; Apache-2.0 for frontend-design",
+        "license": "MITNC-1.0 for project-owned guides unless separately licensed, MIT for Matt Pocock and Superpowers skills, Apache-2.0 for frontend-design",
         "evidence": "tools/distribution/PUBLIC-SOURCE.json skills; skills/THIRD-PARTY.md; per-skill LICENSE and UPSTREAM.md; third-party/manifest.json"
       },
       {

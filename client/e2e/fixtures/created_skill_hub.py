@@ -22,10 +22,14 @@ async def main():
         raise RuntimeError("Requires an isolated temporary directory")
     app, tokens, _sessions, cleanup = await fixture(root)
     app.include_router(plugin_client_catalog.router)
-    mutations = {"imports": 0, "selections": 0}
+    mutations = {"imports": 0, "selections": 0, "preflights": 0, "previews": 0}
 
     @app.middleware("http")
     async def observe_mutations(request, call_next):
+        if request.method == "POST" and request.url.path == "/api/v1/skills/preflight":
+            mutations["preflights"] += 1
+        if request.url.path == "/api/v1/skills/preflight/content":
+            mutations["previews"] += 1
         if request.method == "POST" and request.url.path == "/api/v1/skills/import":
             mutations["imports"] += 1
         if request.method == "PUT" and request.url.path == "/api/v1/skills":

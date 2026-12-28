@@ -21,7 +21,7 @@ const stamp = s => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
 const sameFile = (a, b) => a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
   a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
 
-function location(app, ref) {
+function location(app, ref, complete = false) {
   if (typeof app?.getPath !== 'function' || !/^[a-zA-Z0-9_-]{1,128}$/.test(ref)) return null;
   // runner-runtime pins the desktop subprocess data root to this profile and
   // removes any inherited SODUWORK_DATA_ROOT. Never discover other installations.
@@ -33,14 +33,14 @@ function location(app, ref) {
   try { stat = fs.lstatSync(file, { bigint: true }); }
   catch (error) { if (error.code === 'ENOENT') return null; throw unavailable(); }
   if (!stat.isFile() || stat.isSymbolicLink()) throw unavailable();
-  if (stat.size <= RPC_BUDGET) return null;
+  if (complete ? stat.size === 0n || stat.size > WINDOW : stat.size <= RPC_BUDGET) return null;
   try { assertNoLinks(root, file); } catch { throw unavailable(); }
   if (stat.nlink !== 1n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw unavailable();
   return { root, file, metaFile, stat };
 }
 
-function source(app, ref, cli) {
-  const archive = location(app, ref);
+function source(app, ref, cli, complete = false) {
+  const archive = location(app, ref, complete);
   if (!archive) return null;
   const { root, metaFile } = archive;
   let receipt, meta;
@@ -122,12 +122,12 @@ async function assertFits(app, ref, cli, guard = () => {}) {
 
 function authorize(app, row, actor) {
   const local = access.classifyLocal(app, row.id, row);
-  if (!actor.readScope || !localRow(row) || row.workOnly || row.historyProtection ||
-      (row.path && row.path !== row.id) || local.kind !== 'ordinary' || local.ids.length !== 1) throw unavailable();
+  if (!localRow(row) || row.workOnly || (row.path && row.path !== row.id) ||
+      !access.isDeviceChat(row, local) || local.ids.length !== 1) throw unavailable();
   const record = require('./runtime-segments').read(app, row.id, true);
   if (record && (record.deviceHistoryComplete || record.deviceShared || record.deviceTransferId ||
       record.segments.length || record.active.adapterId !== row.adapterId || record.active.sessionId !== row.id)) throw unavailable();
-  return access.assertOriginalPreviewReadable(app, row.id, actor, row, local);
+  return access.assertDeviceReadable(app, row.id, actor, row, local);
 }
 
 async function settledBoot(ref, guard) {
@@ -186,7 +186,7 @@ function bindDraft(view, app, row) {
   return view;
 }
 
-async function sample(handle, original, tail, guard) {
+async function sample(handle, original, tail, guard, complete = false) {
   const size = Number(original.stat.size), length = Math.min(size, WINDOW);
   const start = tail ? size - length : 0;
   const bytes = Buffer.allocUnsafe(length);
@@ -201,7 +201,7 @@ async function sample(handle, original, tail, guard) {
   // The file is larger than this window, so drop a possibly partial first
   // line at the tail and a possibly partial final line at the head.
   let pos = tail ? bytes.indexOf(10) + 1 : 0;
-  if (tail && bytes[length - 1] !== 10) throw unavailable();
+  if ((tail || complete) && bytes[length - 1] !== 10) throw unavailable();
   if (tail && pos === 0) return { messages: [] };
   const decoder = new TextDecoder('utf-8', { fatal: true });
   while (pos < length) {
@@ -209,7 +209,7 @@ async function sample(handle, original, tail, guard) {
     if (end < 0) break;
     const raw = bytes.subarray(pos, end);
     pos = end + 1;
-    if (raw.length > 256 * 1024) {
+    if (!complete && raw.length > 256 * 1024) {
       if (!tail) break;
       // Resume only at a new, contiguous suffix reaching the terminal cursor.
       messages.length = 0; streams.clear(); user = false; after = null; continue;
@@ -235,11 +235,11 @@ async function sample(handle, original, tail, guard) {
         streams.set(key, message); messages.push(message);
       }
       if (text || event.delta) message.text = event.delta ? message.text + text : text;
-      message.done = event.done === true || event.kind === 'say' && !event.streamId && !event.delta && event.done !== false;
+      message.done = event.done === true || (complete || event.kind === 'say') && !event.streamId && !event.delta && event.done !== false;
       message.completedAt = epoch(event.completedAt) || epoch(event.at);
     }
   }
-  if (tail && after !== null && after !== original.seq) throw unavailable();
+  if ((complete || tail && after !== null) && after !== original.seq) throw unavailable();
   const clean = require('../agent-runtime/assistant-text.cjs').clean;
   const protocol = require('../agent-runtime/protocol-guard');
   const visible = messages.filter(message => {
@@ -249,6 +249,48 @@ async function sample(handle, original, tail, guard) {
     return Boolean(message.text);
   });
   return { messages: visible, start, length, digest: crypto.createHash('sha256').update(bytes).digest('hex') };
+}
+
+// A pre-index desktop chat can have only its original local Runner journal.
+// Read a complete, stationary, single-segment archive or leave recovery to
+// the caller. This path never probes the Runner or grants a continuation.
+async function readDesktopMessages(app, row, guard = () => {}) {
+  if (!localRow(row) || !require('./local-history-store.cjs').isLocalHistoryRow(row) ||
+      typeof row.id !== 'string' || row.workOnly || row.path && row.path !== row.id || row.historyAliasIds?.length)
+    return [];
+  const { id, adapterId } = row;
+  const supported = require('../agent-runtime/runtime-catalog').runnerRuntimes().some(item => item.id === adapterId);
+  if (!supported && adapterId !== 'claude' && adapterId !== 'harness2') return [];
+  const single = () => {
+    const record = require('./runtime-segments').read(app, id, true);
+    return !record || !record.deviceHistoryComplete && !record.deviceShared && !record.deviceTransferId &&
+      !record.segments.length && record.active.adapterId === adapterId && record.active.sessionId === id;
+  };
+  let cancelled;
+  const check = () => {
+    try { guard(); } catch (error) { cancelled = error; throw error; }
+  };
+  check();
+  try {
+    const archive = source(app, id, adapterId, true);
+    if (!archive || archive.goal || !single()) return [];
+    const handle = await fs.promises.open(archive.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!sameFile(opened, archive.stat) || stamp(opened) !== stamp(archive.stat)) return [];
+      const page = await sample(handle, archive, false, check, true);
+      if (stamp(await handle.stat({ bigint: true })) !== stamp(opened)) return [];
+      check();
+      const latest = source(app, id, adapterId, true);
+      if (!latest || latest.file !== archive.file || latest.revision !== archive.revision ||
+          stamp(latest.stat) !== stamp(opened) || !single()) return [];
+      return page.messages.map(({ role, text, sentAt, completedAt }) => ({ role, text,
+        ...(sentAt ? { sentAt } : {}), ...(completedAt ? { completedAt } : {}) }));
+    } finally { await handle.close(); }
+  } catch (error) {
+    if (cancelled) throw cancelled;
+    return [];
+  } finally { check(); }
 }
 
 async function open({ app, row, resolve, actor, cause }) {
@@ -302,7 +344,7 @@ async function open({ app, row, resolve, actor, cause }) {
   await checkRow();
   const confirmed = await settled(row.id, guard);
   const view = await require('./local-history-view.cjs').create({
-    row: { ...row, historyContentState: 'partial' }, historyPreview: true,
+    row: { ...row, historyContentState: 'partial' }, historyPreview: true, canForkOnDevice: true,
     previewReasonCode: confirmed ? 'HISTORY_TOO_LARGE' : 'RUNNER_HISTORY_BUSY',
     previewReason: '历史超过本机完整保存上限，当前仅显示原档开头或结尾可核验的对话文字。' +
       (confirmed ? '可新建会话继续工作。' : '执行队列状态尚未确认。'),
@@ -318,10 +360,10 @@ async function open({ app, row, resolve, actor, cause }) {
   }
   const load = view.loadHistory;
   view.loadHistory = async options => { const page = await load(options); await checkRow(); return page; };
-  if (guard()?.retiredRegistration) view.verifyIndependentDraft = checkRow;
+  if (guard()?.sharedOnDevice) view.verifyIndependentDraft = checkRow;
   const close = view.close;
   view.close = async () => { closed = true; messages.length = 0; return close(); };
   return bindDraft(view, app, row);
 }
 
-module.exports = { assertFits, open, settled, bindDraft };
+module.exports = { assertFits, open, settled, bindDraft, readDesktopMessages };

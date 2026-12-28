@@ -1,6 +1,15 @@
 {
   "schemaVersion": 1,
   "id": "jira",
+  "conversationResult": {
+    "list": "search_issues_jql",
+    "items": "issues",
+    "id": "key",
+    "get": "get_issue",
+    "argument": "issue_id_or_key",
+    "page": { "argument": "next_page_token", "next": "nextPageToken" }
+  },
+  "conversationWriteTool": "create_issue",
   "name": "Jira Cloud",
   "category": "项目管理",
   "description": "Jira Cloud 通用连接器：当前用户、JQL 搜索、Issue 详情与创建。仅 {TENANT}.atlassian.net，Basic 鉴权（邮箱 + API Token），不绑定任何汇报场景。",

@@ -29,10 +29,117 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0103_client_inventory"
+CURRENT_HEAD = "0106_cloud_history_hide"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_history_hide_preserves_handoffs_across_upgrade_and_downgrade(self):
+        from importlib import import_module
+
+        migration = import_module("migrations.versions.0106_cloud_history_hide")
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            sql = connection.exec_driver_sql
+            sql("CREATE TABLE conversation_handoff (id TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
+            sql("INSERT INTO conversation_handoff VALUES ('old', 'saved')")
+            migration.upgrade()
+            sql("INSERT INTO conversation_handoff (id, receipt) VALUES ('rolling', 'other')")
+            self.assertEqual(sql("SELECT history_hidden FROM conversation_handoff").all(), [(0,), (0,)])
+            sql("UPDATE conversation_handoff SET history_hidden=1 WHERE id='old'")
+            migration.downgrade()
+            self.assertEqual(sql("SELECT * FROM conversation_handoff ORDER BY id").all(),
+                             [("old", "saved"), ("rolling", "other")])
+
+    def test_publisher_ownership_upgrade_keeps_legacy_keys_unclaimed(self):
+        from importlib import import_module
+        from app.automation_models import PluginPublisherKey
+
+        migration = import_module("migrations.versions.0105_plugin_publisher_owner")
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            import_module("migrations.versions.0019_plugin_publisher_keys").upgrade()
+            import_module("migrations.versions.0045_plugin_publisher_org_scope").upgrade()
+            insert = ("INSERT INTO automation_plugin_publisher_key "
+                      "(id, org_id, key_id, publisher_name, public_key, fingerprint, status, created_by) "
+                      "VALUES (?, ?, 'shared', 'Publisher', 'public', 'fingerprint', ?, 'admin')")
+            connection.exec_driver_sql(insert, [("platform", None, "active"), ("organization", "org", "revoked")])
+            previous = connection.exec_driver_sql(
+                "SELECT * FROM automation_plugin_publisher_key ORDER BY id").all()
+            migration.upgrade()
+            # An old Hub worker can still register a key during deployment.
+            connection.exec_driver_sql(insert, ("manual", "another-org", "active"))
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT created_by, owner_user_id, signer_kind FROM automation_plugin_publisher_key"
+            ).all(), [("admin", None, "legacy")] * 3)
+            columns = {c["name"]: c for c in inspect(connection).get_columns(migration.TABLE)}
+            self.assertTrue(columns["owner_user_id"]["nullable"])
+            self.assertFalse(columns["signer_kind"]["nullable"])
+            indexes = {i["name"]: i["column_names"] for i in inspect(connection).get_indexes(migration.TABLE)}
+            self.assertEqual(indexes[migration.INDEX], ["owner_user_id", "org_id"])
+            for kind in ("cloud", "device"):
+                connection.execute(PluginPublisherKey.__table__.insert().values(
+                    id=kind, org_id="org", key_id=kind, publisher_name="Publisher", public_key="public",
+                    fingerprint="fingerprint", created_by="admin", owner_user_id="member", signer_kind=kind))
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT signer_kind FROM automation_plugin_publisher_key "
+                "WHERE owner_user_id = 'member' AND org_id = 'org' ORDER BY signer_kind"
+            ).scalars().all(), ["cloud", "device"])
+            migration.downgrade()
+            self.assertEqual(connection.exec_driver_sql(
+                "SELECT * FROM automation_plugin_publisher_key WHERE id IN ('platform', 'organization') ORDER BY id"
+            ).all(), previous)
+            remaining = {i["name"] for i in inspect(connection).get_indexes(migration.TABLE)}
+            self.assertNotIn(migration.INDEX, remaining)
+            self.assertTrue({"uq_plugin_publisher_org_key", "uq_plugin_publisher_platform_key"} <= remaining)
+
+    def test_publisher_ownership_postgres_ddl(self):
+        from importlib import import_module
+
+        migration = import_module("migrations.versions.0105_plugin_publisher_owner")
+        output = io.StringIO()
+        context = MigrationContext.configure(dialect_name="postgresql",
+                                             opts={"as_sql": True, "output_buffer": output})
+        with Operations.context(context):
+            migration.upgrade()
+            migration.downgrade()
+        sql = output.getvalue()
+        self.assertIn("ADD COLUMN owner_user_id VARCHAR(36)", sql)
+        self.assertIn("ADD COLUMN signer_kind VARCHAR(16) DEFAULT 'legacy' NOT NULL", sql)
+        self.assertIn("ON automation_plugin_publisher_key (owner_user_id, org_id)", sql)
+        self.assertIn("DROP INDEX ix_plugin_publisher_owner_org", sql)
+        self.assertIn("DROP COLUMN owner_user_id", sql)
+        self.assertIn("DROP COLUMN signer_kind", sql)
+
+    def test_plugin_cover_preserves_existing_recommendations_without_fetching(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-cover-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0103_client_inventory');
+                    CREATE TABLE automation_plugin_catalog_policy (
+                        plugin_id TEXT PRIMARY KEY, featured BOOLEAN, cover_url TEXT);
+                    INSERT INTO automation_plugin_catalog_policy VALUES ('p', 1, 'https://example.org/a.jpg');
+                """)
+            previous = ("p", 1, "https://example.org/a.jpg")
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                                         "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "0104_plugin_cover_image")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_plugin_catalog_policy").fetchone(), (*previous, None))
+                    command.downgrade(config, "0103_client_inventory")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_plugin_catalog_policy").fetchone(), previous)
+                finally:
+                    get_settings.cache_clear()
+
     def test_inventory_upgrade_and_downgrade_preserve_old_devices_and_tasks(self):
         with tempfile.TemporaryDirectory(prefix="soduwork-inventory-") as temporary:
             database = Path(temporary) / "test.db"
@@ -410,7 +517,10 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0102_merge_main_release_114",
+            CURRENT_HEAD: "0105_plugin_publisher_owner",
+            "0105_plugin_publisher_owner": "0104_plugin_cover_image",
+            "0104_plugin_cover_image": "0103_client_inventory",
+            "0103_client_inventory": "0102_merge_main_release_114",
             "0102_merge_main_release_114": ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),
             '0101_attachment_write_order': "0100_library_purge_attempts",
             "0100_library_purge_attempts": "0099_main_mcp_task_receipts",

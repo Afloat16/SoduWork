@@ -20,7 +20,6 @@ window.RequirementsBoard={refresh(){},context:()=>({approvals:new Map(),waiting:
 window.Store={persistTask:async id=>{calls.persisted.push(id);return true},dropTask(){}};
 window.SoduWorkAPI={
   taskExecutionOptions:async()=>({substrates:[],workflows:[],repos:[]}),
-  workCatalog:async()=>({scenarios:[]}),
   listTeammates:async()=>({mates:[{id:'colleague',name:'高示例成员',hasBox:true}]}),
   getProjects:async()=>[],
   getTask:async id=>{const t=serverTasks.get(id)||tasks.find(x=>x.id===id);if(!t)throw new Error('需求不存在');return t;},

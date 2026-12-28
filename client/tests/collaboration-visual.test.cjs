@@ -88,6 +88,44 @@ test('detail uses accessible non-modal tabs and releases dismissal listeners',()
  assert.equal((host.innerHTML.match(/role="tabpanel"/g)||[]).length,3);
  assert.ok(listeners.size);view.destroy();assert.equal(listeners.size,0);assert.equal(host.innerHTML,'');
 });
+test('the add toggle dismisses pinned details before opening the picker',()=>{
+ const {doc,host,view}=interactiveMount();
+ const detail={sessionId:'conversation-a',taskId:'a',task:{id:'a',title:'Task'}};
+ view.render(detail);view.setPin('dossier');
+ assert.match(host.innerHTML,/data-collab-dossier/);
+ const add=eventTarget();add.closest=()=>add;
+ doc.dispatch('pointerdown',{target:add});
+ assert.equal(view.getState().pin,'');
+ view.setPin('dossier');
+ view.render(pickerState('loaded'));
+ view.render(detail);
+ assert.doesNotMatch(host.innerHTML,/data-collab-dossier/);
+ view.destroy();
+});
+test('picker distinguishes escaped project names from repository-only labels',()=>{
+ const {host,view}=interactiveMount(), state=pickerState('Task');
+ state.picker.tasks=[
+  {id:'a',title:'Task',projectName:'Design & Co',projectId:'p',repoName:'src'},
+  {id:'b',title:'Other',repo:{name:'<web>'}},
+ ];
+ view.render(state);
+ assert.doesNotMatch(host.innerHTML,/data-collab-project-scope/);
+ assert.match(host.innerHTML,/data-task-title="Task Design &amp; Co src"/);
+ assert.match(host.innerHTML,/关联项目：<span data-user-content>Design &amp; Co/);
+ assert.match(host.innerHTML,/关联工程：<span data-user-content>&lt;web&gt;/);
+ view.destroy();
+});
+test('the add toggle does not trigger outside dismissal before its click handler',()=>{
+ const {doc,view,actions}=interactiveMount();
+ view.render(pickerState('loaded'));
+ const add=eventTarget();add.closest=selector=>/data-queue-action="add"|data-chat-requirement/.test(selector)?add:null;
+ doc.dispatch('pointerdown',{target:add});
+ assert.deepEqual(actions,[]);
+ const outside=eventTarget();outside.closest=()=>null;
+ doc.dispatch('pointerdown',{target:outside});
+ assert.deepEqual(actions,['picker-close']);
+ view.destroy();
+});
 test('source typography enforces the readable floor and modal geometry stays stable',()=>{
  const css=fs.readFileSync(path.join(__dirname,'../components/panels/chat-collaboration.css'),'utf8');
  const declarations=[...css.matchAll(/font-size:\s*([^;}]+)/g)].map(([,value])=>value.trim());
@@ -117,6 +155,25 @@ test('stream state changes keep identical visible markup and its existing contro
  h.view.render(pickerState('已更新的需求名称'));
  assert.equal(h.writes(),writes+1);assert.notEqual(h.close(),close);
  assert.match(h.host.innerHTML,/已更新的需求名称/);h.view.destroy();
+});
+
+test('a delayed project name preserves active IME composition and its committed search',()=>{
+ const h=interactiveMount(),state=pickerState('Task');
+ const search=Object.assign(eventTarget(),{focus(){}});
+ const query=h.host.querySelector;
+ h.host.querySelector=selector=>selector==='[data-collab-search]'?search:query(selector);
+ h.view.render(state);const writes=h.writes();
+ search.dispatch('compositionstart');
+ search.value='项目';
+ state.picker.tasks[0].projectName='新项目';
+ h.view.render(state);
+ assert.equal(h.writes(),writes);
+ assert.equal(h.doc.dispatch('keydown',{key:'Escape',isComposing:true}).defaultPrevented,false);
+ search.dispatch('compositionend');
+ assert.equal(h.writes(),writes+1);
+ assert.match(h.host.innerHTML,/新项目/);
+ assert.equal(search.value,'项目');
+ h.view.destroy();
 });
 
 test('list responses preserve the pressed target through pointerup until the deferred paint',()=>{

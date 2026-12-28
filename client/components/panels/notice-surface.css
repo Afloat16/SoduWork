@@ -1,12 +1,15 @@
 /* A reading surface for work updates, colleague messages and their shared files. */
 .notice-panel{container-type:inline-size}
+#noticePanel .np-read-all{min-height:32px;height:32px;white-space:nowrap}
+.notice-panel .np-read-all[hidden]{display:none}
+.notice-panel .np-read-all[aria-busy="true"]{cursor:progress}
 .notice-panel .np-toolbar{flex:none;padding:16px 24px 6px;background:var(--bg-0)}
 .notice-panel .np-tabs{display:flex;align-self:auto;width:max-content;max-width:100%;margin:0 auto;padding:4px;gap:3px;border:1px solid var(--line-2);border-radius:12px;background:var(--bg-1);box-shadow:none}
 .notice-panel .np-tabs button{min-height:34px;padding:0 17px;font:500 var(--ui-font-14-5, 14.5px) var(--font-ui);border-radius:8px;color:var(--ink-3)}
-.notice-panel .np-tabs button.is-active{color:var(--ink);background:var(--bg-0);border-color:var(--line-2);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 5%,transparent)}
+.notice-panel .np-tabs button.is-active{color:var(--accent);background:var(--action-subtle,var(--accent-soft));border-color:var(--line-2);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 5%,transparent)}
 .notice-panel .np-tabs button:hover{color:var(--ink)}
 .notice-panel .np-tabs button:focus-visible,.notice-panel .np-row:focus-visible,.notice-panel .np-expand:focus-visible,.notice-panel .np-preview:focus-visible,.notice-panel .np-chat-clip:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.notice-panel .np-body{padding:6px 24px 28px;scrollbar-gutter:stable}
+.notice-panel .np-body{background:var(--ws-main-bg,var(--bg-0));padding:6px 24px 28px;scrollbar-gutter:stable}
 .notice-panel .np-stream{width:100%;max-width:1080px;margin:0 auto}
 .notice-panel .np-day-group{margin:0 0 14px}
 .notice-panel .np-stream .np-day{display:flex;align-items:center;gap:9px;position:static;max-width:none;margin:0;padding:15px 1px 10px;background:transparent;color:var(--ink-3);font:500 var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui);letter-spacing:0}
@@ -20,7 +23,7 @@
 .notice-panel .np-row.unread:hover{border-color:color-mix(in srgb,var(--accent) 36%,var(--line));background:color-mix(in srgb,var(--accent) 4%,var(--bg-0))}
 .notice-panel .np-ico{width:36px;height:36px;border-radius:11px;margin-top:1px;background:var(--bg-1);color:var(--ink-3)}
 .notice-panel .np-svg{width:19px;height:19px;stroke-width:1.65}
-.notice-panel .np-row.is-report .np-ico,.notice-panel .np-row.nk-mate_message .np-ico{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--bg-0))}
+.notice-panel .np-row.nk-mate_message .np-ico{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--bg-0))}
 .notice-panel .np-copy{flex:1;min-width:0}
 .notice-panel .np-message-head{display:flex;align-items:flex-start;gap:12px;min-width:0;margin:0 0 4px}
 .notice-panel .np-subject{flex:1;min-width:0;margin:0;color:var(--ink);font:600 var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui);overflow-wrap:anywhere}

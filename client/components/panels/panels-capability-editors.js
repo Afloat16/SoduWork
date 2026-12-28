@@ -36,10 +36,8 @@
     const openModal = ctx.openModal;
     const closeModal = ctx.closeModal;
     const load = ctx.load;
-    const render = ctx.render;
     const ICON = { warn: ctx.warnIcon };
     let mcp = ctx.mcp;
-    const companyMcp = ctx.companyMcp;
     let data = ctx.data;
 
     function skillReadError(error, fallback) {
@@ -115,13 +113,14 @@
     input.click();
   }
 
-  function openImportPreview(file, preview, receipt) {
-    // Individual checks also carry advisory script warnings; the Hub's result is authoritative.
+  function openImportView(file, preview, ownsView = () => true) {
+    // Individual checks also carry advisory script warnings; the local validator's result is authoritative.
     if (preview?.ok !== true) throw Error('技能包预检没有通过');
     const scope = SoduWorkAPI.taskStorageKey?.('ops');
-    const isCurrent = () => scope === SoduWorkAPI.taskStorageKey?.('ops');
-    const skill = (preview && preview.skill) || {};
-    const checks = (preview && preview.checks) || [];
+    const isCurrent = () => ownsView() && scope === SoduWorkAPI.taskStorageKey?.('ops');
+    const skill = preview.skill || {};
+    const checks = preview.checks || [];
+    const hasScripts = skill.hasScripts || checks.some(check => check.key === 'scripts' && check.ok === false);
     const layer = openModal(
       '安装技能',
       '保存到当前账号的个人技能库并启用，可在「技能」页管理。',
@@ -134,7 +133,7 @@
       }).join('') + '</div>' +
       '<p class="cap-notice" id="capImportState" role="status"></p>' +
       packageMarkup(preview.files || []) +
-      (skill.hasScripts ? '<div class="cap-notice">' + ICON.warn +
+      (hasScripts ? '<div class="cap-notice">' + ICON.warn +
         '<span>这个 Skill 包含脚本。脚本不会在导入时执行，只会在任务获得相应权限并被 AI 选择后运行。</span></div>' : ''),
       '<button class="btn-mini" id="capModalCancel">取消</button><span class="push"></span>' +
       '<button class="btn-mini primary" id="capImportDo" disabled>正在检查安装状态…</button>'
@@ -143,11 +142,34 @@
     layer._skillView = marker;
     layer.querySelector('#capModalCancel').addEventListener('click', closeModal);
     layer.querySelector('.cap-modal').classList.add('cap-skill-detail-modal');
-    bindPackage(layer, preview.files || [], (path, offset) => SoduWorkAPI.previewSkillContent(file, path, offset),
-      undefined, () => isCurrent() && !layer.hidden && layer._skillView === marker);
+    const active = () => isCurrent() && !layer.hidden && layer._skillView === marker;
+    bindPackage(layer, preview.files || [], (path, offset) => SoduWorkAPI.previewSkillContent(file, path, offset, active),
+      undefined, active);
+    return { layer, marker, skill, active, isCurrent };
+  }
+
+  // The conversation owns revision checks and the single installation attempt.
+  function reviewSkillDraft(review, choose, cancel) {
+    const { layer, marker } = openImportView(review.file, review.preview, review.current);
+    const button = layer.querySelector('#capImportDo');
+    layer.querySelector('#capImportState').textContent = review.warning;
+    button.textContent = review.label;
+    button.disabled = !choose;
+    function release() {
+      if (layer._skillView !== marker) return false;
+      layer._skillView = null;
+      button.onclick = null;
+      return true;
+    }
+    marker.cancel = () => { if (release()) cancel(); };
+    if (choose) button.onclick = choose;
+    return () => { if (release()) closeModal(); };
+  }
+
+  function openImportPreview(file, preview, receipt) {
+    const { layer, marker, skill, active, isCurrent } = openImportView(file, preview);
     const button = layer.querySelector('#capImportDo');
     const stateNote = layer.querySelector('#capImportState');
-    const active = () => isCurrent() && !layer.hidden && layer._skillView === marker;
     let state = null;
     function showState(next) {
       state = next;
@@ -163,14 +185,14 @@
       button.textContent = '正在检查安装状态…';
       try {
         // A failed read must never turn an installed package into an apparent first install.
-        const catalog = await SoduWorkAPI.mySkills({ strict: true });
+        const catalog = await SoduWorkAPI.mySkills({ strict: true, deviceOnly: true, verifyName: skill.name });
         if (!active()) return null;
         if (!Array.isArray(catalog?.skills) || !skill.name || !skill.checksum) throw Error('Invalid skill status');
         const existing = catalog.skills.find(item => item.name === skill.name);
         const own = existing?.scope === 'personal';
         if (own && !existing.checksum) throw Error('Missing installed skill checksum');
-        const next = { kind: existing?.sourceKey === 'builtin' ? 'blocked'
-          : !own ? 'install' : existing.checksum !== skill.checksum ? 'replace'
+        const next = { kind: skill.builtIn || existing?.sourceKey === 'builtin' || existing?.builtIn ? 'blocked'
+          : !own ? 'install' : existing.checksum !== skill.checksum || existing.installed === false ? 'replace'
           : existing.enabled ? 'enabled' : 'disabled', checksum: own ? existing.checksum : '' };
         showState(next);
         return next;
@@ -193,7 +215,7 @@
       try {
         if (receipt) await receipt.verify();
         if (!active()) return;
-        await SoduWorkAPI.importMySkill(file);
+        await SoduWorkAPI.importMySkill(file, skill.checksum, current.checksum);
       } catch (error) {
         if (active()) {
           say(errorText(error, '技能没有安装成功'));
@@ -243,46 +265,71 @@
 
   async function openDeleteSkill(name, info) {
     try {
-      const item = info || await SoduWorkAPI.skillDetails(name);
+      const scope = SoduWorkAPI.taskStorageKey?.('ops');
+      const current = () => scope === SoduWorkAPI.taskStorageKey?.('ops');
+      const source = ctx.skillForName?.(name);
+      const item = info || (source?.deviceOnly ? source : await SoduWorkAPI.skillDetails(name));
+      if (!current()) return;
       if (!item.canDelete || item.builtIn) { say('此技能不能删除；SoduWork 内置技能只能启用或停用'); return; }
-      confirmDelete('技能', item, () => SoduWorkAPI.deleteMySkill(name, item.checksum));
+      confirmDelete('技能', item, () => SoduWorkAPI.deleteMySkill(name, item.checksum, item.deviceOnly), current);
     } catch (error) { say(errorText(error, '无法读取要删除的技能')); }
   }
 
-  function openDeleteMcp(item) {
+  function openDeleteMcp(item, isCurrent) {
     if (!item?.id || item.canDelete !== true || !mcp?.personal?.includes(item)) {
       say('此连接器不能删除；SoduWork 内置连接器只能启用或停用');
       return;
     }
-    confirmDelete('连接器', item, () => SoduWorkAPI.deleteMyMcpServer(item.id));
+    confirmDelete('连接器', item, () => SoduWorkAPI.deleteMyMcpServer(item.id), isCurrent);
   }
 
-  function confirmDelete(kind, item, remove) {
-    const layer = openModal('删除' + kind, '仅删除你自己创建或导入的内容',
+  function openUninstallPlatform(item, isCurrent) {
+    const translate = text => global.SoduWorkI18n?.t?.(text) || text;
+    const account = item.account || (item.connectionId === 'default' ? translate('默认账号') : item.connectionId.slice(0, 8));
+    const name = [translate(item.label), account, global.SoduWorkConnectorTags?.format(item.tags)].filter(Boolean).join(' · ');
+    const selected = {...item};
+    confirmDelete('连接器', {name}, () => global.SoduWorkPlatformDirectory.uninstall(selected,
+      token => { selected.removalToken = token; }), isCurrent);
+  }
+
+  function confirmDelete(kind, item, remove, isCurrent = () => true) {
+    const connector = kind === '连接器';
+    const confirm = connector ? '确认卸载' : '确认删除';
+    const detail = connector ? '将移除此连接的配置、凭据和标签，其他账号不受影响。第三方平台上的授权请在对应平台管理。' :
+      '删除后，新任务和对话不再使用这项能力。已共享的公司版本、历史会话和成果不会被删除。';
+    const layer = openModal(connector ? '卸载连接器' : '删除' + kind, connector ? '' : '仅删除你自己创建或导入的内容',
       '<div class="cap-delete-summary"><span class="cap-delete-symbol" aria-hidden="true">' + ctx.warnIcon + '</span>' +
-      "<div><b data-user-content>" + h(item.name) + '</b><p>删除后，新任务和对话不再使用这项能力。已共享的公司版本、历史会话和成果不会被删除。</p></div></div>' +
+      "<div><b data-user-content>" + h(item.name) + '</b><p>' + detail + '</p></div></div>' +
       '<p class="cap-delete-error" data-delete-error role="alert" hidden></p>',
       '<button type="button" class="btn-mini" data-delete-cancel>保留</button><span class="push"></span>' +
-      '<button type="button" class="btn-mini cap-delete-confirm" data-delete-confirm>确认删除</button>');
+      '<button type="button" class="btn-mini cap-delete-confirm" data-delete-confirm>' + confirm + '</button>');
     layer.querySelector('.cap-modal').classList.add('cap-delete-modal');
     layer.querySelector('[data-delete-cancel]').onclick = closeModal;
     const button = layer.querySelector('[data-delete-confirm]');
+    const ownsModal = () => !layer.hidden && button === layer.querySelector('[data-delete-confirm]');
     button.onclick = async () => {
-      if (button.disabled) return;
-      button.disabled = true; layer._deletePending = true; button.textContent = '正在删除…';
+      if (button.disabled || !ownsModal() || !isCurrent()) return;
+      button.disabled = true; layer._deletePending = true; button.textContent = connector ? '正在卸载' : '正在删除…';
       layer.querySelector('[data-delete-error]').hidden = true;
       try {
         if (ctx.beforeDelete) await ctx.beforeDelete();
+        if (!ownsModal() || !isCurrent()) return;
         await remove();
-        layer._deletePending = false; closeModal();
-        await load();
-        say('已删除个人' + kind + '「' + item.name + '」，公司共享版本和历史成果已保留');
       } catch (error) {
+        if (!ownsModal() || !isCurrent()) return;
         const message = layer.querySelector('[data-delete-error]');
-        message.textContent = errorText(error, '删除失败，请重试'); message.hidden = false;
+        message.textContent = errorText(error, connector ? '卸载未完成，请重试。' : '删除失败，请重试'); message.hidden = false;
+        return;
       } finally {
-        layer._deletePending = false; button.disabled = false; button.textContent = '确认删除';
+        layer._deletePending = false; button.disabled = false; button.textContent = confirm;
+        if (ownsModal() && !isCurrent()) closeModal();
       }
+      if (!isCurrent()) return;
+      if (ownsModal()) closeModal();
+      // A failed catalog refresh cannot undo a successful removal.
+      try { await load(); }
+      catch (_) { if (isCurrent()) say('已移除，请刷新列表。'); return; }
+      if (isCurrent()) say(connector ? '已卸载连接器' : '已删除个人' + kind + '「' + item.name + '」，公司共享版本和历史成果已保留');
     };
   }
 
@@ -426,7 +473,7 @@
         bindTrial();
         return;
       }
-      const info = await SoduWorkAPI.skillDetails(name);
+      const info = await SoduWorkAPI.skillDetails(name, item?.deviceOnly);
       if (!current()) return;
       const presentation = { ...info, name, builtIn: info.builtIn || item?.builtIn };
       layer.querySelector('#capModalTitle').innerHTML = global.SoduWorkBuiltinSkills?.html(presentation) || h(name);
@@ -460,15 +507,15 @@
         button.textContent = '删除技能'; button.onclick = () => openDeleteSkill(name, info);
         layer.querySelector('#capModalFoot').append(button);
       }
-      bindPackage(layer, info.files, (path, offset) => SoduWorkAPI.skillContent(name, info.checksum, path, offset),
-        path => SoduWorkAPI.downloadSkill(name, info.checksum, path), current);
+      bindPackage(layer, info.files, (path, offset) => SoduWorkAPI.skillContent(name, info.checksum, path, offset, info.deviceOnly),
+        path => SoduWorkAPI.downloadSkill(name, info.checksum, path, info.deviceOnly), current);
       bindTrial();
       const improve = layer.querySelector('[data-skill-improve]');
       if (canImprove) improve.onclick = async function () {
         if (!current() || improve.disabled || !global.SoduWorkCreation.enabled('skill')) return;
         improve.disabled = true;
         try {
-          const result = await SoduWorkAPI.skillContent(name, info.checksum, 'SKILL.md', 0);
+          const result = await SoduWorkAPI.skillContent(name, info.checksum, 'SKILL.md', 0, info.deviceOnly);
           if (!current()) return;
           // Never turn a partial preview into a replacement skill package.
           if (result.kind !== 'text' || !result.text || result.nextOffset != null || result.text.length > 15000) {
@@ -489,7 +536,7 @@
       };
       layer.querySelector('[data-package-download]').onclick = async function () {
         this.disabled = true;
-        try { await SoduWorkAPI.downloadSkill(name, info.checksum); }
+        try { await SoduWorkAPI.downloadSkill(name, info.checksum, undefined, info.deviceOnly); }
         catch (error) { say(errorText(error, '下载失败')); }
         finally { this.disabled = false; }
       };
@@ -527,7 +574,7 @@
     return global.SoduWorkConnectorEditor.open(ctx, initial, template, options);
   }
 
-    return { openCreateSkill, chooseSkillPackage, openImportPreview, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp };
+    return { openCreateSkill, chooseSkillPackage, openImportPreview, reviewSkillDraft, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp, openUninstallPlatform };
   }
 
   global.SoduWorkCapabilityEditors = { create };

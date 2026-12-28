@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <title>SoduWork · 工作台</title>
-<!-- Primary workspace with native window controls. Requirements, approvals, AI work and personal settings share the workspace shell; terminals and multiplexed consoles open separately as needed. The panel query selects the window role and view selects the workspace page.
+<!-- Primary workspace with native window controls. Requirements, approvals, AI work and personal settings share the workspace shell. Task consoles open separately. The panel query selects the window role and view selects the workspace page.
      Workspace and tool windows are not always on top. Menus share the title bar, while native buttons handle close/maximize and blank title-bar space supports dragging. macOS uses native menus and traffic lights. Legacy main processes retain the system title bar and a separate menu row. Only requirement and pet views use transparency. desk-window.css hides panel-drawn window controls.
      Do not load pet-ui, task-area or characters here: they belong to the pet window. Do not load app/app.js here: recurring task processing, update checks and notifyReady must run only once to avoid duplicate changes to real data. -->
 <script>
@@ -12,10 +12,10 @@
 (function(){
   var q=new URLSearchParams(location.search);
   var p=q.get('panel')||'workspace';
-  var T={workspace:'工作区',preferences:'设置',aidesk:'AI 团队',account:'个人信息',settings:'设置',shortcuts:'快捷键',skin:'外观',notices:'通知',
-         history:'需求池',team:'团队',inbox:'收件箱',daily:'简报',add:'添加需求',
-         detail:'需求详情',multi:'多路控制台',console:'控制台',schedules:'自动化',
-         skills:'插件',apps:'应用',chatbar:'对话',library:'资料库',models:'我的模型','model-editor':'模型配置',agents:'Agent 管理',cloud:'云端环境',codeacct:'代码账号',usage:'我的用量',archive:'归档会话',approvals:'待我确认',briefs:'简报',create:'新建'};
+  var T={workspace:'工作区',preferences:'设置',account:'个人信息',settings:'设置',shortcuts:'快捷键',skin:'外观',companions:'桌面伙伴',notices:'通知',
+         history:'需求池',inbox:'收件箱',add:'添加需求',
+         detail:'需求详情',console:'控制台',schedules:'自动化',
+         skills:'插件',apps:'应用',chatbar:'对话',library:'资料库',models:'我的模型','model-editor':'模型配置',agents:'Agent 管理',cloud:'云端环境',codeacct:'代码账号',usage:'我的用量',archive:'归档会话',approvals:'待我确认',create:'新建'};
   if(!T[p])p='workspace';
   document.documentElement.setAttribute('data-desk-panel',p==='preferences'?'workspace':p);
   if(p==='preferences')document.documentElement.setAttribute('data-preferences-window','');
@@ -26,10 +26,16 @@
   var v=(requestedView&&T[requestedView]) ? requestedView : '';
   if(p==='workspace'&&!v)v='create';
   if(p==='workspace')document.documentElement.setAttribute('data-workspace-view',v||'create');
+  // A companion click is a one-time destination. Sign-out also reloads this URL.
+  if(q.get('focusApproval')==='1' && window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload'){
+    for(const key of ['requirementId','focusApproval','reviewRequestId','reviewArtifactId'])q.delete(key);
+  }
   /* Read initial arguments from the URL because desk-open IPC may precede listener registration. */
-  window.__deskArgs={panel:p,view:v,taskId:q.get('taskId')||'',providerId:q.get('providerId')||'',teamEntry:q.get('teamEntry')||'',
+  window.__deskArgs={panel:p,view:v,taskId:q.get('taskId')||'',providerId:q.get('providerId')||'',
+                     requirementId:q.get('requirementId')||'',focusApproval:q.get('focusApproval')==='1',
+                     reviewRequestId:q.get('reviewRequestId')||'',reviewArtifactId:q.get('reviewArtifactId')||'',
                      chatId:q.get('chatId')||'',workspaceRestore:q.get('workspaceRestore')||'',tab:q.get('tab')||'',newSession:q.get('newSession')==='1',
-                     approvalId:q.get('approvalId')||'',approvalView:q.get('approvalView')||'',console:q.get('console')==='1',
+                     approvalId:q.get('approvalId')||'',approvalView:q.get('approvalView')||'',
                      createRequirement:q.get('createRequirement')==='1'};
   /* Set the page-specific title here: the document title overrides BrowserWindow's
      initial title. This head script runs after the title element is parsed and
@@ -45,6 +51,8 @@
 })();
 </script>
 <link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="theme/buttons.css">
+<link rel="stylesheet" href="components/workspace/local-chat-fork.css">
 <link rel="stylesheet" href="components/client-auth/client-auth.css">
 <link rel="stylesheet" href="components/client-auth/first-run.css">
 <link rel="stylesheet" href="components/client-auth/quota-notice.css">
@@ -98,28 +106,27 @@
 <link rel="stylesheet" href="components/panels/task-trace-rail-view.css">
 <link rel="stylesheet" href="components/panels/task-evolution-view.css">
 <link rel="stylesheet" href="components/panels/panels-desk-session.css">
-<link rel="stylesheet" href="components/panels/panels-aidesk-control.css">
-<link rel="stylesheet" href="components/panels/panels-aidesk-office.css">
 <link rel="stylesheet" href="components/panels/panel-forms.css">
 <link rel="stylesheet" href="components/panels/panels.css">
+<link rel="stylesheet" href="components/panels/empty-state.css">
 <link rel="stylesheet" href="components/panels/panels-forward-plugin.css">
 <!-- Native chat connects directly to local Pi, replacing the former embedded pi-web-ui iframe. -->
 <link rel="stylesheet" href="components/panels/panels-chat.css">
 <link rel="stylesheet" href="components/panels/chat-crew.css">
 <link rel="stylesheet" href="components/panels/code-workbench.css">
+<link rel="stylesheet" href="components/panels/chat-diff.css">
 <link rel="stylesheet" href="components/panels/chat-collaboration.css">
 <link rel="stylesheet" href="components/panels/chat-plugin-mention.css">
 <link rel="stylesheet" href="components/panels/plugin-input-sheet.css">
 
 <link rel="stylesheet" href="components/panels/console.css">
-<link rel="stylesheet" href="components/panels/console-multi.css">
 <link rel="stylesheet" href="components/workspace/workspace-shell.css">
 <link rel="stylesheet" href="components/workspace/global-search.css">
 <link rel="stylesheet" href="components/workspace/workspace-sidebar-projects.css">
 <link rel="stylesheet" href="components/workspace/workspace-page-layout.css">
 <link rel="stylesheet" href="components/skin-manager/skin-manager.css">
-<link rel="stylesheet" href="components/team/team.css">
-<link rel="stylesheet" href="components/reports/work-briefs.css">
+<link rel="stylesheet" href="components/pet/companion.css">
+<link rel="stylesheet" href="components/team/inbox.css">
 <link rel="stylesheet" href="components/gantt/gantt.css">
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
 <!-- Load after component styles so the global cursor policy wins: arrows on hover, pointers only on visible handles. -->
@@ -135,6 +142,7 @@
 <link rel='stylesheet' href='components/panels/panels-compose-skills.css'>
 <link rel='stylesheet' href='components/panels/work-intent.css'>
 <link rel="stylesheet" href="components/settings/settings.css">
+<link rel="stylesheet" href="components/settings/companions.css">
 <link rel="stylesheet" href="components/settings/shortcut-settings.css">
 <link rel="stylesheet" href="components/settings/client-update-view.css">
 <link rel="stylesheet" href="components/archive/archive-history-panel.css">
@@ -146,11 +154,11 @@
   html,body{margin:0;padding:0;height:100%;background:var(--bg-1);overflow:hidden}
   body{font-family:var(--font-ui);color:var(--ink)}
   /* The workspace fills the window without overlay positioning or shadows.
-     Keep its z-index below settings, notices, skins and team panels; the former
+     Keep its z-index below settings, notices, skins and inbox panels; the former
      value of 66 obscured panels at levels 60, 64 and 65. */
   #deskRoot{position:absolute;inset:0}
   .desk-panel.show{position:absolute;inset:0;z-index:1;opacity:1;pointer-events:auto;box-shadow:none;border-radius:0}
-  /* Hide the collapsed workspace so it cannot cover other panels after closeAIDesk(). */
+  /* Hide the collapsed workspace so it cannot cover other panels. */
   .desk-panel:not(.show){display:none}
   /* Provide a background placeholder while a secondary page is opening. */
   .desk-blank{
@@ -183,9 +191,11 @@
 <link rel="stylesheet" href="components/panels/library-transfer.css">
 <link rel="stylesheet" href="components/panels/chat-deliveries.css">
 <link rel="stylesheet" href="components/workspace/window-menu.css">
+<link rel="stylesheet" href="components/skin-manager/skin-flow.css">
 <link rel="stylesheet" href="components/release-notes/release-notes.css">
 <link rel="stylesheet" href="theme/box-theme.css">
 <link rel="stylesheet" href="theme/enlarged-theme.css">
+<link rel="stylesheet" href="components/panels/recommendation-rail.css">
 </head>
 <body>
 <!-- Keep the startup recovery control independent of desk-boot and its dependencies. -->
@@ -232,48 +242,90 @@
 
 <!-- These three sections moved from index.html during window extraction. The notice center and history board are created dynamically; only their scripts and styles need to be loaded here. -->
 <section class="panel personal-account-panel" id="personalAccountPanel" aria-labelledby="personalAccountTitle">
-  <header class="ws-page-head personal-account-head"><h1 id="personalAccountTitle">个人信息</h1></header>
+  <header class="ws-page-head personal-account-head"><h1 id="personalAccountTitle">个人信息</h1><p>管理账号资料与登录设备</p></header>
   <div class="personal-account-body">
     <div id="personalAccountSummary" class="personal-account-summary"></div>
     <div id="personalAccountContent" class="personal-account-content ac-center"></div>
-    <section class="personal-account-device" aria-labelledby="personalAccountDeviceTitle" hidden>
-      <h2 id="personalAccountDeviceTitle">当前设备</h2>
-      <label for="boxNameInput">设备名称</label>
-      <div class="hub-row"><input id="boxNameInput" class="hub-input" type="text" maxlength="30" spellcheck="false" placeholder="没起名时用「用户名 · 主机名」"><button type="button" id="boxNameSave" class="hub-save">保存</button></div>
-      <details class="ac-scope"><summary>绑定信息</summary><p class="set-note" id="boxBindNote">绑定信息加载中…</p></details>
-    </section>
+    <div class="personal-account-device" hidden>
+      <div class="hub-row" id="accountRename" hidden>
+        <label for="boxNameInput">设备名称</label>
+        <input id="boxNameInput" class="hub-input" type="text" maxlength="30" spellcheck="false" placeholder="没起名时用「用户名 · 主机名」">
+        <button type="button" id="boxNameSave" class="sw-btn sw-btn-primary hub-save">保存</button>
+        <button type="button" class="sw-btn" data-cancel-rename>取消</button>
+      </div>
+      <div class="ac-device-popover" id="boxBindNote" hidden popover="auto" aria-label="绑定信息">
+        <p data-bind-state>绑定信息加载中…</p>
+        <dl>
+          <div hidden><dt>绑定用户</dt><dd data-bind-user data-user-content></dd></div>
+          <div hidden><dt>所属组织</dt><dd data-bind-org data-user-content></dd></div>
+          <div hidden><dt>账号角色</dt><dd data-bind-role></dd></div>
+          <div hidden><dt>设备标识</dt><dd data-bind-id data-user-content></dd></div>
+        </dl>
+      </div>
+    </div>
   </div>
 </section>
 
 <div class="panel" id="settingsPanel">
   <button class="panel-close" id="settingsClose">✕</button>
-  <div class="set-page-head ws-page-head"><span class="set-page-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.5 2-2 .9-1.9-.5-2 3.4L5 10.3v2.4l-1.4 1.5 2 3.4 1.9-.5 2-.9.5 2h4l.5-2 2-.9 1.9.5 2-3.4-1.4-1.5v-2.4l1.4-1.5-2-3.4-1.9.5-2-.9L14 3Z"/></svg></span><div class="set-page-title"><span class="set-page-kicker" data-i18n="eyebrow.preferences">PREFERENCES</span><span class="set-page-main-title" data-i18n="settings">设置</span><span class="set-page-sub" data-i18n="settingsSub">管理客户端、工作目录与桌面体验</span></div></div>
-  <!-- Persistent desktop widgets are shortcuts to the main window. Each can be closed independently; closing all widgets leaves tray and workspace functionality available. -->
-  <div class="set-group set-half"><div class="k">桌面显示</div>
-    <label class="chk-inline"><input type="checkbox" id="dockVisibleChk">屏幕右侧快捷栏</label>
-    <label class="chk-inline"><input type="checkbox" id="petVisibleChk">SoduWork 悬浮球</label>
-    <label class="chk-inline"><input type="checkbox" id="trayVisibleChk" checked>系统托盘图标</label>
-    <div class="set-note">也可以右键托盘图标调整。<b id="trayOffNote" style="display:none;font-weight:400">图标已隐藏，可在此恢复。下次启动时将直接打开主窗口。</b></div></div>
-  <!-- Appearance settings combine skins and desktop visibility to keep the navigation rail compact. -->
-  <div class="set-group set-half"><div class="k">外观</div>
-    <div class="hub-row"><span class="set-cur" id="skinCurName">—</span><button id="skinOpenBtn" class="hub-save">更换皮肤</button></div>
-    <div class="set-note">调整 SoduWork 形象与整体配色。</div></div>
-  <div class="set-group set-third"><div class="k">提醒强度</div><div class="seg" id="remindSeg"><button data-remind="off">关闭</button><button class="active" data-remind="light">轻柔</button><button data-remind="strong">明显</button></div><div class="set-note">未完成需求以呼吸光晕提醒。</div></div>
-  <div class="set-group set-third"><div class="k">需求视图大小</div><div class="seg" id="scaleSeg"><button data-scale="small">小</button><button class="active" data-scale="medium">中</button><button data-scale="large">大</button></div><div class="set-note">调整需求视图大小，以及甘特图的日期列宽和行高。</div></div>
-  <div class="set-group set-third"><div class="k">字体大小</div><div class="seg" id="fontSeg"><button data-font="small">小</button><button class="active" data-font="medium">中</button><button data-font="large">大</button></div><div class="set-note">窗口大小保持不变。</div></div>
-  <div class="set-group set-language"><div class="k" id="settingsLanguageLabel" data-i18n="language">语言</div><div class="settings-select-wrap"><select id="localeSelect" class="settings-select" aria-labelledby="settingsLanguageLabel"><option value="zh-CN" data-i18n="languageZh">简体中文</option><option value="en-US" data-i18n="languageEn">English</option><option value="ja-JP" data-i18n="languageJa">日本語</option><option value="ko-KR" data-i18n="languageKo">한국어</option></select><svg class="settings-select-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5"></path></svg></div><div class="set-note" data-i18n="languageNote">切换后立即生效。</div></div>
-  <div class="set-group"><div class="k">工作目录</div>
-    <div class="hub-row"><input id="workRootInput" class="hub-input" type="text" readonly spellcheck="false" aria-label="工作目录"><button id="workRootSave" class="hub-save" type="button">选择文件夹</button></div>
-    <div class="set-note" id="workRootNote" role="status">选择后自动保存，重启后继续使用所选目录。</div></div>
-  <div class="set-group"><button id="firstRunEdit" class="hub-save" type="button">个性化设置</button></div>
+  <div class="set-page-head ws-page-head"><span class="set-page-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.5 2-2 .9-1.9-.5-2 3.4L5 10.3v2.4l-1.4 1.5 2 3.4 1.9-.5 2-.9.5 2h4l.5-2 2-.9 1.9.5 2-3.4-1.4-1.5v-2.4l1.4-1.5-2-3.4-1.9.5-2-.9L14 3Z"/></svg></span><div class="set-page-title"><span class="set-page-kicker" data-i18n="eyebrow.preferences">PREFERENCES</span><span class="set-page-main-title" data-i18n="nav.settings.settings">通用设置</span><span class="set-page-sub" data-i18n="settingsSub">管理客户端、工作目录与桌面体验</span></div></div>
+  <div class="set-body">
+  <section class="set-group">
+    <h2 class="k">基础设置</h2>
+    <div class="pref-row set-language">
+      <div><b id="settingsLanguageLabel">界面语言</b><small data-i18n="languageNote">切换后立即生效。</small></div>
+      <div class="settings-select-wrap">
+        <select id="localeSelect" class="settings-select" aria-labelledby="settingsLanguageLabel" data-forward-select="match-width" translate="no">
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+          <option value="en-US" lang="en-US">English</option>
+          <option value="ja-JP" lang="ja-JP">日本語</option>
+          <option value="ko-KR" lang="ko-KR">한국어</option>
+        </select>
+        <svg class="settings-select-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5"></path></svg>
+      </div>
+    </div>
+    <div class="pref-row">
+      <div><label for="workRootPath">默认工作目录</label>
+        <output id="workRootPath" data-user-content></output>
+        <small id="workRootNote" role="status"></small>
+      </div>
+      <div class="work-root-actions">
+        <button id="workRootOpen" class="sw-btn" type="button" title="打开工作目录" aria-label="打开工作目录" aria-describedby="workRootPath">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1M3 18l2.5-7h17l-2.6 7.5a2 2 0 0 1-1.9 1.4H5A2 2 0 0 1 3 18Z"/></svg>
+        </button>
+        <button id="workRootSave" class="sw-btn" type="button" aria-describedby="workRootPath">更改目录</button>
+      </div>
+    </div>
+    <div class="pref-row">
+      <div><b>个性化设置</b><small>设置称呼，选择新对话中显示的快捷建议。</small></div>
+      <button id="firstRunEdit" class="sw-btn" type="button">编辑偏好</button>
+    </div>
+  </section>
+  <section class="set-group display-settings">
+    <h2 class="k">显示设置</h2>
+    <div class="pref-row display-setting-row">
+      <div><b id="scaleTitle">桌面组件大小</b><small>调整悬浮球和桌面快捷栏的大小。</small></div>
+      <div class="seg" id="scaleSeg" role="group" aria-labelledby="scaleTitle"><button data-scale="small">小</button><button class="active" data-scale="medium">中</button><button data-scale="large">大</button></div>
+    </div>
+    <div class="pref-row display-setting-row">
+      <div><b id="fontTitle">字体大小</b><small>窗口大小保持不变。</small></div>
+      <div class="seg" id="fontSeg" role="group" aria-labelledby="fontTitle"><button data-font="small">小</button><button class="active" data-font="medium">中</button><button data-font="large">大</button></div>
+    </div>
+  </section>
+  <section class="set-group desktop-entries">
+    <h2 class="k">桌面入口</h2>
+    <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="dockVisibleChk">屏幕右侧快捷栏</label>
+    <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="petVisibleChk">桌面伙伴</label>
+    <label class="pref-row pref-switch"><input type="checkbox" role="switch" id="trayVisibleChk" checked><span id="trayLabel">系统托盘图标</span></label>
+  </section>
   <div class="set-group set-access-default"><div class="k">默认授权模式</div>
+    <div class="set-note">仅保存在此设备，用于支持统一授权的新建对话；已有会话、需求和自动化保持原有权限。</div>
     <div id="defaultAccessModes" class="set-access-options" role="radiogroup" aria-label="默认授权模式" aria-busy="true">
-      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b>默认权限</b><small>工作区内处理文件，其他操作按需确认</small></button>
-      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b>只读</b><small>查看与分析，不修改文件或运行命令</small></button>
-      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>减少确认，允许操作工作区外的资源</small></button>
+      <button type="button" data-default-access="standard" role="radio" aria-checked="true" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6z M8 12l3 3 5-6"/></svg>默认权限</b><small>工作区内处理文件，其他操作先询问</small></button>
+      <button type="button" data-default-access="readonly" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>只读</b><small>仅查看和分析，不修改文件</small></button>
+      <button type="button" data-default-access="full" role="radio" aria-checked="false" disabled><b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="M12 8v5m0 3v.1"/></svg>完全访问</b><small>可读写文件、运行命令、访问网络</small></button>
     </div>
     <div id="defaultAccessStatus" class="set-note" role="status">正在读取默认授权模式…</div>
-    <div class="set-note">仅保存在此设备，用于支持统一授权的新建对话；已有会话、需求和自动化保持原有权限。</div>
   </div>
   <div class="set-group client-update-card">
     <div class="set-kline"><div class="k">客户端更新</div><span class="client-update-badge" id="clientUpdateBadge">读取中</span></div>
@@ -281,14 +333,107 @@
       <i class="client-update-dot" id="clientUpdateDot"></i>
       <div class="client-update-copy"><b id="clientUpdateTitle">正在读取更新状态</b><small id="clientUpdateDetail">正在执行的工作不会被升级打断。</small></div>
       <div class="client-update-actions">
-        <button type="button" class="hub-save client-update-action" id="clientUpdateAction">检查更新</button>
-        <button type="button" class="hub-save client-update-action" id="releaseNotesHistory" data-i18n="releaseNotes.history">查看历史更新</button>
+        <button type="button" class="sw-btn client-update-action" id="clientUpdateAction">检查更新</button>
+        <button type="button" class="sw-btn client-update-action" id="releaseNotesHistory" data-i18n="releaseNotes.history">查看历史更新</button>
       </div>
     </div>
     <div class="update-progress" id="clientUpdateProgress" hidden></div>
     <div class="client-update-blockers" id="clientUpdateBlockers" hidden></div>
   </div>
+  </div>
 </div>
+
+<section id="companionsPanel" hidden aria-labelledby="companionsTitle" aria-describedby="companionsHint">
+  <header class="ws-page-head">
+    <div class="set-page-title"><h1 class="set-page-main-title" id="companionsTitle" data-i18n="nav.companions">桌面伙伴</h1><p class="set-page-sub" id="companionsHint">选择悬浮球或动态助手</p></div>
+    <div class="companion-tabs" role="tablist" aria-labelledby="companionsTitle">
+      <button type="button" role="tab" id="companionAppearanceTab" data-companion-tab="appearance" aria-selected="true" aria-controls="companionAppearance">伙伴形象</button>
+      <button type="button" role="tab" id="companionBehaviorTab" data-companion-tab="behavior" aria-selected="false" aria-controls="companionBehavior" tabindex="-1">互动行为</button>
+    </div>
+  </header>
+  <div class="companions-body">
+    <div class="companions-catalog" role="tabpanel" id="companionAppearance" aria-labelledby="companionAppearanceTab"></div>
+    <div class="companion-behavior" role="tabpanel" id="companionBehavior" aria-labelledby="companionBehaviorTab" hidden>
+      <label class="pref-switch companion-master">
+        <span><strong>开启互动</strong><small>互动设置适用于动态萌宠和悬浮助手。</small></span>
+        <input type="checkbox" role="switch" id="companionEnabled">
+      </label>
+      <div class="companion-options">
+        <div class="companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span><strong id="companionFollowLabel">伙伴朝向</strong><small>鼠标靠近时，伙伴会看向它，移远后视线回正。</small></span>
+          <div class="companion-follow" role="group" aria-labelledby="companionFollowLabel">
+            <button type="button" data-companion-follow="gaze">跟随鼠标</button>
+            <button type="button" data-companion-follow="fixed">固定朝向</button>
+          </div>
+        </div>
+        <label class="pref-switch companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 9 12 4.5-5 2.5-2.5 5Z M9 2v3 M2 9h3 M4 4l2 2 M14 4l-2 2 M4 14l2-2"/></svg>
+          <span><strong>点击回应</strong><small>点一下，伙伴会打招呼。连点两下，它会更开心。</small></span>
+          <input type="checkbox" role="switch" id="companionClick">
+        </label>
+      </div>
+      <div class="companion-options companion-idle">
+        <label class="pref-switch companion-option">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span><strong>空闲打盹</strong><small id="companionIdleHint">没有工作或待办时，电脑持续空闲才会开始休息。</small></span>
+          <input type="checkbox" role="switch" id="companionIdle" aria-controls="companionIdleDetails">
+        </label>
+        <div id="companionIdleDetails">
+          <div class="companion-delay">
+            <label for="companionIdleMinutes">等待时长</label>
+            <select id="companionIdleMinutes" aria-describedby="companionIdleHint">
+              <option value="1">1 分钟</option><option value="5">5 分钟</option>
+              <option value="10">10 分钟</option><option value="30">30 分钟</option>
+            </select>
+          </div>
+          <div class="companion-sequence" id="companionIdleFlow">
+            <span class="companion-phase" data-phase="ready"><span class="companion-pose"><img alt="" draggable="false"></span>待命</span>
+            <span class="companion-interval" id="companionUntilRest"></span>
+            <span class="companion-phase" data-phase="resting"><span class="companion-pose"><img alt="" draggable="false"></span>坐下休息</span>
+            <span class="companion-interval" id="companionUntilSleep"></span>
+            <span class="companion-phase" data-phase="sleep"><span class="companion-pose"><img alt="" draggable="false"></span>打盹</span>
+          </div>
+          <small>移动鼠标、按键或开始工作即可唤醒，之后重新计时。</small>
+        </div>
+      </div>
+      <dl class="companion-shortcuts">
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0"/></svg>查看通知</dt>
+          <dd>点击右上角的未读数字，打开消息管理。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14M12 17v.1"/></svg>查看待办</dt>
+          <dd>点击左上角的问号，直达待处理的需求或会话。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9h8M8 15h8"/></svg>伙伴菜单</dt>
+          <dd>右键点击伙伴，可以打开设置或隐藏伙伴。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M12 3v18M6 9l-3 3 3 3M18 9l3 3-3 3M9 6l3-3 3 3M9 18l3 3 3-3"/></svg>移动伙伴</dt>
+          <dd>按住伙伴拖动，松开后保存位置。</dd>
+        </div>
+      </dl>
+    </div>
+    <aside class="companion-preview" aria-labelledby="companionName">
+      <div class="companion-stage">
+        <span class="companion-selected" id="companionPreviewStatus" aria-live="polite">正在使用</span>
+        <button type="button" class="companion-model" aria-labelledby="companionName" aria-describedby="companionTryHint"></button>
+      </div>
+      <div class="companion-info">
+        <h2 id="companionName" aria-live="polite"></h2>
+        <div class="companion-size"></div>
+        <p id="companionTryHint" hidden></p>
+        <button type="button" class="sw-btn sw-btn-subtle" id="companionTrySleep" hidden>试试打盹</button>
+        <div class="companion-actions" role="group" aria-labelledby="companionActionsLabel" hidden>
+          <div id="companionActionsLabel">动作预览</div>
+          <div class="companion-states"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
 
 <!-- Shortcuts use the workspace shell with categories inside the scrollable shortcut list. -->
 <section class="shortcuts-page" id="shortcutsPanel" hidden aria-labelledby="shortcutsPageTitle" aria-describedby="shortcutsPageHint">
@@ -297,23 +442,24 @@
   </header>
   <div class="shortcuts-toolbar">
     <label class="shortcuts-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m15.5 15.5 4.5 4.5"></path></svg><input type="search" data-shortcut-search placeholder="搜索功能或快捷键" aria-label="搜索快捷键" autocomplete="off" spellcheck="false"></label>
-    <button type="button" class="shortcut-btn" data-shortcut-reset-all>恢复默认</button>
+    <button type="button" class="sw-btn shortcut-btn" data-shortcut-reset-all>全部恢复默认</button>
   </div>
   <main class="shortcuts-main" aria-label="快捷键设置">
+    <div class="shortcut-filters" role="group" aria-label="快捷键分类" data-shortcut-filters></div>
     <div class="shortcuts-list" data-shortcut-list></div>
   </main>
   <p class="shortcut-status" data-shortcut-status role="status" aria-live="polite"></p>
 </section>
 <section class="archive-history-panel" id="archivePanel" aria-labelledby="archiveHistoryTitle">
   <header class="archive-history-head ws-page-head">
-    <div class="archive-history-heading"><h1 class="archive-history-title" id="archiveHistoryTitle">归档会话</h1><p class="archive-history-sub">归档的会话和项目会从主列表隐藏，可在这里恢复或彻底删除。</p></div>
+    <div class="archive-history-heading"><h1 class="archive-history-title" id="archiveHistoryTitle" data-i18n="nav.settings.archive">归档管理</h1><p class="archive-history-sub">归档的会话和项目会从主列表隐藏，可在这里恢复或彻底删除。</p></div>
     <button type="button" id="archiveClose" aria-label="关闭归档会话">✕</button>
   </header>
   <div class="archive-history-body">
     <div class="archive-history-filters">
       <label class="archive-history-search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>
-        <input id="archiveHistorySearch" type="search" autocomplete="off" placeholder="搜索归档会话" aria-label="搜索归档会话">
+        <input id="archiveHistorySearch" type="search" autocomplete="off" placeholder="搜索会话或项目" aria-label="搜索会话或项目">
       </label>
       <div class="archive-sort-menu" id="archiveHistorySortMenu">
         <button type="button" class="archive-sort-trigger" id="archiveHistorySortTrigger" aria-haspopup="listbox" aria-expanded="false">
@@ -347,19 +493,32 @@
 </section>
 <div class="skin-manager" id="skinManager">
   <div class="sm-head ws-page-head"><div><div class="sm-title"><span class="ico"><svg viewBox="0 0 24 24" style="width:15px;height:15px;stroke:var(--accent);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span>外观</div><div class="sm-sub">选择皮肤与界面风格</div></div><button class="sm-close" id="skinClose">✕</button></div>
-  <div class="sm-body" id="skinBody"></div>
+  <div class="sm-body" id="skinBody">
+    <div class="appearance-top">
+      <div id="skinPreview"></div>
+    </div>
+    <div id="skinCatalog"></div>
+    <div id="skinAppearanceControls" class="skin-display-controls" hidden>
+      <div class="skin-display-control">
+        <span class="skin-display-label" id="visualStyleTitle">视觉风格</span>
+        <div class="seg" id="visualStyleSeg" role="group" aria-labelledby="visualStyleTitle">
+          <button type="button" class="sw-btn" data-style="minimal">极简</button>
+          <button type="button" class="sw-btn" data-style="flow">流光</button>
+        </div>
+      </div>
+      <label class="skin-display-control skin-display-motion pref-switch">
+        <span class="skin-display-label">流动动画</span>
+        <input type="checkbox" role="switch" id="titlebarMotion" checked>
+      </label>
+    </div>
+  </div>
 </div>
-<div class="team-panel" id="teamPanel">
+<div class="inbox-panel" id="inboxPanel">
   <div class="tp-head ws-page-head">
-    <div><div class="tp-title"><span class="ico"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M15 11a3 3 0 1 0-2.6-4.5"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0"/><path d="M14.5 14.5a5.5 5.5 0 0 1 6 5.5"/></svg></span><span id="tpTitleText">团队</span></div><div class="tp-sub">成员与协作</div></div>
-    <div class="tp-acts"><button class="tp-max" id="teamMax" title="最大化（开会/演示用）">⤢</button><button class="tp-close" id="teamClose">✕</button></div>
+    <div><div class="tp-title"><span class="ico"><svg viewBox="0 0 24 24"><path d="M4 13h4l1.4 2.6h5.2L16 13h4"/><path d="M6.2 5h11.6l2.2 8v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4z"/></svg></span>收件箱</div><div class="tp-sub">待认领需求 · 认领到自己的 SoduWork</div></div>
+    <div class="tp-acts"><button class="tp-max" id="inboxMax" title="最大化（开会/演示用）">⤢</button><button class="tp-close" id="inboxClose">✕</button></div>
   </div>
-  <div class="tp-tabs" id="teamTabs">
-    <button class="active" data-tab="1" data-mgr="1">概览</button>
-    <button data-tab="0" data-mgr="1">团队需求</button>
-    <button class="tp-tab-inbox" data-tab="4">收件箱<b class="tp-tab-badge" id="inboxTabBadge"></b></button>
-  </div>
-  <div class="tp-body" id="teamBody"></div>
+  <div class="tp-body" id="inboxBody"></div>
 </div>
 
 <!-- Task creation uses an ordinary window. desk-window.css makes the former overlay transparent and expands the modal to fill the window. -->
@@ -517,6 +676,11 @@
 <script src="core/localized-text.js"></script>
 <script src="core/user.js"></script>
 <script src="core/skin-registry.js"></script>
+<script src="components/pet/companion-registry.js"></script>
+<script src="components/companion-3d/adapter.js"></script>
+<script src="components/pet/companion-renderer.js"></script>
+<script src="components/pet/companion-behavior.js"></script>
+<script src="components/pet/soduwork-pet-skin.js"></script>
 <script src="core/drag.js"></script>
 <!-- Cross-window bridge: Entry routes open locally here; settings, skins, notices and requirements remain synchronized. -->
 <script src="core/win-bridge.js"></script>
@@ -572,6 +736,7 @@
 <script src="components/panels/panels-schedules-runs.js"></script>
 <script src="components/panels/panels-skills.js"></script>
 <script src="core/app-window-sizing.js"></script>
+<script src="components/panels/recommendation-rail.js"></script>
 <script src="components/panels/panels-apps.js"></script>
 <script src="components/panels/panels-library-dialogs.js"></script>
 <script src="components/panels/library-file-icons.js"></script>
@@ -604,6 +769,7 @@
 <script src="components/panels/panels-capability-directory.js"></script>
 <script src="components/panels/connector-export.js"></script>
 <script src="components/panels/panels-capability-mcp.js"></script>
+<script src="core/connector-setup.js"></script>
 <script src="components/panels/connector-config.js"></script>
 <script src="components/panels/connector-auth.js"></script>
 <script src="components/panels/connector-editor.js"></script>
@@ -612,6 +778,9 @@
   <script src="components/panels/platform-connection-directory.js"></script>
   <script src="components/panels/im-remote.js"></script>
   <script src="components/panels/connector-directory.js"></script>
+  <script src="components/panels/extension-panel.js"></script>
+  <script src="components/panels/dsh-market-panel.js"></script>
+  <script src="components/panels/dsh-extensions.js"></script>
   <script src="components/panels/panels-capabilities.js"></script>
 <script src="components/panels/model-capabilities.js"></script>
 <script src="components/panels/model-catalog-editor.js"></script>
@@ -638,7 +807,6 @@
 <script src="core/model-choice.js"></script>
 <script src="components/panels/panels-compose-model-picker.js"></script>
 <script src="components/panels/compose-directory-preferences.js"></script>
-<script src="components/panels/panels-compose-voice.js"></script>
 <script src="components/panels/library-transfer.js"></script>
 <script src="components/panels/library-delivery.js"></script>
 <script src="core/input-attachment-types.js"></script>
@@ -656,6 +824,7 @@
 <script src="components/panels/plugin-ui-host.js"></script>
 <script src="components/panels/plugin-debug-card.js"></script>
 <script src="components/panels/plugin-input-sheet.js"></script>
+<script src="components/panels/ask-user-question.js"></script>
 <script src="components/panels/work-entry-sheet.js"></script>
 <script src="components/panels/work-automation-bindings.js"></script>
 <script src="components/panels/work-automation-view.js"></script>
@@ -678,9 +847,7 @@
 <script src="core/media-declaration.js"></script>
 <script src="vendor/markdown/highlight.min.js"></script>
 <script src="vendor/markdown/hljs-theme.js"></script>
-<script src="vendor/markdown/diff.min.js"></script>
-<script src="vendor/markdown/diff2html.min.js"></script>
-<script src="vendor/markdown/d2h-theme.js"></script>
+<script src="components/panels/chat-diff.js"></script>
 <script src="vendor/markdown/purify.min.js"></script>
 <!-- CodeMirror is loaded once for the native workbench.  It stays outside the
      chat renderer so file preview remains lazy and does not change the
@@ -713,11 +880,16 @@
 <script src="components/panels/chat-collaboration.js"></script>
 <script src="components/panels/chat-plugin-mention-model.js"></script>
 <script src="core/creation-credentials.js"></script>
+<script src="core/connector-database-input.js"></script>
+<script src="core/creator-registry.js"></script>
 <script src="components/panels/conversation-creation.js"></script>
 <script src="components/panels/connector-chat-service.js"></script>
+<script src="components/panels/connector-login.js"></script>
 <script src="components/panels/connector-chat-guide.js"></script>
 <script src="components/panels/platform-chat-guide.js"></script>
 <script src="components/panels/package-chat-guide.js"></script>
+<script src="components/panels/package-creators.js"></script>
+<script src="components/panels/mcp-studio-creator.js"></script>
 <script src="components/panels/creation-dialogue.js"></script>
 <script src="components/panels/chat-plugin-mention.js"></script>
 <script src="components/panels/chat-mate-mention.js"></script>
@@ -727,6 +899,7 @@
 <script src="components/panels/chat-task-start.js"></script>
 <script src="components/panels/chat-task-controller.js"></script>
 <link rel="stylesheet" href="components/panels/access-controls.css">
+<link rel="stylesheet" href="components/panels/ask-user-question.css">
 <script src="components/panels/access-controls.js"></script>
 <script src="components/panels/chat-context-meter.js"></script>
 <script src="components/panels/chat-scroll-follow.js"></script>
@@ -746,6 +919,7 @@
 <script src="components/panels/chat-work-cards.js"></script>
 <script src="components/panels/plugin-auth-recovery.js"></script>
 <script src="components/panels/chat-draft-recovery.js"></script>
+<script src="components/panels/chat-session-choices.js"></script>
 <script src="components/panels/chat-composer-bindings.js"></script>
 <script src="components/panels/chat-session-controller.js"></script>
 <script src="components/panels/panels-chat.js"></script>
@@ -758,38 +932,35 @@
 <script src="components/panels/compose-surface.js"></script>
 <script src="components/settings/access-preferences.js"></script>
 <script src="components/panels/panels-compose.js"></script>
-<!-- The workspace sidebar narrative depends on panels-desk.js top-level state and must load after it. -->
-<script src="components/panels/panels-desk-agent.js"></script>
-<script src="components/panels/panels-aidesk-office.js"></script>
 <script src="components/shared/execution-tool-args.js"></script>
 <script src="components/panels/task-execution-stream.js"></script>
 <script src="components/panels/panels.js"></script>
 <script src="vendor/xterm/xterm.js"></script>
 
 <script src="components/panels/console.js"></script>
-<!-- The multiplexed console monitors several tasks and depends on console.js state, kind, gauge and openConsole helpers. -->
-<script src="components/panels/console-multi.js"></script>
 <!-- Skins separate the shared model layer from the skin-grid UI, which is loaded only in this window. -->
+<script src="components/skin-manager/skin-art.js"></script>
 <script src="components/skin-manager/skin-model.js"></script>
 <script src="components/skin-manager/skin-manager.js"></script>
 <script src="components/settings/client-update-view.js"></script>
 <script src="components/settings/settings.js"></script>
+<script src="components/settings/companions.js"></script>
 <script src="core/shortcut-bindings.js"></script>
 <script src="components/settings/shortcut-settings.js"></script>
-<script src="components/team/team-overview.js"></script>
-<script src="components/team/team.js"></script>
-<script src="components/reports/work-briefs.js"></script>
+<script src="components/team/inbox.js"></script>
 <script src="components/archive/archive-history-panel.js"></script>
 <script src="components/workspace/workspace-sidebar-drag.js"></script>
 <script src="components/workspace/workspace-sidebar-projects.js"></script>
 <script src="components/shared/icon-registry.js"></script>
 <script src="components/shared/app-confirm-dialog.js"></script>
 <script src="components/workspace/workspace-first-sends.js"></script>
+<script src="components/workspace/local-chat-fork.js"></script>
 <script src="components/workspace/workspace-chat-list.js"></script>
 <script src="components/workspace/workspace-shell.js"></script>
 <script src="components/workspace/workspace-navigation.js"></script>
 <script src="components/workspace/workspace-apps.js"></script>
 <script src="components/workspace/window-menu.js"></script>
+<script src="components/skin-manager/skin-flow.js"></script>
 <script src="components/workspace/global-search-core.js"></script>
 <script src="components/workspace/global-search-sources.js"></script>
 <script src="components/workspace/global-search.js"></script>

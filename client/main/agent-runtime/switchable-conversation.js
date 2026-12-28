@@ -74,17 +74,17 @@ function descriptor(raw, history = raw.historyRow?.()) {
     ...(nativeDispatchId ? { nativeDispatchId } : {}),
     path: raw.resumeLocation?.() || (raw.adapterId !== 'pi' ? raw.sessionId : '') };
 }
-function resumeOptions(options) {
+function resumeOptions({ ownerModelReplacement, ...options }) {
   let row = segments.read(options.app, options.runtimeConversationId);
   if (!row) return { options, row: null };
   if (options.deviceContinuationGrant) {
     const granted = require('../conversation/device-local-continuation.cjs').assert(
       options.deviceContinuationGrant, options.app, options.identity, row.id);
-    if (!row.deviceShared || row.executionOwner !== granted.executionOwner)
+    if (!segments.matchesExecution(row, granted.executionOwner, granted.executionHub))
       throw Error('执行账号已变化，请从本机历史新建执行段');
   } else {
     segments.assertOwner(options.app, row, options.identity);
-    if (row.deviceShared && row.executionOwner !== segments.scope(options.identity))
+    if (row.deviceShared && !segments.matchesExecution(row, segments.scope(options.identity), options.identity.hub))
       throw Error('执行账号已变化，请在本机桌面重新打开会话');
   }
   if (options.workspaceBinding) {
@@ -95,20 +95,25 @@ function resumeOptions(options) {
   }
   const runner = row.active.adapterId !== 'pi';
   const canResume = runner ? row.active.path : row.active.path && fs.existsSync(row.active.path);
-  return { row, options: { ...options, adapterId: row.active.adapterId, cwd: row.cwd,
-    resumeCwd: row.cwd, resumePath: canResume ? row.active.path : '',
-    ...(runner ? { nativeDispatchId: row.active.nativeDispatchId || '',
-      nativeSessionStarted: row.active.nativeDispatchId ? row.active.started !== false : undefined,
-      verifyLegacySegment: !row.active.nativeDispatchId } : {}),
-    // A switched conversation still has historical context even when its active
-    // native archive was removed or moved. Mark it as resumed so session-open can
-    // recover an unavailable saved model from the current default instead of
-    // treating the stale selection as a new-chat explicit choice.
-    resumedConversation: true, sessionTitle: segments.title(row),
+  // Only the main process can confirm a new picker choice from a private
+  // owner preview. Ordinary opens may still carry the previous chat's picker.
+  const replaceModel = ownerModelReplacement === true && !row.deviceShared && !options.deviceContinuationGrant &&
+    typeof options.modelName === 'string' && Boolean(options.modelName.trim());
+  const choice = replaceModel ? {
+    modelName: options.modelName.trim(), modelProviderId: String(options.modelProviderId || '').trim(),
+    reasoningEffort: '', thinkingLevel: '',
+  } : {
     modelName: row.active.adapterId === 'codex' ? row.active.modelName : row.active.modelName || undefined,
     modelProviderId: row.active.modelProviderId,
     reasoningEffort: row.active.reasoningEffort ?? options.reasoningEffort,
     ...(row.active.adapterId === 'pi' && row.active.reasoningEffort ? { thinkingLevel: row.active.reasoningEffort } : {}),
+  };
+  return { row, replaceModel, options: { ...options, adapterId: row.active.adapterId, cwd: row.cwd,
+    resumeCwd: row.cwd, resumePath: canResume ? row.active.path : '',
+    ...(runner ? { nativeDispatchId: row.active.nativeDispatchId || '',
+      nativeSessionStarted: row.active.nativeDispatchId ? row.active.started !== false : undefined,
+      verifyLegacySegment: !row.active.nativeDispatchId } : {}),
+    resumedConversation: true, sessionTitle: segments.title(row), ...choice,
     accessPolicy: row.accessPolicy, readOnly: row.readOnly, activePluginIds: row.activePluginIds,
     contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
       ? require('../conversation/device-history-handover.cjs').brief(row.prefix, { row: row.deviceHistoryContext || row,
@@ -175,6 +180,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       record = { ...before, active: { ...before.active, piAdmissionAttempt: attempt.identity, started: true } };
       attempt.done = segments.save(options.app, record, undefined, current => {
         if (!current || current.owner !== before.owner || current.executionOwner !== before.executionOwner ||
+            current.executionHub !== before.executionHub ||
             current.active.sessionId !== native.sessionId || current.active.piAdmissionVersion !== 1 || current.active.started !== false)
           throw Error('会话的执行段已变化，请重新打开');
       }, () => {
@@ -190,6 +196,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         let current;
         try { current = segments.read(options.app, publicId, true); } catch { /* Keep an uncertain allocation fenced. */ }
         if (current && current.owner === before.owner && current.executionOwner === before.executionOwner &&
+            current.executionHub === before.executionHub &&
             current.active.sessionId === native.sessionId && current.active.piAdmissionVersion === 1 &&
             current.active.started === false) record = before;
         else piAdmissionError = error;
@@ -390,7 +397,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         turnMetrics: [...(prefix.turnMetrics || []), ...clone((before.turnMetrics || []).slice(prefix.turnMetrics?.length || 0))] };
       const nextRecord = { version: 1, id: publicId, owner: record?.deviceShared ? record.owner : owner,
         ...(record?.savedCopy ? { savedCopy: record.savedCopy, savedCopyRunRef: record.savedCopyRunRef, hub: record.savedCopy.hub } : {}),
-        ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner } : {}),
+        ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner, executionHub: record.executionHub } : {}),
         ...(record?.deviceHistoryComplete ? { deviceHistoryComplete: true, usedHarnesses: record.usedHarnesses, deviceTransferId: record.deviceTransferId || '',
           deviceHistoryContext: record.deviceHistoryContext, historyRecovery: recovery } : {}),
         title: segments.title(record) || old.historyRow?.()?.title || '', cwd: old.cwd, originAdapter,
@@ -491,6 +498,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   const own = {
     selectAgent: beginSwitch, snapshot,
+    // Generation receipts are keyed by the native handle, not this facade.
+    pluginValidationRecords: () => require('../pi-session/plugin-generation-gate.cjs').records(raw),
     toolDetail(id) {
       const old = prefix.tools.find(tool => String(tool.id) === String(id));
       if (old) return old;

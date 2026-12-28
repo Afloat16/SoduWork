@@ -21,6 +21,7 @@
   const VALID = new Set(Object.keys(STATES));
 
   let requestedState = "resting";
+  let awake = false;
   let appliedState = "";
   let frameIndex = 0;
   let frameTimer = null;
@@ -37,7 +38,8 @@
 
   function visible() {
     const pet = petElement();
-    return isActive() && cfg.petVisible === true && !document.hidden && pet && pet.isConnected !== false;
+    return isActive() && cfg.petVisible === true && !document.hidden &&
+      global.CompanionHost?.nativeVisible !== false && pet && pet.isConnected !== false;
   }
 
   function cancelPendingFrame() {
@@ -51,7 +53,14 @@
   }
 
   function isActive() {
-    return typeof cfg !== "undefined" && cfg && cfg._lastSkinId === "soduwork-signature";
+    if (typeof cfg === "undefined" || !cfg) return false;
+    // The new host owns the articulated otter. Never run the classic frame
+    // player underneath it. Older pages still use the original action frames.
+    if (typeof CompanionRegistry !== "undefined") {
+      const item = CompanionRegistry.current(cfg);
+      return item.id === "soduwork-signature" && item.renderer !== "three";
+    }
+    return (cfg.petStyleId || cfg._lastSkinId) === "soduwork-signature";
   }
 
   function normalizedState(value) {
@@ -67,7 +76,8 @@
   }
 
   function frameUrl(state, index) {
-    const paths = framePaths(state === undefined ? requestedState : state);
+    const value = state === undefined ? requestedState : state;
+    const paths = framePaths(awake && value === 'resting' ? 'ready' : value);
     const safeIndex = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : frameIndex;
     return paths[safeIndex % paths.length] || "";
   }
@@ -194,7 +204,9 @@
     frameTimer = setTimeout(function () {
       frameTimer = null;
       if (!visible() || requestedState !== state) return;
-      if (!pendingImage) {
+      // Keep the current frame until its short click response finishes.
+      const gesture = spriteElement?.dataset?.gesture;
+      if (!pendingImage && gesture !== 'hop' && gesture !== 'cheer') {
         frameIndex = (frameIndex + 1) % (FRAME_COUNTS[state] || 1);
         loadFrame(state, frameIndex);
       }
@@ -280,7 +292,14 @@
     setState(requestedState);
   }
 
+  function setAwake(value) {
+    if (awake === value) return;
+    awake = value;
+    if (visible() && appliedState === 'resting') loadFrame('resting', 0);
+  }
+
   function destroy() {
+    awake = false;
     stopFrameLoop();
     cancelPendingFrame();
     if (visibilityBound) {
@@ -307,6 +326,7 @@
     FRAME_DURATION,
     framePaths,
     frameUrl,
+    setAwake,
     setState,
     sync,
     destroy,

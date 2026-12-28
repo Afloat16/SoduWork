@@ -388,13 +388,18 @@ async def list_tasks(session: AsyncSession, owner_id: str,
                      models.Task.source == "定时派活")
     from . import task_access
     condition = and_(task_access.owner_clause(client), ~automation)
+    review_cards = {}
     if include_related and client is not None:
-        from . import task_access
-        from . import task_requirements
-        condition = await task_requirements.visible_clause(session, client)
-        condition = condition & ~automation
+        from . import requirement_review_access, task_requirements
+        visible = await task_requirements.visible_clause(session, client)
+        review_cards = await requirement_review_access.private_review_cards(session, client, visible=visible)
+        condition = or_(visible, models.Task.id.in_(review_cards)) & ~automation
     query = select(models.Task).where(condition).order_by(models.Task.created_at.desc(), models.Task.id)
     rows, total = await select_rows(session, query, page)
+    if review_cards:
+        # Page the combined set, but only hydrate fully authorized task rows.
+        ordered = [row.id for row in rows]
+        rows = [row for row in rows if row.id not in review_cards]
     out = [task_to_api(t) for t in rows]
     # Include AI state so cards identify automated work and its progress.
     ai = await ai_states(session, [t["id"] for t in out])
@@ -408,6 +413,9 @@ async def list_tasks(session: AsyncSession, owner_id: str,
         out = await task_access.decorate_many(session, rows, out, client)
         from . import task_requirements
         out = await task_requirements.decorate_many(session, client, rows, out)
+    if review_cards:
+        by_id = {**review_cards, **{item["id"]: item for item in out}}
+        out = [by_id[tid] for tid in ordered]
     return list_result(out, total)
 
 

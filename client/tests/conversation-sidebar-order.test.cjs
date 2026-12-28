@@ -112,33 +112,25 @@ test('navigation and chats share the upper scrollport; recent tasks use a siblin
   assert.match(source, /id="wsChats"[\s\S]*?'<\/div>' \+\s*'<section class="ws-list ws-recent/);
   assert.match(shellCss, /\.ws-recent\{[^}]*max-height:min\(32vh,280px\)/);
   assert.match(shellCss, /\.ws-recent \.ws-list-body\{[^}]*overflow-y:auto[^}]*overscroll-behavior:contain/);
-  assert.match(shellCss, /\.ws-profile-row\{flex:none\}/);
+  assert.doesNotMatch(source, /ws-profile-row/);
   assert.match(shellCss, /\.ws-section-label\{[^}]*font-size:var\(--ui-font-14-5,\s*14\.5px\)/);
 });
 
 test('the home rail starts a new conversation and utility pages reclaim the sidebar space', () => {
   assert.match(source, /\['create', '[^']+', 'home'\]/);
   assert.match(source, /const CONVERSATION_KEYS = new Set\(\['create', 'pichat'\]\)/);
-  assert.match(source, /const RAIL_MORE_ITEMS = \[/);
-  assert.match(source, /\['create', '[^']+', 'home'\]/);
-  const more = source.match(/const RAIL_MORE_ITEMS = (\[[\s\S]*?\n  \]);/);
-  assert.ok(more, 'The More menu must retain its explicit entries');
-  const moreItems = vm.runInNewContext(more[1]);
-  assert.deepEqual(Array.from(moreItems, item => item[0]), ['memory'],
-    'Memory remains in More while AI team navigation is temporarily hidden');
-  assert.match(source, /data-rail-menu="more"/);
-  assert.doesNotMatch(source, /data-rail-menu="collaboration"/);
+  assert.doesNotMatch(source, /data-rail-menu="(?:more|collaboration)"/);
   assert.match(source, /function syncWorkspaceLayout\(key\)/);
-  assert.match(shellCss, /\.workspace-shell\{--ws-rail-w:52px/);
+  assert.match(shellCss, /\.workspace-shell\{--ws-rail-w:48px/);
   assert.match(shellCss, /\.ws-rail\{[^}]*padding:18px 4px 10px/);
   assert.match(shellCss, /\.ws-rail-button\{[^}]*width:36px;height:36px/);
   assert.match(shellCss, /\.ws-rail-button svg\{width:20px;height:20px/);
-  assert.match(source, /ws-rail-top\">' \+ primary \+ '<div id="wsSidebarApps" class="ws-sidebar-apps"><\/div>' \+ moreMenu/,
-    'administrator app slots follow primary navigation and precede the More menu');
-  assert.match(shellCss, /\.ws-rail-more-wrap\{position:relative/);
-  /* Keep rail buttons and avatars circular while preserving the active gradient. */
+  assert.match(source, /ws-rail-top">' \+ primary \+ '<div id="wsSidebarApps" class="ws-sidebar-apps"><\/div>/,
+    'administrator app slots follow primary navigation');
+  /* Keep the active rail state lightweight while preserving a clear selection cue. */
   assert.match(shellCss, /\.ws-rail-button\{[^}]*border-radius:50%/);
-  assert.match(shellCss, /\.ws-rail-button\.active\{background:linear-gradient\([^}]*var\(--accent\)[^}]*var\(--ws-rail-face-hi\)/);
+  assert.match(shellCss, /\.ws-rail-button\.active\{background:color-mix\(in srgb,var\(--accent\) 8%,var\(--ws-rail-face-hi\)\)/);
+  assert.match(shellCss, /\.ws-rail-button\.active\{[^}]*border-color:transparent[^}]*box-shadow:none/);
   assert.doesNotMatch(shellCss, /\.ws-rail-avatar\{[^}]*border-radius:10px/);
   assert.match(shellCss, /\.workspace-shell\[data-layout="utility"\][^}]*grid-template-columns:var\(--ws-rail-w\) minmax\(0,1fr\)/);
   assert.match(shellCss, /html\[data-desk-panel="workspace"\]\[data-workspace-layout="utility"\] \.ws-resizer\{display:none\}/);

@@ -1,20 +1,15 @@
 import { translateText as tx, localeMap, useLocale, serverMessage } from '../i18n.js'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useId } from 'react'
 import { api } from '../api.js'
+import { FilterInput } from '../FilterControls.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { Loading, ErrorState, Icon, Modal, Confirm, toast, SelectMenu, takeNav, navTo } from '../ui.jsx'
+import { Loading, ErrorState, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
 import LlmSettings from './LlmSettings.jsx'
 import ModelRuntime from './ModelRuntime.jsx'
 import ModelProviderDeletion from './ModelProviderDeletion.jsx'
 import './model-catalog-actions.css'
 import { CAPABILITY_LABELS, CAPABILITY_STATES, CapabilityBadges, ModelCapabilityStatus } from './ModelCapabilities.jsx'
 import './model-capabilities.css'
-
-
-
-
-
-
 
 
 const MODEL_TYPES = localeMap(() => ([
@@ -48,20 +43,15 @@ function checkRevision(provider, model) {
   return JSON.stringify([provider.revision, model.revision, model.configRevision])
 }
 
-export default function ModelCatalog({ me }) {
+export default function ModelCatalog() {
   const viewportRef = useViewportHeight()
   const listRef = useRef(null)
   const bindList = useCallback(element => {
     listRef.current = element
     viewportRef(element)
   }, [viewportRef])
-  const uiLocale = useLocale();
+  useLocale();
   const [d, setD] = useState(null)
-  const [guide] = useState(() => {
-    const nav = takeNav('models')
-    return me?.id && nav?.accountId === me.id ? nav : null
-  })
-  const openedGuide = useRef(false)
   const [editP, setEditP] = useState(null)     // provider | 'new'
   const [addM, setAddM] = useState(null)       // {providerId, model?}
   const [del, setDel] = useState(null)         // {kind:'p'|'m', id, name}
@@ -82,25 +72,13 @@ export default function ModelCatalog({ me }) {
     })
   }, [])
   const [error, setError] = useState(null)
+  const [query, setQuery] = useState('')
   const [newProviderId, setNewProviderId] = useState('')
   const pendingProviderFocus = useRef('')
 
   const activeLoad = useRef(null)
   const firstChecks = useRef(new Map())
   const checkQueue = useRef(Promise.resolve())
-  useEffect(() => {
-    if (!guide || openedGuide.current || me?.id !== guide.accountId) return
-    if (guide.firstChat === 'provider') {
-      openedGuide.current = true
-      setEditP('new')
-    } else if (d && ['model', 'discover'].includes(guide.firstChat)) {
-      openedGuide.current = true
-      const p = d.providers.find(p => p.id === guide.providerId && p.enabled && p.baseUrl && p.keySet)
-      if (!p) toast(tx('所选服务已停用或配置不完整，请重新选择。'))
-      else if (guide.firstChat === 'model') setAddM({ providerId: p.id, provider: p })
-      else setDiscover(p)
-    }
-  }, [d, guide, me?.id])
   const load = () => {
     setError(null)
     const request = api.modelCatalog()
@@ -162,7 +140,12 @@ export default function ModelCatalog({ me }) {
     if (activeLoad.current) load()
   }
   const models = d?.models || []
-  const byP = (pid) => models.filter((m) => m.providerId === pid)
+  const modelsByProvider = new Map()
+  for (const model of models) {
+    if (!modelsByProvider.has(model.providerId)) modelsByProvider.set(model.providerId, [])
+    modelsByProvider.get(model.providerId).push(model)
+  }
+  const byP = (pid) => modelsByProvider.get(pid) || []
   // Keep custom services ahead of built-ins within each enabled/disabled group
   // after reload too. A just-created service still receives temporary focus.
   const providers = (d?.providers || []).slice().sort((a, b) =>
@@ -178,6 +161,10 @@ export default function ModelCatalog({ me }) {
     heading.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     card.focus({ preventScroll: true })
   }, [d, newProviderId, listRef])
+  const needle = query.trim().toLowerCase()
+  const matches = value => value?.toLowerCase().includes(needle)
+  const visibleProviders = needle ? providers.filter(p => matches(p.name) || matches(p.id) ||
+    byP(p.id).some(m => matches(m.name) || matches(m.label))) : providers
   const viewProvider = providers.find(p => p.id === viewProviderId)
   const enabledProviders = providers.filter((p) => p.enabled).length
   const enabledModels = models.filter((m) => m.enabled).length
@@ -196,10 +183,10 @@ export default function ModelCatalog({ me }) {
 
   const dialogs = <>
       {defaultOpen && <Modal title={tx("组织默认调用（旧版兼容）")} icon="key" wide dirty={defaultDirty} busy={defaultSaving}
-        onClose={() => { setDefaultOpen(false); setDefaultDirty(false) }}><LlmSettings embedded onDirtyChange={setDefaultDirty} onSavingChange={setDefaultSaving} /></Modal>}
+        onClose={() => { setDefaultOpen(false); setDefaultDirty(false) }}><LlmSettings onDirtyChange={setDefaultDirty} onSavingChange={setDefaultSaving} /></Modal>}
       {editP && <ProviderForm initial={editP === 'new' ? null : editP}
         onClose={() => setEditP(null)} onSaved={(providerId) => {
-          if (editP === 'new') { setNewProviderId(providerId); pendingProviderFocus.current = providerId }
+          if (editP === 'new') { setQuery(''); setNewProviderId(providerId); pendingProviderFocus.current = providerId }
           setEditP(null); load()
         }} />}
       {addM && <ModelForm providerId={addM.providerId} initial={addM.model || null}
@@ -222,8 +209,9 @@ export default function ModelCatalog({ me }) {
 
   return (
     <div className="model-catalog">
-      {guide && <button type="button" className="btn first-chat-reopen" onClick={() => navTo('overview')}>{tx('返回首次对话清单')}</button>}
       <ModelRuntime providers={providers} models={models}
+        catalogSearch={<FilterInput type="search" value={query} placeholder={tx("搜索模型或服务商")}
+          onChange={event => setQuery(event.target.value)} />}
         catalogCounts={d ? { providers: providers.length, models: models.length } : null} catalogSummary={
         <section className="model-catalog-summary model-runtime-dimension" aria-label={tx("目录配置")} aria-busy={!d && !error}>
           <header className="model-dimension-head"><Icon name="box" /><h4>{tx("目录配置")}</h4></header>
@@ -232,7 +220,7 @@ export default function ModelCatalog({ me }) {
           <div className="model-catalog-summary-card"><span>{tx("配置完整服务")}</span><strong>{d ? readyProviders : '—'}</strong><small>{tx("服务已启用，且地址与密钥均已填写。")}</small></div>
           <p className="model-dimension-note">{error ? tx("目录读取失败") : tx("配置完整仅表示设置已齐全。")}</p>
           <button type="button" className="btn btn-ghost xs" aria-haspopup="dialog" onClick={() => setDefaultOpen(true)}
-            title={tx("此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}>
+            title={tx("此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}>
             <Icon name="key" />{tx("组织默认调用（旧版兼容）")}</button>
         </section>
       } catalogActions={
@@ -241,7 +229,11 @@ export default function ModelCatalog({ me }) {
       {error && <ErrorState msg={error.message} onRetry={load} />}
       {!d && !error && <Loading />}
       <div ref={bindList} className="model-provider-grid" tabIndex={0} role="region" aria-label={tx("服务与模型列表，可滚动")}>
-        {providers.map((p) => {
+        {d && needle && !visibleProviders.length && <div className="model-search-empty" role="status">
+          {tx("没有匹配的结果")}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setQuery('')}>{tx("清空搜索")}</button>
+        </div>}
+        {visibleProviders.map((p) => {
           const ms = byP(p.id)
           const configured = p.enabled && p.baseUrl && p.keySet
           const enabled = ms.filter(m => m.enabled)
@@ -273,7 +265,7 @@ export default function ModelCatalog({ me }) {
 
               <div className="model-provider-facts">
                 <div><span>{tx("服务地址")}</span><code title={p.baseUrl || ''}>{p.baseUrl || tx("还没填写接口地址")}</code></div>
-                <div><span>{tx("组织密钥")}</span><b>{p.keySet ? tx("已配置 · {0} 位", [p.keyLen]) : tx("尚未配置")}</b></div>
+                <div><span>{tx("组织密钥")}</span><b>{p.keySet ? (p.keyLen ? tx("已配置 · {0} 位", [p.keyLen]) : tx("已配置")) : tx("尚未配置")}</b></div>
               </div>
               {p.note && <p className="model-provider-note" title={p.note}>{p.note}</p>}
 
@@ -391,7 +383,7 @@ function ProviderMoreActions({ provider, onToggle, onDelete }) {
   const choose = action => { popup.current.hidePopover(); trigger.current.focus(); action() }
   return <div className="model-card-more">
     <button ref={trigger} type="button" className="admin-card-action" popoverTarget={id}
-      aria-expanded={open} aria-controls={id}>{tx("更多")}<Icon name="chevron" aria-hidden="true" /></button>
+      aria-expanded={open} aria-controls={id} aria-label={tx("更多")} title={tx("更多")}><Icon name="more" aria-hidden="true" /></button>
     <div ref={popup} id={id} popover="auto" className="model-card-more-popup" onKeyDown={event => {
       if (event.key === 'Escape') { event.preventDefault(); popup.current.hidePopover(); trigger.current.focus() }
     }}>
@@ -416,7 +408,7 @@ function providerAddressIssue(address, kind) {
 }
 
 function ProviderForm({ initial, onClose, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const editing = !!initial
   const [id, setId] = useState(initial ? initial.id : '')
   const [name, setName] = useState(initial ? initial.name : '')
@@ -492,7 +484,7 @@ function ProviderForm({ initial, onClose, onSaved }) {
   }
 
   return (
-    <Modal draft={{ id, name, kind, baseUrl, note, apiKey, allowRoot }} title={editing ? tx("配置「{0}」", [initial.name]) : tx("接一个模型服务")} icon="plug" busy={busy} onClose={onClose}
+    <Modal className="model-provider-form" draft={{ id, name, kind, baseUrl, note, apiKey, allowRoot }} title={editing ? tx("配置「{0}」", [initial.name]) : tx("接一个模型服务")} icon="plug" busy={busy} onClose={onClose}
       foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button>
         <button className="btn" disabled={busy || connection?.pending} onClick={testConnection}>
           {connection?.pending ? tx("测试中…") : tx("测试连接")}</button>
@@ -502,15 +494,15 @@ function ProviderForm({ initial, onClose, onSaved }) {
           <input className="f-in" value={id} onChange={(e) => setId(e.target.value)}
             placeholder={tx("如 my-gateway")} autoFocus /></div>
       )}
-      <div style={{ marginTop: editing ? 0 : 12 }}><label className="f-lbl">{tx("名字")}</label>
+      <div><label className="f-lbl">{tx("名字")}</label>
         <input className="f-in" value={name} onChange={(e) => setName(e.target.value)}
           placeholder={tx("给人看的名字，如「研发网关」")} autoFocus={editing} /></div>
-      <div style={{ marginTop: 12 }}><label className="f-lbl">{tx("接口协议")}</label>
+      <div><label className="f-lbl">{tx("接口协议")}</label>
         <SelectMenu className="f-in" value={kind} disabled={editing && initial.builtin}
           onChange={(e) => changeAddress(setKind, e.target.value)}>
           {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </SelectMenu>
-        <div className="muted" style={{ fontSize: 14.5, marginTop: 6, lineHeight: 1.7 }}>{tx("绝大多数都选「OpenAI 兼容」：自建网关、vLLM、Ollama、各家中转、以及国内几家的兼容端点都走这一档。")}</div></div>
+        <details className="provider-help"><summary>{tx("接口协议")} · {tx("说明")}</summary>{tx("绝大多数都选「OpenAI 兼容」：自建网关、vLLM、Ollama、各家中转、以及国内几家的兼容端点都走这一档。")}</details></div>
       <div style={{ marginTop: 12 }}><label className="f-lbl" htmlFor={addressId}>
         {kind === 'anthropic' ? tx("Anthropic 服务根地址") : tx("OpenAI 兼容接口基础地址")}</label>
         <input className="f-in" id={addressId} ref={addressRef} value={baseUrl} placeholder={example}
@@ -525,14 +517,13 @@ function ProviderForm({ initial, onClose, onSaved }) {
           <input type="checkbox" checked={allowRoot} onChange={e => { setAllowRoot(e.target.checked); setAddressError('') }} />
           {tx("此网关直接在根地址提供接口，保留根地址")}
         </label>}</div>
-      <div style={{ marginTop: 12 }}>
-        <label className="f-lbl">API Key（{initial && initial.keySet ? tx("已配置 · {0} 位，留空则不改", [initial.keyLen]) : tx("未配置")}）</label>
+      <div>
+        <label className="f-lbl">API Key（{initial?.keySet ? (initial.keyLen ? tx("已配置 · {0} 位，留空则不改", [initial.keyLen]) : tx("已配置")) : tx("未配置")}）</label>
         <input className="f-in" type="password" value={apiKey} onChange={(e) => changeConnection(setApiKey, e.target.value)}
           placeholder={initial && initial.keySet ? tx("输入新密钥以轮换，留空保持现有") : tx("粘贴 API Key")}
           autoComplete="new-password" />
-        <div className="muted" style={{ fontSize: 14.5, marginTop: 6, lineHeight: 1.7 }}>
-          {/* Use JSX elements for emphasis; Markdown markers would render literally. */}{tx("此密钥由组织共用。员工可在自己的客户端配置个人密钥；已配置时使用个人额度，否则使用组织额度。密钥只保存在后台数据库，任何接口都不会返回明文。")}</div></div>
-      <div style={{ marginTop: 12 }}><label className="f-lbl">{tx("说明（可选）")}</label>
+        <details className="provider-help"><summary>{tx("组织密钥")} · {tx("说明")}</summary>{tx("此密钥由组织共用。员工可在自己的客户端配置个人密钥；已配置时使用个人额度，否则使用组织额度。密钥只保存在后台数据库，任何接口都不会返回明文。")}</details></div>
+      <div><label className="f-lbl">{tx("说明（可选）")}</label>
         <input className="f-in" value={note} onChange={(e) => setNote(e.target.value)} placeholder={tx("一句话")} /></div>
       {connection && !connection.pending && <div role="status" className="hintline" style={{ marginTop: 12, overflowWrap: 'anywhere' }}>
         {connection.ok ? <>
@@ -549,7 +540,7 @@ function ProviderForm({ initial, onClose, onSaved }) {
 }
 
 function ModelForm({ providerId, initial, onClose, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const editing = !!initial
   const [name, setName] = useState(initial ? initial.name : '')
   const [label, setLabel] = useState(initial?.label || '')
@@ -771,7 +762,7 @@ function ModelForm({ providerId, initial, onClose, onSaved }) {
 }
 
 function DiscoverForm({ provider, onClose, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [phase, setPhase] = useState('loading')   // loading | ready | empty | error
   const [rows, setRows] = useState([])
   const [purpose, setPurpose] = useState('chat')

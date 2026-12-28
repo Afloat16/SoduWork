@@ -85,6 +85,8 @@
     const chosen = select.options[select.selectedIndex];
     const label = labelOf(select), text = chosen?.textContent || select.dataset.placeholder || '请选择';
     const userContent = chosen?.hasAttribute('data-user-content');
+    setAttr(trigger, 'translate', select.getAttribute('translate'));
+    setAttr(value, 'lang', chosen?.lang || null);
     setAttr(value, 'data-user-content', userContent ? '' : null);
     setAttr(trigger, 'data-user-attributes', userContent ? 'title aria-label' : null);
     const runtime = runtimeOf(chosen);
@@ -103,7 +105,14 @@
     setAttr(trigger, 'aria-disabled', disabled ? 'true' : 'false');
     if (opened?.record === record) {
       if (unavailable(record)) close(false);
-      else { renderOptions(); position(); }
+      else {
+        setAttr(opened.list, 'aria-label', label);
+        if (select.dataset.searchPlaceholder) {
+          setAttr(opened.search, 'placeholder', select.dataset.searchPlaceholder);
+          setAttr(opened.search, 'aria-label', select.dataset.searchPlaceholder);
+        }
+        renderOptions(); position();
+      }
     }
   }
   function close(restore = true) {
@@ -141,9 +150,11 @@
     const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
     const bottomEdge = topEdge + height, rightEdge = leftEdge + width;
     if (rect.bottom < topEdge || rect.top > bottomEdge || rect.right < leftEdge || rect.left > rightEdge) { close(false); return; }
-    const compactTime = record.select.dataset.forwardSelect === 'compact-time';
+    const mode = record.select.dataset.forwardSelect;
+    const compactTime = mode === 'compact-time';
     const minWidth = compactTime ? 96 : popup.parentElement === document.body ? 240 : 180;
-    const menuWidth = Math.min(Math.max(rect.width, minWidth), width - margin * 2);
+    const preferredWidth = mode === 'match-width' ? rect.width : Math.max(rect.width, minWidth);
+    const menuWidth = Math.min(preferredWidth, width - margin * 2);
     popup.style.width = menuWidth + 'px';
     const confirm = opened.runtime && opened.dialog?.querySelector('#fwdConfirm')?.getBoundingClientRect();
     const lowerEdge = confirm?.height ? Math.min(bottomEdge, confirm.top) : bottomEdge;
@@ -196,6 +207,8 @@
     function appendOption(parent, {option, index, runtime}) {
       const node = document.createElement('div'), disabled = optionDisabled(option);
       node.className = 'fwd-select-option'; node.id = opened.id + '-option-' + index;
+      if (option.lang) node.lang = option.lang;
+      setAttr(node, 'translate', record.select.getAttribute('translate'));
       if (option.hasAttribute('data-user-content')) node.setAttribute('data-user-content', '');
       node.dataset.value = option.value; node.setAttribute('role', 'option');
       if (option.title) node.title = option.title;

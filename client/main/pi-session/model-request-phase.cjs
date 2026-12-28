@@ -50,7 +50,8 @@ function recoveryOptions(session, model, options) {
     ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);
   if (explicitOff && levels.includes('off')) {
     result.reasoning = undefined;
-  } else if (model.compat?.supportsReasoningEffort) {
+  } else if (model.compat?.supportsReasoningEffort || format === 'openrouter') {
+    // OpenRouter uses reasoning.effort independently of reasoning_effort.
     result.reasoning = recoveryEffort(model, levels, options?.reasoning);
   }
   return result;
@@ -58,12 +59,13 @@ function recoveryOptions(session, model, options) {
 
 // Observe only requests from this foreground agent. The SDK supplies the LLM
 // context here after prepareRequest, transformContext and message conversion.
-function subscribe(session, listener, getFailureTarget) {
+function subscribe(session, listener, getFailureTarget, forkReference, recallMessages) {
   const agent = session.agent;
   const stream = agent?.streamFunction;
+  if (forkReference && typeof stream !== 'function') throw Error('此执行底座不支持聊天分支。');
   if (typeof stream !== 'function') return session.subscribe(listener);
   let toolResultId, request;
-  function streamRequest(model, context, options) {
+  function streamRequest(model, context, options, references) {
     const last = context.messages.at(-1);
     const current = { model, target: getFailureTarget?.(model), signal: options?.signal,
       phase: last?.role === 'user' ? 'initial' : 'model' };
@@ -114,7 +116,16 @@ function subscribe(session, listener, getFailureTarget) {
         context = resumed;
       }
     }
+    if (forkReference) context = require('../conversation/local-fork-text.cjs').addReference(context, forkReference, model);
+    if (references) {
+      try { context = require('../conversation/local-fork-recall.cjs').supplement(context, model, references); }
+      catch { /* Optional recall cannot change the original request on failure. */ }
+    }
     request = current;
+    // Compaction shares the stream function, but only foreground agent-loop
+    // requests carry the transcript converter. Never replace a history summary.
+    const lookup = typeof options?.convertToLlm === 'function' && require('./fresh-answer.cjs').current(session);
+    if (lookup) return lookup(model, options, (input, settings) => stream.call(this, model, input, settings));
     if (!toolResultId || last?.role !== 'toolResult' || last.toolCallId !== toolResultId ||
         model.api !== 'openai-completions') return stream.call(this, model, context, options);
     current.toolId = toolResultId;
@@ -132,7 +143,11 @@ function subscribe(session, listener, getFailureTarget) {
       return transformed;
     } });
   }
-  agent.streamFunction = streamRequest;
+  const requestWithRecall = recallMessages ? async function (model, context, options) {
+    const references = await require('../conversation/local-fork-recall.cjs').authorized(recallMessages);
+    return streamRequest.call(this, model, context, options, references);
+  } : streamRequest;
+  agent.streamFunction = requestWithRecall;
   const unsubscribe = session.subscribe(event => {
     if (event.type === 'message_end') {
       const message = event.message;
@@ -153,7 +168,7 @@ function subscribe(session, listener, getFailureTarget) {
   });
   return () => {
     unsubscribe();
-    if (agent.streamFunction === streamRequest) agent.streamFunction = stream;
+    if (agent.streamFunction === requestWithRecall) agent.streamFunction = stream;
   };
 }
 

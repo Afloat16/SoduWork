@@ -46,6 +46,11 @@ test('creator credentials in text, plugin values and inputs never reach the firs
   fs.writeFileSync(source, '\ufeff' + secret, 'utf16le');
   for (const patch of [
     { text: secret },
+    { text: '连接 PostgreSQL jdbc:postgresql://db.example.invalid/orders' },
+    { text: '连接 Demo 密码是 synthetic-test-only' },
+    { turn: { plugins: [{ pluginId }], inputPreparation: { userText: '用户名：reader' } } },
+    { attachments: [{ name: 'db.txt', data: Buffer.from('jdbc:postgresql://db.example.invalid/orders') }] },
+    { attachments: [{ name: 'db.zip', data: zip({ 'spec/settings.txt': 'PG_USER=reader' }) }] },
     { open: { contextPrompts: [secret] } },
     { turn: { plugins: [{ pluginId, inputValues: { brief: secret } }] } },
     { attachments: [{ name: '.env', data: Buffer.from('private') }] },
@@ -67,7 +72,77 @@ test('creator credentials in text, plugin values and inputs never reach the firs
   assert.equal(result.ok, true, result.reason);
   await service.act(null, request.intentId, 'wait');
   assert.deepEqual(f.sends[0].options.plugins, request.turn.plugins);
+  await require('../main/pi-session/creation-inputs.cjs').prepare([{name: 'docs.html',
+    data: Buffer.from('<p>https://projects.invalid/mcp requires X-MCP-Key and OAuth Bearer login.</p>') }], true);
   assert.equal(received, 'password: ${DB_PASSWORD}');
+});
+
+test('pasted database credentials stay in memory for both starter and live conversation drafts', () => {
+  const storage = new Map();
+  const window = { CreationCredentials: require('../core/creation-credentials'), localStorage: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  } };
+  const input = { value: ['连接「MySQL」 #reports', 'db.example.invalid:3306', 'username: demo_reader',
+    'password: synthetic#privateFragment'].join('\n') };
+  const source = fs.readFileSync(path.join(__dirname, '../components/panels/chat-draft-recovery.js'), 'utf8');
+  require('node:vm').runInNewContext(source, { window, document: { getElementById: () => input }, setTimeout, clearTimeout });
+  const createDrafts = () => window.ChatDraftRecovery.create({
+    _sessionId: 'live', _conversationDrafts: new Map(), _draftStorageKey: 'drafts',
+  });
+  const starter = 'create:connector:create:connector-mysql';
+  const drafts = createDrafts();
+  drafts._rememberConversationText('ordinary', 'keep this draft');
+  drafts._rememberConversationText('punctuation', '连接「Redis」\nlocalhost\npassword: ;#privateFragment');
+  drafts._rememberConversationText('short', '连接「Redis」\nlocalhost\npassword: example');
+  drafts._rememberConversationDraft(starter, { input, creating: true });
+  drafts._rememberConversationDraft();
+  drafts._flushConversationDrafts();
+  assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
+  assert.doesNotMatch(storage.get('drafts'), /db\.example|demo_reader|synthetic|privateFragment/);
+  const restarted = createDrafts();
+  assert.equal(restarted._conversationDraftText('ordinary'), 'keep this draft');
+  for (const key of [starter, 'live']) {
+    assert.equal(drafts._conversationDraftText(key), input.value);
+    assert.equal(restarted._conversationDraftText(key), '');
+  }
+});
+
+test('HTML connector guides allow credential labels but never exempt other assignments', async t => {
+  const f = fixture(t);
+  const { prepare } = require('../main/pi-session/creation-inputs.cjs');
+  const pluginId = 'local:mcp-studio';
+  const guide = [
+    '<p>https://projects.invalid/mcp</p>',
+    '<pre>"X-MCP-Key": "&lt;系统客户端密钥&gt;",',
+    '"Authorization": "Bearer &lt;最终用户 Keycloak JWT&gt;"</pre>',
+    'token=&lt;ORG JWT&gt;；Authorization: Bearer &lt;最终用户 Keycloak 令牌&gt;。',
+    '<code>API_KEY: &lt;YOUR_API_KEY&gt;</code>',
+  ].join('\n');
+  const item = (text, name = 'guide.html') => ({ name, data: Buffer.from(text) });
+  const service = create(f.config);
+  const request = { ...f.request('帮我创建项目连接'), turn: { plugins: [{ pluginId }] } };
+  for (const text of [
+    'X-MCP-Key: test-only',
+    'Authorization: Bearer test-only',
+    'token=&lt;test-only&gt;',
+    'password=&lt;YOUR_PASSWORD&gt;test-only',
+    'token=&lt;ORG JWT',
+    'username=reader',
+    '<script>const password="test-only"</script>',
+  ]) {
+    const result = await service.start(null, { ...request, attachments: [item(guide + '\n' + text)] });
+    assert.equal(result.notSent, true, text);
+    assert.doesNotMatch(JSON.stringify(result), /test-only/);
+  }
+  assert.deepEqual(f.opens, []);
+  assert.deepEqual(fs.readdirSync(f.root), []);
+  await assert.rejects(prepare([item(guide, 'guide.txt')], true), /凭据/);
+  const [checked] = await prepare([item(guide)], true);
+  assert.equal(checked.data.toString(), guide);
+  const result = await service.start(null, { ...request, attachments: [item(guide)] });
+  assert.equal(result.ok, true, result.reason);
+  await service.act(null, request.intentId, 'wait');
+  assert.deepEqual(f.sends[0].options.plugins, request.turn.plugins);
 });
 
 test('a local credential template cannot be sent or journaled even outside creation mode', async t => {
@@ -483,6 +558,28 @@ test('receipt lookup verifies the precise native header and user submission in t
   store(path.join(root, 'archive'), run).write({ id: run, owner: f.a, conversationId: publicId,
     requestId: row.attemptId, mode: 'conversation' });
   assert.equal(await received(options), true);
+});
+
+test('only a retry-safe local image rejection makes an unconfirmed first send editable', async t => {
+  const f = fixture(t), settlements = [];
+  const config = { ...f.config, received: async () => false, async send(...args) {
+    settlements.push(args[5]); return { ok: true };
+  } };
+  const service = create(config);
+  for (const retrySafe of [true, false]) {
+    const request = { ...f.request('Describe this image'), open: { adapterId: 'pi' }, turn: {},
+      attachments: [{ name: 'paste.png', data: Buffer.from('image fixture') }] };
+    await service.start(null, request);
+    const first = (await service.act(null, request.intentId, 'wait')).row;
+    assert.equal(first.status, 'accepted');
+    settlements.at(-1)({ ok: false, retrySafe, failureKind: 'image-input', reason: 'Image unavailable' });
+    const row = (await create(config).act(null, request.intentId, 'wait')).row;
+    assert.equal(row.status, retrySafe ? 'failed' : 'uncertain');
+    assert.equal(row.canAttachFailed, retrySafe);
+    assert.equal(row.sessionId, first.sessionId);
+    assert.deepEqual(row.attachmentNames, ['paste.png']);
+  }
+  assert.equal(settlements.length, 2, 'recovering the journal must not replay either request');
 });
 
 test('a queue-level refusal stays retryable, an ambiguous failure stays visible, and a received turn can fail during execution', async t => {

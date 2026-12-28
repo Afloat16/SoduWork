@@ -8,6 +8,50 @@ const { accountId } = require('../device-auth-request');
 const { assertNoLinks } = require('../plugin-resources');
 const { isTrusted } = require('./preferences');
 const pending = new Map();
+const reworkSessions = new WeakMap();
+const invalid = '机器人执行范围已变化，请重新确认需求';
+const validId = value => typeof value === 'string' && !!value && value === value.trim() && value.length <= 120;
+
+// Only the Hub adds botFileIds to a rejected automatic delivery. Keep that
+// fixed version and its files on the new native handle, never in renderer input.
+function reworkScope(task, identity, options) {
+  const { requirementBotReworkId: requestId, requirementBotVersion: version, taskRef, projectId, adapterId } = options;
+  const routing = task.workRouting || {}, turn = routing.conversationTurn || {};
+  const prior = turn.requirementBot, review = routing.reworkPending;
+  const files = review?.botFileIds;
+  if (!validId(requestId) || !projectId || task.id !== taskRef || task.projectId !== projectId ||
+      task.ownerClientId !== identity.clientId || !task.assigneeUserId || task.assigneeUserId !== accountId(identity) ||
+      task.requirementVersion !== version || task.status !== 'doing' || task.requirementStage !== 'delivering' ||
+      task.archivedAt || task.reviewedAt || task.maintenanceBlocked || task.canClaim || task.readOnly !== false ||
+      task.canViewExecution !== true || task.canContinueExecution !== true ||
+      !task.myRoles?.includes('executor') || !task.myRoles.includes('assignee') ||
+      task.repoId || task.repo?.id || task.repo?.path || task.repositoryIssue ||
+      task.extRepo || task.workflow || task.workflowBindingId || task.automationScheduleId || routing.issueDelivery ||
+      routing.workflowBindingId || routing.selectedWorkflowBindingId || routing.selectedStrategy !== 'direct' ||
+      ['repository-change', 'production-release'].includes(routing.outputContract?.kind) ||
+      turn.executor !== 'native' || turn.state !== 'completed' || turn.botAgentId !== 'local:' + adapterId ||
+      !turn.conversationId || !turn.turnId || turn.reworkRequestId || prior?.allowRework !== true ||
+      prior.reworkRequestId || prior.artifactOnly !== false || prior.projectId !== projectId || prior.requirementVersion !== version ||
+      review?.state !== 'awaiting_executor' || review.requestId !== requestId || !validId(review.versionId) ||
+      review.ref !== 'conversation:' + turn.conversationId || typeof review.feedback !== 'string' || !review.feedback.trim() ||
+      !Array.isArray(files) || !files.length || files.length > require('../pi-session/attachments').MAX_FILES ||
+      !files.every(validId) || new Set(files).size !== files.length) throw Error(invalid);
+  return { requestId, versionId: review.versionId, feedback: review.feedback, files: files.slice(),
+    conversationId: turn.conversationId, turnId: turn.turnId };
+}
+
+function reworkFiles(handle, identity, task, requested, turnId) {
+  const bound = reworkSessions.get(handle), bot = requested.requirementBot;
+  if (!bound || !handle.requirementBotStart || handle.adapterId !== bound.options.adapterId ||
+      connectionScope(identity) !== bound.owner || !validId(turnId) || turnId === bound.scope.turnId ||
+      requested.reworkSession !== true || requested.expectedReworkRequestId !== bound.scope.requestId ||
+      bot.reworkRequestId !== bound.scope.requestId || bot.allowRework !== undefined || bot.artifactOnly !== false ||
+      requested.model || requested.executionContext || requested.assignmentPluginId || requested.retryOfTurnId ||
+      Object.hasOwn(requested, 'inputManifest') ||
+      !require('node:util').isDeepStrictEqual(reworkScope(task, identity, bound.options), bound.scope))
+    throw Error(invalid);
+  return bound.scope.files;
+}
 
 // Keep an explicit bot grant separate from the device default and chat grants.
 // Only the main process writes these receipts, after a native confirmation.
@@ -43,8 +87,10 @@ async function prepare({ app, event, options, identity, currentIdentity, request
     taskRef, adapterId, accessMode } = options;
   const runtime = require('../agent-runtime/runtime-catalog').runtime(adapterId);
   const review = mode === 'review';
-  const invalid = '机器人执行范围已变化，请重新确认需求';
+  const rework = options.requirementBotReworkId !== undefined;
+  let scope;
   if (!isTrusted(event) || options.taskSession !== true || !['execute', 'review'].includes(mode) ||
+      (review && rework) ||
       !Number.isSafeInteger(version) || version < 1 || typeof taskRef !== 'string' || !taskRef.trim() ||
       taskRef !== taskRef.trim() || taskRef.length > 120 || typeof pluginId !== 'string' ||
       pluginId !== pluginId.trim() || pluginId.length > 320 || /[\x00-\x1f\x7f]/.test(pluginId) ||
@@ -73,7 +119,8 @@ async function prepare({ app, event, options, identity, currentIdentity, request
   } else {
     const task = await request(identity, route);
     const assignee = task.assigneeUserId || (task.origin === 'local' && task.createdBy);
-    if (task.id !== taskRef || task.ownerClientId !== identity.clientId || assignee !== accountId(identity) ||
+    if (rework) scope = reworkScope(task, identity, options);
+    else if (task.id !== taskRef || task.ownerClientId !== identity.clientId || assignee !== accountId(identity) ||
         task.requirementVersion !== version || (task.projectId || '') !== (options.projectId || '') ||
         task.status !== 'todo' || task.triageStage !== 'ready' || task.requirementStage !== 'ready' ||
         task.archivedAt || task.repoId || task.canClaim || task.readOnly !== false ||
@@ -102,8 +149,16 @@ async function prepare({ app, event, options, identity, currentIdentity, request
     // selection. Ordinary follow-ups retain their existing conversation path.
     bind(handle) {
       if (handle.adapterId !== adapterId || handle.taskRef !== taskRef) throw Error(invalid);
+      if (rework) {
+        if (!handle.sessionId || handle.sessionId === scope.conversationId) throw Error(invalid);
+        reworkSessions.set(handle, { owner, scope, options });
+      }
       handle.requirementBotStart = (sender, input, files) => {
         const action = input?.taskExecution, plugins = input?.plugins || [];
+        if (rework ? action?.reworkSession !== true || action.expectedReworkRequestId !== scope.requestId ||
+            action.requirementBot?.reworkRequestId !== scope.requestId || action.requirementBot.allowRework !== undefined
+          : action?.reworkSession || action?.expectedReworkRequestId !== undefined ||
+            action?.requirementBot?.reworkRequestId !== undefined) throw Error(invalid);
         if (connectionScope(sender) !== owner || handle.adapterId !== adapterId || input?.taskId !== taskRef ||
             input.source || input.workflowContinuation || input.pluginIds?.length || input.skills?.length ||
             input.clearPluginSelection || input.pluginSelection === 'clear' ||
@@ -117,4 +172,4 @@ async function prepare({ app, event, options, identity, currentIdentity, request
   };
 }
 
-module.exports = { prepare };
+module.exports = { prepare, reworkFiles };

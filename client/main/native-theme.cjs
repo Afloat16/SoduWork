@@ -4,7 +4,7 @@
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const COLOR_KEYS = ['--bg-0', '--bg-1', '--bg-2', '--bg-3', '--ink', '--ink-2', '--ink-3',
-  '--ink-4', '--line', '--line-2', '--line-3', '--accent', '--accent-hover', '--accent-soft', '--accent-soft-2'];
+  '--ink-4', '--line', '--line-2', '--line-3', '--accent', '--accent-hover', '--accent-soft', '--accent-soft-2', '--access-risk'];
 const FONT_KEYS = ['--font-ui', '--font-display'];
 const DEFAULT_FILES = ['index.html', 'desk.html'].map(file => path.resolve(__dirname, '..', file));
 const canonical = file => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);

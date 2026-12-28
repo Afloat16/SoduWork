@@ -44,6 +44,8 @@ def probe_sync(spec: dict, timeout: int = 25) -> dict:
     if not one["name"] or not one["command"]:
         return {"ok": False, "error": "\u540d\u5b57\u548c\u542f\u52a8\u547d\u4ee4\u90fd\u5f97\u586b"}
     payload = {key: one[key] for key in ("command", "args", "env")}
+    if one["command"] == "soduwork-connector":
+        payload["_databasePreview"] = True
     if one.get("apiDefinition"):
         payload["apiDefinition"] = one["apiDefinition"]
     try:

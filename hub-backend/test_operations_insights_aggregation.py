@@ -45,7 +45,7 @@ class AggregationTests(unittest.IsolatedAsyncioTestCase):
             for i, client in enumerate(["a", "a", "b", ""]):
                 session.add(am.ExecutionSession(id=f"e{i}", task_id="t", ref=f"e{i}",
                     runner_client_id=client, created_at=midnight))
-            for i, state in enumerate(["succeeded", "failed", "cancelled", "running", "queued"]):
+            for i, state in enumerate(["succeeded", "failed", "cancelled", "running", "queued", "skipped"]):
                 session.add(models.AiScheduleRun(id=f"r{i}", schedule_id="s", state=state, started_at=midnight))
             await session.commit()
             data = await stats._trend(session)

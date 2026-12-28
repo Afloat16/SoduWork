@@ -54,20 +54,31 @@ function overlayTheme(raw) {
   const bg = luminance(color), fg = luminance(ink);
   const contrast = (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05);
   const symbolColor = contrast >= 4.5 ? ink : bg > .179 ? '#000000' : '#ffffff';
-  return { color, symbolColor, height: HEIGHT };
+  // Keep the opaque base for contrast checks. In flow mode the renderer
+  // paints the continuous ribbon beneath the native caption glyphs.
+  return { color: raw.flow === true ? '#00000000' : color, symbolColor, height: HEIGHT };
 }
 
-function create({ app, ipcMain, BrowserWindow, Menu, getRendererRoot, getWorkspace, fallbackCommand, platform = process.platform }) {
+function create({ app, ipcMain, BrowserWindow, Menu, getRendererRoot, getWorkspace, fallbackCommand,
+  platform = process.platform, windowsBuild = Number(require('node:os').release().split('.')[2]), syncFrame }) {
   const trustedWindow = createTrustedWindow({ app, BrowserWindow, getRendererRoot });
   const records = new WeakMap();
   let lastWindow = null, menuInstalled = false;
   const mode = platform === 'darwin' ? 'hidden-inset' : ['win32', 'linux'].includes(platform) ? 'overlay' : 'native';
 
-  function windowOptions(root = getRendererRoot?.() || app.getAppPath()) {
+  function windowOptions(root = getRendererRoot?.() || app.getAppPath(), panel) {
     if (!supportsTitlebar(root)) return {};
     if (mode === 'hidden-inset') return { titleBarStyle: 'hiddenInset', titleBarOverlay: true, trafficLightPosition: { x: 12, y: 10 } };
-    if (mode === 'overlay') return { titleBarStyle: 'hidden', titleBarOverlay: { color: '#f3f6fb', symbolColor: '#242427', height: HEIGHT } };
-    return {};
+    if (mode !== 'overlay') return {};
+    const titleBarOverlay = { color: '#f3f6fb', symbolColor: '#242427', height: HEIGHT };
+    const options = { titleBarStyle: 'hidden', titleBarOverlay };
+    if (platform === 'win32' && panel === 'workspace') {
+      // Let DWM draw the shadow outside the window and keep native resizing.
+      // Windows 11 also lets the rim follow the theme of the caption.
+      options.hasShadow = true;
+      if (windowsBuild >= 22000) options.accentColor = titleBarOverlay.color;
+    }
+    return options;
   }
   function registered(win) { return win && !win.isDestroyed() && records.has(win); }
   function isTrusted(win) {
@@ -151,9 +162,13 @@ function create({ app, ipcMain, BrowserWindow, Menu, getRendererRoot, getWorkspa
     if (records.has(win)) return;
     const actualMode = options.frame === false ? 'frameless' :
       options.titleBarStyle === 'hiddenInset' ? 'hidden-inset' : options.titleBarStyle === 'hidden' ? 'overlay' : 'native';
-    const row = { mode: actualMode, listenerReady: false, contentReady: false, everReady: false,
+    const row = { mode: actualMode, matchBorder: Boolean(options.accentColor), listenerReady: false, contentReady: false, everReady: false,
       pending: [], bindings: {}, recording: false, state: { sidebarAvailable: false, sidebarHidden: false } };
     records.set(win, row);
+    if (platform === 'win32' && windowsBuild >= 14393 && windowsBuild < 22000 &&
+        actualMode === 'overlay' && options.hasShadow && win.hookWindowMessage) {
+      require('./windows-workspace-frame.cjs').watch(win, syncFrame);
+    }
     if (platform !== 'darwin' && actualMode === 'native') setFallbackMenu(win);
     win.on('focus', () => { lastWindow = win; refreshMenu(); });
     win.webContents.on('did-start-loading', () => {
@@ -180,6 +195,8 @@ function create({ app, ipcMain, BrowserWindow, Menu, getRendererRoot, getWorkspa
     const normalized = overlayTheme(theme);
     if (row.mode !== 'overlay') return { ok: true, applied: false };
     win.setTitleBarOverlay(normalized);
+    // Use the validated opaque base even when Flow makes the overlay transparent.
+    if (row.matchBorder) win.setAccentColor(solidColor(theme.backgroundColor));
     return { ok: true, applied: true };
   });
   ipcMain.handle('window-menu-state', (event, state) => {

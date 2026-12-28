@@ -110,17 +110,19 @@ function ended(entries, callIds) {
 function interruptedBeforeLaunch(archive, callIds) {
   const { entries, before } = archive;
   const startup = Math.floor(performance.timeOrigin);
-  if (!Number.isSafeInteger(startup) || entries[0]?.version !== 3 || callIds.length !== 1 ||
+  if (!Number.isSafeInteger(startup) || entries[0]?.version !== 3 || !callIds.length || new Set(callIds).size !== callIds.length ||
       ![before.birthtimeNs, before.ctimeNs, before.mtimeNs].every(time =>
         typeof time === 'bigint' && time > 0n && time < BigInt(startup) * 1000000n)) return false;
 
-  // Require a single linear native journal with every earlier call accounted
-  // for. A task, a fork, or a partially recorded group of calls is ambiguous.
+  // A crash may leave several calls from the last assistant message in flight.
+  // Reconcile the exact outstanding set, including any results already written.
+  // An earlier unfinished batch, fork or task cannot establish a clean boundary.
   const seen = new Set(), calls = new Set(), pending = new Map();
-  let parentId = null, hasUser = false;
+  let parentId = null, hasUser = false, afterCutoff = false;
   for (const entry of entries.slice(1)) {
     if (typeof entry?.id !== 'string' || !entry.id || seen.has(entry.id) || entry.parentId !== parentId) return false;
     seen.add(entry.id); parentId = entry.id;
+    if (pending.size && (entry.type !== 'message' || entry.message?.role !== 'toolResult')) return false;
     if (['model_change', 'thinking_level_change'].includes(entry.type) ||
         entry.type === 'custom' && ['soduwork.access.policy', 'soduwork.model.selection'].includes(entry.customType)) continue;
     const message = entry.message;
@@ -133,10 +135,25 @@ function interruptedBeforeLaunch(archive, callIds) {
       pending.delete(message.toolCallId);
       continue;
     }
-    if (pending.size) return false;
-    if (message.role === 'user') { hasUser = true; continue; }
+    if (message.role === 'user') {
+      if (afterCutoff && !(typeof message.content === 'string' ? message.content.trim() :
+          Array.isArray(message.content) && message.content.some(block => block?.type === 'text' &&
+            typeof block.text === 'string' && block.text.trim()))) return false;
+      afterCutoff = false;
+      hasUser = true;
+      continue;
+    }
     if (!hasUser || message.role !== 'assistant' || !Array.isArray(message.content)) return false;
     const tools = message.content.filter(block => block?.type === 'toolCall');
+    // A reasoning/output limit can precede Pi's continuation prompt. It does
+    // not settle a call or authorize dispatch. Require a new user message
+    // before accepting the next batch, and never retire a truncated tool.
+    if (message.stopReason === 'length' && message.content.length &&
+        message.content.every(block => block?.type === 'text' || block?.type === 'thinking')) {
+      afterCutoff = true;
+      hasUser = false;
+      continue;
+    }
     if (message.stopReason === 'stop' && !tools.length) { hasUser = false; continue; }
     if (message.stopReason !== 'toolUse' || !tools.length) return false;
     for (const tool of tools) {
@@ -145,9 +162,8 @@ function interruptedBeforeLaunch(archive, callIds) {
           !tool.arguments || typeof tool.arguments !== 'object' || Array.isArray(tool.arguments)) return false;
       calls.add(tool.id); pending.set(tool.id, tool.name);
     }
-    if (entry === entries.at(-1)) return tools.length === 1 && tools[0].id === callIds[0];
   }
-  return false;
+  return pending.size === callIds.length && callIds.every(id => pending.has(id));
 }
 
 async function idle({ app, session, row, record, sources, guard, runtime }) {

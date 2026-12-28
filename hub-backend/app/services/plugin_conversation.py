@@ -43,7 +43,7 @@ async def _plugin_context(session: AsyncSession, plugin: am.Plugin,
                           version: am.PluginVersion, binding: am.PluginBinding,
                           project_name: str = "",
                           preference_context: str = "",
-                          resource_bundle: dict | None = None) -> tuple[str, list[dict]]:
+                          resource_bundle: dict | None = None, *, audience_mode: str) -> tuple[str, list[dict]]:
     manifest = dict(version.manifest or {})
     workflow = dict(version.workflow or {})
     report = dict(version.capability_report or {})
@@ -101,8 +101,8 @@ async def _plugin_context(session: AsyncSession, plugin: am.Plugin,
         # capability resolver provides those installed skills on the executor.
         await workflow_inputs.plugin_skills(session, version, list(external))
     scope = (f"项目“{project_name}”" if binding.project_id else
-             "企业指定成员" if version.visibility == plugin_audience.USERS else
-             "企业指定团队" if version.visibility == plugin_audience.ORG_UNITS else
+             "企业指定成员" if audience_mode == plugin_audience.USERS else
+             "企业指定团队" if audience_mode == plugin_audience.ORG_UNITS else
              "当前企业")
     sequence = " → ".join(step["name"] for step in steps if step["name"])[:1200]
     parts = [
@@ -140,14 +140,15 @@ async def resolve(session: AsyncSession, org_id: str | None, plugin_ids,
     from types import SimpleNamespace
 
     from . import file_io, plugin_installed, plugin_package_resources
-    selected = await plugin_installed.resolve(
+    selected, access = await plugin_installed.resolve_with_access(
         session, org_id, user_id, plugin_ids if isinstance(plugin_ids, list) else [], client=client)
     items = []
     for plugin, version, preferences in selected:
+        audience_mode = access.mode(version)
         bundle = await file_io.run(plugin_package_resources.for_version, version) if include_resources else None
         context, steps = await _plugin_context(
             session, plugin, version, SimpleNamespace(project_id=""),
-            preference_context=preferences, resource_bundle=bundle)
+            preference_context=preferences, resource_bundle=bundle, audience_mode=audience_mode)
         report = dict(version.capability_report or {})
         bundled = {str(row.get("name")) for row in report.get("bundledSkills") or []}
         external = (report.get("externalSkills") if "externalSkills" in report else
@@ -161,10 +162,10 @@ async def resolve(session: AsyncSession, org_id: str | None, plugin_ids,
             "pluginId": plugin.id, "key": str(dict(version.manifest or {}).get("key") or plugin.key),
             "name": _clip(dict(version.manifest or {}).get("name") or plugin.name, 120),
             "version": version.version, "versionId": version.id,
-            "scope": "audience" if version.visibility in {
+            "scope": "audience" if audience_mode in {
                 plugin_audience.USERS, plugin_audience.ORG_UNITS} else "organization",
-            "scopeLabel": ("指定人员授权" if version.visibility == plugin_audience.USERS else
-                           "团队授权" if version.visibility == plugin_audience.ORG_UNITS else "全公司"),
+            "scopeLabel": ("指定人员授权" if audience_mode == plugin_audience.USERS else
+                           "团队授权" if audience_mode == plugin_audience.ORG_UNITS else "全公司"),
             "workflow": steps,
             "capabilities": {
                 "platforms": platforms,

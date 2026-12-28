@@ -85,7 +85,9 @@
       return;
     }
     var account = loginAccount(value);
-    if (account && (remember === true || storedLoginAccount() !== '')) writeLocal(loginAccountKey(), account);
+    // A successful sign-in replaces the old checkbox preference. Passive
+    // registration only calls this helper for profiles with no stored key.
+    if (account) writeLocal(loginAccountKey(), account);
   }
   function normalizeHub(raw) {
     var value = String(raw || '').trim();
@@ -347,6 +349,82 @@
       [info?.username, info?.hostname].filter(Boolean).join(' · ');
   }
   function apiUrl(path) { return base() + '/api/v1' + path; }
+  async function localConnector(action, input = {}) {
+    const before = taskStorageKey('ops');
+    if (!_clientUser?.id) throw staleTaskScope();
+    if (typeof window.soduWorkAPI?.personalConnector !== 'function') throw Error('本机连接器不可用，请更新或重启桌面客户端');
+    const value = await window.soduWorkAPI.personalConnector(action, input, {
+      clientId: device(), hub: base(), uid: _clientUser?.id || '',
+    });
+    if (before !== taskStorageKey('ops')) throw staleTaskScope();
+    return value;
+  }
+  function combineConnectors(remote, local) {
+    const ids = new Set(local.personal.map(row => row.id));
+    const scope = taskStorageKey('ops');
+    if (remoteDirectory?.scope === scope) remoteDirectory.localIds = ids;
+    const legacy = (remote.personal || []).filter(row => !ids.has(row.id)).map(row => ({
+      ...row, storage: 'hub',
+    }));
+    return { ...remote, ...local, ok: remote.ok !== false && local.ok !== false,
+      personal: [...local.personal, ...legacy] };
+  }
+  let remoteDirectory;
+  async function localDirectory(action = 'list', input) {
+    const scope = taskStorageKey('ops');
+    const local = await localConnector(action, input);
+    // Local changes do not make a network request. The company view is
+    // presentation-only and is never used to authorize a conversation.
+    if (action === 'list') {
+      const value = await jfetch('/mcp-servers', { taskScope: scope }).catch(() => null);
+      if (scope !== taskStorageKey('ops')) throw staleTaskScope();
+      remoteDirectory = { scope, value };
+    }
+    const remote = remoteDirectory?.scope === scope && remoteDirectory.value;
+    return combineConnectors(remote || {
+      company: [], enabledCompany: [], personal: [], companyUnavailable: true,
+    }, local);
+  }
+  async function remoteChange(path, options) {
+    const scope = taskStorageKey('ops');
+    const remote = await jfetch(path, { ...options, taskScope: scope });
+    if (!Array.isArray(remote?.personal)) return remote;
+    if (scope !== taskStorageKey('ops')) throw staleTaskScope();
+    const local = await localConnector('list');
+    remoteDirectory = { scope, value: remote };
+    return combineConnectors(remote, local);
+  }
+  function legacyConnector(id) {
+    return remoteDirectory?.scope === taskStorageKey('ops') &&
+      !remoteDirectory.localIds?.has(id) &&
+      remoteDirectory.value?.personal?.some(row => row.id === id);
+  }
+  const selfServiceProvider = id => typeof id === 'string' && /^managed:self-[a-f0-9]{32}$/.test(id);
+  function hubBinding(spec) {
+    if (selfServiceProvider(spec?.templateKey)) {
+      if (spec.storage === 'local' || spec.oauth?.connectionId?.startsWith('local-')) return false;
+      throw Error('请在本机重新授权此连接');
+    }
+    if (!String(spec?.templateKey || '').startsWith('managed:')) return false;
+    if (!global.SoduWorkConnectorTags?.isManaged?.(spec.templateKey) || spec.storage === 'local' ||
+        spec.type !== 'http' || spec.apiDefinition || spec.command ||
+        spec.oauth && spec.oauth.provider !== spec.templateKey ||
+        [spec.env, spec.headers, spec.keycloak].some(values => Object.keys(values || {}).length))
+      throw Error('企业连接不能包含本机配置');
+    return true;
+  }
+  async function localImport(action, file) {
+    const scope = taskStorageKey('ops');
+    if (!file || file.size > 1024 * 1024) throw Error('连接文件过大');
+    if (global.ConnectorSecretFile) await checkUpload(file);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (scope !== taskStorageKey('ops')) throw staleTaskScope();
+    let text = '';
+    for (let offset = 0; offset < bytes.length; offset += 8192)
+      text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    const packet = { filename: file.name, data: btoa(text) };
+    return action === 'preview' ? localConnector(action, packet) : localDirectory(action, packet);
+  }
 
   /*
    * Convert library blobs to base64 before main-process open/reveal operations, matching
@@ -445,6 +523,7 @@
     }
     if (!requestsAllowed()) throw authRequired();
   }
+  var taskListFlight = null;
   async function hubFetch(url, options, onSend) {
     var requestHub = base(), path = String(url).slice((requestHub + '/api/v1').length).split('?')[0];
     if (publicRequest(path)) return fetch(url, options);
@@ -461,6 +540,7 @@
     try {
       onSend?.();
       var response = await fetch(url, Object.assign({}, options, { headers: headers, signal: signal }));
+      if (response.ok && options?.method && options.method !== 'GET') taskListFlight = null;
       if (lifetime?.aborted) {
         await response.body?.cancel?.().catch(function () {});
         throw staleTaskScope();
@@ -853,12 +933,11 @@
     if (owner !== taskStorageKey('ops')) throw staleTaskScope();
   }
 
-  async function uploadFile(path, file, retried, metadata, requestScope) {
+  async function uploadFile(path, file, retried, metadata) {
     if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     var form = new FormData();
     form.append('file', file);
     if (metadata && metadata.purpose === 'requirement_input') {
@@ -877,11 +956,10 @@
     } catch (error) { markFromError(error); throw error; }
     mark(true);
     var txt = await res.text();
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     assertRequestAuth(auth, false);
     if (res.status === 401 && !retried) {
       try {
-        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata, requestScope);
+        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata);
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       /* As in jfetch, preserve the original 401 after refresh failure without forcing reauthentication. */
       throw httpError(res, txt);
@@ -919,6 +997,41 @@
   var _skillScopeEpoch = 0;
   global.addEventListener?.('soduwork-data-scope-changed', function () { _skillScopeEpoch++; });
   function skillMutationScope() { return { key: taskStorageKey('ops'), epoch: _skillScopeEpoch }; }
+  function checkSkillScope(scope, current) {
+    if (!_clientUser?.id || scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch ||
+        current && !current()) throw staleTaskScope();
+  }
+  async function personalSkill(action, input = {}, scope = skillMutationScope(), file, current) {
+    const invoke = global.soduWorkAPI?.personalSkill;
+    if (!invoke) throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装技能。');
+    checkSkillScope(scope, current);
+    if (file) {
+      if (file.size > 10 * 1024 * 1024) throw Error('技能包为空或超过 10MB');
+      input = { ...input, filename: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+      checkSkillScope(scope, current);
+    }
+    const result = await invoke(action, input, { clientId: device(), hub: base(), uid: _clientUser.id });
+    checkSkillScope(scope, current);
+    return result;
+  }
+  async function mergedSkills(remote, scope) {
+    if (!global.soduWorkAPI?.personalSkill) return remote;
+    const local = await personalSkill('list', {}, scope);
+    const rows = remote.skills || [];
+    const reserved = new Set([...(remote.revoked || []), ...rows.filter(row =>
+      row.builtIn || ['builtin', 'company'].includes(row.sourceKey) || row.scope !== 'personal').map(row => row.name)]);
+    const personal = local.skills.filter(row => !reserved.has(row.name));
+    if (!personal.length) return remote;
+    const names = new Set(personal.map(row => row.name));
+    // A local replacement hides the old Hub personal entry on this device only.
+    // Preserve its saved setting when editing unrelated Hub skills.
+    const hidden = new Set(rows.filter(row => row.enabled && names.has(row.name)).map(row => row.name));
+    const skills = [
+      ...personal.map(row => ({ ...row, shadowedHubEnabled: hidden.has(row.name) })),
+      ...rows.filter(row => !names.has(row.name)),
+    ];
+    return { ...remote, skills, enabled: skills.filter(row => row.enabled).map(row => row.name) };
+  }
   function skillsChanged(scope) {
     // A completed mutation for an old account must not invalidate the current
     // account's picker or cause a stale catalog to be published into it.
@@ -1026,7 +1139,10 @@
         if (result.status !== 401) handleAuthError(error, auth);
         throw error;
       }
-      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {status: result?.status, code: result?.code, connectivityHandled: true});
+      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {
+        status: result?.status, code: result?.code, connectivityHandled: true,
+        networkFailure: result?.networkFailure === true || result?.online === false,
+      });
     }
     return result.value;
   }
@@ -1434,24 +1550,27 @@
     connectHub: connectHub,
     normalizeHub: normalizeHub,
     taskStorageKey: taskStorageKey,
-    async reportFirstChatReadiness(scope, runtimeReady, modelReady) {
-      if (!hasValidDeviceSession() || !_clientUser || scope !== taskStorageKey('ops')) return false;
-      await jfetch('/first-chat-readiness', { method: 'PUT', taskScope: scope, sessionRead: true,
-        body: JSON.stringify({ runtimeReady, modelReady }) });
-      return true;
-    },
     adoptVerifiedTaskOperations: adoptVerifiedTaskOperations,
 
     /*
      * Return startup data with its provenance. Task views accept current Hub state; network
      * failure yields an explicit offline state, never cached data presented as live.
      */
-    async getTasksSnapshot() {
-      var requestHub = base();
+    async getTasksSnapshot({ fresh = false } = {}) {
+      var requestHub = base(), scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var flight = taskListFlight;
+      var joined = !fresh && flight && flight.scope === scope && flight.epoch === epoch && flight.hub === requestHub;
+      if (!joined) {
+        flight = { scope, epoch, hub: requestHub, promise: jfetch('/tasks') };
+        taskListFlight = flight;
+      }
       try {
-        var t = await jfetch('/tasks');
+        var t = await flight.promise;
         /* Discard late responses from the previous environment after an endpoint switch. */
-        if (requestHub !== base()) return { items: [], online: false, stale: true, hub: requestHub };
+        if (requestHub !== base() || scope !== taskStorageKey('ops') || epoch !== _registrationEpoch)
+          return { items: [], online: false, stale: true, hub: requestHub };
+        // Sharing the request must not give independent editing surfaces mutable aliases.
+        if (joined && t) t = typeof structuredClone === 'function' ? structuredClone(t) : JSON.parse(JSON.stringify(t));
         mark(true);
         return { items: t || [], online: true, hub: requestHub };
       }
@@ -1462,6 +1581,8 @@
         /* Only the current Hub supplies live tasks; compatibility caches must not appear as current server data. */
         return { items: [], online: false, hub: requestHub,
           error: String(e && e.message || e || '后台不可达') };
+      } finally {
+        if (taskListFlight === flight) taskListFlight = null;
       }
     },
     async getTasks() {
@@ -1497,6 +1618,11 @@
       mark(true);
       return task;
     },
+    async completeReviewedTask(taskId, artifactVersionId) {
+      return jfetch('/tasks/' + encodeURIComponent(taskId) + '/complete-reviewed', {
+        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({ artifactVersionId })
+      });
+    },
     async prepareRequirementExecution(taskId) {
       var requestHub = base(), scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var task = await jfetch('/tasks/' + encodeURIComponent(taskId) + '/prepare-execution', {method: 'POST', body: '{}'});
@@ -1515,18 +1641,7 @@
       catch (e) { markFromError(e); return lsCfg(); }
     },
 
-    /*
-     * Fetch the device department's team overview. Return null on failure so team.js can
-     * display its offline fallback.
-     */
-    async getTeam() {
-      try { var t = await jfetch('/team'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /*
-     * Probe assigned, canManage, orgName, and meName to control team navigation. On failure,
-     * return null and hide the entry until the next probe.
-     */
+    /* Resolve the bound user, permissions and inbox count for this device. */
     async getTeamCapability() {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       if (_teamCapabilityFlight && _teamCapabilityFlight.scope === scope && _teamCapabilityFlight.epoch === epoch) return _teamCapabilityFlight.promise;
@@ -1542,46 +1657,6 @@
       try { return await flight.promise; }
       finally { if (_teamCapabilityFlight === flight) _teamCapabilityFlight = null; }
     },
-    /* Return the team board's canManage, tasks, and members; return null on failure. */
-    async getTeamTasks() {
-      try { var t = await jfetch('/team/tasks'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /* Let a team manager update a member's task status, including acceptance; propagate backend rejection details. */
-    async setTeamTaskStatus(tid, status) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/status'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ status: status }) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Reassign a task to another team member's SoduWork; propagate backend rejection details. */
-    async reassignTeamTask(tid, assigneeUserId) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/reassign'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ assigneeUserId: assigneeUserId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Send a manager's reminder from the desktop pet; the recipient sees a bubble and attention animation. */
-    async nudgeTeamTask(tid, note) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/nudge'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ note: note || '' }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text(); var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Assign tasks using title, assigneeUserIds/assigneeUserId, priority, due, tags, and note; propagate backend error details. */
-    async createTeamTask(body) {
-      var res = await hubFetch(apiUrl('/team/tasks'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body || {}), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw httpError(res, txt); }
-      mark(true); return parseJSON(txt);
-    },
-
     /* Atomic coworker assignment: create on the recipient device, never create locally then hand off. */
     async createAssignedTask(body) {
       var result, requestScope = taskStorageKey('ops');
@@ -1611,25 +1686,6 @@
       if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id.trim() ||
           typeof row.name !== 'string')) throw new Error('项目列表响应不完整，请重试');
       return rows;
-    },
-
-    /* Personal and team daily/weekly reports, with client reading and confirmation. */
-    async getWorkReports(period, anchor, scope, orgId) {
-      var q = new URLSearchParams({
-        period: period || 'daily', anchor: anchor || '', scope: scope || 'mine'
-      });
-      if (orgId) q.set('orgId', orgId);
-      return await jfetch('/reports?' + q.toString());
-    },
-    async generateWorkReports(body) {
-      return await jfetch('/reports/generate', {
-        method: 'POST', body: JSON.stringify(body || {})
-      });
-    },
-    async confirmTeamReport(reportId, note) {
-      return await jfetch('/reports/team/' + encodeURIComponent(reportId) + '/confirm', {
-        method: 'POST', body: JSON.stringify({ note: note || '' })
-      });
     },
 
     /* Task collaboration: comments and mentions. */
@@ -1690,8 +1746,28 @@
     /* Team inbox: enqueue, claim, and return tasks. */
     /* Return unclaimed inbox items with assignment and organization metadata; return null on failure. */
     async getTeamInbox() {
-      try { var r = await jfetch('/team/inbox'); mark(true); return r; }
+      const scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      const current = () => scope === taskStorageKey('ops') && epoch === _registrationEpoch;
+      let inbox;
+      try { inbox = await jfetch('/team/inbox', { taskScope: scope }); mark(true); }
       catch (e) { markFromError(e); return null; }
+      if (!current()) return null;
+      // Older Hubs omit members. An explicit empty list is an authoritative scope decision.
+      if (!inbox || Object.hasOwn(inbox, 'members') || inbox.ok === false ||
+          !Array.isArray(inbox.items) || !inbox.items.some(item => item?.id && !item.repositoryIssue)) return inbox;
+      let members = [];
+      try {
+        const capability = await SoduWorkAPI.getTeamCapability();
+        if (!current()) return null;
+        if (capability?.canManage === true && capability.ok !== false) {
+          const roster = await jfetch('/team/tasks', { taskScope: scope });
+          if (roster?.canManage === true && roster.ok !== false && Array.isArray(roster.members)) {
+            members = roster.members.filter(m => m?.hasBox === true && typeof m.userId === 'string' && m.userId)
+              .map(m => ({ userId: m.userId, name: m.name, hasBox: true }));
+          }
+        }
+      } catch (_) { /* Roster failures must leave inbox items claimable. */ }
+      return current() ? { ...inbox, members } : null;
     },
     /* Claim a task for this SoduWork instance; HTTP 409 means another member already claimed it. */
     async claimInboxTask(tid) {
@@ -1711,6 +1787,15 @@
       if (data?.ok && data.task?.id === tid) void global.RequirementBots?.claimed(data.task);
       return data;
     },
+    async claimNextRequirement({projectId, includePool, agentId, accessMode}) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var result = await jfetch('/team/inbox/claim-next', {
+        method: 'POST', taskScope: scope, noAuthReplay: true, signal: _abortSignal(DEFAULT_TIMEOUT),
+        body: JSON.stringify({projectId, includePool, agentId, accessMode}),
+      });
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      return result;
+    },
     async dispatchClaimedIssue(task, agentId, {requireClaim = false, accessMode} = {}) {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var result = await jfetch('/team/inbox/' + encodeURIComponent(task.id) + '/dispatch-issue', {
@@ -1724,9 +1809,11 @@
     },
     /* Let a manager assign an inbox task directly; 403 means unauthorized and 409 means already claimed. */
     async assignInboxTask(tid, userId) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var res = await hubFetch(apiUrl('/team/inbox/' + encodeURIComponent(tid) + '/assign'),
         { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ userId: userId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
       var txt = await res.text();
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
       var data = parseJSON(txt);
       if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
       mark(true); return acceptTaskResult(data, 'self');
@@ -1845,35 +1932,58 @@
       }
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
       var localCatalog, localDefaults, localCatalogUnavailable = false, localDefaultsUnavailable = false;
-      try { localCatalog = await localModelCatalog(historyChoice); }
-      catch (error) {
+      // Overlap independent desktop IPC reads in the signed-in picker. Keep
+      // settings reads ordered and check both identities before any Hub read.
+      const catalogRead = localModelCatalog(historyChoice);
+      const defaultsRead = async () => {
         assertModelScope();
-        if (!forSelection || error?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw error;
-        localCatalogUnavailable = true;
-      }
+        return localAgentDefaults(scope);
+      };
+      const [catalog, defaults] = await Promise.allSettled([
+        catalogRead,
+        options?.localDefaults === false ? null :
+          forSelection && scope.userId ? defaultsRead() : catalogRead.then(defaultsRead, () => null),
+      ]);
       assertModelScope();
-      // A choice list can include independently verified Hub models. An unreadable
-      // device catalog cannot prove a saved local choice has been removed.
-      if (options?.localDefaults !== false && !localCatalogUnavailable) {
-        try { localDefaults = await localAgentDefaults(scope); }
-        catch (error) {
-          assertModelScope();
-          if (!forSelection || error?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw error;
-          localDefaultsUnavailable = true;
-        }
-        assertModelScope();
+      if (catalog.status === 'rejected') {
+        if (!forSelection || catalog.reason?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw catalog.reason;
+        localCatalogUnavailable = true;
+      } else localCatalog = catalog.value;
+      if (defaults.status === 'rejected') {
+        if (!forSelection || defaults.reason?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw defaults.reason;
+        localDefaultsUnavailable = true;
+      } else if (!localCatalogUnavailable) {
+        // An unreadable device catalog cannot verify a saved local choice.
+        localDefaults = defaults.value;
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
-      localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
-      var r, managedCatalogUnavailable = false;
+      localCatalog = projectLocalModelCatalog(localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} });
+      // The live composer can verify a device choice even if the Hub read stalls.
+      if (forSelection) options.onLocalCatalog?.(localCatalogUnavailable ? null : localCatalog);
+      var r, managedCatalogUnavailable = false, managedCatalogStale = false;
+      let recoverRead = options?.refreshManaged && options?.recoverManagedFailure;
       try {
         if (!sameDomainScope(scope)) throw staleTaskScope();
         // A saved choice can outlive a push snapshot. Verify its availability
         // against the current account before displaying it as removed.
-        r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
-        : await domainRead('models', '/my-models', options?.fresh === true);
+        try {
+          r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
+            : await domainRead('models', '/my-models', options?.allowStale === true
+              ? { fresh: options?.fresh === true, allowStale: true } : options?.fresh === true);
+        } catch (error) {
+          // A cached transport failure can outlive a brief Hub outage. Only
+          // retry a read, never model selection or the user's submission.
+          const transient = [408, 502, 503, 504].includes(error?.status) ||
+            error?.networkFailure === true && !error.status;
+          if (!forSelection || !options?.retryManagedRead || options.refreshManaged ||
+              !transient || modelReadBoundaryError(error)) throw error;
+          assertModelScope();
+          r = await jfetch('/my-models', { cache: 'no-store' });
+          recoverRead = true;
+        }
         if (r?.ok === false) throw new Error('Hub 模型目录暂时无法读取');
         if (!validModelCatalog(r) || !Array.isArray(r.usable)) throw invalidManagedModelCatalog();
+        if (r?.catalogStale === true) { managedCatalogUnavailable = true; managedCatalogStale = true; }
       }
       catch (error) {
         if (registrationBoundaryError(error) || forSelection && modelReadBoundaryError(error)) throw error;
@@ -1883,13 +1993,12 @@
         r = { providers: [], usable: [], myModels: [], mediaUsable: {}, defaultModels: {} };
       }
       if (forSelection || options?.refreshManaged || readLocalSources) assertModelScope();
-      if (options?.refreshManaged && options?.recoverManagedFailure && !managedCatalogUnavailable &&
+      if (recoverRead && !managedCatalogUnavailable &&
           global.soduWorkAPI?.clientDomainRecoverModels) {
         try { await global.soduWorkAPI.clientDomainRecoverModels(scope); }
         catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
         assertModelScope();
       }
-      localCatalog = projectLocalModelCatalog(localCatalog);
       var managedProviders = (r.providers || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.id))
         .map(row => ({ ...row, localOnly: false }));
       var managedModels = rows => (rows || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.providerId) &&
@@ -1905,6 +2014,7 @@
         // Keep offline local access without representing an unreadable Hub
         // catalog as proof that a saved Hub model was deleted.
         managedCatalogUnavailable,
+        managedCatalogStale,
         ...(forSelection ? { localCatalogUnavailable, localDefaultsUnavailable } : {}),
         ...(historyChoice ? { historyChoiceName: localCatalog.historyChoiceName || '' } : {}),
         defaultModels, defaultModelErrors,
@@ -2269,7 +2379,7 @@
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var bridge = window.soduWorkAPI?.conversationSession || window.soduWorkAPI?.piSession;
       var [hub, local, profile] = await Promise.allSettled([
-        jfetch('/usage/me?days=' + span, { taskScope: scope }),
+        jfetch('/usage/me?days=' + span + '&work_view=true', { taskScope: scope }),
         bridge?.localUsage?.(span),
         SoduWorkAPI.clientAuthMe(),
       ]);
@@ -2541,74 +2651,116 @@
     },
     async mySkills(options) {
       var strict = options?.strict === true, scope = skillMutationScope();
+      if (options?.deviceOnly) return personalSkill('list', { verifyName: options.verifyName }, scope);
       try {
         var v = await jfetch('/skills', strict ? { taskScope: scope.key } : undefined);
         if (strict && (scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch)) throw staleTaskScope();
         if (strict && (!v || !Array.isArray(v.skills))) throw new Error('技能目录响应无效，请刷新后重试');
-        mark(true); return v || { skills: [] };
+        mark(true); return mergedSkills(v || { skills: [] }, scope);
       } catch (e) { markFromError(e); if (strict) throw e; return { skills: [] }; }
     },
-    async setMySkills(names) {
-      var scope = skillMutationScope();
-      var r = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: names || [] }) });
-      mark(true); skillsChanged(scope); return r;
+    async setMySkills(names, rows) {
+      const scope = skillMutationScope();
+      const selected = new Set(names || []);
+      if (!rows && global.soduWorkAPI?.personalSkill) throw Error('请刷新技能目录后重试');
+      const local = (rows || []).filter(row => row.deviceOnly);
+      const remote = (rows || []).filter(row => !row.deviceOnly);
+      const changed = row => Boolean(row.enabled) !== selected.has(row.name);
+      // Never derive the Hub payload by subtracting a fresh local directory.
+      // A removal or account switch could otherwise disclose a stale local name.
+      const remoteNames = rows ? remote.filter(row => selected.has(row.name)).map(row => row.name) : [...(names || [])];
+      const hidden = new Set(local.filter(row => row.shadowedHubEnabled).map(row => row.name));
+      remoteNames.push(...hidden);
+      let result = { enabled: remoteNames };
+      if (!rows || remote.some(changed)) {
+        result = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: remoteNames }) });
+        mark(true);
+      }
+      if (local.length) {
+        const localNames = local.filter(row => selected.has(row.name)).map(row => row.name);
+        if (local.some(changed)) await personalSkill('enable', {
+          names: localNames, visibleNames: local.map(row => row.name),
+        }, scope);
+        const visibleRemote = (result.enabled || remoteNames).filter(name => !hidden.has(name));
+        result = { ...result, enabled: [...visibleRemote, ...localNames] };
+      }
+      skillsChanged(scope); return result;
     },
     async refreshMySkills(options) {
       var scope = skillMutationScope();
       var r = await jfetch('/skills/refresh', { method: 'POST', taskScope: scope.key, body: '{}' });
       mark(true); if (options?.notify !== false) skillsChanged(scope);
-      return r || { skills: [], mcpTemplates: [], summary: {} };
+      return mergedSkills(r || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async capabilityCatalog() {
-      var r = await jfetch('/capabilities');
-      mark(true); return r || { skills: [], mcpTemplates: [], summary: {} };
+      const scope = skillMutationScope();
+      let remote;
+      try {
+        remote = await jfetch('/capabilities', { taskScope: scope.key });
+        mark(true);
+      } catch (error) {
+        if (!global.soduWorkAPI?.personalSkill || error?.status || error?.code === 'STALE_TASK_SCOPE') throw error;
+        const local = await personalSkill('list', {}, scope);
+        if (!local.skills.length) throw error;
+        return { ...local, mcpTemplates: [], summary: {}, companyUnavailable: true };
+      }
+      return mergedSkills(remote || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async createMySkill(body) {
       var scope = skillMutationScope();
-      var r = await jfetch('/skills/create', { method: 'POST', taskScope: scope.key, body: JSON.stringify(body || {}) });
-      mark(true); skillsChanged(scope); return r;
+      const r = await personalSkill('create', body, scope);
+      skillsChanged(scope); return r;
     },
-    async deleteMySkill(name, checksum) {
+    async deleteMySkill(name, checksum, deviceOnly) {
       var scope = skillMutationScope();
+      if (deviceOnly) {
+        const result = await personalSkill('remove', { name, checksum }, scope);
+        skillsChanged(scope); return result;
+      }
       var r = await jfetch('/skills/' + encodeURIComponent(name), {
         method: 'DELETE', taskScope: scope.key, body: JSON.stringify({ checksum: checksum }) });
       mark(true); skillsChanged(scope); return r;
     },
     async deleteMyMcpServer(id) {
-      var r = await jfetch('/mcp-servers/' + encodeURIComponent(id), { method: 'DELETE' });
+      if (!legacyConnector(id)) return localDirectory('delete', { id });
+      var r = await remoteChange('/mcp-servers/' + encodeURIComponent(id), { method: 'DELETE' });
       mark(true); return r;
     },
-    async preflightMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/preflight', file, false, null, scope.key);
-      mark(true); return r;
+    preflightMySkill(file) {
+      return personalSkill('preflight', {}, skillMutationScope(), file);
     },
     localSkillPreview(name, sourceKey) {
       const bridge = global.soduWorkAPI?.conversationSession;
       return bridge?.localSkillPreview ? bridge.localSkillPreview(name, sourceKey) :
         Promise.resolve({ ok: false, code: 'LOCAL_SKILL_PREVIEW_UNSUPPORTED' });
     },
-    skillDetails(name) { return jfetch('/skills/' + encodeURIComponent(name) + '/details'); },
-    skillContent(name, checksum, path, offset) {
+    skillDetails(name, deviceOnly) {
+      return deviceOnly ? personalSkill('details', { name }) : jfetch('/skills/' + encodeURIComponent(name) + '/details');
+    },
+    skillContent(name, checksum, path, offset, deviceOnly) {
+      if (deviceOnly) return personalSkill('content', { name, checksum, path, offset });
       return jfetch('/skills/' + encodeURIComponent(name) + '/content?' +
         new URLSearchParams({ checksum, path, offset: offset || 0 }));
     },
-    previewSkillContent(file, path, offset) {
-      var scope = skillMutationScope();
-      return uploadFile('/skills/preflight/content?' +
-        new URLSearchParams({ path, offset: offset || 0 }), file, false, null, scope.key);
+    previewSkillContent(file, path, offset, isCurrent) {
+      return personalSkill('preview', { path, offset }, skillMutationScope(), file, isCurrent);
     },
     shareSkill(name, body) {
       return jfetch('/skills/' + encodeURIComponent(name) + '/share', {
         method: 'POST', body: JSON.stringify(body) });
     },
-    async downloadSkill(name, checksum, path) {
-      await jfetch('/skills/' + encodeURIComponent(name) + '/details');
-      var url = '/skills/' + encodeURIComponent(name) + '/download?' +
-        new URLSearchParams({ checksum, path: path || '' });
-      var res = await _fetch(url, {}, 60000);
-      if (!res.ok) throw httpError(res, await res.text());
-      var blob = await res.blob();
+    async downloadSkill(name, checksum, path, deviceOnly) {
+      let blob;
+      if (deviceOnly) {
+        blob = new Blob([await personalSkill('download', { name, checksum, path })]);
+      } else {
+        await jfetch('/skills/' + encodeURIComponent(name) + '/details');
+        const url = '/skills/' + encodeURIComponent(name) + '/download?' +
+          new URLSearchParams({ checksum, path: path || '' });
+        const res = await _fetch(url, {}, 60000);
+        if (!res.ok) throw httpError(res, await res.text());
+        blob = await res.blob();
+      }
       var link = document.createElement('a');
       var objectUrl = URL.createObjectURL(blob);
       link.href = objectUrl;
@@ -2616,64 +2768,96 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
     },
-    async importMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/import', file, false, null, scope.key);
-      mark(true); skillsChanged(scope); return r;
+    async importMySkill(file, checksum, previous = '') {
+      const scope = skillMutationScope();
+      const result = await personalSkill('install', { checksum, previous }, scope, file);
+      skillsChanged(scope); return result;
     },
-    async exportMyMcp(ids) { return jfetch('/mcp-servers/export', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({ids:ids})}); },
-    async previewMyMcpImport(file) { return uploadFile('/mcp-servers/import/preview', file, false, null, taskStorageKey('ops')); },
-    async importMyMcp(file) { return uploadFile('/mcp-servers/import?confirmed=true', file, false, null, taskStorageKey('ops')); },
-    async myMcpSubmissions() { return jfetch('/mcp-servers/submissions'); },
-    async shareMyMcp(id, name) {
-      return jfetch('/mcp-servers/' + encodeURIComponent(id) + '/share', {
-        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({name: name, confirmed: true})
-      });
+    async exportMyMcp(ids) {
+      if (!ids?.length || !ids.every(legacyConnector)) {
+        if (ids?.some(legacyConnector)) throw Error('请分别导出本机和后台连接');
+        return localConnector('export', { ids });
+      }
+      return jfetch('/mcp-servers/export', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({ids:ids})});
     },
+    async previewMyMcpImport(file) { return localImport('preview', file); },
+    async importMyMcp(file) { return localImport('import', file); },
     async probeCompanyMcp(id) {
       return jfetch('/mcp-servers/company/' + encodeURIComponent(id) + '/probe', {method:'POST', taskScope:taskStorageKey('ops'), signal:_abortSignal(150000)});
     },
-    async myMcpServers() {
-      var r = await jfetch('/mcp-servers');
-      mark(true); return r || { company: [], personal: [], enabledCompany: [] };
-    },
+    async myMcpServers() { return localDirectory(); },
     async updateConnectorTags(id, tags, originalTags, company = false) {
-      return jfetch('/mcp-servers/' + (company ? 'company/' : '') + encodeURIComponent(id) + '/tags', {
+      if (!company && !legacyConnector(id))
+        return localDirectory('tags', { id, tags, originalTags });
+      return remoteChange('/mcp-servers/' + (company ? 'company/' : '') + encodeURIComponent(id) + '/tags', {
         method: 'PATCH', taskScope: taskStorageKey('ops'), body: JSON.stringify({tags, originalTags})
       });
     },
+    async renameMyMcpServer(id, name, originalName) {
+      if (!legacyConnector(id)) return localDirectory('name', { id, name, originalName });
+      return remoteChange('/mcp-servers/' + encodeURIComponent(id) + '/name', {
+        method: 'PATCH', taskScope: taskStorageKey('ops'),
+        body: JSON.stringify({name, originalName})
+      });
+    },
     async selectMcpServers(changes) {
+      const personal = changes.filter(row => row.kind === 'personal' && !legacyConnector(row.id));
+      if (personal.length && personal.length !== changes.length) throw Error('请分别调整本机和后台连接');
+      if (personal.length) return localDirectory('selection', { changes: personal });
       var scope = taskStorageKey('ops');
-      return jfetch('/mcp-servers/selection', {
+      return remoteChange('/mcp-servers/selection', {
         method: 'PATCH', taskScope: scope, body: JSON.stringify({changes: changes})
       });
     },
     async saveMyMcpServer(server, original) {
+      if (!hubBinding(server)) return localDirectory('save', { server, original });
       var scope = taskStorageKey('ops');
-      var r = await jfetch('/mcp-servers/upsert', { method: 'POST', taskScope: scope,
+      if (original && !hubBinding(original)) throw Error('本机连接不能转为企业连接');
+      var r = await remoteChange('/mcp-servers/upsert', { method: 'POST', taskScope: scope,
         body: JSON.stringify({server: server, original: original || null}) });
       mark(true); return r;
     },
-    async saveMyMcpServers(personal, enabledCompany) {
-      var r = await jfetch('/mcp-servers', {
-        method: 'PUT',
-        body: JSON.stringify({ servers: personal || [], enabledCompany: enabledCompany || [] })
-      });
-      mark(true); return r;
+    async saveMyMcpServers() { throw Error('请逐个保存本机连接器'); },
+    async connectorOAuthProviders() {
+      const scope = taskStorageKey('ops');
+      const [local, hub] = await Promise.all([localConnector('providers'),
+        jfetch('/mcp-servers/oauth/providers', {taskScope:scope}).catch(() => ({}))]);
+      if (scope !== taskStorageKey('ops')) throw staleTaskScope();
+      return { ...hub, selfService: hub.desktopDiscovery === 1 && hub.selfService === true,
+        providers: [...local.providers.filter(row => row.id !== 'linear' || hub.desktopLinear && hub.selfService),
+          ...(hub.providers || []).filter(row => row.managed && !row.personal)] };
     },
-    async connectorOAuthProviders() { return jfetch('/mcp-servers/oauth/providers', {taskScope:taskStorageKey('ops')}); },
+    async discoverConnectorOAuth(request) {
+      return localConnector('discover', { request });
+    },
+    async reviewConnectorOAuth(connectionId) {
+      if (String(connectionId).startsWith('local-')) return localConnector('review', { connectionId });
+      return jfetch('/mcp-servers/oauth/review', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({connectionId})});
+    },
     async startConnectorOAuth(provider, connectorId, server) {
+      if (selfServiceProvider(provider) || !global.SoduWorkConnectorTags?.isManaged?.(provider))
+        return localConnector('start', { provider, id: connectorId, authorization: server });
+      if (!server?.revision || Object.keys(server).some(key => !['revision', 'key'].includes(key)))
+        throw Error('企业连接不能包含本机配置');
       return jfetch('/mcp-servers/oauth/start', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({provider,connectorId,...(server?{server}:{})})});
     },
-    async connectorOAuthStatus(attemptId) { return jfetch('/mcp-servers/oauth/status/'+encodeURIComponent(attemptId), {taskScope:taskStorageKey('ops')}); },
-    async cancelConnectorOAuth(attemptId) { return jfetch('/mcp-servers/oauth/cancel/'+encodeURIComponent(attemptId), {method:'POST', taskScope:taskStorageKey('ops')}); },
+    async connectorOAuthStatus(attemptId) {
+      if (String(attemptId).startsWith('local-')) return localConnector('status', { attemptId });
+      return jfetch('/mcp-servers/oauth/status/'+encodeURIComponent(attemptId), {taskScope:taskStorageKey('ops')});
+    },
+    async cancelConnectorOAuth(attemptId) {
+      if (String(attemptId).startsWith('local-')) return localConnector('cancel', { attemptId });
+      return jfetch('/mcp-servers/oauth/cancel/'+encodeURIComponent(attemptId), {method:'POST', taskScope:taskStorageKey('ops')});
+    },
     async probeMyMcpServer(spec) {
+      if (!hubBinding(spec)) return localConnector('probe', { server: spec });
       var r = await jfetch('/mcp-servers/probe', {
         method: 'POST', taskScope: taskStorageKey('ops'), signal: _abortSignal(150000), body: JSON.stringify(spec || {})
       });
       mark(true); return r;
     },
     async preflightMyMcpServer(spec) {
+      if (!hubBinding(spec)) return localConnector('preflight', { server: spec });
       var r = await jfetch('/mcp-servers/preflight', {
         method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify(spec || {})
       });
@@ -3030,38 +3214,6 @@
         var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-raw');
         mark(true); return r || { ok: false, text: '' };
       } catch (e) { markFromError(e); return { ok: false, text: '', error: '拿不到（后台没连上）' }; }
-    },
-
-    /*
-     * Fetch the agent workbench overview from local tables in one request; load live events
-     * and outputs only when opening a station.
-     */
-    async aiDesks() {
-      try {
-        var r = await jfetch('/ai-desks');
-        mark(true); return r || { desks: [] };
-      } catch (e) { markFromError(e); return { desks: [], offline: true, reason: '后台没连上' }; }
-    },
-    async aiDeskCleanupAbnormal() {
-      var r = await jfetch('/ai-desks/cleanup-abnormal', { method: 'POST', body: '{}' });
-      mark(true); return r || { ok: true, cleaned: [], skipped: [] };
-    },
-
-    /*
-     * Paginate agent task history. scope selects done (default), live, or all.
-     */
-    async aiAgentTasks(agent, opts) {
-      opts = opts || {};
-      var q = '?agent=' + encodeURIComponent(agent || '') +
-        '&scope=' + (opts.scope || 'done') +
-        '&offset=' + (opts.offset || 0) + '&limit=' + (opts.limit || 20);
-      try {
-        var r = await jfetch('/ai-agent-tasks' + q);
-        mark(true); return r || { items: [], total: 0, hasMore: false };
-      } catch (e) {
-        markFromError(e);
-        return { items: [], total: 0, hasMore: false, offline: true };
-      }
     },
 
     /*
@@ -3974,8 +4126,7 @@
       return loginAccount(storedLoginAccount());
     },
     loginPreferences() {
-      // A manual sign-in requires fresh consent to restore this account on restart.
-      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: false };
+      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: true };
     },
     im: {
       catalog: opts => jfetch('/im', Object.assign({cache: 'no-store'}, opts)),
@@ -4012,21 +4163,25 @@
       try {
         var patch = Object.assign({}, cfg);
         var initial = activeConfigSnapshot(scope);
+        var supportedKeys = initial?.keys;
         if (!initial) {
           var snapshot = await jfetch('/config?withRevision=true', { taskScope });
           if (!sameDomainScope(scope)) return false;
-          // Without an editing base, only a new or unchanged field can be written unconditionally.
-          if (Array.isArray(snapshot?._configKeys)) {
-            for (var key of Object.keys(patch)) if (!snapshot._configKeys.includes(key)) delete patch[key];
-          }
+          supportedKeys = snapshot?._configKeys;
         }
-        if (initial) {
-          for (var key of Object.keys(patch)) {
-            if ((Array.isArray(initial.keys) && !initial.keys.includes(key)) ||
-                JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key])) delete patch[key];
-          }
-          patch._configRevision = initial.revision;
+        // Pre-discovery Hubs may reject unknown fields. Keep the companion
+        // locally unless this Hub advertises the independent preference.
+        if (!Array.isArray(supportedKeys)) {
+          delete patch.petStyleId;
+          delete patch.petBehavior;
         }
+        // Do not replay a saved opt-out, even if an older Hub still accepts it.
+        delete patch.petAboveFullscreen;
+        for (var key of Object.keys(patch)) {
+          if ((Array.isArray(supportedKeys) && !supportedKeys.includes(key)) ||
+              (initial && JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key]))) delete patch[key];
+        }
+        if (initial) patch._configRevision = initial.revision;
         var saved = await jfetch('/config?withRevision=true', { method: 'PUT', taskScope, body: JSON.stringify(patch) });
         configWriteGeneration++;
         rememberConfig(scope, saved, Object.assign({}, cfg));
@@ -4040,12 +4195,14 @@
           if (!sameDomainScope(scope) || !latest?._configRevision) return false;
           var remote = rememberConfig(scope, latest, null, false);
           var previous = initial?.remote || {};
-          var agreed = {};
+          var agreed = {}, conflictingKeys = [];
           for (var key of Object.keys(remote)) {
-            if (!Object.prototype.hasOwnProperty.call(patch || {}, key) ||
-                JSON.stringify(previous[key]) !== JSON.stringify(remote[key])) agreed[key] = remote[key];
+            var edited = Object.prototype.hasOwnProperty.call(patch || {}, key);
+            if (edited && JSON.stringify(previous[key]) === JSON.stringify(remote[key])) continue;
+            agreed[key] = remote[key];
+            if (edited && JSON.stringify(patch[key]) !== JSON.stringify(remote[key])) conflictingKeys.push(key);
           }
-          return { conflict: true, current: agreed, accept(local) {
+          return { conflict: true, current: agreed, conflictingKeys, accept(local) {
             if (!sameDomainScope(scope)) return;
             // Advance only after the store applied this response to the same edit. Local-only
             // preferences (e.g. an explicit locale) must not replay over the winning Hub value.

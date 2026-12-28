@@ -82,7 +82,9 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   const maker = read('components/panels/panels-plugin-maker.js');
   const routes = read('components/panels/plugin-route-directory.js');
   assert.match(source, /SoduWorkPluginMakerUtils\.choosePackage\(SoduWorkAPI/);
-  assert.match(read('components/panels/panels-plugin-maker-utils.js'), /api\.preflightPlugin\(file\)/);
+  const picker = read('components/panels/panels-plugin-maker-utils.js');
+  assert.match(picker, /api\.preflightPluginArchive\(file\)/);
+  assert.doesNotMatch(picker, /api\.preflightPlugin\(file\)/);
   assert.match(source, /preview\.personalDraft/);
   assert.match(source, /SoduWorkAPI\.createPluginDraft\(personalDraft\)/);
   assert.match(source, /安装并试用只保存在本机/);
@@ -95,7 +97,8 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(maker, /templateButton\('workflow'/);
   assert.match(maker, /capMakerStandalone/);
   assert.match(maker, /standaloneNodes/);
-  assert.match(api, /uploadFile\('\/plugins\/preflight'/);
+  assert.doesNotMatch(api, /\/plugins\/(?:preflight|import)\b/);
+  assert.match(api, /uploadFile\('\/plugins\/submissions'/);
   assert.match(api, /publishPersonalPlugin/);
   assert.match(maker, /SoduWorkAPI\.preflightPluginDraft/);
   assert.match(maker, /生成预检/);
@@ -103,6 +106,7 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(maker, /安装并试用/);
   assert.match(source, /仅自己可用/);
   assert.match(source, /编辑新版本/);
+  assert.match(source, /const \{ baseVersionId, \.\.\.localDraft \} = detail\.localDraft;\s*await ctx\.createWithAgent\(localDraft, item\.pluginId\)/);
   assert.match(maker, /需求公开参数/);
   assert.match(maker, /旧版本和既有需求记录保持不变/);
   assert.match(maker, /保存新版本/);
@@ -117,7 +121,7 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(publication, /指定人员/);
   assert.match(publication, /signed\.identity/);
   assert.match(publication, /一键登记发布身份/);
-  assert.match(api, /publisher: publisher \|\| \{\}/);
+  assert.match(api, /publisher: \{ keyId: publisher\.keyId, publicKey: publisher\.publicKey \}/);
   assert.match(source, /openPersonalDelete/);
   assert.match(source, /已经上传到企业、正在运行的需求与历史记录不会受影响/);
   assert.doesNotMatch(source, /window\.confirm/);
@@ -254,9 +258,10 @@ test('插件、连接器和基础能力使用紧凑、响应式、低干扰目�
   assert.match(pluginCss, /@media\(max-width:720px\)/);
   assert.match(catalogCss, /min-height:76px/);
   assert.match(catalogCss, /\.cap-mcp-list\{display:grid/);
-  assert.match(catalogCss, /\.cap-directory-list/);
+  assert.match(catalogCss, /\.cap-tab-connections \.cap-mcp-list/);
   assert.match(catalogCss, /:focus-visible/);
-  assert.match(directory, /ctx\.mcp/);
+  assert.match(read('components/panels/panels-capabilities.js'), /SoduWorkConnectorDirectory\.render\(content, connectorDirectoryContext\(\)\)/);
+  assert.match(read('components/panels/connector-directory.js'), /models\(ctx\.getMcp\(\)\)/);
   assert.match(directory, /ctx\.catalog/);
   assert.doesNotMatch(directory, /fetch\(/);
   assert.match(directory, /Codex 兼容/);
@@ -287,7 +292,8 @@ test('插件管理与企业市场各自承担一个清晰需求', () => {
   assert.match(plugins, /ctx\.openMarket/);
   assert.match(directory, /filter\(item =>[\s\S]*!item\.personal && item\.listed !== false && \!\(isWorkspaceApp && isWorkspaceApp\(item\)\)\)/,
     '市场列表过滤下架项与应用类插件');
-  assert.match(directory, /!\(isWorkspaceApp && isWorkspaceApp\(item\)\)\)\.length/, '市场计数同样排除应用类插件');
+  assert.match(directory, /return marketItems\(catalog\)\.map/);
+  assert.match(directory, /marketCount: catalog => marketItems\(catalog \|\| \{\}\)\.length/, '市场计数与列表使用相同的筛选条件');
   assert.match(directory, /自动化流程/);
   assert.match(directory, /业务连接/);
   assert.match(directory, /专业方法/);

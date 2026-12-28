@@ -64,7 +64,7 @@ async function projectSummary(file, stat, project, wanted, oversized, branchChoi
   // Pi appends branches to one file. Track the model and permissions inherited
   // by each entry so a choice from an abandoned branch cannot win on reopen.
   let bindingBytes = 0;
-  let choice, lastAccessPolicy, lastPendingAccessPolicy;
+  let choice, lastAccessPolicy, lastPendingAccessPolicy, inherited = false;
   const turn = require('./history-state').archiveTurn();
   const usedHarnesses = new Set();
   for await (const entry of summaryEntries(file, oversized, wanted)) {
@@ -75,10 +75,17 @@ async function projectSummary(file, stat, project, wanted, oversized, branchChoi
       header = entry;
       continue;
     }
+    if (entry.type === 'message' && entry.soduworkInherited === true) {
+      inherited = true;
+      continue;
+    }
     turn.observe(entry);
     if (Object.hasOwn(entry, 'parentId')) choice = branchChoices.get(entry.parentId);
     if (entry.type === 'custom' && entry.customType === 'soduwork.model.selection')
-      choice = { ...choice, modelName: typeof entry.data?.name === 'string' ? entry.data.name : '' };
+      choice = { ...choice, forkAdapterId: inherited && typeof entry.data?.forkAdapterId === 'string' ? entry.data.forkAdapterId : '',
+        modelName: typeof entry.data?.name === 'string' ? entry.data.name : '',
+        providerId: typeof entry.data?.providerId === 'string' ? entry.data.providerId : '',
+        thinkingLevel: typeof entry.data?.thinkingLevel === 'string' ? entry.data.thinkingLevel : '' };
     if (entry.type === 'model_change' && typeof entry.modelId === 'string' && entry.modelId)
       choice = { ...choice, observed: entry.localOnly && !entry.modelId.startsWith('local:') ? '' : entry.modelId };
     if (entry.type === 'message' && entry.message?.role === 'assistant' &&
@@ -130,6 +137,8 @@ async function projectSummary(file, stat, project, wanted, oversized, branchChoi
   const headerTime = Date.parse(header.timestamp);
   return project({
     id: header.id, path: file, modelName: choice?.modelName || choice?.observed || '',
+    ...(choice?.forkAdapterId ? { forkAdapterId: choice.forkAdapterId } : {}),
+    ...(choice?.modelName || choice?.forkAdapterId ? { modelProviderId: choice.providerId, thinkingLevel: choice.thinkingLevel, inherited } : {}),
     cwd: movedCwd || (typeof header.cwd === 'string' ? header.cwd : ''),
     name, firstMessage: firstMessage || '(no messages)', messageCount: count, usedHarnesses: [...usedHarnesses],
     archivedTurnState: turn.state(),

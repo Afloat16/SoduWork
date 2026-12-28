@@ -2,7 +2,8 @@
 
 const accountFields = ['cloud', 'remoteProjection', 'accountProjection', 'accountConversation',
   'acceptanceReview', 'requirementContext', 'taskId', 'taskRef', 'activeTaskId', 'historyProtection'];
-const sourceFields = ['deviceTransferId', 'importedHistory', 'importDigest', 'source', 'sourceSessionId',
+const sourceFields = ['cloud', 'remoteProjection', 'accountProjection', 'accountConversation',
+  'continuedSavedCopy', 'savedCopyRunRef', 'deviceTransferId', 'importedHistory', 'importDigest', 'source', 'sourceSessionId',
   'sourceClientId', 'sourceLocalId', 'cached'];
 function protectedEvidence(row) {
   return accountFields.some(key => Boolean(row?.[key])) ||
@@ -40,4 +41,4 @@ function mergeNativeEvidence(indexedRow, nativeRow) {
   if (ids.size || indexed.historyAliasIds) merged.historyAliasIds = [...ids];
   return merged;
 }
-module.exports = { mergeNativeEvidence };
+module.exports = { mergeNativeEvidence, protectedEvidence };

@@ -1,6 +1,6 @@
 'use strict';
 const path=require('node:path'),{fileURLToPath}=require('node:url');
-const runtime=require('./runtime.cjs'),feishu=require('./feishu.cjs'),wecomQr=require('./wecom-qr.cjs');
+const runtime=require('./runtime.cjs');
 let installed=null;
 function loginHint(key,raw){const clean=String(raw||'').replace(/\x1b\[[0-9;]*m/g,'');const urls=clean.match(/https:\/\/[^\s<>"']+/g)||[];const authUrl=urls.find(value=>{try{const u=new URL(value.replace(/[),;]+$/,''));const domain=key==='wecom'?'weixin.qq.com':'dingtalk.com';return !u.username&&!u.password&&(u.hostname===domain||u.hostname.endsWith('.'+domain))&&![...u.searchParams.keys()].some(k=>/token|secret|password/i.test(k));}catch(_){return false}})||'';const code=clean.match(/(?:user_code|userCode|授权码|设备码)\s*[":：=]*\s*([A-Z0-9]{4,16}(?:-[A-Z0-9]{4,16})?)/i);return{authUrl:authUrl.replace(/[),;]+$/,'').slice(0,2048),userCode:code?code[1]:''};}
 function authResult(key,result){if(key==='wecom'){const text=result.output.trim();if(result.code===0&&text==='authorized')return true;if(text==='unauthorized')return false;throw Error('未能确认企业微信授权状态，请重试')}
@@ -20,7 +20,7 @@ function create(options){return require('./service.cjs').create(options,{loginHi
 function install(options) {
   const { app, ipcMain } = options;
   const service = installed = create(options);
-  for (const action of ['status','refresh','prepare','connect','cancel','disconnect','openAuth','list','create','update','discard']) {
+  for (const action of ['status','refresh','prepare','connect','cancel','disconnect','openAuth','list','create','update','discard','uninstall']) {
     ipcMain.handle('platform-connection-' + action, async (event, key, payload) => {
       if (!trustedSender(event) || event.sender.mainFrame && event.senderFrame !== event.sender.mainFrame)
         return { ok: false, reason: '只允许 SoduWork 客户端管理平台连接' };
@@ -28,15 +28,14 @@ function install(options) {
       catch (error) { return { ok: false, reason: error.message }; }
     });
   }
-  app.on('before-quit', () => service.close());
-  app.whenReady().then(() => Promise.allSettled(Object.keys(runtime.LABELS).map(async key => {
-    const { items } = await service.list(key);
-    await Promise.allSettled(items.filter(row => !row.draft || row.added && row.state !== 'needs_setup')
-      .map(({ connectionId }) => service.refresh(key, { connectionId })));
-  }))).catch(() => {});
+  // Electron can be ready before the device session and its account scope exist.
+  const restore = () => Promise.allSettled(Object.keys(runtime.LABELS).map(key => service.list(key)));
+  const unsubscribe = options.onSessionIssued?.(restore);
+  if (!options.onSessionIssued) app.whenReady().then(restore).catch(() => {});
+  app.on('before-quit', () => { unsubscribe?.(); service.close(); });
   return service;
 }
 async function list(key, owner) { return installed ? installed.list(key, owner) : { ok: true, items: [] }; }
-async function guidance(key, input) { return installed ? installed.guide(key, input) : ''; }
-async function conversationGuidance(scope, selected) { return installed ? installed.conversationGuide(scope, selected) : ''; }
+async function guidance(key, input, register) { return installed ? installed.guide(key, input, register) : ''; }
+async function conversationGuidance(scope, selected, register) { return installed ? installed.conversationGuide(scope, selected, register) : ''; }
 module.exports = { create, install, list, guidance, conversationGuidance, loginHint, authResult, trustedSender };

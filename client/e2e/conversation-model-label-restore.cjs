@@ -70,7 +70,9 @@ app.whenReady().then(async () => {
     fs.writeFileSync(archive, [
       { type: 'session', id },
       { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Request ' + id } },
-      { type: 'custom', id: 'model', parentId: 'request', customType: 'soduwork.model.selection', data: { name } },
+      { type: 'custom', id: 'permission', parentId: 'request', customType: 'soduwork.access.policy',
+        data: require('../main/access-control/policy').create(id === 'chat-a' ? 'full' : 'readonly', profile) },
+      { type: 'custom', id: 'model', parentId: 'permission', customType: 'soduwork.model.selection', data: { name } },
       { type: 'message', id: 'done', parentId: 'model', message: { role: 'assistant', model: name, content: [{ type: 'text', text: 'Finished ' + id }] } },
     ].map(item => JSON.stringify(item)).join('\n'));
     return { id, path: archive, adapterId: 'pi', title: id, count: 2, at: 123456, cwd: profile, workOwner: owner,
@@ -143,6 +145,7 @@ app.whenReady().then(async () => {
     }; void 0;`);
   assert.equal(await enter('chat-a'), true);
   assert.equal(replies.get('chat-a').snapshot.modelSelection.name, reference);
+  assert.equal(replies.get('chat-a').snapshot.execution.continuationAccess.mode, 'full');
   await verifyLabel('GLM 本地', 'The first completed archive must show its local label before opening the picker');
   const local = { name: reference, label: 'GLM 本地', localOnly: true };
   const hub = name => ({ name: 'deepseek-chat', label: name });
@@ -164,14 +167,19 @@ app.whenReady().then(async () => {
   const reopening = hold('chat-b'), offlineReturn = enter('chat-b');
   await reopening.arrived.promise;
   await verifyLabel(hubLabel, 'The cached first paint preserves the known Hub label when returning offline');
+  assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '只读');
+  assert.equal(await js('document.querySelector(".nmodel-button").classList.contains("is-restoring-choice")'), true);
+  assert.equal(await js('document.querySelector("#nchatMode").getAttribute("aria-busy")'), 'true');
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), true);
   assert.equal(await js("document.querySelector('#nchatList').textContent.includes('Finished chat-b')"), false);
   assert.equal(await js("document.querySelector('.nmodel-button').disabled"), true);
   reopening.release.resolve(); assert.equal(await offlineReturn, true);
+  await until('document.querySelector("#nchatModeName").textContent === "只读"', 'The verified permission replaces the placeholder');
   await until('directoryReads > ' + beforeOfflineReturn, 'The reopened preview checked the offline directory');
   await verifyLabel(hubLabel, 'The reopened archive and failed refresh retain its last confirmed display name');
   assert.equal(await js('NativeChat.sessionInfo().model'), 'deepseek-chat');
   assert.equal(await enter('chat-first-offline'), true);
-  await verifyLabel('unseen-hub-id', 'The first offline open displays its own saved ID when no label was ever known');
+  await waitLabel('unseen-hub-id', 'The first offline open displays its own saved ID when no label was ever known');
   assert.deepEqual(continuations, []); assert.deepEqual(writes, []);
   await setDirectory(directoryFor(hubLabel));
 
@@ -179,7 +187,12 @@ app.whenReady().then(async () => {
   const older = enter('chat-a'); await delayed.arrived.promise;
   const oldRef = replies.get('chat-a').ref;
   await verifyLabel('GLM 本地', 'The cached archive paints the original label while its next IPC result is pending');
+  assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '完全访问');
+  assert.equal(await js('document.querySelector("#nchatMode").classList.contains("wc-permission-risk")'), true);
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), true);
   assert.equal(await enter('chat-b'), true); await waitLabel(hubLabel, 'The active archive resolves its own label');
+  await until('document.querySelector("#nchatModeName").textContent === "只读"', 'The active archive confirms its own permission');
+  assert.equal(await js('document.querySelector("#nchatMode").disabled'), false);
   delayed.release.resolve(); await older;
   await until(() => releases.includes(oldRef), 'Dispose the obsolete preview after switching');
   await verifyLabel(hubLabel, 'An older preview cannot replace the current model');
@@ -203,11 +216,15 @@ app.whenReady().then(async () => {
   assert.equal(await js("document.querySelector('.nmodel-pop').hidden"), true);
   const replacement = { name: 'hub-replacement', label: '替代模型' };
   await refreshDirectory({ usable: [replacement] });
-  await until("/不可用/.test(document.querySelector('.nmodel-button span').textContent)", 'A removed historical model is visibly unavailable');
-  assert.ok((await js("document.querySelector('.nmodel-button span').textContent")).includes(hubLabel));
+  await waitLabel('模型不存在', 'A removed historical model has no active display choice');
   assert.equal(await js('NativeChat.sessionInfo().model'), 'deepseek-chat');
   assert.ok(await js("document.querySelector('#nchatList').textContent.includes('Finished chat-b')"));
+  await setDirectory({ usable: [replacement, hub(hubLabel)] });
+  assert.equal(await enter('chat-a'), true); await verifyLabel('GLM 本地');
+  assert.equal(await enter('chat-b'), true);
+  await waitLabel('模型不存在', 'Reopening and a reappearing model cannot confirm a selection on behalf of the user');
   await js("const input=document.querySelector('#nchatInput');input.value='Keep this draft';input.dispatchEvent(new Event('input',{bubbles:true}));void 0");
+  assert.equal(await js("document.querySelector('#nchatSend').disabled"), true);
   assert.equal(await js('NativeChat.send()'), false);
   assert.equal(await js("document.querySelector('#nchatInput').value"), 'Keep this draft');
   assert.equal(await js('NativeChat.sessionInfo().model'), 'deepseek-chat');
@@ -215,9 +232,15 @@ app.whenReady().then(async () => {
   assert.deepEqual(writes, []);
   await js("document.querySelector('.nmodel-button').click()");
   await until("!!document.querySelector('[data-model-name=\"hub-replacement\"]')", 'The user can select an available replacement');
+  assert.equal(await js("document.querySelectorAll('.nmodel-options [aria-selected=true]').length"), 0);
   await js("document.querySelector('[data-model-name=\"hub-replacement\"]').click()");
   await waitLabel(replacement.label, 'Only the explicit selection changes the continuation model');
   assert.equal(await js('NativeChat.sessionInfo().model'), replacement.name);
+  assert.equal(await enter('chat-a'), true); await verifyLabel('GLM 本地');
+  assert.equal(await enter('chat-b'), true);
+  await waitLabel(replacement.label, 'The manual pick survives switching conversations before sending');
+  assert.equal(await js('NativeChat.sessionInfo().model'), replacement.name);
+  assert.equal(await js("document.querySelector('#nchatInput').value"), 'Keep this draft');
   await js('NativeChat.send()');
   assert.deepEqual(continuations.map(options => [options.chatId, options.adapterId, options.modelName]),
     [['chat-b', 'pi', replacement.name]]);
@@ -230,13 +253,13 @@ app.whenReady().then(async () => {
     await waitLabel('GLM 本地', 'Reopening Codex restores the saved model');
     assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), id === 'runner-codex' ? 'Codex' : 'Codex Harness');
     assert.ok((await js('document.querySelector("#nchatList").textContent')).includes('Reply from ' + id));
-    const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '#nchatWd', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
+    const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
     assert.deepEqual(await js(`${JSON.stringify(controls)}.filter(key => !document.querySelector(key)?.checkVisibility())`), []);
   }
   models.save({ models: [] });
   assert.equal(await enter(runnerId), true);
   assert.equal(replies.get(runnerId).snapshot.modelSelection.model.unavailable, true);
-  await until("/不可用/.test(document.querySelector('.nmodel-button span').textContent)", 'The removed native model has a readable status');
+  await waitLabel('模型不存在', 'The removed native model has a readable status');
   assert.equal(await js('NativeChat.sessionInfo().model'), reference);
   assert.doesNotMatch(await js("document.querySelector('.nmodel-button').title"), /local:model-/);
   assert.ok(await js("document.querySelector('#nchatList').textContent.includes('Reply from runner-opencode')"));

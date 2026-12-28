@@ -34,7 +34,7 @@ class CapabilityDeletionTests(unittest.IsolatedAsyncioTestCase):
 
     async def req(self, method, path, who="alice", **kw):
         return await self.http.request(method, "/api/v1" + path, headers={
-            "Authorization": "Device " + self.tokens[who]}, **kw)
+            **kw.pop("headers", {}), "Authorization": "Device " + self.tokens[who]}, **kw)
 
     async def create_skill(self, name="my-method", text="Do useful work.", who="alice"):
         result = await self.req("POST", "/skills/create", who=who,
@@ -80,6 +80,42 @@ class CapabilityDeletionTests(unittest.IsolatedAsyncioTestCase):
         response = await self.req("DELETE", "/mcp-servers/legacy-time")
         self.assertEqual(response.status_code, 403, response.text)
 
+    async def test_conditional_delete_checks_masked_registration_and_preserves_siblings(self):
+        url = "http://127.0.0.1:20201/mcp"
+        target = {"id": "feishu-owner", "name": "feishu", "type": "http", "enabled": False,
+                  "url": url, "approved": True, "approvedTarget": url, "headers": {"Authorization": "Bearer fixture"}}
+        other = "http://127.0.0.1:20202/mcp"
+        sibling = {**target, "id": "other", "name": "other", "url": other, "approvedTarget": other}
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            client.mcp_servers = [target, sibling]
+            await session.commit()
+        public = (await self.req("GET", "/mcp-servers")).json()["personal"][0]
+        self.assertNotIn("deletionRevision", public)
+        headers = {"X-SoduWork-Deletion-Revision": "1"}
+        original = (await self.req("GET", "/mcp-servers", headers=headers)).json()["personal"][0]
+        self.assertEqual(original["headers"]["Authorization"], "••••")
+        self.assertRegex(original["deletionRevision"], "^[a-f0-9]{64}$")
+        path = "/mcp-servers/feishu-owner"
+        for body in ({}, {"original": sibling}, {"original": None}, {"original": public}):
+            self.assertEqual((await self.req("DELETE", path, json=body)).status_code, 400)
+        stale = {**original, "url": other, "approvedTarget": other}
+        self.assertEqual((await self.req("DELETE", path, json={"original": stale})).status_code, 409)
+        self.assertEqual((await self.req("DELETE", path, who="bob", json={"original": original})).status_code, 404)
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            client.mcp_servers = [{**target, "headers": {"Authorization": "Bearer rotated"}}, sibling]
+            await session.commit()
+        self.assertEqual((await self.req("DELETE", path, json={"original": original})).status_code, 409)
+        updated = (await self.req("GET", "/mcp-servers", headers=headers)).json()["personal"][0]
+        self.assertNotEqual(original["deletionRevision"], updated["deletionRevision"])
+        self.assertEqual(updated["headers"], original["headers"])
+        response = await self.req("DELETE", path, json={"original": updated})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([row["id"] for row in response.json()["personal"]], ["other"])
+        async with self.sessions() as session:
+            self.assertEqual((await session.get(models.Client, "device-alice")).mcp_servers, [sibling])
+
     async def test_builtin_skill_is_protected_but_toggleable(self):
         row = next(x for x in (await self.req("GET", "/capabilities")).json()["skills"] if x["name"] == "builtin-method")
         self.assertTrue(row["builtIn"])
@@ -116,6 +152,14 @@ class CapabilityDeletionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.req("PUT", "/mcp-servers", who=who, json={"servers": rows, "enabledCompany": []})
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()["personal"]
+
+    async def test_malformed_bulk_update_cannot_clear_saved_connections(self):
+        rows = await self.mcp_rows([self.http_spec("one"), self.http_spec("two")])
+        for body in ({}, {"servers": None}, {"servers": {}}, {"servers": [rows[0], None]}):
+            result = await self.req("PUT", "/mcp-servers", json=body)
+            self.assertEqual(result.status_code, 400)
+            saved = (await self.req("GET", "/mcp-servers")).json()["personal"]
+            self.assertEqual([row["id"] for row in saved], [row["id"] for row in rows])
 
     async def test_custom_mcp_delete_is_owned_and_preserves_other_credentials(self):
         rows = await self.mcp_rows([self.http_spec("one"), self.http_spec("two")])

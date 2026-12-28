@@ -11,7 +11,7 @@ const test = require('node:test');
 test.beforeEach(() => require('../main/native-locale.cjs').setLocale('zh-CN'));
 const { create, overlayTheme, supportsTitlebar } = require('../main/workspace-titlebar.cjs');
 
-function fixture(platform = 'win32') {
+function fixture(platform = 'win32', windowsBuild, syncFrame) {
   const root = path.resolve(__dirname, '..'), handlers = new Map(), owners = new Map(), menus = [], fallback = [], popups = [];
   const ipcMain = new EventEmitter(); ipcMain.handle = (name, fn) => handlers.set(name, fn);
   let focused = null, created = 0, manager;
@@ -21,12 +21,13 @@ function fixture(platform = 'win32') {
     const win = Object.assign(new EventEmitter(), { webContents: wc, destroyed: false, themes: [],
       isDestroyed() { return this.destroyed; }, isMinimized: () => false, show() {},
       focus() { focused = this; this.emit('focus'); }, setTitleBarOverlay(theme) { this.themes.push(theme); },
+      setAccentColor(color) { this.accent = color; },
       setMenu(value) { this.menu = value; }, setMenuBarVisibility(value) { this.menuVisible = value; } });
     owners.set(wc, win);
     if (managed) manager.attach(win, options);
     return { win, event: { sender: wc, senderFrame: wc.mainFrame } };
   }
-  manager = create({ platform, app: { getAppPath: () => root }, ipcMain,
+  manager = create({ platform, windowsBuild, syncFrame, app: { getAppPath: () => root }, ipcMain,
     BrowserWindow: { fromWebContents: wc => owners.get(wc), getFocusedWindow: () => focused },
     Menu: { buildFromTemplate: rows => Object.assign(rows, { popup: options => popups.push({ rows, options }) }), setApplicationMenu: menu => menus.push(menu) },
     getWorkspace: () => { created++; return owner('about:blank').win; },
@@ -59,6 +60,77 @@ test('each supported platform keeps native controls and exposes the mode actuall
     const unregistered = f.owner(undefined, false);
     assert.equal(f.handlers.get('window-titlebar-info')(unregistered.event).mode, 'native');
     assert.equal(f.handlers.get('window-titlebar-info')(unregistered.event).nativeMenu, false);
+  }
+});
+
+test('the Windows workspace keeps the native shadow and caption overlay across theme changes', () => {
+  for (const [platform, build] of [['win32', 19045], ['win32', 22000], ['linux', 19045], ['darwin', 22000]]) {
+    const f = fixture(platform, build);
+    const options = f.manager.windowOptions(undefined, 'workspace');
+    const other = f.manager.windowOptions(undefined, 'settings');
+    assert.deepEqual(other, f.manager.windowOptions());
+    assert.equal(other.accentColor, undefined);
+    assert.equal(other.thickFrame, undefined);
+    if (platform !== 'win32') { assert.deepEqual(options, other); continue; }
+    assert.deepEqual(options.titleBarOverlay, other.titleBarOverlay);
+    assert.equal(options.titleBarStyle, 'hidden');
+    assert.notEqual(options.thickFrame, false);
+    assert.equal(options.hasShadow, true);
+    assert.equal(options.accentColor, build < 22000 ? undefined : other.titleBarOverlay.color);
+    assert.deepEqual(f.manager.windowOptions(path.join(__dirname, 'absent-old-renderer'), 'workspace'), {});
+    for (const entry of [options, other]) {
+      const { win, event } = f.owner(undefined, true, entry);
+      for (const flow of [true, false]) {
+        const backgroundColor = flow ? '#234' : '#fff';
+        f.handlers.get('window-titlebar-theme')(event, { backgroundColor, symbolColor: '#000', flow });
+        assert.equal(win.themes.at(-1).color, flow ? '#00000000' : '#ffffff');
+        assert.equal(win.accent, entry.accentColor ? (flow ? '#223344' : '#ffffff') : undefined);
+      }
+    }
+  }
+});
+
+test('only Windows 10 workspace overlays refresh the native frame after a scaling change or restore', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  const sync = async win => { calls.push(win); return calls.length === 1 ? 'aligned' : 'extended'; };
+  for (const [platform, build, panel] of [['linux', 19045, 'workspace'], ['win32', 22000, 'workspace'],
+    ['win32', 19045, 'settings'], ['win32', 19045, 'workspace']]) {
+    const f = fixture(platform, build, sync);
+    const { win } = f.owner(undefined, false);
+    const hooks = new Map();
+    let maximized = false;
+    Object.assign(win, { isVisible: () => true, isMaximized: () => maximized, isFullScreen: () => false,
+      hookWindowMessage: (message, fn) => hooks.set(message, fn) });
+    f.manager.attach(win, f.manager.windowOptions(undefined, panel));
+    const flush = async () => { t.mock.timers.tick(300); await Promise.resolve(); };
+    win.emit('show');
+    await flush();
+    if (platform !== 'win32' || build >= 22000 || panel !== 'workspace') {
+      assert.equal(hooks.size, 0);
+      assert.equal(calls.length, 0);
+      continue;
+    }
+    assert.deepEqual(calls, [win]);
+    win.emit('unmaximize');
+    await flush();
+    assert.equal(calls.length, 1, 'an aligned window needs no more probes at the same DPI');
+    maximized = true;
+    hooks.get(0x02e0)();
+    await flush();
+    assert.equal(calls.length, 1, 'a maximized window has no visible resize border');
+    maximized = false;
+    win.emit('unmaximize');
+    win.emit('restore');
+    await flush();
+    assert.equal(calls.length, 2);
+    win.emit('unmaximize');
+    await flush();
+    assert.equal(calls.length, 3, 'maximizing resets the DWM extension');
+    win.emit('unmaximize');
+    win.emit('closed');
+    await flush();
+    assert.equal(calls.length, 3);
   }
 });
 
@@ -111,6 +183,20 @@ test('titlebar theme accepts only opaque literal colors, enforces contrast, and 
   const mac = fixture('darwin'), macWin = mac.owner();
   assert.deepEqual(mac.handlers.get('window-titlebar-theme')(macWin.event, { backgroundColor: '#fff', symbolColor: '#333' }), { ok: true, applied: false });
   assert.equal(macWin.win.themes.length, 0);
+});
+
+test('flow reveals the ribbon under overlay controls and retains symbol contrast', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const f = fixture(platform), current = f.owner();
+    const apply = flow => f.handlers.get('window-titlebar-theme')(current.event,
+      { backgroundColor: '#fff', symbolColor: '#eee', flow });
+    apply(true);
+    apply(false);
+    assert.deepEqual(current.win.themes, platform === 'darwin' ? [] : [
+      { color: '#00000000', symbolColor: '#000000', height: 34 },
+      { color: '#ffffff', symbolColor: '#000000', height: 34 },
+    ]);
+  }
 });
 
 test('foreign URLs, frames, destroyed and unregistered windows cannot change native controls or menu state', () => {

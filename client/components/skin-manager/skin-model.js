@@ -1,6 +1,6 @@
 /* Shared skin model for the overlay and workspace: catalog, current selection, and skin application.
    The workspace-only picker lives in skin-manager.js. Keep shared state available to startup migration,
-   applyTheme(), and remote skin commands without loading the picker in the overlay. */
+   applyTheme(), and preference sync without loading the picker in the overlay. */
 
 /* ---------- Compatibility aliases: retain TUBE_STYLES / SKINS for existing callers ---------- */
 const TUBE_STYLES = (typeof SkinRegistry !== 'undefined')
@@ -29,41 +29,72 @@ const SKINS = new Proxy({}, {
   }
 });
 
-/* Current skin ID. */
-function currentSkinId() {
-  const ch = cfg.character || 'soduwork';
-  const pal = cfg.theme || 'vivid';
-  const tube = cfg.tube || 'glass';
-  const skins = _getSkins();
-  const exact = skins.find(s => s.character === ch && s.palette === pal && s.tube === tube);
-  if (exact) return exact.id;
-  const partial = skins.find(s => s.character === ch && s.palette === pal);
-  if (partial) return partial.id;
-  const any = skins.find(s => s.character === ch);
-  return any ? any.id : 'bear-vivid';
+function currentVisualStyle() {
+  return cfg.visualStyle === 'flow' ? 'flow' : 'minimal';
 }
 
-/*
- * Apply the skin locally and broadcast saved configuration through WinSync so the other
- * window refreshes its own theme and pet.
- */
+/* Current skin ID. */
+function currentSkinId() {
+  return typeof SkinRegistry !== 'undefined' ? SkinRegistry.resolveSkin(cfg).id : 'soduwork-logo';
+}
+
+// Old profiles chose one skin for both surfaces. Resolve that choice before
+// changing a theme, or after restoring a full legacy snapshot. Do not save a
+// first-paint default while a delayed Hub restore may still provide a choice.
+function rememberPetStyle(config) {
+  if (!config.petStyleId && typeof CompanionRegistry !== 'undefined') {
+    config.petStyleId = CompanionRegistry.current(config).id;
+  }
+}
+
+function refreshPetAppearance() {
+  if (typeof applyPetVisible === 'function') applyPetVisible();
+  if (typeof updatePet === 'function') updatePet();
+  globalThis.CompanionHost?.sync?.();
+  globalThis.refreshCompanionSettings?.();
+}
+
+function applyCompanionBehavior(partial) {
+  // WinSync may still be delivering another window's edit to a different option.
+  const stored = Store.latestPetBehavior();
+  const current = CompanionBehavior.preferences({ petBehavior: stored });
+  const next = CompanionBehavior.preferences({ petBehavior: { ...current, ...partial } });
+  if (Object.keys(next).some(key => current[key] !== next[key])) {
+    cfg.petBehavior = next;
+    saveCfg('petBehavior');
+  } else if (stored) {
+    cfg.petBehavior = current;
+  }
+  globalThis.CompanionHost?.sync?.();
+  globalThis.refreshCompanionSettings?.();
+}
+
+function applyPetStyle(id) {
+  if (typeof CompanionRegistry === 'undefined' || !CompanionRegistry.get(id)) return false;
+  if (cfg.petStyleId !== id) {
+    cfg.petStyleId = id;
+    saveCfg('petStyleId');
+  }
+  refreshPetAppearance();
+  return true;
+}
+
+// Keep character and palette as theme selectors for existing CSS and older clients.
 function applySkin(skinId) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
-  if (!s) return;
+  if (!s || s.legacy) return;
+  rememberPetStyle(cfg);
   const previousSkinId = cfg._lastSkinId;
   cfg.character = s.character;
   cfg.theme = s.palette;
   cfg.tube = s.tube;
   cfg._lastSkinId = s.id;
   cfg._defaultLogoVersion = 1;
-  saveCfg();
+  saveCfg('_lastSkinId', 'character', 'theme', 'tube');
   refreshSkinAppearance(previousSkinId);
-  /* Translate the name before inserting it into the localized bubble template. */
-  const shownName = (typeof SoduWorkI18n !== 'undefined' && SoduWorkI18n.translateText) ? SoduWorkI18n.translateText(s.name) : s.name;
-  if (typeof petSay === 'function') petSay('换上「' + shownName + '」~');
 }
 
-// Local choices and remote config patches share the same visual effects without saving twice.
+// Local choices and preference sync share the same visual effects without saving twice.
 function refreshSkinAppearance(previousSkinId) {
   const s = SkinRegistry.getSkin(cfg._lastSkinId);
   if (previousSkinId) SkinRegistry.clearSkinCSSVars(SkinRegistry.getSkin(previousSkinId));

@@ -1,12 +1,12 @@
 """The task list carries personally actionable review rights with its stage."""
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import event, select
 
 from app import automation_models as am, models
-from app.api import approvals
+from app.api import approvals, delivery
 from app.services import code_delivery, requirement_review_access, task_requirements
 from test_unified_requirements import UnifiedRequirementTests
 
@@ -22,6 +22,9 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
             task = await session.get(models.Task, "private")
             task.status, task.owner_user_id, task.assignee_user_id = "doing", "owner", "owner"
             task.requirement_content = {"title": "Public title", "note": "Original brief"}
+            task.project_id = "review-project"
+            task.note, task.result = "Private instruction", "Private output"
+            session.add(models.Project(id=task.project_id, name="Project", org_id="company"))
             session.add(models.Attachment(task_id=task.id, filename="unrelated.txt", role="input"))
             await session.commit()
 
@@ -44,6 +47,7 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
             saved = await self.call("PUT", path, json={"userId": target})
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(saved.json()["candidates"][0]["userId"], target or "owner")
+        self.assertNotIn("private", [row["id"] for row in (await self.call("GET", "tasks", "peer")).json()])
         submitted = await self.call("POST", "tasks/private/submit-review", json={})
         self.assertEqual(submitted.status_code, 200, submitted.text)
         req = submitted.json()["request"]["id"]
@@ -54,9 +58,22 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(detail["canViewExecution"])
         self.assertEqual(detail["note"], "Original brief")
         self.assertNotIn("workRouting", detail)
+        self.assertEqual(detail["projectId"], "review-project")
+        self.assertEqual(detail["reviewRequestId"], req)
+        self.assertFalse(detail["canEditRequirement"])
+        self.assertTrue(detail["readOnly"])
+        self.assertNotIn("Private instruction", str(detail))
+        self.assertNotIn("Private output", str(detail))
+        listing = (await self.call("GET", "tasks", "peer")).json()
+        self.assertEqual([row for row in listing if row["id"] == "private"], [detail])
+        offset = listing.index(detail)
+        page = (await self.call("GET", f"tasks?limit=1&offset={offset}", "peer")).json()
+        self.assertEqual(page, {"items": [detail], "total": len(listing)})
+        self.assertNotIn("private", [row["id"] for row in (await self.call("GET", "tasks", "outsider")).json()])
         self.assertEqual((await self.call("GET", "tasks/private/events", "peer")).status_code, 404)
         self.assertEqual((await self.call("GET", "tasks/private", "outsider")).status_code, 404)
         context = (await self.call("GET", "tasks/private/acceptance-context", "peer")).json()
+        self.assertEqual(detail["reviewArtifactId"], context["artifactVersionId"])
         self.assertFalse(context["task"]["canViewExecution"])
         self.assertEqual(context["optionalAttachments"], [])
         event.listen(self.engine.sync_engine, "before_cursor_execute", forbid_write)
@@ -72,9 +89,81 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
         decision = await self.call("POST", "approvals/" + req + "/decision", "peer", json={"decision": "approve"})
         self.assertEqual(decision.status_code, 200, decision.text)
         self.assertEqual((await self.call("GET", "tasks/private", "peer")).status_code, 404)
+        self.assertEqual((await self.call("GET", "tasks/private/acceptance-context", "peer")).status_code, 403)
+        self.assertNotIn("private", [row["id"] for row in (await self.call("GET", "tasks", "peer")).json()])
         async with self.sessions() as session:
             self.assertEqual(await session.scalar(select(am.ApprovalDecision.user_id)
                 .where(am.ApprovalDecision.request_id == req)), "peer")
+
+    async def test_private_auto_review_only_grants_current_fixed_materials_until_the_vote(self):
+        self.app.include_router(approvals.router)
+        self.app.include_router(delivery.router)
+        async with self.sessions.begin() as session:
+            task = await session.get(models.Task, "private")
+            task.status = "doing"
+            task.owner_user_id = task.assignee_user_id = "owner"
+            task.acceptance_criteria = ["Check result"]
+            task.requirement_content = {"title": "Public title", "note": "Public brief"}
+            task.title = "Private execution title"
+            session.add_all([
+                models.Attachment(id="report", task_id=task.id, filename="report.md", role="output",
+                                  size=6, storage_key="report", source_ref="same-run"),
+                models.Attachment(id="extra", task_id=task.id, filename="Private process.md", role="process",
+                                  source_ref="same-run"),
+                am.ArtifactVersion(id="fixed", task_id=task.id, seq=1, kind="files", state="candidate",
+                                   checksum="fixed", source_ref="same-run",
+                                   manifest={"schemaVersion": "soduwork.delivery/1", "complete": True,
+                                             "primary": [{"id": "report"}], "problems": []}),
+                am.ApprovalRequest(id="ticket", task_id=task.id, artifact_version_id="fixed",
+                                   action="review", status="pending", policy_snapshot={"reviewRoutingVersion": 2}),
+                am.ApprovalAssignment(request_id="ticket", user_id="peer", sources=[{"type": "designated"}]),
+            ])
+        path = "tasks/private/acceptance-context"
+        submit = "tasks/private/auto-review"
+        response = await self.call("GET", path, "peer")
+        self.assertEqual(response.status_code, 200, response.text)
+        packet = response.json()
+        self.assertTrue(packet["canDecide"])
+        self.assertEqual(packet["attachmentIds"], ["report"])
+        self.assertIn("ticket=", packet["attachments"][0]["url"])
+        self.assertEqual([row["attachmentId"] for row in packet["evidence"] if row.get("attachmentId")], ["report"])
+        live = (await self.call("GET", "approvals/ticket", "peer")).json()["item"]
+        self.assertEqual(live["gate"]["subject"]["taskTitle"], "Public title")
+        self.assertNotIn("Private process", str(live))
+        body = {key: packet[key] for key in ("approvalId", "artifactVersionId", "requirementVersion",
+                                             "requirementTimelineRevision")}
+        body["report"] = {"verdict": "approve", "summary": "Read report", "checks": [
+            {"criterion": "criterion-1", "result": "pass", "evidence": "Verified result"}]}
+        async with self.sessions.begin() as session:
+            request = await session.get(am.ApprovalRequest, "ticket")
+            request.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.assertEqual((await self.call("GET", path, "peer")).status_code, 403)
+        self.assertEqual((await self.call("POST", submit, "peer", json=body)).status_code, 403)
+        self.assertEqual((await self.call("GET", "approvals", "peer")).json()["pendingCount"], 0)
+        self.assertEqual((await self.call("GET", "approvals/ticket", "peer")).status_code, 403)
+        denied = await self.call("POST", "approvals/ticket/decision", "peer", json={"decision": "approve"})
+        self.assertEqual(denied.status_code, 403)
+        archive = await self.call("GET", "tasks/private/artifacts.zip?artifactVersionId=fixed", "peer")
+        self.assertEqual(archive.status_code, 404)
+        async with self.sessions.begin() as session:
+            request = await session.get(am.ApprovalRequest, "ticket")
+            self.assertEqual(request.status, "pending")
+            request.expires_at = None
+        decision = await self.call("POST", submit, "peer", json=body)
+        self.assertEqual(decision.status_code, 200, decision.text)
+        self.assertEqual(decision.json()["verdict"], "approved")
+        self.assertEqual((await self.call("GET", path, "peer")).status_code, 403)
+        retry = await self.call("POST", submit, "peer", json=body)
+        self.assertTrue(retry.json()["already"])
+        self.assertNotIn("Private process", retry.text)
+        history = (await self.call("GET", "approvals/ticket", "peer")).json()["item"]
+        self.assertTrue(history["gateIsSnapshot"])
+        self.assertEqual(history["myDecision"]["decision"], "approve")
+        self.assertNotIn("Private process", str(history))
+        with patch("app.services.storage.get", return_value=b"Result"):
+            archive = await self.call("GET", "tasks/private/artifacts.zip?artifactVersionId=fixed", "peer")
+        self.assertEqual(archive.status_code, 200)
+        self.assertIn("Public%20title.zip", archive.headers["Content-Disposition"])
 
     async def test_only_a_recorded_creator_or_authorized_administrator_can_designate(self):
         async with self.sessions() as session:
@@ -89,6 +178,36 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("reviewSubmission", (await self.call("GET", "tasks/shared", "outsider")).json())
         assigned = await self.call("PUT", path, "peer", json={"userId": "peer"})
         self.assertEqual(assigned.status_code, 200, assigned.text)
+
+    async def test_expired_formal_review_blocks_creator_and_participating_reviewer(self):
+        self.app.include_router(approvals.router)
+        await self.seed()
+        for actor in ("owner", "peer"):
+            async with self.sessions.begin() as session:
+                task = await session.get(models.Task, "shared")
+                task.requester_user_id = "peer"
+                task.acceptance_criteria = ["Check text"]
+                artifact = await session.get(am.ArtifactVersion, "output")
+                artifact.manifest = {"schemaVersion": "soduwork.delivery/1", "complete": True,
+                                     "primary": [], "problems": [], "text": "Delivered"}
+                request = await session.get(am.ApprovalRequest, "review")
+                request.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+                if actor == "peer":
+                    request.policy_snapshot = {"reviewRoutingVersion": 2}
+                    assignment = await session.scalar(select(am.ApprovalAssignment).where(
+                        am.ApprovalAssignment.request_id == request.id))
+                    assignment.user_id = actor
+                    assignment.sources = [{"type": "designated_reviewer"}]
+            packet = (await self.call("GET", "tasks/shared/acceptance-context", actor)).json()
+            self.assertFalse(packet["canDecide"])
+            body = {key: packet[key] for key in ("approvalId", "artifactVersionId", "requirementVersion")}
+            body["report"] = {"verdict": "approve", "summary": "Read text", "checks": [
+                {"criterion": "criterion-1", "result": "pass", "evidence": "Verified text"}]}
+            self.assertEqual((await self.call("POST", "tasks/shared/auto-review", actor, json=body)).status_code, 403)
+            manual = await self.call("POST", "approvals/review/decision", actor, json={"decision": "approve"})
+            self.assertEqual(manual.status_code, 403)
+        async with self.sessions() as session:
+            self.assertIsNone(await session.scalar(select(am.ApprovalDecision.id)))
 
     async def seed(self):
         async with self.sessions() as session:

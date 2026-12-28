@@ -1,4 +1,5 @@
 'use strict';
+const leaseFiles = require('../../skills/mcp-tools/scripts/lease-file.cjs');
 const test = require('node:test'), assert = require('node:assert/strict');
 const http = require('node:http'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -67,9 +68,9 @@ test('source grant discovers the current bridge and executes app list/call witho
   for (const identifier of require('../../tools/distribution/PUBLIC-SOURCE.json').excludedIdentifiers) {
     assert.ok(!grant.guide.toLowerCase().includes(identifier.toLowerCase()));
   }
-  const legacy = JSON.parse(fs.readFileSync(grant.configFile));
+  const legacy = leaseFiles.load(grant.configFile);
   delete legacy.servers[connection.server].appLease;
-  fs.writeFileSync(grant.configFile, JSON.stringify(legacy));
+  leaseFiles.save(grant.configFile, legacy, true);
   const alreadyRunning = await run([...args, 'list', connection.server]);
   assert.equal(alreadyRunning.code, 0, alreadyRunning.stderr);
   redirect = true;
@@ -79,7 +80,7 @@ test('source grant discovers the current bridge and executes app list/call witho
   current = { token: 'replacement-fixture-credential', revision: 2 };
   const expired = await run([...args, 'list', connection.server]);
   assert.notEqual(expired.code, 0); assert.match(expired.stderr, /401/); assert.equal(seen.length, count);
-  const spec = JSON.parse(fs.readFileSync(grant.configFile)).servers[connection.server];
+  const spec = leaseFiles.load(grant.configFile).servers[connection.server];
   const inherited = await run(['list', connection.server], {
     SODUWORK_MCP_SERVERS_JSON: JSON.stringify({ servers: { [connection.server]: spec } }), SODUWORK_HUB_ORIGIN: '' });
   assert.notEqual(inherited.code, 0); assert.match(inherited.stderr, /只允许/);
@@ -87,9 +88,9 @@ test('source grant discovers the current bridge and executes app list/call witho
     { url: 'https://example.invalid/mcp' }, { url: spec.url + '?x=1' }, { url: spec.url.replace('127.0.0.1', 'localhost') },
     { appLease: false }, { headers: { Authorization: 'Bearer ' + connection.token } },
   ]) {
-    fs.writeFileSync(grant.configFile, JSON.stringify({ servers: { [connection.server]: { ...spec, ...changed } } }));
+    leaseFiles.save(grant.configFile, { servers: { [connection.server]: { ...spec, ...changed } } }, true);
     const denied = await run([...args, 'list', connection.server], { SODUWORK_HUB_ORIGIN: '' });
     assert.notEqual(denied.code, 0); assert.match(denied.stderr, /只允许/);
   }
-  grant.cleanup(); assert.equal(fs.existsSync(grant.configFile), false);
+  grant.cleanup(); assert.equal(fs.existsSync(leaseFiles.location(grant.configFile)), false);
 });

@@ -175,6 +175,56 @@ class RequirementProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(public_task["canViewExecution"])
             self.assertNotIn("workRouting", public_task)
 
+    async def test_issue_failures_keep_the_current_candidate_visible_without_granting_review(self):
+        from app.services.issue_auto_dispatch import execution_run_id
+        for tid in ("legacy", "typed", "merge", "empty", "obsolete", "retry", "other", "closed"):
+            await self.seed(tid, status="todo", kind="code", action="merge", approval="approved",
+                            newer=tid == "obsolete", archived=tid == "closed")
+            async with self.sessions() as session:
+                task = await session.get(models.Task, tid)
+                task.origin = "github_issue"
+                run_id = execution_run_id(tid)
+                task.work_routing = {"issueDelivery": {"state": "started", "runId": run_id}}
+                session.add(am.WorkflowRun(id=run_id, task_id=tid, plugin_id="plugin",
+                    plugin_version_id="version", state="failed", context={"issueReviewRequest": True}))
+                artifact = await session.get(am.ArtifactVersion, tid + "-v1")
+                artifact.commit_sha = "a" * 40
+                if tid not in ("empty", "other"):
+                    session.add(am.NodeRun(run_id=run_id, idempotency_key=tid + "-ai", state="succeeded",
+                        node_key="implement", node_type="ai", output={"gitDelivery": {
+                            "artifactVersionId": artifact.id, "commit": artifact.commit_sha}}))
+                node_type = "merge" if tid == "merge" else "ai" if tid in ("empty", "other") else "human_review"
+                error = {"empty": "Issue 没有相对工作区基线的新代码改动，不能作为已交付",
+                         "typed": "redacted", "other": "private diagnostic"}.get(tid, "GitHub GET failed (HTTP 403)")
+                output = {"failureCode": "ISSUE_REVIEW_FORBIDDEN", "artifactVersionId": artifact.id} if tid == "typed" else {}
+                session.add(am.NodeRun(run_id=run_id, idempotency_key=tid + "-failed", node_key="gate",
+                    node_type=node_type, attempt=1, state="failed", error=error, output=output))
+                if tid == "retry":
+                    session.add(am.NodeRun(run_id=run_id, idempotency_key=tid + "-next", node_key="gate",
+                        node_type=node_type, attempt=2, state="queued"))
+                await session.commit()
+        async with self.sessions() as session:
+            tasks = list(await session.scalars(select(models.Task)))
+            apis = await task_requirement_projection.decorate_many(session, tasks, [task_to_api(t) for t in tasks])
+            for api in apis:
+                tid = api["id"]
+                expected = {"legacy": "review_access", "typed": "review_access", "merge": "merge_access",
+                            "empty": "no_changes", "other": "execution_failed", "obsolete": "execution_failed"}
+                self.assertEqual(api.get("issueDeliveryBlock"), expected.get(tid), tid)
+                self.assertEqual(api["requirementStage"], "delivering" if tid in ("legacy", "typed", "merge")
+                                 else "closed" if tid == "closed" else "ready", tid)
+                self.assertNotIn("private diagnostic", str(api))
+                self.assertNotIn("issueDeliveryAwaitingMerge", api)
+        # A repository member can read the Issue without seeing execution details.
+        with patch("app.services.repository_issue_access.is_member", new=AsyncMock(return_value=True)):
+            for who in ("owner", "peer"):
+                response = await self.http.get("/api/v1/tasks/legacy", headers={"X-Test-Identity": who})
+                self.assertEqual(response.status_code, 200, (who, response.text))
+                api = response.json()
+                self.assertEqual(api["requirementStage"], "delivering")
+                self.assertFalse(api["canSubmitReview"] or api["canReview"])
+                self.assertEqual(api.get("issueDeliveryBlock"), "review_access" if who == "owner" else None)
+
     async def test_device_detail_list_and_shared_view_use_same_stage_without_private_data(self):
         await self.seed("shared")
         for who in ("owner", "peer"):

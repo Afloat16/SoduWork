@@ -212,7 +212,7 @@
     const nodeKind = node ? String(node.type || node.kind || '') : '';
     if (variant === 'execution') actions.push(['task', '进入需求', '']);
     if (variant === 'execution' && node && node.state === 'waiting_human') actions.push(['approval', '去人审专区', 'primary']);
-    if (variant === 'task' && card.canRetry && node &&
+    if (variant === 'task' && !opts.suppressRetry && card.canRetry && node &&
         ['failed', 'blocked', 'rework'].includes(String(node.state || '')) &&
         (node.diagnosis || {}).retryable) {
       const retryAction = String((node.diagnosis || {}).actionKey || '');
@@ -834,7 +834,12 @@
     const trace = state.trace || {};
     const taskId = ((trace.task || {}).id) || ((trace.card || {}).taskId) || state.opts.taskId;
     if (action === 'task') return openTask(taskId);
-    if (action === 'live') return typeof openAIDeskEntry === 'function' ? openAIDeskEntry(taskId) : openTask(taskId);
+    if (action === 'live') {
+      if (typeof openTaskConversation === 'function') {
+        return openTaskConversation(taskId, '', {source: 'task-live', navigation: true});
+      }
+      return openTask(taskId);
+    }
     if (action === 'approval-inline-focus') {
       const block = root.querySelector('.tfd-inline-approval');
       const form = block && block.querySelector('.tfd-inline-approval-form');

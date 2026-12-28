@@ -62,6 +62,35 @@ test('preparation and review cards hide generic conversation actions while activ
   }
 });
 
+test('failed Issue gates remain actionable after implementation without inventing approval or exposing errors', () => {
+  const view = views(), state = {archive:'active', group:'stage', limits:{}};
+  const base = {...mine, canViewExecution:true, myRoles:['executor'], ai:{state:'done'},
+    origin:'github_issue', workRouting:{issueDelivery:{state:'started', runId:'run'}}};
+  for (const [code, text, stage] of [
+    ['review_access','PR 授权受阻','delivering'], ['merge_access','合并权限受阻','delivering'],
+    ['no_changes','无代码改动','ready'], ['execution_failed','执行失败','ready'],
+  ]) {
+    const task = {...base, issueDeliveryBlock:code, requirementStage:stage};
+    assert.equal(R.stage(task), stage);
+    assert.equal(R.inScope(task, 'actionable'), true);
+    assert.equal(R.canSubmitReview({...task,status:'doing',canSubmitReview:true}), false);
+    assert.equal(R.deliveryProgress(task).text, text);
+    assert.match(R.nextStep(task).text, /执行记录/);
+    for (const render of [view.board, view.list]) {
+      assert.match(render([task],state,{}), new RegExp('title="[^"]*执行记录[^"]*">' + text));
+      assert.doesNotMatch(render([{...task,canViewExecution:false}],state,{}), /受阻|无代码改动|执行失败/);
+    }
+    const watcher = {...task,readOnly:true,myRoles:['repository_member']};
+    assert.equal(R.actionable(watcher),false);
+    assert.doesNotMatch(R.nextStep(watcher).text,/重试当前关口/);
+    assert.equal(R.deliveryProgress({...task,archivedAt:1}),null);
+    assert.equal(R.deliveryProgress({...task,requirementStage:'reviewing'}),null);
+  }
+  assert.equal(R.deliveryProgress({...base,issueDeliveryBlock:'review_access',origin:'gitlab_issue'}).text,'MR 授权受阻');
+  assert.equal(R.deliveryProgress({...base,issueDeliveryBlock:'__proto__'}),null);
+  assert.equal(R.actionable(base),false);
+});
+
 test('四级优先级旗帜位于卡片顶部更多按钮前并有文字标签', () => {
   const view = views();
   for (const [priority, label] of Object.entries(R.priorities)) {

@@ -88,37 +88,78 @@
   }
   // Ownership and edits require the exact workspace path. A basename fallback
   // is useful for prose links, but must never attach another directory's diff.
-  function workspaceFileTarget(value, files, cwd) {
-    const clean = value => {
-      let text = String(value || '');
-      if (/^file:\/\//i.test(text)) try {
-        const uri = new URL(text); text = decodeURIComponent(uri.pathname);
-        if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
-        else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
-      } catch (_) { return ''; }
-      text = text.replace(/\\/g, '/').replace(/^\.\//, '');
-      return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
-    };
-    const root = clean(cwd), raw = clean(value);
+  function cleanWorkspacePath(value) {
+    let text = String(value || '');
+    if (/^file:\/\//i.test(text)) try {
+      const uri = new URL(text); text = decodeURIComponent(uri.pathname);
+      if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
+      else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
+    } catch (_) { return ''; }
+    text = text.replace(/\\/g, '/').replace(/^\.\//, '');
+    return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
+  }
+  const absolutePath = text => /^(?:[a-z]:\/|\/)/i.test(text);
+  const stagedPath = target => target.split('/').includes('.soduwork-drafts');
+  function workspacePaths(cwd, raw = '') {
+    const root = cleanWorkspacePath(cwd);
     const prefix = root.endsWith('/') ? root : root + '/';
     const windows = /^[a-z]:\//i.test(root || raw) || (root || raw).startsWith('//');
     const fold = text => windows ? text.toLowerCase() : text;
-    const absolute = text => /^(?:[a-z]:\/|\/)/i.test(text);
     const relative = text => {
-      text = clean(text);
+      text = cleanWorkspacePath(text);
       if (text.split('/').includes('..')) return '';
-      if (!absolute(text)) return fold(text);
+      if (!absolutePath(text)) return fold(text);
       return root && fold(text).startsWith(fold(prefix)) ? fold(text.slice(prefix.length)) : '';
     };
-    const target = relative(raw);
-    if (!absolute(raw) && target.split('/').includes('.soduwork-drafts')) return stagedTarget(raw, files);
+    const inScope = file => !(root && file.path && absolutePath(cleanWorkspacePath(file.path)) && !relative(file.path));
+    const fileKey = file => inScope(file) ? relative(file.relative || file.path || file.name) : '';
+    // Absolute paths may also match file.path directly. Staging paths need a
+    // live delivery receipt. Keep both on the original exact-match path.
+    const journalKey = value => {
+      const path = cleanWorkspacePath(value);
+      const target = relative(path);
+      return absolutePath(path) || stagedPath(target) ? null : target;
+    };
+    return { fold, relative, inScope, fileKey, journalKey };
+  }
+  function workspaceFileTarget(value, files, cwd) {
+    const raw = cleanWorkspacePath(value);
+    const { fold, relative, inScope, fileKey } = workspacePaths(cwd, raw);
+    const target = relative(raw), absolute = absolutePath(raw);
+    if (!absolute && stagedPath(target)) return stagedTarget(raw, files);
     const matches = asFiles(files).filter(file => {
-      if (root && file.path && absolute(clean(file.path)) && !relative(file.path)) return false;
-      if (absolute(raw) && file.path && fold(clean(file.path)) === fold(raw)) return true;
-      const name = file.relative || file.path || file.name;
-      return target && relative(name) === target;
+      if (absolute && file.path && fold(cleanWorkspacePath(file.path)) === fold(raw)) return inScope(file);
+      return target && fileKey(file) === target;
     });
     return matches.length === 1 ? matches[0] : null;
+  }
+  function workspaceLookup(files, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const byPath = new Map();
+    let scanned = 0;
+    return value => {
+      const target = journalKey(value);
+      if (target === null) return workspaceFileTarget(value, files, cwd);
+      if (!target) return null;
+      // A merge only appends files. Duplicate paths stay ambiguous.
+      while (scanned < files.length) {
+        const file = files[scanned++], path = fileKey(file);
+        if (path) byPath.set(path, byPath.has(path) ? null : file);
+      }
+      return byPath.get(target) || null;
+    };
+  }
+  // Delivery checks ask whether each individual file has a journal entry.
+  // Unlike a lookup across files, they do not choose among duplicate names.
+  function workspaceJournalMatcher(values, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const keys = new Set(), special = [];
+    for (const value of values) {
+      const target = journalKey(value);
+      if (target === null) special.push(value);
+      else if (target) keys.add(target);
+    }
+    return file => keys.has(fileKey(file)) || special.some(value => workspaceFileTarget(value, [file], cwd) === file);
   }
   function fileTarget(value, files, pathOf = normalize) {
     files = asFiles(files);
@@ -239,15 +280,18 @@
     const journalOrigin = { cwd: changeSet.cwd, turnId: changeSet.turnId, userMessageIndex: changeSet.userMessageIndex };
     const frozen = changeSet.turnId ? current.filter(file => file.versionId && file.turnId === changeSet.turnId)
       .map(({ artifactId, relative, deliveryRelativePath }) => ({ artifactId, relative, deliveryRelativePath })) : [];
+    const lookup = rows => changes.length > 1 ? workspaceLookup(rows, changeSet.cwd)
+      : value => workspaceFileTarget(value, rows, changeSet.cwd);
+    const findWorkspace = lookup(workspace), findFrozen = frozen.length && lookup(frozen);
     changes.forEach(change => {
       const raw = String(change && change.path || '');
       const target = normalize(raw);
       if (!target) return;
       // The journal describes working files. Several immutable versions can
       // have the very same path. They must never receive a later edit or delete.
-      let file = workspaceFileTarget(raw, workspace, changeSet.cwd);
+      let file = findWorkspace(raw);
       if (!file) {
-        if (workspaceFileTarget(raw, frozen, changeSet.cwd) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
+        if (findFrozen && findFrozen(raw) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
         const name = raw.split(/[\\/]/).pop() || raw;
         const after = change.after || {};
         const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
@@ -728,7 +772,13 @@
     const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId || file.turnId && (isImage(file) || isVideo(file)));
     if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
-    if (!files.length) return 0;
+    const replies = new Map();
+    for (const file of snapshot?.replyFiles || []) {
+      const owner = String(file.messageIndex);
+      if (!replies.has(owner)) replies.set(owner, []);
+      replies.get(owner).push(file);
+    }
+    if (!files.length && !replies.size) return 0;
     const owns = mediaOwnership(root, snapshot);
     function canLink(node, file) {
       if (!isImage(file) && !isVideo(file)) return true;
@@ -736,11 +786,17 @@
       return !message || owns(message, file);
     }
     const doc = root.ownerDocument, filter = doc.defaultView?.NodeFilter || global.NodeFilter;
-    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || replies.size || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
-      if (!byMessage.has(owner)) byMessage.set(owner, scoped(node, files));
+      if (!byMessage.has(owner)) {
+        let available = scoped(node, files);
+        const older = replies.get(owner?.dataset.messageOwner);
+        if (older && (snapshot.localReplica || owner.dataset.deliveryCurrent === 'false'))
+          available = available.filter(file => !file.change || file.artifactId || !older.some(row => row.relative === file.relative));
+        byMessage.set(owner, available);
+      }
       return byMessage.get(owner);
     }
     let count=0;
@@ -764,7 +820,9 @@
     const turnIndexes = new Map();
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-candidate],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      // Diagnostics can abbreviate an unmatched absolute path to its basename.
+      // Only the original declaration may resolve it against a refreshed index.
+      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-diagnostic],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -799,6 +857,22 @@
         frag.appendChild(button(doc,hit.file,hit.text));cursor=hit.end;count++;});
       frag.appendChild(doc.createTextNode(text.slice(cursor)));node.replaceWith(frag);
     });
+    // Only exact, host-authorized remnants of the ordinary link pass. Keep
+    // them separate from output cards, package membership and library saves.
+    if (replies.size) for (const message of root.querySelectorAll('.nmsg.ai[data-message-owner][data-delivery-final="true"]')) {
+      const rows = replies.get(message.dataset.messageOwner);
+      if (!rows || message.dataset.outputTask || !snapshot.localReplica && message.dataset.deliveryCurrent === 'true') continue;
+      for (const node of message.querySelectorAll('.ntext a,.ntext code')) {
+        if (node.closest('blockquote,del,pre,button,.ntool,.nthink') || node.querySelector('a,button')) continue;
+        const name = node.tagName === 'A' ? markdownPath(node.getAttribute('data-output-href') || node.getAttribute('href')) : node.textContent;
+        const file = workspaceFileTarget(name, rows);
+        if (!file) continue;
+        const link = button(doc, { artifactId: 'reply:' + file.token, name: file.relative }, node.textContent);
+        link.title = '查看当时的版本：' + file.relative;
+        node.replaceWith(link);
+        count++;
+      }
+    }
     return count;
   }
   /* Fingerprint of the live decorator cards in previousRoot. The settled carry
@@ -860,7 +934,7 @@
       return decorateMemo.decorated;
     const localMedia = html.includes('data-local-media-declaration') || snapshot.localReplica === true && html.includes('<pre>');
     const mediaLines = html.includes('data-media-candidate=') || html.includes('soduwork-media') && /language-(?:image|gallery|video)/.test(html);
-    if (!files.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    if (!files.length && !snapshot.replyFiles?.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot || file.turnId && (isImage(file) || isVideo(file))) ||
@@ -889,7 +963,7 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (mediaLines) recoverMediaLines(root, files, ref, snapshot);
-    if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
+    if (files.length || snapshot.replyFiles?.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
     if (files.length || localMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref,snapshot);
@@ -960,7 +1034,8 @@
     const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];
     if (draft.type !== 'http') summary.push('Runner');
     if (draft.authentication === 'oauth') summary.push('OAuth');
-    if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
+    if (draft.authHint === 'login') summary.push(translate('授权登录'));
+    else if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
     if (draft.reads) summary.push(translate('只读工具') + ' ' + draft.reads);
     if (draft.writes) summary.push(translate('写入默认关闭'));
     hint.textContent = summary.join(' · ');
@@ -982,15 +1057,18 @@
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
   const pluginIdentityOf = file => String(file && file.pluginIdentity || '') || key(file);
+  const installedDraft = file => file.pluginInstalled === true &&
+    file.pluginValidation?.state === 'ready' && file.pluginInstallable !== false;
   function supersededDraftCard(node, files) {
     if (!node.classList || !node.classList.contains('nplugin-draft')) return false;
     const identity = node.getAttribute('data-plugin-draft-identity') || '';
     if (!identity) return false;
-    // A pending or rejected card has no install button, but still has its file key.
+    // Installed and unverified cards retain their file key without an install action.
     const cardKey = node.getAttribute('data-install-plugin-draft') || node.querySelector('[data-install-plugin-draft]')?.dataset.installPluginDraft ||
       node.dataset?.chatNode?.slice('plugin-draft:'.length) || '';
     const candidates = asFiles(files).filter(file => isPluginDraft(file) && !file.pluginSuperseded && pluginIdentityOf(file) === identity);
-    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey);
+    const installed = node.dataset?.pluginInstalled === 'true';
+    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey && installedDraft(file) === installed);
   }
   function failedPluginDrafts(root, files, ref, snapshot) {
     const failure = snapshot.execution?.turnQueue?.failure;
@@ -1026,13 +1104,15 @@
       const old = root.querySelector('[data-plugin-draft-identity="' + escapeSelector(identity) + '"]');
       const revision = String(file.pluginRevision || file.at || 0);
       const validation = file.pluginValidation || { state: 'pending' };
-      const validationKey = JSON.stringify(validation);
+      const validationKey = JSON.stringify(file.skillPackage ? [validation, file.skillEnabled] : validation);
       const installable = validation.state === 'ready' && file.pluginInstallable !== false;
-      const sameRevision = old && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
+      const installed = installedDraft(file);
+      const reusable = old && (old.dataset.pluginInstalled === 'true') === installed;
+      const sameRevision = reusable && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
         old.dataset.pluginDraftValidation === validationKey;
       if (owned === false) continue;
       if (owned) owned.dataset.installOnly = 'true';
-      if (owned === null && old && (sameRevision || !file.pluginRevision)) {
+      if (owned === null && reusable && (sameRevision || !file.pluginRevision)) {
         const previousMessage = old.closest('.nmsg.ai');
         if (previousMessage && draftPlacement?.matchesOwner(old, previousMessage, snapshot) === false) {
           root.appendChild(old); old.dataset.pluginDraftHistorical = 'true';
@@ -1067,14 +1147,29 @@
       const copy = root.ownerDocument.createElement('div'); copy.className = 'nplugin-draft-copy';
       const label = root.ownerDocument.createElement('b'); label.textContent = file.pluginName || (file.skillPackage ? '技能已生成' : '插件已生成');
       if (file.pluginName) label.setAttribute('data-user-content', '');
-      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '将完整技能包提交至当前 Hub 预检，确认后安装并启用'
+      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '检查内容后，安装到我的技能库'
         : owned === null ? '会话中已生成的插件，可检查并安装' : '检查内容后，安装到我的 SoduWork';
       if (!installable) hint.textContent = validation.state === 'invalid' ? '\u63d2\u4ef6\u8349\u7a3f\u672a\u901a\u8fc7\u68c0\u67e5\uff0c\u8bf7\u4fee\u590d\u540e\u518d\u5b89\u88c5'
         : validation.state === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f';
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
-      install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = file.skillPackage ? '提交 Hub 预检' : '检查并安装';
+      install.className = 'btn-mini primary';
+      if (installed) {
+        // Only actionable buttons participate in the creation dialogue's auto-open and hide logic.
+        card.dataset.pluginInstalled = 'true';
+        install.disabled = true;
+        let status = '插件已安装到本机。';
+        if (file.skillPackage) status = file.skillEnabled
+          ? '此技能包已安装并启用，可在「技能」页管理。' : '此技能包已安装，可在「技能」页启用。';
+        for (const [node, text] of [[install, '已安装'], [hint, status]]) {
+          node.setAttribute('data-i18n', text);
+          node.setAttribute('data-i18n-source', text);
+          node.textContent = global.SoduWorkI18n?.translateText?.(text) || text;
+        }
+      } else {
+        install.dataset.installPluginDraft = key(file);
+        install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      }
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;
@@ -1146,27 +1241,6 @@
     const hint = doc.createElement('small'); hint.textContent = file.processEvidence ? '验证截图' : '右侧查看';
     caption.append(name,hint); card.append(caption);
     return card;
-  }
-  function localMediaFiles(source, files, types, limit) {
-    if (!source.startsWith('{') || source.length > limit) return null;
-    let value;
-    try { value = JSON.parse(source); } catch (_) { return null; }
-    if (!types.includes(value?.type) || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
-        !Array.isArray(value.items) || !value.items.length || value.items.length > 100 ||
-        (value.type !== 'gallery' && value.items.length !== 1)) return null;
-    const isMedia = value.type === 'video' ? isVideo : isImage;
-    const found = [];
-    for (const item of value.items) {
-      const url = item?.url;
-      if (typeof url !== 'string' || /[:\\?#\u0000-\u001f]/.test(url) ||
-          Object.keys(item).some(name => !['url', 'title'].includes(name))) return null;
-      const relative = url.replace(/^\.\//, '');
-      if (relative.split('/').some(part => !part || part === '.' || part === '..')) return null;
-      const matches = files.filter(file => file.artifactId && !file.deleted && isMedia(file) && file.relative === relative);
-      if (matches.length !== 1) return null;
-      found.push(matches[0]);
-    }
-    return { type: value.type, files: found };
   }
   function localImageDeclaration(code) {
     const explicit = code.hasAttribute('data-local-media-declaration');
@@ -1282,6 +1356,8 @@
                 caption.textContent = (global.SoduWorkI18n?.translateText?.('执行时预览') || '执行时预览') + ' · ' + file.name;
                 group.append(caption);
               }
+            } else if (historyImagesLoading && !video && global.ChatMedia?.placeholder) {
+              group.append(global.ChatMedia.placeholder(doc));
             } else {
               const missing = doc.createElement('span');
               missing.className = 'noutput-image-missing'; missing.setAttribute('role', 'status');
@@ -1434,16 +1510,56 @@
         if (target && owns(target, file) && claimInlineMedia(file, shown)) target.appendChild(videoCard(doc, file, ref));
       });
   }
-  async function taskAttachment(file, hub) {
-    const rows=await hub.listAttachments(file.taskId);
+  async function taskAttachment(file, hub, pending) {
+    // A visible gallery often contains several outputs from the same task.
+    // Share only a pending list call. A retry always obtains fresh tickets.
+    let request = pending?.get(file.taskId);
+    if (!request) {
+      request = Promise.resolve(hub.listAttachments(file.taskId)).finally(() => pending?.delete(file.taskId));
+      pending?.set(file.taskId, request);
+    }
+    const rows = await request;
     const row=(rows||[]).find(item=>item.id===file.attachmentId && isOutput(item));
     if(!row || !/^\/(?:api\/v1\/)?attachments\/[^/?#]+\?/.test(row.url||'')) throw Error('这份成果暂时不可用，请刷新后重试');
     return {...row,url:hub.attachmentUrl(row)};
   }
-  async function readPreview(file, api, ref, mode='read', current = () => true) {
-    if (file.cloudPending && !file.processEvidence) file = await materialize(file, api, ref, { previewOnly: true });
+  const imageRetryDelays = [500, 1800];
+  async function readPreview(file, api, ref, mode='read', current = () => true, pending, enqueue) {
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const valid = () => current() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const inline = mode === 'image' && typeof enqueue === 'function';
+    const schedule = inline ? enqueue : read => read();
+    if (file.cloudPending && !file.processEvidence) {
+      file = await schedule(() => materialize(file, api, ref, { previewOnly: true }));
+      if (!file || !valid()) return { ok: false };
+    }
+    // A runtime switch may reauthorize one read. Count it against the same
+    // budget as transient failures, and release the queue slot during backoff.
+    let reauthorized = false;
+    for (let attempt = 0; ; attempt++) {
+      const reply = await schedule(() => readPreviewOnce(file, api, ref, mode, valid, pending));
+      if (reply?.ok !== false || !valid() || attempt >= imageRetryDelays.length) return reply;
+      if (reply.code === 'ARTIFACT_SOURCE_CHANGED' && !reauthorized && file.artifactId && api?.artifactAction &&
+          ['read', 'image', 'image-full', 'preview'].includes(mode)) {
+        reauthorized = true;
+        continue;
+      }
+      if (!inline || reply.code !== 'IMAGE_PREVIEW_TEMPORARY') return reply;
+      await new Promise(resolve => setTimeout(resolve, imageRetryDelays[attempt]));
+      if (!valid()) return { ok: false };
+    }
+  }
+  async function readPreviewOnce(file, api, ref, mode, current, pending) {
     if (file.taskId && file.attachmentId) {
-      const row = await taskAttachment(file,global.SoduWorkAPI);
+      let row;
+      try { row = await taskAttachment(file, global.SoduWorkAPI, pending); }
+      catch (error) {
+        if (mode === 'image' && error?.retryable !== false && [408, 502, 503, 504].includes(error?.status) &&
+            (error.status !== 502 || !error.detail || error.retryable === true))
+          return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
+        throw error;
+      }
+      if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
         return videoUrl({ok:true,url}) ? {ok:true,url,mimeType:row.mimeType||''} :
@@ -1451,17 +1567,7 @@
       }
       return global.soduWorkAPI.previewAttachment({...row,inlineText:mode==='read',inlineImage:mode!=='read'});
     }
-    if (file.artifactId && api?.artifactAction) {
-      const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
-      const reply = await api.artifactAction(ref,file.artifactId,mode);
-      // A runtime switch can invalidate an in-flight scan. Reauthorize the
-      // same read once; never replay file actions or bypass an access failure.
-      if (reply?.ok === false && reply.code === 'ARTIFACT_SOURCE_CHANGED' &&
-          ['read', 'image', 'image-full', 'preview'].includes(mode) && current() &&
-          scope === global.SoduWorkAPI?.taskStorageKey?.('ops'))
-        return api.artifactAction(ref,file.artifactId,mode);
-      return reply;
-    }
+    if (file.artifactId && api?.artifactAction) return api.artifactAction(ref,file.artifactId,mode);
     if ((mode === 'image-full' || mode === 'image') && file.nativeReference && file.previewRef &&
         /\.svg$/i.test(file.name) && api?.attachmentImage)
       return api.attachmentImage(ref, file.previewRef, mode === 'image' ? 'thumbnail' : 'full');
@@ -1488,42 +1594,31 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
-  // Verification galleries can contain many full-resolution captures. Keep the
-  // lightweight cards mounted, and read image bytes as they approach the viewport.
-  const waitingScreenshots = new Map();
-  let screenshotObserver;
-  function loadScreenshot(node, load) {
-    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
-    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
-    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const start = waitingScreenshots.get(entry.target);
-        if (!start || !entry.isIntersecting) continue;
-        waitingScreenshots.delete(entry.target);
-        screenshotObserver.unobserve(entry.target);
-        if (entry.target.isConnected) start();
-      }
-    }, { rootMargin: '320px' });
-    waitingScreenshots.set(node, load);
-    screenshotObserver.observe(node);
-  }
+  // Inline galleries need only a thumbnail. The workbench and copy action
+  // request the original independently, after checking access again.
+  let imageQueue;
   function hydrateImages(root, files, options = {}) {
-    for (const node of waitingScreenshots.keys()) {
-      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
-    }
     if (global.ChatMedia) {
-      root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
-        const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
-        if (file) {
-          const owner = node.closest('[data-output-image]');
-          if (owner.dataset.outputScope !== options.ref) return;
-          const current = mediaOwnerCurrent(owner, options);
-          owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
-            const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
-            return current() ? imageUrl(reply) : '';
-          }));
-        }
+      imageQueue?.sweep();
+      const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
+      if (!cards.length) return;
+      const queue = imageQueue ||= global.ChatMedia.createImageQueue(global), index = new Map();
+      const pendingLists = new Map();
+      for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
+      cards.forEach(node => {
+        const owner = node.closest('[data-output-image]');
+        const id = owner.dataset.outputImage, file = index.get(id);
+        if (!file || owner.dataset.outputScope !== options.ref) return;
+        const owned = mediaOwnerCurrent(owner, options);
+        const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
+          owner.dataset.outputImage === id && owned();
+        owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
+        const enqueue = read => queue.enqueue(node, async () => current() ? read() : '');
+        global.ChatMedia.load(node, async () => {
+          if (!current()) return '';
+          const reply = await readPreview(file, options.api, options.ref, 'image', current, pendingLists, enqueue);
+          return current() ? imageUrl(reply) : '';
+        });
       });
       return;
     }
@@ -1635,15 +1730,30 @@
   }
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
+    const historyFirst = Boolean(options.historyOnly && !index && !previous?.length && options.onHistoryFiles && options.onReplyFiles);
     let local;
-    try { local = await api.outputs(ref); }
-    catch (error) { if (!index) throw error; }
+    try {
+      local = options.onReplyFiles
+        ? await api.outputs(ref, historyFirst ? { replyFiles: true, historyFirst: true } : { replyFiles: true })
+        : await api.outputs(ref);
+      if (historyFirst && local?.ok !== false && local?.pendingPackages === true) {
+        // Only the complete index may reconcile task receipts and plugin packages.
+        const first = await withTaskOutputs(local, []);
+        if (options.isCurrent?.() === false) return [];
+        options.onReplyFiles(asFiles(local.replyFiles));
+        options.onHistoryFiles(first);
+        if (options.isCurrent?.() === false) return [];
+        local = await api.outputs(ref, { replyFiles: true });
+      }
+    } catch (error) { if (!index) throw error; }
+    if (historyFirst && options.isCurrent?.() === false) return [];
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
       // already read from the selected conversation's independent local index.
       if (!index) throw Error('成果索引暂时不可用');
       local = { artifacts: [] };
     }
+    if (Array.isArray(local.replyFiles)) options.onReplyFiles?.(local.replyFiles);
     if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
     const receipts = new Map(Object.entries(index.tasks || {}));
     const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };
@@ -1664,7 +1774,7 @@
     return fetched.some(Boolean) && options.isCurrent?.() !== false
       ? withTaskOutputs(local, taskIds, previous, lookup, options) : initial;
   }
-  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
+  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false, onHistoryFiles } = {}) {
     // `artifacts` is intentionally a compact primary list (for example an
     // HTML entry point and an archive).  Cloud tasks can also return the
     // supporting files that make that entry point usable.  Keep those files
@@ -1683,7 +1793,13 @@
         local.deliveryMode === 'git' || local.codeDelivery) {
       return files.map(file => ({ ...file, primary: false }));
     }
-    const tasks = await Promise.all([...new Set(taskIds)].filter(Boolean).map(async taskId => {
+    const ids = [...new Set(taskIds)].filter(Boolean);
+    // Local history has already been verified. Only display the compact
+    // inventory here, never cloud files that still need a matching receipt.
+    if (historyOnly && ids.length && !previous?.length && local.artifacts?.length &&
+        !Array.isArray(local.cloudOutputs) && typeof hub?.listAttachments === 'function')
+      onHistoryFiles?.(files);
+    const tasks = await Promise.all(ids.map(async taskId => {
       if (!hub || typeof hub.listAttachments !== 'function') return [];
       try {
         const rows=await hub.listAttachments(taskId);
@@ -1930,10 +2046,10 @@
   // and the WeakMap drops entries for replaced nodes on its own.
   function resetDecorateCache() {
     decorateMemo = null;
-    screenshotObserver?.disconnect();
-    waitingScreenshots.clear();
+    imageQueue?.reset();
+    imageQueue = null;
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,workspaceJournalMatcher,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
     isPluginDraft,pluginDrafts,connectorDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};

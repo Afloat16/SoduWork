@@ -6,7 +6,6 @@ export default {
   "工程添加需求": "Add issue to project",
   "暂无审计记录，需求下发、用户或权限变更等管理操作会记录在此。": "No audit records yet. Issue dispatches and changes to users or permissions will appear here.",
   "生成需求标题": "Generated issue title",
-  "外部处理人 → SoduWork 的绑定 · 未匹配的聚合需求进入未分配池，手动认领到 SoduWork": "External assignee → SoduWork mapping. Unmatched ingested issues enter the unassigned pool for manual assignment.",
   "还没有绑定。ingest 进来的需求若匹配不到绑定，会进右侧未分配池。": "No mappings yet. Ingested issues without a matching mapping go to the unassigned pool on the right.",
   "无匹配绑定的聚合需求": "Aggregated issues with no matching binding",
   "没有未分配需求 🎉": "No unassigned issues 🎉",
@@ -25,7 +24,6 @@ export default {
   "Push 工单为统一需求": "Push tickets as unified issues",
   "的仓库由项目页按目录选择；需求、工单和测试缺陷统一进入 SoduWork。访问凭据使用对应员工 SoduWork 中的代码账号，不在管理端回显。": "repositories are selected from the project catalog; issues, tickets and defects enter SoduWork. Credentials use the employee SoduWork code account and are never shown here.",
   "确定删除「{0}」？已入库的需求会保留（来源变孤儿），接入令牌立即失效。": "Delete “{0}”? Imported issues remain without their source, and the access token becomes invalid immediately.",
-  "。日报总结和兼容执行入口暂时使用它；新需求与 Runner 的可用模型以模型目录为准。": ". Daily summaries and legacy execution use it temporarily; new issues and Runners use the Model catalog.",
   "已保存 · 下一次安排执行即生效": "Saved · takes effect on next dispatch",
   "在员工在线设备启动，仅向本次执行注入凭据": "Run on an online employee device; credentials are provided only for this execution",
   "运行位置：需求所属人的在线 Runner": "Runs on: the issue owner's online Runner",
@@ -33,8 +31,6 @@ export default {
   "需求从执行到发布": "From execution to deployment",
   "近 30 天新建需求": "New issues in the past 30 days",
   "30 天 {0} 需求{1}": "{0} issues in 30 days{1}",
-  "团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。": "The team board covers members, workload and dispatch. Changes take effect immediately and reach clients on their next capability refresh.",
-  "当前角色未开通「查看需求 / 查看 SoduWork」等权限，因此看不到运营看板。": "Your role does not have permissions such as View issues or View SoduWork devices, so the dashboard is unavailable.",
   "版本已审核，尚未开放员工使用或需求绑定。": "Version approved; employee access and issue bindings are not yet open.",
   "企业审核已完成；员工目录与需求绑定按各自策略生效。": "Enterprise review complete. Employee catalog and issue bindings follow their own policies.",
   "版本可信，但尚未开放员工安装，也没有需求绑定。": "Version trusted, but employee installation is closed and no issue bindings exist.",
@@ -77,7 +73,6 @@ export default {
   "可接收新执行": "Accepting new executions",
   "不接收新执行": "Not accepting new executions",
   "公司开放策略已保存，员工下一次执行生效": "Company availability policy saved; applies to the next execution",
-  "执行时只注入最小集合": "Provide only the minimum set during execution",
   "新的会话、需求和自动化用量会显示在这里。": "New conversation, issue and automation usage appears here.",
   "职业画像（可多选，用于理解需求与推荐工作场景，不授予系统权限）": "Role profiles (multi-select; for understanding requirements and recommendations, not permissions)",
   "确定删除领域「{0}」？已打此领域标签的成员/需求会失去该标签。": "Delete area “{0}”? Members and issues with this tag will lose it.",
@@ -100,5 +95,4 @@ export default {
   "及其下属部门将能向这台执行机安排工作": "and its subdepartments can assign work to this Runner",
   "负责领域 / 模块（可多选，分配需求时优先选择对应负责人）": "Owned domains / modules (multi-select; issue assignment prioritizes the corresponding owners)",
   "领域是负责的业务块（支付、订单、前端等）。给成员标记领域后，分配需求时会优先选择对应负责人。": "Domains are business areas such as payments, orders or frontend. Tagging members helps prioritize the right owner when assigning issues.",
-  "。日常需求、收件箱认领和工作日报都在": ". Manage everyday issues, claim inbox items and view work reports in"
 }

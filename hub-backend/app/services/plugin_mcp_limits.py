@@ -28,6 +28,10 @@ DEFAULT_COOLDOWN_SECONDS = 45
 DEFAULT_MAX_RESULT_CHARS = 500_000
 
 
+class LocalRejection(ValueError):
+    """Count invalid arguments against the caller's budget, not upstream health."""
+
+
 class PluginMcpLimitError(ValueError):
     """A bounded, user-facing runtime policy rejection."""
 
@@ -323,9 +327,8 @@ async def governed(claims: dict, server: str, operation: str):
     lease = await acquire(claims, server, operation)
     try:
         yield lease.policy
-    except asyncio.CancelledError:
-        # Caller cancellation is not an upstream connector failure and must
-        # never contribute to the shared circuit-breaker failure count.
+    except (asyncio.CancelledError, LocalRejection):
+        # No upstream failure occurred. Preserve the existing circuit state.
         await release(lease, None)
         raise
     except Exception:

@@ -35,13 +35,38 @@ async function fixture(t, options = {}) {
   t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, app, a, b, store, session, history, row, cached, set current(value) { current = value; }, get current() { return current; } };
 }
+test('one native history refresh shares one manifest scan and a later refresh sees new protection', async t => {
+  const f = await fixture(t);
+  const segments = require('../main/conversation/runtime-segments');
+  const scans = t.mock.method(segments, 'identities');
+  const rows = Array.from({ length: 20 }, (_, i) =>
+    f.row('local-' + i, f.a, { localReplica: true, deviceHistory: true }));
+  const projected = await f.history.projectRows(rows);
+  assert.deepEqual(projected.map(row => row.id), rows.map(row => row.id));
+  assert.equal(scans.mock.callCount(), 1);
+  const actor = access.actor(f.app, f.a);
+  access.assertDeviceChatReadable(f.app, rows[0].id, actor, rows[0]);
+  const directory = path.join(f.root, 'session-memory-bindings');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, crypto.createHash('sha256').update(rows[0].id).digest('hex') + '.json'),
+    JSON.stringify({ owner: scope(f.b), ids: ['private'] }));
+  assert.throws(() => access.assertDeviceChatReadable(f.app, rows[0].id, actor, rows[0]));
+  // A private memory binding restricts artifact access, but the local transcript remains visible.
+  assert.deepEqual((await f.history.projectRows(rows)).map(row => row.id), rows.map(row => row.id));
+  const handoffs = path.join(f.root, 'conversation-handoffs');
+  fs.mkdirSync(handoffs, { recursive: true });
+  fs.writeFileSync(path.join(handoffs, crypto.createHash('sha256').update(rows[0].id).digest('hex') + '.json'),
+    JSON.stringify({ sessionId: rows[0].id, owner: require('../main/platform-connections/runtime.cjs').connectionScope(f.b) }));
+  assert.deepEqual((await f.history.projectRows(rows)).map(row => row.id), rows.slice(1).map(row => row.id));
+});
+
 test('A to B to A scopes pages, catalog aliases/origins, archives and direct cached reads without deleting data', async t => {
   const f = await fixture(t);
   await f.cached('a', f.a, { historyAliasIds: ['alias-a'], source: { id: 'source-a', account: 'one', hub: f.a.hub } });
   await f.cached('b', f.b, { historyAliasIds: ['alias-b'], source: { id: 'source-b', account: 'two', hub: f.b.hub } });
   await f.cached('a-archived', f.a); await f.store.lifecycle('a-archived', 'archive');
   await f.history.register([{ id: 'unknown', count: 1, importedHistory: true, path: path.join(f.root, 'unknown.jsonl') },
-    f.row('conflict', f.a, { workOwner: scope(f.b), historyProtection: 'account' })]);
+    f.row('conflict', f.a, { cached: true, workOwner: scope(f.b), historyProtection: 'account' })]);
   const before = await f.store.catalog(); let aWorkspace;
   for (const [owner, expected] of [[f.a, 'a'], [f.b, 'b'], [f.a, 'a']]) {
     f.current = owner;
@@ -65,7 +90,7 @@ test('A to B to A scopes pages, catalog aliases/origins, archives and direct cac
   assert.equal((await f.history.page()).localCatalog.items.length, 0);
   await assert.rejects(f.history.read('a'), /不存在/);
 });
-test('authorized pagination crosses foreign and unknown entries; metadata directory and cursor validation agree', async t => {
+test('desktop pagination includes all local tasks while remote metadata remains account scoped', async t => {
   const f = await fixture(t);
   await f.history.register(Array.from({ length: 80 }, (_, i) => f.row('item-' + i, i % 3 ? f.b : f.a,
     { at: i, historyProtection: 'account' })));
@@ -76,15 +101,16 @@ test('authorized pagination crosses foreign and unknown entries; metadata direct
     else catalog = page.localCatalog;
     rows.push(...page.chats); after = page.next;
   } while (after);
-  assert.equal(rows.length, 27); assert.equal(new Set(rows.map(row => row.id)).size, 27);
+  assert.equal(rows.length, 80); assert.equal(new Set(rows.map(row => row.id)).size, 80);
   const directory = []; let cursor = 0, more;
   do { const page = await f.history.directory(cursor, 7); directory.push(...page.items); cursor = page.cursor; more = page.hasMore; } while (more);
-  assert.deepEqual(directory.map(row => row.id).sort(), rows.map(row => row.id).sort());
+  assert.equal(directory.length, 27);
+  assert.deepEqual(directory.map(row => row.id).sort(), rows.map(row => row.id).filter(id => Number(id.slice(5)) % 3 === 0).sort());
   for (const options of [{ limit: 0 }, { limit: 201 }, { after: { at: 'bad', id: 'x' } }, { workspace: 'foreign' }])
     await assert.rejects(f.history.page(options), /Invalid|workspace/);
   for (const args of [[-1, 5], [0, 0], [0, 201], [NaN, 1]]) await assert.rejects(f.history.directory(...args), /Invalid/);
 });
-test('unknown imported ownership is never claimed and protected sidecar conflicts invalidate catalogs immediately', async t => {
+test('unverified imports stay hidden while changed bindings restrict account reads without removing desktop history', async t => {
   const f = await fixture(t), file = path.join(f.root, 'pi-agent', 'sessions', 'native.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, [ { type: 'session', id: 'owned' },
@@ -102,8 +128,9 @@ test('unknown imported ownership is never claimed and protected sidecar conflict
   fs.writeFileSync(binding, JSON.stringify({ owner: scope(f.b), ids: [] }));
   const deniedBytes = fs.readFileSync(binding), deniedStat = fs.lstatSync(binding, { bigint: true });
   const denied = await f.history.page({ workspace: before.localCatalog.workspace, catalogRevision: before.localCatalog.revision });
-  assert.deepEqual(denied.chats, []); assert.deepEqual(denied.localCatalog.items, []);
-  await assert.rejects(f.history.read('owned'), /不存在/);
+  assert.deepEqual(denied.chats.map(row => row.id), ['owned']);
+  assert.deepEqual(denied.localCatalog.items, before.localCatalog.items);
+  await assert.rejects(f.history.read('owned', { accountOnly: true }), /账号/);
   fs.writeFileSync(binding, JSON.stringify({ owner: scope(f.a), ids: [] }));
   const restoredBytes = fs.readFileSync(binding), restoredStat = fs.lstatSync(binding, { bigint: true });
   assert.equal(restoredBytes.length, deniedBytes.length);
@@ -512,8 +539,9 @@ test('one local mutation checks the runtime parent index once and the next mutat
   fs.mkdirSync(contexts);
   fs.writeFileSync(path.join(contexts, crypto.createHash('sha256').update('foreign-parent').digest('hex') + '.json'),
     JSON.stringify({ version: 1, owner: scope(f.b) }));
-  assert.throws(() => access.assertLocalMutation(f.app, row.id, actor, row));
+  assert.equal(access.assertLocalMutation(f.app, row.id, actor, row).sharedOnDevice, true);
   assert.equal(lookup.mock.callCount(), 2);
+  assert.throws(() => access.assertOwner(f.app, row.id, actor, row));
 });
 
 test('an invalid runtime parent index cannot authorize later catalog rows after its first failure', async t => {
@@ -549,14 +577,14 @@ test('catalog authorization cannot use transient ownership outside its captured 
     return read.call(this, file, ...args);
   });
   const page = await f.history.page();
-  assert.deepEqual(page.chats, []);
-  assert.deepEqual(page.localCatalog.items, [], 'A transient fallback binding cannot authorize private aliases');
+  assert.deepEqual(page.chats.map(row => row.id), ['owned']);
+  assert.deepEqual(page.localCatalog.items[0].historyAliasIds, ['private-alias']);
   assert.equal(injected, 0, 'Catalog authorization uses only the captured metadata, including fallback ownership');
   assert.equal(fs.existsSync(binding), false);
   assert.equal((await f.store.catalog()).items.length, 1);
 });
 
-test('native body reads reject a fresh transcript owner that conflicts with the older index', async t => {
+test('account-only native body reads reject a fresh transcript owner that conflicts with the older index', async t => {
   const f = await fixture(t), file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', 'native.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const write = owner => fs.writeFileSync(file, [
@@ -568,7 +596,8 @@ test('native body reads reject a fresh transcript owner that conflicts with the 
   f.session.historyEntry = require('../main/pi-session/session').historyEntry;
   assert.equal((await f.history.read('native')).items[0].text, 'account-private-body');
   write(f.b);
-  await assert.rejects(f.history.read('native'), /另一个账号/);
+  await assert.rejects(f.history.read('native', { accountOnly: true }), /另一个账号/);
+  assert.equal((await f.history.read('native')).items[0].text, 'account-private-body');
 });
 
 test('late cached content and a loaded snapshot recheck changed persisted ownership', async t => {
@@ -592,14 +621,14 @@ test('ten thousand mixed-account rows keep authorized paging bounded and reuse o
   const timer = setInterval(() => heartbeat++, 1), start = performance.now();
   const first = await f.history.page({ limit: 50 });
   const firstMs = Math.round(performance.now() - start), warm = performance.now();
-  assert.equal(first.localCatalog.items.length, 5000);
+  assert.equal(first.localCatalog.items.length, 10000);
   const pages = await Promise.all(Array.from({ length: 16 }, () => f.history.page({ limit: 50, after: first.next,
     workspace: first.localCatalog.workspace, catalogRevision: first.localCatalog.revision })));
   clearInterval(timer);
   assert.ok(heartbeat > 0);
   assert.ok(pages.every(page => page.chats.length === 50 && !page.localCatalog.items));
-  assert.ok(pages.every(page => page.chats.every(row => Number(row.id.slice(6)) % 2 === 0)));
-  t.diagnostic(JSON.stringify({ rows: 10000, authorized: 5000, firstMs,
+  assert.ok(pages.every(page => new Set(page.chats.map(row => Number(row.id.slice(6)) % 2)).size === 2));
+  t.diagnostic(JSON.stringify({ rows: 10000, authorized: 10000, firstMs,
     warmPages: 16, warmMs: Math.round(performance.now() - warm), heartbeat }));
 });
 
@@ -638,12 +667,13 @@ test('legacy memory migration retains the proven original Hub and device instead
   t.mock.method(auth, 'profiles', () => [{ hub: originalHub, clientId: originalClient }]);
   await f.history.register([row]);
   f.current = { ...f.a, hub: 'https://different-hub.invalid' };
-  assert.equal(await f.history.resolve(row.id), null);
+  assert.ok(await f.history.resolve(row.id));
   assert.deepEqual(memory.binding(f.app, row.id, f.current), []);
   const migrated = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(migrated.owner, scope(f.a));
   assert.equal(migrated.hub, new URL(originalHub).origin, 'the current Hub must not replace verified legacy provenance');
-  assert.equal(await f.history.resolve(row.id), null, 'memory migration grants no cross-Hub archive visibility');
+  assert.ok(await f.history.resolve(row.id));
+  assert.throws(() => access.assertReadable(f.app, row.id, access.actor(f.app, f.current), row));
   f.current = f.a;
   assert.ok(await f.history.resolve(row.id), 'the original Hub remains readable after device and account-hash migration');
 });
@@ -657,7 +687,8 @@ test('legacy memory migration preserves explicit provenance and refuses another 
   await f.history.register([row]);
   assert.deepEqual(memory.binding(f.app, row.id, f.a), []);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).hub, explicitHub);
-  assert.equal(await f.history.resolve(row.id), null, 'existing conflicting evidence must not be overwritten');
+  assert.ok(await f.history.resolve(row.id));
+  assert.throws(() => access.assertReadable(f.app, row.id, access.actor(f.app, f.a), row));
   const foreign = legacyMemoryRecord(f, 'foreign-legacy', runtime.legacyScope(f.b.hub, f.b.clientId, f.b));
   const bytes = fs.readFileSync(foreign);
   assert.throws(() => memory.binding(f.app, 'foreign-legacy', f.a), /另一个账号/);
@@ -673,5 +704,5 @@ test('an account-only memory fingerprint still cannot invent missing Hub provena
   assert.deepEqual(memory.binding(f.app, row.id, f.a), []);
   assert.deepEqual(fs.readFileSync(file), bytes);
   assert.throws(() => access.assertReadable(f.app, row.id, access.actor(f.app, f.a), row), { code: 'HISTORY_HUB_MISSING' });
-  assert.equal(await f.history.resolve(row.id), null);
+  assert.ok(await f.history.resolve(row.id));
 });

@@ -66,10 +66,9 @@ async function confirmDialog(child) {
     previous = current;
     return settled;
   }, 'native confirmation layout settled');
-  await click('#consentAcknowledged', child);
   await until(() => child.webContents.executeJavaScript(
     "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"
-  ), 'native acknowledgement enabled the Allow button');
+  ), 'session escalation pre-acknowledgement enables the Allow button');
   await click('#consentAllow', child);
 }
 async function pick(mode) { await click('#cpPermission'); await click('#cpPermissionPop [data-mode="' + mode + '"]'); }
@@ -254,7 +253,7 @@ app.whenReady().then(async () => {
   const fileOpens = calls.length;
   await draft('保留这段未发送的内容'); await pick('readonly'); await pick('full');
   let child = await dialog(); assert.equal(calls.length, fileOpens); assert.equal(sends.length, 0);
-  assert.equal(await child.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
+  assert.equal(await child.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), false);
   await shot('select-full-zh', child); await click('#consentCancel', child);
   await until('document.querySelector("#cpPermissionName").textContent==="只读"');
   assert.equal(await js('document.querySelector("#cpInput").value'), '保留这段未发送的内容');

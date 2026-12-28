@@ -94,6 +94,8 @@ async def main():
                                    error="网络超时", started_at=now))
         s.add(models.AiScheduleRun(schedule_id="s-1", owner_client_id="c-a",
                                    trigger="timer", state="running", started_at=now))
+        s.add(models.AiScheduleRun(schedule_id="s-1", owner_client_id="c-a",
+                                   trigger="timer", state="skipped", started_at=now))
         for i in range(2):
             s.add(models.AiScheduleRun(schedule_id="s-1", owner_client_id="c-a",
                                        trigger="timer", state="failed",

@@ -56,7 +56,7 @@ if (typeof electron === 'string') {
   }
   app.whenReady().then(async () => {
     const client = path.resolve(__dirname, '..');
-    let html = fs.readFileSync(path.join(client, 'tests/new-conversation.html'), 'utf8');
+    let html = fs.readFileSync(path.join(client, 'tests/new-conversation.html'), 'utf8').replaceAll('\r\n', '\n');
     const boundary = '<script>\n(async()=>{';
     assert.equal(html.split(boundary).length, 2, 'Keep the existing UI fixture separate from its test driver');
     html = html.split(boundary)[0].replace('<head>', '<head><base href="' + pathToFileURL(client + path.sep).href + '">');
@@ -102,7 +102,9 @@ if (typeof electron === 'string') {
       await js('WorkspaceShell.refreshConversationHistory()');
       await until(ids + '.length===' + sends);
       assert.deepEqual(await js(ids), native.slice().reverse().map(row => row.id));
-      assert.equal(await js(`document.querySelectorAll('.ws-chat-row [data-agent-brand="pi"]').length`), sends);
+      assert.equal(await js(`document.querySelectorAll('.ws-chat-row [data-agent-brand]').length`), 0);
+      assert.ok(await js(`[...document.querySelectorAll('.ws-chat-row .ws-chat')].every(button => /Pi$/.test(button.getAttribute('aria-label')))`));
+      assert.deepEqual(await js(`[...document.querySelectorAll('.nchat-head-title .nchat-runtimes [data-agent-brand]')].map(node=>node.dataset.agentBrand)`), ['pi']);
       report.cases.push(order + '-first history response after a real composer send shows one native Pi row per conversation; identical titles remain distinct');
       await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
       await shot('after-' + order + '-first-send');

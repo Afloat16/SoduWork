@@ -150,6 +150,13 @@
   "目标环境": "Target environment",
   "实际执行": "Actual execution",
   "失败重试": "Retry on failure",
+    "精选皮肤": "Featured skins",
+    "五彩盒子": "Colorful box",
+    "冰晶": "Ice crystal",
+    "朱砂红": "Vermilion",
+    "青玉": "Jade",
+    "极光贝": "Aurora Shell",
+    "品牌伙伴": "Companion",
   "彩色盒子": "Colorful box",
   "更新于": "Updated",
   "完成 ·": "Completed ·",
@@ -158,7 +165,6 @@
   "切换到": "Switch to",
   "累计": "Cumulative",
   "健康": "Healthy",
-  "全部成员": "All members",
   "未分配": "Unassigned",
   "生成中…": "Generating…"
 };

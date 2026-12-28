@@ -12,6 +12,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -21,6 +22,9 @@ CAPABILITY = "sessionAck1"
 MAX_PACKET_BYTES = 512 * 1024
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_PACKETS = 4096
+# A dispatch grant can race the first snapshot. Keep the first probes quick,
+# then revisit persistent authorization failures without a 30-second loop.
+FORBIDDEN_RETRY_SECONDS = (5, 30, 300, 1800, 3600)
 
 
 def snapshot_bytes(snapshot: dict) -> bytes:
@@ -59,6 +63,12 @@ class Outbox:
                     delivery_seq INTEGER NOT NULL, digest TEXT NOT NULL,
                     payload BLOB NOT NULL, size INTEGER NOT NULL,
                     UNIQUE(ref, delivery_seq));
+                CREATE TABLE IF NOT EXISTS forbidden_retries (
+                    ref TEXT PRIMARY KEY, delivery_seq INTEGER NOT NULL,
+                    failures INTEGER NOT NULL, rejected_at REAL NOT NULL,
+                    retry_at REAL NOT NULL,
+                    FOREIGN KEY(ref, delivery_seq) REFERENCES packets(ref, delivery_seq)
+                        ON DELETE CASCADE);
             """)
         if os.name != "nt":
             os.chmod(self.path, 0o600)
@@ -77,6 +87,7 @@ class Outbox:
                 raise OSError("Runner event database must not be a symlink")
             connection = sqlite3.connect(str(self.path), timeout=5)
             try:
+                connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA synchronous=FULL")
                 connection.execute("PRAGMA wal_autocheckpoint=128")
@@ -129,11 +140,42 @@ class Outbox:
                 raise OutboxFull("Runner event storage is full") from exc
             raise
 
+    def defer_forbidden(self, message: dict) -> int:
+        """Back off only the current head. No packet or collection mark is retired."""
+        ref, stream_id = message.get("ref"), message.get("streamId")
+        seq = message.get("deliverySeq")
+        if (message.get("code") != "DELIVERY_FORBIDDEN" or type(seq) is not int
+                or not isinstance(ref, str) or not isinstance(stream_id, str)):
+            return 0
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            head = connection.execute("""
+                SELECT p.delivery_seq, p.digest, f.failures, f.rejected_at, f.retry_at
+                FROM packets p JOIN streams s ON s.ref=p.ref
+                LEFT JOIN forbidden_retries f ON f.ref=p.ref AND f.delivery_seq=p.delivery_seq
+                WHERE p.ref=? AND s.stream_id=? ORDER BY p.delivery_seq LIMIT 1
+            """, (ref, stream_id)).fetchone()
+            # Older Hubs omit digest on NACK. Their immutable stream and sequence
+            # identify the packet, but never authorize an ACK or payload change.
+            if not head or head[0] != seq or message.get("digest", head[1]) != head[1]:
+                return 0
+            now = time.time()
+            if head[2] and head[3] <= now < head[4]:
+                return 0  # Duplicate NACK for the same attempt.
+            failures = (head[2] or 0) + 1
+            delay = FORBIDDEN_RETRY_SECONDS[min(failures, len(FORBIDDEN_RETRY_SECONDS)) - 1]
+            connection.execute("""
+                INSERT OR REPLACE INTO forbidden_retries
+                (ref, delivery_seq, failures, rejected_at, retry_at) VALUES (?, ?, ?, ?, ?)
+            """, (ref, seq, failures, now, now + delay))
+            return delay
+
     def pending(self, limit=12, after_ref="") -> list[dict]:
         with self._connect() as connection:
             # Indexed ranges avoid sorting the whole backlog for every small batch.
             # Keep both halves on one snapshot if another connection acknowledges.
             connection.execute("BEGIN")
+            now = time.time()
             rows = []
             for comparison in (">", "<="):
                 remaining = limit - len(rows) if limit >= 0 else limit
@@ -141,7 +183,10 @@ class Outbox:
                         p.digest, p.payload FROM packets p JOIN streams s ON s.ref=p.ref
                     WHERE p.ref {comparison} ? AND NOT EXISTS (SELECT 1 FROM packets older
                         WHERE older.ref=p.ref AND older.delivery_seq<p.delivery_seq)
-                    ORDER BY p.ref LIMIT ?""", (after_ref, remaining)).fetchall())
+                    AND NOT EXISTS (SELECT 1 FROM forbidden_retries f
+                        WHERE f.ref=p.ref AND f.delivery_seq=p.delivery_seq
+                        AND f.rejected_at<=? AND f.retry_at>?)
+                    ORDER BY p.ref LIMIT ?""", (after_ref, now, now, remaining)).fetchall())
                 if limit >= 0 and len(rows) >= limit:
                     break
         return [self._packet(row) for row in rows]
@@ -206,14 +251,17 @@ class Outbox:
         """
         with self._connect() as connection:
             connection.execute("BEGIN")
+            now = time.time()
             rows = []
             for comparison in (">", "<="):
                 remaining = limit - len(rows) if limit >= 0 else limit
                 rows.extend(connection.execute(f"""SELECT p.id, p.ref, s.stream_id,
                         p.delivery_seq, p.digest, p.payload
                     FROM packets p JOIN streams s ON s.ref=p.ref
-                    WHERE p.id {comparison} ? ORDER BY p.id LIMIT ?""",
-                    (after_id, remaining)).fetchall())
+                    WHERE p.id {comparison} ? AND NOT EXISTS (
+                        SELECT 1 FROM forbidden_retries f WHERE f.ref=p.ref
+                        AND f.rejected_at<=? AND f.retry_at>?)
+                    ORDER BY p.id LIMIT ?""", (after_id, now, now, remaining)).fetchall())
                 if limit >= 0 and len(rows) >= limit:
                     break
         return [(row[0], self._packet(row[1:])) for row in rows]

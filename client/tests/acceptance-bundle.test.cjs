@@ -9,6 +9,43 @@ const digest = crypto.createHash('sha256').update(bytes).digest('hex');
 const bundle = {filename:'交付物.zip',artifactVersionId:'v2',attachmentIds:['html','css']};
 function response(headers={}) { return new Response(bytes,{headers:{'X-Artifact-Version':'v2','X-Artifact-SHA256':digest,...headers}}); }
 
+for (const acceptanceMode of ['manual', 'auto']) {
+  test(acceptanceMode + ' review can read the assigned delivery without task attachment access', async t => {
+    const task = { id: 't', title: 'Report', canViewExecution: false, readOnly: true };
+    const file = { id: 'report', taskId: 't', filename: 'report.md', role: 'output',
+      url: '/api/v1/attachments/report?ticket=review-only' };
+    const packet = { task, canDecide: true, approvalId: 'a', artifactVersionId: 'v2', requirementVersion: 1,
+      criteria: [{ id: 'c1', label: 'Reports 55' }], attachments: [file], attachmentIds: ['report'],
+      optionalAttachments: [] };
+    const calls = [];
+    t.mock.method(global, 'fetch', async (url, init) => {
+      assert.ok(!init.method || init.method === 'GET');
+      calls.push(String(url));
+      if (url.endsWith('/tasks/t')) return Response.json(task);
+      if (url.endsWith('/acceptance-context')) return Response.json(packet);
+      if (url.endsWith('/tasks/t/attachments')) return Response.json({}, { status: 404 });
+      if (url === identity.hub + file.url) return new Response('Result: 55');
+      throw Error('Unexpected review request: ' + url);
+    });
+    const review = (extra = {}) => prepare(identity, 't', 'chat', 'turn', 'Review',
+      { acceptanceOnly: true, acceptanceMode, approvalId: 'a', ...extra }, { handle: { cwd: require('node:os').tmpdir() } });
+    const turn = await review();
+    assert.deepEqual(turn.attachments.map(row => [row.attachmentId, row.name, row.data.toString()]),
+      [['report', 'report.md', 'Result: 55']]);
+    assert.doesNotMatch(JSON.stringify(turn), /ticket=review-only/);
+    await turn.beforeTurn();
+    await assert.rejects(review({ acceptanceAttachmentIds: ['private'] }), /过程文件已变化/);
+    packet.attachments = [];
+    await assert.rejects(review(), /验收材料已变化或不可读/);
+    packet.attachments = [{ ...file, url: 'https://another.invalid' + file.url }];
+    await assert.rejects(review(), /访问地址无效/);
+    packet.attachments = [];
+    packet.attachmentIds = [];
+    assert.deepEqual((await review()).attachments, []);
+    assert.ok(!calls.some(url => url.endsWith('/tasks/t/attachments')));
+  });
+}
+
 test('acceptance downloads one pinned ZIP; optional evidence is fetched only when selected', async t => {
   for (const optional of [false,true]) {
     const calls=[];

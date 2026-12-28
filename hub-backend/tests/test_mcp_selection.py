@@ -8,11 +8,12 @@ from app.services import mcp_servers
 
 class SelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = SimpleNamespace(mcp_servers=[
+        self.client = SimpleNamespace(id="device", user_ref="alice", auth_version=1, mcp_servers=[
             {"id": "a", "name": "alpha", "enabled": False, "headers": {"Authorization": "secret"}},
             {"id": "b", "name": "beta", "enabled": False},
             {"id": "legacy", "unknown": "preserve"}], mcp_enabled=["untouched"])
-        self.session = SimpleNamespace(refresh=AsyncMock(), commit=AsyncMock())
+        self.session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(rowcount=1)),
+                                       refresh=AsyncMock(), commit=AsyncMock())
         async def view(session, client):
             return {"company": [{"name": "company"}], "personal": [{"id": "a"}, {"id": "b"}],
                     "enabledCompany": list(client.mcp_enabled)}
@@ -33,7 +34,16 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.mcp_servers[0]["headers"], {"Authorization": "secret"})
         self.assertEqual(self.client.mcp_servers[2], {"id": "legacy", "unknown": "preserve"})
         self.assertEqual(self.client.mcp_enabled, ["untouched"])
-        self.session.refresh.assert_awaited_with(self.client, with_for_update=True)
+        self.assertEqual(self.session.execute.await_count, 2)
+        self.session.refresh.assert_awaited_with(self.client)
+
+    async def test_failed_binding_check_stops_before_refresh(self):
+        self.session.execute.return_value.rowcount = 0
+        with self.assertRaises(HTTPException) as error:
+            await self.select({"kind": "personal", "id": "a", "enabled": True})
+        self.assertEqual(error.exception.status_code, 401)
+        self.session.refresh.assert_not_awaited()
+        self.session.commit.assert_not_awaited()
 
     async def test_missing_connection_rejects_entire_batch(self):
         with self.assertRaises(HTTPException) as error:
@@ -89,7 +99,8 @@ class PersonalReadinessTests(unittest.IsolatedAsyncioTestCase):
                     await mcp_servers.runtime_for_dispatch(None, ["feishu"], client=client, materialize=False)
 
     async def test_company_opt_in_and_same_name_precedence_match_dispatch(self):
-        company = {"name": "feishu", "type": "http", "enabled": True, "url": "https://company.invalid/mcp"}
+        company = {"id": "company-feishu", "name": "feishu", "type": "http", "enabled": True,
+                   "url": "https://company.invalid/mcp"}
         with patch.object(mcp_servers, "load", AsyncMock(return_value=[company])):
             client = SimpleNamespace(mcp_servers=[], mcp_enabled=[])
             self.assertFalse((await mcp_servers.readiness(None, ["feishu"], client=client))["ok"])

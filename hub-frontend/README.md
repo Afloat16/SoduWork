@@ -42,29 +42,17 @@ Open a recent failure to inspect its requirement or the failed node's logs. Afte
 
 ## Setting up your first chat
 
-Administrators with integration management access can open the **First chat checklist** on the governance overview. Connect a model service, then select the service to add or discover a chat model. The last two links open the desktop runtime and model settings. Sign in to the desktop with the same account so its readiness appears here. Choose **Check again** to refresh progress. **Skip checklist** hides it for your account in this browser, and **Show first chat checklist** brings it back.
+In **Model catalog**, connect a service and add or discover a chat model. In the desktop app, sign in with the same account, choose a compatible runtime and select the model before sending your first message.
 
 ## Reviewing Skill access
 
-In the capability catalog, bundled Skills show a summary in the interface language. Expand a summary to read the author's original description. Use the switch to stage a policy change. **Save access policy** lists the Skills to add and remove. It estimates the impact from active devices' Skill selections and their owners' departments. A device matching several changes counts once. Confirm to apply the policy on the next execution, or cancel to return to the draft.
+In the capability catalog, bundled Skills show a summary in the interface language. Expand a summary to read the author's original description. Use the switch in the Skill list to stage a policy change. **Save access policy** lists the Skills to add and remove. It estimates the impact from active devices' Skill selections and their owners' departments. A device matching several changes counts once. Confirm to apply the policy on the next execution, or cancel to return to the draft.
 
 ## Investigating usage and cost
 
 On **Usage and Cost**, open the anomaly count to see the original record IDs and exact token counts, including records older than the latest 30. The dashboard flags daily ledger records above one billion tokens. Exclude those records to compare the remaining trend and usage by scenario.
 
 Open the unpriced records to check the affected models. Enter the highest applicable provider rate in USD per million tokens to estimate the cost of that usage. With a budget for the selected period, the calculator shows the share that priced USD usage and the estimated amount would consume together. The calculation is local to the page.
-
-## Upload client installers
-
-In **Client releases**, choose one original installer and a release channel, or
-keep the current environment's default. Hub reads its version/platform, signs and
-registers it automatically; no manifest or private key is supplied by the publisher.
-Each upload finishes independently and new records stay disabled until enabled.
-A failed upload keeps the selected file for retry. An identical upload returns the
-existing record and preserves its enabled state. Beta selects a channel; it does
-not turn a plain package version into a `-beta.N` build. Such packages require manual
-installation. Environment administrators configure signing once as described in
-the [backend guide](../hub-backend/README.md#register-client-installers).
 
 ## Automation template dates
 

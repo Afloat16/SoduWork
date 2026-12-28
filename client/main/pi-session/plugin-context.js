@@ -143,6 +143,16 @@ function inputSelections(input, allowedIds) {
   return result;
 }
 
+// Only resolver-owned identities select a delivery contract. Keep it outside
+// the bounded plugin description and inside the hidden per-turn protocol.
+function authoringFor(plugins) {
+  const author = creation.packageAuthor(plugins.map(item => item.pluginId));
+  if (author === 'plugin')
+    return { intent: 'plugin-authoring', instructions: require('../plugin-builder-plugin.cjs').authoringInstructions() };
+  if (author === 'app')
+    return { intent: 'app-authoring', instructions: require('../app-developer-plugin.cjs').authoringInstructions() };
+}
+
 function augment(text, input, runtimeGuide, selections) {
   const plugins = compact(input);
   const visible = neutralize(text);
@@ -150,11 +160,7 @@ function augment(text, input, runtimeGuide, selections) {
   const guide = neutralize(runtimeGuide).trim().slice(0, 4000);
   const inputs = inputSelections(selections, plugins.map(item => item.pluginId));
   return visible + '\n\n' + START + '\n' + JSON.stringify({
-    // The resolver-owned identity, not a display name or user wording, selects
-    // this per-turn authoring contract. Keep it inside the hidden protocol block.
-    ...(plugins.some(item => item.pluginId === creation.BUILDER_ID) ? {
-      authoring: { intent: 'plugin-authoring', instructions: require('../plugin-builder-plugin.cjs').authoringInstructions() },
-    } : {}),
+    authoring: authoringFor(plugins),
     plugins,
     ...(inputs.length ? { inputs } : {}),
     ...(guide ? { runtimeGuide: guide } : {}),

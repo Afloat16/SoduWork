@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import {spawn} from 'node:child_process';
+import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {CdpPage, listPages, delay} from './lib/cdp.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -39,7 +40,8 @@ async function mcpAction(id, selector) {
 async function shot(name) {const r=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name+'.png'),Buffer.from(r.data,'base64'));}
 async function idle() {await page.waitFor(()=>!document.querySelector('#capSkillRefresh')?.disabled);await delay(600);}
 try {
-  children.push(spawn(path.join(repo,'hub-backend/.venv/Scripts/python.exe'),['-u','e2e_skill_sharing_server.py',String(hub),root,'--lifecycle'],
+  const python = process.env.SODUWORK_TEST_PYTHON || path.join(repo,'hub-backend/.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
+  children.push(spawn(python,['-u','e2e_skill_sharing_server.py',String(hub),root,'--lifecycle'],
     {cwd:path.join(repo,'hub-backend'),windowsHide:true,stdio:['ignore',log,log],env:{...process.env,DATABASE_URL:'sqlite+aiosqlite:///:memory:',CLUSTER_REDIS_URL:''}}));
   tokens=await until(async()=> (await fetch(base+'/fixture/auth')).json(),60000);
   await api('POST','/skills/create',{name:'my-method',description:'A method I created',instructions:'Only process the fixture.'});
@@ -48,7 +50,7 @@ try {
     {name:'SoduWork time',type:'stdio',templateKey:'mcp-time',approved:true,approvedTarget:'mcp-time',enabled:false}],enabledCompany:[]});
   const own=configured.personal.find(x=>x.name==='My service'), builtin=configured.personal.find(x=>x.name==='SoduWork time');
   const electronEnv = {...process.env}; delete electronEnv.ELECTRON_RUN_AS_NODE;
-  children.push(spawn(path.join(repo,'client/node_modules/electron/dist/electron.exe'),
+  children.push(spawn(createRequire(import.meta.url)('electron'),
     [path.join(repo,'client/e2e/fixtures/plugin-resource-window.cjs'),path.join(root,'profile'),base+'/healthz','--remote-debugging-port='+debug],
     {windowsHide:true,stdio:['ignore',log,log],env:electronEnv}));
   page=await CdpPage.connect(await until(async()=> (await listPages(debug))[0]));

@@ -57,7 +57,7 @@ function find(app, supplied) {
 }
 function readOwned(row) {
   const stat = fs.lstatSync(row.file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 256 * 1024) throw denied();
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > (row.forkBytes || 256 * 1024)) throw denied();
   // NTFS file ids can repeat for a recreated path, so the committed byte size
   // carries the replacement detection on platforms where dev/ino repeat.
   if (row.fileIdentity && (stat.dev !== row.fileIdentity.dev || stat.ino !== row.fileIdentity.ino ||
@@ -85,13 +85,64 @@ async function plan(app, cwd, title, owner) {
   plans.set(row.nonce, row);
   return descriptor(row);
 }
-async function commit(app, supplied) {
+// Use the SDK's ordinary message tree. Mark entries outside the model payload
+// so the UI can render their original cards once through the verified source.
+function publishFork(sdk, row, turns, preferences) {
+  if (!Array.isArray(turns) || fs.existsSync(row.file)) throw denied();
+  const manager = sdk.SessionManager.inMemory(row.header.cwd, undefined, [row.header]);
+  manager.appendSessionInfo(row.title);
+  const timestamp = Date.parse(row.header.timestamp);
+  for (const pair of turns) {
+    if (!Array.isArray(pair) || pair.length !== 2 || pair.some(value => typeof value !== 'string')) throw denied();
+    manager.appendMessage({ role: 'user', content: [{ type: 'text', text: pair[0] }], timestamp });
+    manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: pair[1] }], timestamp,
+      stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  }
+  // Persist picker values only. Never transfer grants, provider credentials or the parent's workspace.
+  if (preferences) {
+    const { name, providerId, thinkingLevel, mode, adapterId } = preferences;
+    if (mode === 'full' && preferences.confirmedFullAccessFor !== row.id) throw denied();
+    const runner = adapterId && adapterId !== 'pi';
+    // The main process owns the live catalog, including user-installed Agents.
+    // The archive worker only validates the identifier format.
+    if (runner && (typeof adapterId !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(adapterId))) throw denied();
+    if (name || runner) manager.appendCustomEntry('soduwork.model.selection', { name: name || '',
+      ...(runner ? { forkAdapterId: adapterId } : {}),
+      ...(providerId ? { providerId } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) });
+    if (mode) manager.appendCustomEntry('soduwork.access.policy', require('../access-control/policy').create(mode, row.header.cwd));
+  }
+  const temp = row.file + '.' + row.nonce + '.tmp';
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, row.headerBytes);
+      for (const entry of manager.getEntries()) {
+        const out = entry.type === 'message' ? { ...entry, soduworkInherited: true } : entry;
+        fs.writeFileSync(fd, JSON.stringify(out) + '\n');
+      }
+      fs.fsyncSync(fd);
+      row.forkBytes = fs.fstatSync(fd).size;
+    } finally { fs.closeSync(fd); }
+    fs.linkSync(temp, row.file);
+  } finally { fs.unlinkSync(temp); }
+}
+
+async function commit(app, supplied, turns, preferences) {
   const row = find(app, supplied);
   if (row.state !== 'planned') throw denied();
   row.state = 'committing';
   try {
     const sdk = await storageSdk(app);
     find(app, supplied);
+    if (turns !== undefined) {
+      publishFork(sdk, row, turns, preferences);
+      const { bytes, stat } = readOwned(row);
+      row.state = 'committed';
+      row.fileIdentity = { dev: stat.dev, ino: stat.ino, size: stat.size };
+      row.digest = crypto.createHash('sha256').update(bytes).digest('hex');
+      return { id: row.id, file: row.file, committed: true, sha256: row.digest };
+    }
     const owned = readOwned(row);
     if (!owned.bytes.equals(row.headerBytes)) throw denied();
     row.fileIdentity = { dev: owned.stat.dev, ino: owned.stat.ino };

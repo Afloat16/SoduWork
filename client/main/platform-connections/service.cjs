@@ -1,16 +1,23 @@
 'use strict';
+const crypto = require('node:crypto');
 const runtime = require('./runtime.cjs'), lifecycle = require('./account-lifecycle.cjs');
 const profiles = require('./profiles.cjs');
 const feishu = require('./feishu.cjs'), wecomQr = require('./wecom-qr.cjs');
 const wecomAuthError = require('./wecom-auth-error.cjs');
-const CLEAR = { authUrl: '', qrCode: '', userCode: '', expiresAt: 0, phase: '', account: '', conflictId:'' };
+const CLEAR = { authUrl: '', qrCode: '', userCode: '', expiresAt: 0, phase: '', account: '', conflictId:'', authIssue:'' };
+function authFailure(key, error) {
+  // A temporary network failure cannot establish that the grant was revoked.
+  const authIssue = key === 'feishu' && error.authIssue !== 'network' && error.authIssue;
+  return { ...CLEAR, state: authIssue ? 'needs_auth' : 'error', message: error.message, conflictId: error.conflictId || '',
+    ...(authIssue ? { authIssue } : {}), checkedAt: new Date().toISOString() };
+}
 const LOCAL_ONLY = '已断开本机连接；平台侧授权未撤销，需要使用时请重新连接';
 // DWS 1.0.61 allows sixteen minutes for device authorization. Leave one minute
 // for credential persistence and final verification before cancelling its process.
 const DINGTALK_AUTH_TIMEOUT_MS = 17 * 60 * 1000;
 function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult }) {
   const states = new Map(), jobs = new Map(), checks = new Map(), disconnects = new Map(), retiring = new Map();
-  let revision = 0, lastEnvironment = '';
+  let revision = 0, lastEnvironment = '', closed = false;
   const id = (context, key) => [context.environment, key, context.profile.connectionId].join(':');
   const editing = new Set();
   const set = (context, key, patch) => {
@@ -61,7 +68,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       for (const name of jobs.keys()) if (name.startsWith(lastEnvironment + ':')) retire(name, jobs);
       for (const name of checks.keys()) if (name.startsWith(lastEnvironment + ':')) retire(name, checks);
       for (const [name, state] of states) if (name.startsWith(lastEnvironment + ':'))
-        states.set(name, { ...state, ...CLEAR, state: state.disconnectError ? 'error' : 'needs_auth', checkedAt: '' });
+        states.set(name, { ...state, ...CLEAR, state: state.disconnectError ? 'error' : undefined, checkedAt: '' });
       // After account switching, stop only the old environment's local proxy while preserving saved credentials.
       for (const [name, row] of states) if (name.startsWith(lastEnvironment + ':feishu:') && row.scope) {
         try { feishu.closeScope(row.scope); } catch (_) { /* Current owner remains isolated by proxy guard. */ }
@@ -80,7 +87,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
   function readForDisplay(context, key) {
     try { return lifecycle.read(app, key, context.scope); }
     catch (error) {
-      if (key !== 'feishu' || error.code !== lifecycle.INVALID_STATE) throw error;
+      if (error.code !== lifecycle.INVALID_STATE) throw error;
       return { damaged: error.message };
     }
   }
@@ -91,12 +98,21 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     if (profile.draft || JSON.stringify(tags) !== JSON.stringify(profile.tags))
       profiles.write(app, context.identity, key, profile.connectionId, tags, false, profile.generation);
   }
+  // Bind destructive confirmations to the exact account, including reuse of the default slot.
+  function removalToken(profile, saved) {
+    if (profile.draft && !saved.registration && !saved.damaged && !saved.cleanupPending) return '';
+    if (!profile.recorded && !profiles.hasAccountData(app, profile.provider, profile.scope)) return '';
+    return crypto.createHash('sha256').update(JSON.stringify([profile.environment, profile.provider,
+      profile.connectionId, profile.scope, profile.generation, saved.revision, !!saved.damaged])).digest('hex');
+  }
   async function snapshot(context, key, inspected) {
     const info = inspected || await runtime.inspect(app, key);
     await guard(context, key);
     const saved = readForDisplay(context, key);
     const profile = profiles.resolve(app, context.identity, key, context.profile);
     const details = profiles.info(profile);
+    const token = removalToken(profile, saved);
+    if (token) details.removalToken = token;
     if (saved.damaged) return { ok: true, provider: key, ...details, state: 'error', added: true, connected: false,
       disconnected: false, installed: info.status === 'installed', recoveryRequired: true, message: saved.damaged };
     const cached = states.get(id(context, key)) || {};
@@ -108,10 +124,12 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       : saved.connecting && !job ? 'needs_auth'
       : info.status === 'installed' ? (cached.state || 'needs_auth') : 'needs_setup';
     // Installed runtime support does not prove prior account authorization; persist operation history to distinguish first use from expired connections.
-    const added = profile.recorded || !!saved.revision || cached.state === 'connected' || !!cached.account;
+    const added = profile.recorded || !!saved.revision || cached.state === 'connected' || !!cached.account ||
+      (key === 'feishu' && feishu.hasCredential(app, profile.scope));
     return { ok: !disconnectError, provider: key, ...details, label: info.label, version: runtime.provider(key).version, added,
       installed: info.status === 'installed', state, connected: !disconnected && !saved.connecting && state === 'connected',
       disconnected, message: disconnected ? (disconnectError || LOCAL_ONLY) : (cached.message || ''),
+      ...(key === 'feishu' && state === 'needs_auth' && cached.authIssue ? { authIssue: cached.authIssue } : {}),
       ...(disconnectError ? { reason: disconnectError } : {}),
       authUrl: disconnected ? '' : cached.authUrl || '', qrCode: disconnected ? '' : job?.qr && !job.cancelled ? job.qr.read() : '',
       userCode: disconnected ? '' : cached.userCode || '', phase: disconnected ? '' : cached.phase || '',
@@ -125,7 +143,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     const context = prior || await owner(key, true, input), name = id(context, key);
     if (prior) await guard(context, key);
     const saved = readForDisplay(context, key);
-    if (saved.damaged || saved.disconnected || states.get(name)?.disconnectError || jobs.has(name) || editing.has(name) ||
+    if (closed || saved.damaged || saved.disconnected || states.get(name)?.disconnectError || jobs.has(name) || editing.has(name) ||
         disconnects.has(name) || (key !== 'feishu' && unfinished(name).length)) return snapshot(context, key);
     if (checks.has(name)) return checks.get(name).completion;
     const job = { controller: new AbortController(), cancelled: false, command: null };
@@ -135,6 +153,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
         const info = await runtime.inspect(app, key);
         if (info.status !== 'installed') return snapshot(context, key);
         await guard(context, key, saved.revision);
+        if (job.cancelled) return snapshot(context, key, info);
         let result;
         if (key === 'feishu') result = await feishu.restore(app, context.identity, context.scope, safeStorage, identityOf, job.controller.signal, context.profile);
         else {
@@ -155,7 +174,10 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
             : key === 'dingtalk' && afterLogin === true ? '钉钉尚未确认本机登录。请完成网页中的组织授权，再点检查连接。' : '请连接你的平台账号') });
       } catch (error) {
         if (!job.cancelled) {
-          try { await guard(context, key, saved.revision); set(context, key, { ...CLEAR, state: 'error', message: error.message, conflictId:error.conflictId || '', checkedAt: new Date().toISOString() }); }
+          try {
+            await guard(context, key, saved.revision);
+            if (!job.cancelled) set(context, key, authFailure(key, error));
+          }
           catch (_) { /* Discard stale results after disconnect or account switching. */ }
         }
       } finally { if (checks.get(name) === job) checks.delete(name); }
@@ -165,15 +187,24 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
   }
   async function prepare(key, input) {
     const context = await owner(key, false, input), saved = lifecycle.read(app, key, context.scope);
-    set(context, key, { state: 'preparing', message: '正在准备官方运行环境…' });
+    const name = id(context, key);
+    if (closed || saved.cleanupPending || states.get(name)?.disconnectError || jobs.has(name) ||
+        editing.has(name) || disconnects.has(name)) return snapshot(context, key);
+    const pending = set(context, key, { state: 'preparing', authIssue: '', message: '正在准备官方运行环境…' });
     try {
-      await runtime.prepare(app, key); await guard(context, key);
-      if (lifecycle.read(app, key, context.scope).revision === saved.revision)
-        set(context, key, { state: 'needs_auth', message: '运行环境已就绪，请连接账号' });
-      return snapshot(context, key);
-    } catch (error) {
+      const info = await runtime.prepare(app, key) || await runtime.inspect(app, key);
       await guard(context, key);
-      set(context, key, { state: 'error', message: error.message });
+      if (closed || states.get(name) !== pending || lifecycle.read(app, key, context.scope).revision !== saved.revision)
+        throw Error('连接状态已变化，请重新检查');
+      // A provider upgrade can leave valid credentials in the original account directory.
+      states.delete(name);
+      return listedAccount(context, key, info);
+    } catch (error) {
+      if (states.get(name) !== pending) throw error;
+      states.delete(name);
+      await guard(context, key);
+      if (!closed && !states.has(name) && lifecycle.read(app, key, context.scope).revision === saved.revision)
+        set(context, key, { state: 'error', message: error.message });
       throw error;
     }
   }
@@ -229,13 +260,17 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     }
     set(context, key, { ...CLEAR, scope: context.scope, disconnectError: '', state: 'connecting', message: '正在获取官方授权入口…' });
     if (key === 'feishu') {
+      // Only the chat that started this attempt receives its cancellation marker.
+      // A second dialog observing an existing job must not acquire ownership.
+      if (input?.runtime === true) job.authAttemptId = crypto.randomUUID();
       job.completion = Promise.resolve().then(() => feishu.connect(app, context.identity, context.scope,
-        { signal: job.controller.signal, profile: context.profile, progress: patch => {
+        { signal: job.controller.signal, profile: context.profile, onActivated: () => { job.activated = true; }, progress: patch => {
           if (active()) set(context, key, { state: patch.state, phase: patch.phase || '', authUrl: patch.authUrl || '',
             userCode: patch.userCode || '', expiresAt: patch.expiresAt || 0, message: patch.message || '' });
         } }, safeStorage, identityOf)).then(async result => {
         if (!active()) return;
         await guard(context, key, saved.revision);
+        if (!active()) return;
         lifecycle.finish(app, key, context.scope, saved.revision);
         if (result.connected) commit(context, key, result);
         set(context, key, { ...CLEAR, state: result.connected ? 'connected' : 'error', account: result.account || '',
@@ -246,10 +281,11 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
         if (!active()) return;
         try { lifecycle.finish(app,key,context.scope,saved.revision); }
         catch { error = Error('本机连接状态无法保存，请检查目录权限后重试'); }
-        set(context,key,{ ...CLEAR, state:'error', message:error.message, conflictId:error.conflictId || '' });
+        set(context, key, authFailure(key, error));
       })
         .finally(() => { if (jobs.get(name) === job) jobs.delete(name); });
-      return snapshot(context, key);
+      const row = await snapshot(context, key);
+      return job.authAttemptId ? { ...row, authAttemptId: job.authAttemptId } : row;
     }
     job.completion = (async () => {
     try {
@@ -301,22 +337,38 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
   }
   async function cancel(key, input) {
     const context = await owner(key, false, input), name = id(context, key);
-    if (!jobs.has(name)) return snapshot(context, key);
+    const job = jobs.get(name);
+    if (!job || input && Object.hasOwn(input, 'authAttemptId') &&
+        (!job.authAttemptId || job.authAttemptId !== input.authAttemptId)) return snapshot(context, key);
+    // Do not acknowledge a cancellation after the local credential commit.
+    if (job.activated) {
+      await job.completion;
+      return snapshot(context, key);
+    }
     const saved = lifecycle.read(app, key, context.scope);
     retire(name, jobs); revision++;
     lifecycle.finish(app, key, context.scope, saved.revision);
     set(context, key, { ...CLEAR, state: 'needs_auth', message: '已取消本次授权' });
     return snapshot(context, key);
   }
-  async function disconnect(key, input) {
-    const context = await owner(key, true, input), name = id(context, key);
-    if (editing.has(name)) throw Error('正在更新平台账号，请稍后重试');
+  async function disconnect(key, input, remove = false) {
+    const context = await owner(key, !remove, input), name = id(context, key);
+    if (editing.has(name) || (remove && disconnects.has(name))) throw Error('正在更新平台账号，请稍后重试');
     if (disconnects.has(name)) return disconnects.get(name);
+    if (remove) {
+      const { profile } = context;
+      if (!input?.connectionId || !input.removalToken || !profiles.matches(app, context.identity, key, context.scope, profile) ||
+          input.removalToken !== removalToken(profile, readForDisplay(context, key)) ||
+          profiles.resolve(app, context.identity, key, input, true).scope !== context.scope)
+        throw Error('平台账号已变化，请刷新后重新确认卸载');
+      editing.add(name);
+    }
     const work = (async () => {
       // Persist the revocation fence before cleanup so restarts, late success, or cleanup failure cannot reuse old authorization.
       let barrier;
       try {
-        barrier = lifecycle.begin(app, key, context.scope, true, () => feishu.recoverRegistration(app, context.scope, safeStorage));
+        barrier = lifecycle.begin(app, key, context.scope, true,
+          () => feishu.recoverRegistration(app, context.scope, safeStorage, context.profile));
       }
       catch (_) {
         retire(name, jobs); retire(name, checks);
@@ -329,31 +381,72 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       unfinished(name).forEach(stopJob);
       retire(name, jobs); retire(name, checks);
       const pending = unfinished(name);
+      const guardCleanup = async () => {
+        await guard(context, key);
+        const saved = lifecycle.read(app, key, context.scope);
+        if (saved.revision !== barrier.revision || !saved.disconnected || !saved.cleanupPending)
+          throw Error('连接状态已变化，请重新检查');
+      };
       let failure = '';
       try {
         if (key === 'feishu') feishu.closeScope(context.scope);
         // Wait only for authentication requests started by this app; do not stop or retry business tools.
         await waitForJobs(pending);
         if (pending.some(job => job.stopFailed)) throw Error('平台授权程序停止失败，请重试断开');
-        await guard(context, key);
+        await guardCleanup();
         lifecycle.clear(app, key, context.scope);
-        if (key === 'feishu') await feishu.disableRegistration(context.identity, context.scope, () => guard(context, key),
+        if (remove) {
+          if (key === 'feishu') await feishu.removeRegistration(context.identity, context.scope, guardCleanup,
+            barrier.registration, context.profile);
+          await guardCleanup();
+          try { profiles.remove(app, context.identity, key, context.profile, barrier.revision); }
+          catch { throw Error('本机连接配置清理未完成，请检查文件权限后重试卸载'); }
+          states.delete(name);
+          revision++;
+          return { ok: true, removed: true, provider: key, connectionId: context.profile.connectionId };
+        }
+        if (key === 'feishu') await feishu.disableRegistration(context.identity, context.scope, guardCleanup,
           barrier.registration, barrier.recovering, context.profile);
         lifecycle.completeDisconnect(app, key, context.scope, barrier.revision);
-      } catch (error) { failure = error.message || '本机连接清理尚未完成，请重试'; }
+      } catch (error) {
+        failure = error.message || '本机连接清理尚未完成，请重试';
+        if (remove && key === 'feishu' && error.registrationConflict) {
+          // Leave the conflicting Hub row visible for review, including after a restart.
+          try {
+            await guardCleanup();
+            lifecycle.requireRegistrationReview(app, context.scope, barrier.revision);
+          } catch { failure = '无法保存飞书登记冲突状态，请刷新后重试卸载'; }
+        }
+      }
       if (failure) set(context, key, { state: 'error', disconnectError: failure });
       try { return await snapshot(context, key); }
       catch (_) { return { ok: !failure, provider: key, state: failure ? 'error' : 'disconnected', connected: false,
         disconnected: true, message: failure || LOCAL_ONLY, ...(failure ? { reason: failure } : {}) }; }
     })();
     disconnects.set(name, work);
-    try { return await work; } finally { if (disconnects.get(name) === work) disconnects.delete(name); }
+    try { return await work; } finally {
+      if (disconnects.get(name) === work) disconnects.delete(name);
+      if (remove) editing.delete(name);
+    }
   }
+  const uninstall = (key, input) => disconnect(key, input, true);
   async function openAuth(key, input) {
     const context = await owner(key, false, input), cached = states.get(id(context, key));
     if (!jobs.has(id(context, key)) || !cached?.authUrl || (cached.expiresAt && cached.expiresAt <= Date.now()))
       throw Error('授权链接已失效，请重新连接');
     await shell.openExternal(cached.authUrl); return { ok: true };
+  }
+  async function listedAccount(context, key, info) {
+    // A first list may race session restoration. Join the same provider check
+    // instead of reporting an empty in-memory cache as revoked credentials.
+    const name = id(context, key);
+    if (info.status !== 'installed' || states.get(name)?.state || !profiles.hasAccountData(app, key, context.scope))
+      return snapshot(context, key, info);
+    await guard(context, key);
+    if (closed || states.get(name)?.state) return snapshot(context, key, info);
+    if (context.profile.isDefault && runtime.platformScope(app, context.identity, key, true) !== context.scope)
+      throw Error('SoduWork 账号或服务已切换，请重新连接');
+    return refresh(key, context.profile, false, context);
   }
   async function list(key, expectedScope) {
     const context = await owner(key);
@@ -361,7 +454,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     const info = await runtime.inspect(app, key);
     const items = await Promise.all(profiles.ids(app, context.identity, key).map(async connectionId => {
       const profile = profiles.resolve(app, context.identity, key, { connectionId });
-      const row = await snapshot({ ...context, profile, scope: profile.scope }, key, info);
+      const row = await listedAccount({ ...context, profile, scope: profile.scope }, key, info);
       // Challenge URLs and device codes belong only to the active authorization prompt.
       const { authUrl, userCode, qrCode, ...summary } = row;
       return summary;
@@ -388,10 +481,11 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     editing.add(name);
     try {
       const saved = lifecycle.read(app, key, context.scope);
-      if (!context.profile.recorded && !saved.revision && !states.get(name)?.connected)
+      if (!context.profile.recorded && !saved.revision && !states.get(name)?.connected &&
+          !(key === 'feishu' && feishu.hasCredential(app, context.scope)))
         throw Error('当前平台账号不存在或已切换，请重新选择');
       if (key === 'feishu') {
-        const binding = saved.registration || feishu.recoverRegistration(app, context.scope, safeStorage);
+        const binding = saved.registration || feishu.recoverRegistration(app, context.scope, safeStorage, context.profile);
         if (binding) await feishu.updateTags(context.identity, context.scope, context.profile, binding, tags, expected,
           () => guard(context, key));
       }
@@ -406,7 +500,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
     const context = await owner(key, false, input), name = id(context, key);
     if (!input?.draftToken || input.draftToken !== context.profile.generation)
       throw Error('当前平台账号不存在或已切换，请重新选择');
-    if (!context.profile.draft || states.get(name)?.state === 'connected' || lifecycle.read(app, key, context.scope).registration)
+    if (!context.profile.draft || states.get(name)?.state === 'connected' || removalToken(context.profile, readForDisplay(context, key)))
       throw Error('请通过断开连接管理已授权账号');
     if (editing.has(name) || disconnects.has(name)) throw Error('正在更新平台账号，请稍后重试');
     editing.add(name);
@@ -414,7 +508,7 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       retire(name, jobs); retire(name, checks);
       await waitForJobs(unfinished(name));
       await guard(context, key);
-      if (lifecycle.read(app, key, context.scope).registration) throw Error('请通过断开连接管理已授权账号');
+      if (removalToken(context.profile, readForDisplay(context, key))) throw Error('请通过断开连接管理已授权账号');
       if (key === 'feishu') feishu.closeScope(context.scope);
       profiles.discard(app, context.identity, key, context.profile);
       states.delete(name);
@@ -422,21 +516,29 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       return { ok: true };
     } finally { editing.delete(name); }
   }
-  function cli(context, key) {
-    const p = runtime.paths(app, key, context.scope);
-    return JSON.stringify([runtime.node(), runtime.entry(app, key), 'run', '--prefix', p.prefix, '--state', p.account, '--']);
+  const active = new Set();
+  async function cli(context, key, register) {
+    const { revision } = lifecycle.read(app, key, context.scope);
+    const authorize = async () => {
+      await guard(context, key, revision);
+      const current = states.get(id(context, key));
+      if (closed || current?.state !== 'connected' || !current.checkedAt || current.disconnectError ||
+          lifecycle.read(app, key, context.scope).connecting) throw Error('平台授权已变化');
+    };
+    return require('./command-broker.cjs').issue({ app, key, scope: context.scope, authorize, register, active });
   }
-  async function guide(key, input) {
+  const usage = '。仅追加一个 JSON 字符串参数 {"args":["--help"]}，将数组换成官方 CLI 业务参数。' +
+    '无需登录或指定账号，禁止读取凭据。所有命令仍走终端审批。发送、删除或修改数据须由用户授权，回执未知时不要重复执行。';
+  async function guide(key, input, register) {
     if (!Object.hasOwn(runtime.LABELS, key)) return '';
     const context = await owner(key, true, input);
     const checked = await refresh(key, input, false, context);
     await guard(context, key);
     if (!checked.connected) throw Error('请先在「插件 → 连接器 → 平台账号」完成连接账号；' + (checked.message || ''));
     if (key === 'feishu') return '飞书连接由当前账号的连接器页面管理，仅使用本轮授权的 ' + checked.registrationName + ' MCP。凭据不在聊天中填写。';
-    return '本轮 ' + runtime.LABELS[key] + ' 已准备并检查当前账号。CLI 固定前缀参数数组：' + cli(context, key) +
-      '。在此数组后追加官方 CLI 参数，按 argv 调用。不要更换账号目录、安装依赖或重新登录；具体业务仍按当前用户授权执行。';
+    return '本轮 ' + runtime.LABELS[key] + ' CLI 业务命令前缀数组：' + await cli(context, key, register) + usage;
   }
-  async function conversationGuide(expectedScope, selected) {
+  async function conversationGuide(expectedScope, selected, register) {
     if (selected === null) return '';
     const guides = [];
     for (const key of ['wecom', 'dingtalk']) {
@@ -445,19 +547,20 @@ function create({ app, identityOf, safeStorage, shell }, { loginHint, authResult
       if (context.account !== expectedScope) return '';
       const cached = states.get(id(context, key)), saved = lifecycle.read(app, key, context.scope);
       if (saved.disconnected || saved.connecting || cached?.disconnectError || cached?.state !== 'connected' || !cached.checkedAt) continue;
-      guides.push(runtime.LABELS[key] + '：当前账号此前已完成连接，实际权限和有效性以官方 CLI 返回为准。固定前缀参数数组：' + cli(context, key) +
-        '。追加官方 CLI 参数并按 argv 执行；先按需查看 --help / 命令元数据，不猜测接口。所有命令走当前终端审批。不要更换账号目录、安装依赖、自动登录或读取凭据。连接本身不授予消息发送、删除或修改业务数据的权限；仅执行用户授权的操作，回执未知时不要自动重试写入。');
+      guides.push(runtime.LABELS[key] + ' CLI 业务命令前缀数组：' + await cli(context, key, register) + usage);
       await guard(context, key);
     }
     return guides.join('\n');
   }
   function close() {
+    closed = true;
+    for (const cleanup of active) cleanup();
     for (const job of jobs.values()) stopJob(job);
     for (const job of checks.values()) stopJob(job);
     for (const pending of retiring.values()) for (const job of pending) stopJob(job);
     jobs.clear(); checks.clear(); retiring.clear(); feishu.closeAll(); revision++;
   }
-  return { status, refresh, prepare, connect, cancel, disconnect, openAuth, list, create: createConnection, update, discard,
+  return { status, refresh, prepare, connect, cancel, disconnect, uninstall, openAuth, list, create: createConnection, update, discard,
     guide, conversationGuide, close, revision: () => revision };
 }
 module.exports = { create };

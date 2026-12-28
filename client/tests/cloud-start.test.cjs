@@ -12,6 +12,12 @@ async function fixture(t) {
   const requests = [], views = [];
   const request = async (_identity, route, options = {}) => {
     requests.push(route);
+    if (route === '/cloud-conversations?limit=1') return { ok: true, chats: [], supportsHistoryHide: true };
+    if (route === '/cloud-conversations/task1/hide') {
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { ref: 'run1' });
+      return { ok: true, hidden: true, taskId: 'task1' };
+    }
     if (route.startsWith('/cloud-conversations/')) {
       const config = JSON.parse(options.body.get('options'));
       const files = options.body.getAll('files');
@@ -52,6 +58,18 @@ async function fixture(t) {
     lose: () => { lost = true; }, switchUser: () => { current = account('bob'); }, finish: () => { status = 'completed'; },
     holdStatus: () => { let release; statusWait = new Promise(resolve => { release = resolve; }); return () => { release(); statusWait = null; }; } };
 }
+test('deleting a direct cloud start before first sync verifies completion and hides it for this account', async t => {
+  const f = await fixture(t), cloud = f.controller();
+  const { sessionId } = await cloud.start({ requestId: crypto.randomUUID(), agentId: 'pi', text: 'First turn' });
+  assert.equal(await cloud.resolveDeleteAlias(sessionId), sessionId);
+  await assert.rejects(cloud.forget(sessionId, { accountWide: true }), /仍在执行/);
+  assert.ok(!f.requests.includes('/cloud-conversations/task1/hide'));
+  f.finish();
+  assert.equal((await cloud.forget(sessionId, { accountWide: true })).ok, true);
+  assert.equal(f.requests.filter(route => route === '/cloud-conversations/task1/hide').length, 1);
+  assert.deepEqual((await f.controller().history()).chats, []);
+});
+
 for (const runtime of catalog.runtimes()) test(runtime.id + ': starts in cloud without local execution and reopens exactly once', async t => {
   const f = await fixture(t), cloud = f.controller();
   const input = { requestId: crypto.randomUUID(), agentId: runtime.id, text: 'Calculate 17 + 25', model: runtime.modelMode === 'account' ? '' : 'model1',

@@ -32,6 +32,13 @@ function fixture(loadHistory, { authenticated = true } = {}) {
   return { history, ctx, api, ids: () => Array.from(ctx.chatItems, row => row.id) };
 }
 
+test('Hub dispatch is active and both cancellation spellings are stopped', () => {
+  const { history } = fixture();
+  assert.equal(history.chatState({ state: 'dispatching' }), 'starting');
+  for (const state of ['interrupted', 'cancelled', 'canceled'])
+    assert.equal(history.chatState({ state }), 'stopped');
+});
+
 let cloud, copy;
 test.before(async () => {
   // Build the alias through the same authenticated directory/projector path

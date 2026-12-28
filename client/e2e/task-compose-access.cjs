@@ -115,8 +115,8 @@ if (typeof electron === 'string') {
     } else {
       assert.equal(typeof first.webContents?.executeJavaScript, 'function', 'full task must use native confirmation');
       await until(() => js(first, 'Boolean(document.querySelector("#consentAllow"))'), 'native consent renderer');
-      assert.equal(await js(first, 'document.querySelector("#consentAllow").disabled'), true);
-      await click(first, '.acknowledgement'); await click(first, '#consentAllow');
+      assert.equal(await js(first, 'document.querySelector("#consentAllow").disabled'), false);
+      await click(first, '#consentAllow');
       await until(() => js(owner, 'last?.ok'), 'full task runtime');
       assert.equal(fixture.handle.snapshot().accessPolicy.mode, 'full');
       assert.equal(await js(owner, 'document.querySelector("#actual").textContent'), '完全访问');

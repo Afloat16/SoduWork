@@ -21,6 +21,9 @@ test('maker rejects invalid transports, mixed settings, aliases and unsafe porta
   for (const row of [
     { ...http(), type: 'sse' }, { ...http(), type: 'stdio' }, { ...http(), env: {} },
     { ...http(), command: 'node' }, { ...http(), extraAuth: {} }, { ...http(), headers: { Host: 'private' } },
+    ...['LOGIN', ' login ', 'https://fixture.invalid/login', null, ['login'], { flow: 'login' }].map(authHint => ({ ...http(), authHint })),
+    { command: 'soduwork-connector', args: ['postgres'], authHint: 'login' },
+    { command: 'node', authHint: 'static' },
     { ...http(), headers: { Authorization: '', authorization: '' } },
     { ...http(), enabledTools: [], enabled_tools: ['read'] },
     { ...http(), toolTimeoutSeconds: 10, tool_timeout_sec: 20 },
@@ -36,6 +39,49 @@ test('maker rejects invalid transports, mixed settings, aliases and unsafe porta
   }
   for (const name of ['__proto__', 'constructor', '../outside', 'a/b', 'a\\b', 'CON', 'name.', ' fixture', 'e\u0301']) {
     input(f, http(), name); assert.throws(() => maker.prepare(f.input, out)); assert.equal(fs.existsSync(out), false);
+  }
+});
+
+test('packaged HTTP maker preserves login requirements without fabricating authorization or leaking credentials', t => {
+  const f = fixture(t), plugin = personal.get(f.app, personal.MCP_STUDIO_ID);
+  const materialized = resources.materialize(plugin.localDraft.resources, f.root, 'maker');
+  const tool = require(path.join(materialized.directory, 'references/mcp-studio/scripts/mcp-config.cjs'));
+  const guide = fs.readFileSync(path.join(materialized.directory, 'references/mcp-studio/SKILL.md'), 'utf8');
+  for (const text of [plugin.localDraft.instructions, guide]) {
+    assert.match(text, /authHint/);
+    assert.match(text, /不能仅凭 Bearer 或 JWT/);
+    assert.match(text, /Hub 已批准的授权策略/);
+    assert.match(text, /不得承诺.*自动续期|不要.*承诺自动续期/);
+  }
+  for (const [suffix, fields] of [['unknown', {}], ['static', { authHint: 'static' }], ['login', { authHint: 'login' }]]) {
+    input(f, { ...http(), ...fields, headers: { ...http().headers, 'X-API-Key': 'another-private-value' } });
+    const output = path.join(f.root, suffix);
+    const report = tool.prepare(f.input, output);
+    assert.equal(report.connectionTested, false);
+    assert.equal(report.requiredCredentials.length, 2);
+    const bytes = fs.readFileSync(path.join(output, 'mcp-config.json'));
+    const row = JSON.parse(bytes).mcpServers.fixture;
+    assert.deepEqual(row.headers, { Authorization: '', 'X-API-Key': '' });
+    assert.equal(row.enabled, false);
+    assert.equal(row.authHint, fields.authHint);
+    const draft = require('../main/conversation/connector-draft.cjs').prepare(bytes);
+    assert.equal(draft.summary.authHint, fields.authHint);
+    assert.equal(Object.hasOwn(JSON.parse(draft.text).mcpServers.fixture, 'authHint'), false);
+    if (fields.authHint === 'login') assert.match(report.nextSteps.join(' '), /未验证登录或自动续期/);
+  }
+});
+
+test('portable plugins cannot downgrade a login requirement and retain the static template schema', t => {
+  const f = fixture(t), output = path.join(f.root, 'plugin');
+  fs.writeFileSync(f.metadata, JSON.stringify(metadata));
+  input(f, { ...http(), authHint: 'login' });
+  assert.throws(() => maker.bundle(f.input, f.metadata, output), /需要登录/);
+  assert.equal(fs.existsSync(output), false);
+  input(f, { ...http(), authHint: 'static' });
+  const report = maker.bundle(f.input, f.metadata, output);
+  const expected = structuredClone(maker.normalize({ mcpServers: { fixture: http() } }).servers.fixture);
+  for (const file of ['mcp-config.json', report.resources[0].path]) {
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, file), 'utf8')).mcpServers.fixture, expected);
   }
 });
 

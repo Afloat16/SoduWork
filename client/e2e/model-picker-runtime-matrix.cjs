@@ -40,8 +40,9 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until, search }
     ComposeModelPicker.resetNewDraft()`);
   const present = selector => js(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
   const value = () => js('ComposeModelPicker.value()');
-  async function list() {
+  async function list(direct = false) {
     if (!await present('#cpModelPop.show')) await click('#cpModelBtn');
+    if (direct) assert.equal(await present('#cpModelPop.show [data-native-list], #cpModelPop.show [data-native-back]'), false);
     if (await present('#cpModelPop.show [data-native-list]')) await click('[data-native-list]');
   }
   const rows = [];
@@ -56,7 +57,8 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until, search }
       const reads = await js('matrixReads');
       assert.equal(reads.includes('enterprise'), managed);
       assert.equal(reads.includes('account:' + id), Boolean(vendor));
-      await list();
+      const direct = !vendor && runtime.managedProvider && !runtime.managedReasoning?.length;
+      await list(direct);
       const team = '[data-model="gpt-5.4"][data-model-provider="team-b"]';
       assert.equal(await present(team), managed);
       const personal = '[data-model="local:model-77777777777777777777777777777777"]';
@@ -95,6 +97,7 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until, search }
         await js(`document.querySelector(${JSON.stringify(team)}).focus();ComposeModelPicker.refresh(true)`);
         assert.equal(await js('document.activeElement.getAttribute("data-model-provider")'), 'team-b');
         await click(team);
+        if (direct) assert.equal(await present('#cpModelPop.show'), false, id + ' closes after choosing a managed model');
         assert.equal((await value()).modelName, 'gpt-5.4');
         assert.equal((await value()).providerId, 'team-b');
         if (runtime.managedReasoning || id === 'pi') {

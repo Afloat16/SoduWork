@@ -61,7 +61,7 @@ if (typeof electron === 'string') {
       window.SoduWorkAPI={hubBase:()=>hub,clientAuthSnapshot:()=>({clientId:'fixture-device',user}),clientAuthPolicy:async()=>{policyReads++;return policy;},clientAccountAction:async()=>{saved++;return {ok:true};}};
       window.gate=document.querySelector('#gate');window.view=EmailAuth.mount(gate,{api:()=>SoduWorkAPI,retry(){},success(){}});view.setPolicy(policy);SoduWorkI18n.setLocale('zh-CN');void 0;`);
     await tick();
-    assert.equal(await js("document.querySelectorAll('[data-auth-language] option').length"), 4);
+    assert.equal(await js("document.querySelectorAll('[data-auth-language]').length"), 0);
     await shot('login-zh');
     await js("document.querySelector('#soduWorkAuthAccount').value='draft@example.test';document.querySelector('#soduWorkAuthPassword').value='fixture-password';");
     await click('.ac-auth-footer [data-legal="terms"]');
@@ -84,7 +84,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('saved'), 0);
     record('each anonymous link opens its own document; chapter lists are inert, text scrolls and closing restores input and focus');
     for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
-      await js(`document.querySelector('[data-auth-language]').value=${JSON.stringify(locale)};document.querySelector('[data-auth-language]').dispatchEvent(new Event('change'));`); await tick();
+      await js(`SoduWorkI18n.setLocale(${JSON.stringify(locale)});void 0;`); await tick();
       assert.equal(await js('SoduWorkI18n.getLocale()'), locale);
       await click('.ac-auth-footer [data-legal="privacy"]');
       assert.equal(await js("document.querySelectorAll('.ac-legal-tabs,[data-document]').length"), 0);
@@ -109,7 +109,7 @@ if (typeof electron === 'string') {
     await js("view.setPolicy({...policy,requiredConsentVersions:{terms:'v3',privacy:'v2'}});");
     assert.equal(await js("document.querySelector('#acConsent').checked"), false);
     record('translation choice and UI changes never accept documents; new required revisions clear stale consent');
-    await js("view.setPolicy(policy);SoduWorkI18n.setLocale('en-US');"); await tick(); await click('.ac-auth-footer [data-legal="terms"]');
+    await js("view.setPolicy(policy);SoduWorkI18n.setLocale('en-US');"); await tick(); await click('[data-auth-consent] [data-legal="terms"]');
     for (const width of [1080, 360]) {
       win.setContentSize(width, 780); await tick();
       assert.equal(await js("(()=>{const d=document.querySelector('.ac-legal .ac-dialog'),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1})()"), true);

@@ -41,6 +41,25 @@
   }
 
   /* Receive invalidations. */
+  // The IPC notice can arrive before Chromium updates the overlay's storage.
+  // Read the latest selection, never a queued older value, without saving it again.
+  global.addEventListener('storage', event => {
+    const host = global.CompanionHost;
+    if (event.key !== LS_CFG || event.storageArea !== global.localStorage ||
+        !host || typeof Store === 'undefined' || !Store._cfg || typeof refreshPetAppearance !== 'function') return;
+    const id = _read(LS_CFG, '{}')?.petStyleId;
+    const item = id && global.CompanionRegistry?.get(id);
+    if (!item) return;
+    // A failed window effect may have interrupted pullCfg after its merge.
+    if (id === Store._cfg.petStyleId) {
+      if (!Store._cfg.petVisible || document.hidden || host.nativeVisible === false) return;
+      const mounted = item.renderer === 'static' ? document.getElementById('pet')?.dataset.companionId : host.activeId;
+      if (id === mounted) return;
+    }
+    Store._cfg.petStyleId = id;
+    refreshPetAppearance();
+  });
+
   /*
    * Reload and reapply configuration. Capture the prior skin ID before merging so its
    * injected variables can be removed.
@@ -57,7 +76,7 @@
     const prevSkinId = Store._cfg._lastSkinId;
     const prevShortcuts = JSON.stringify(Store._cfg.shortcutBindings);
     const prevShortcutVersion = Store._cfg.shortcutBindingsVersion;
-    Object.assign(Store._cfg, incoming);
+    (global.SoduWorkStoreLifecycle?.mergeCfg || Object.assign)(Store._cfg, incoming);
     const c = Store._cfg;
     if (prevShortcuts !== JSON.stringify(c.shortcutBindings) || prevShortcutVersion !== c.shortcutBindingsVersion) {
       global.ShortcutSettings?.reloadBindings?.();
@@ -76,12 +95,15 @@
     /* Guard window-specific helpers so each renderer applies only its own effects. */
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyScale === 'function') applyScale(c.uiScale);
+    global.RequirementsBoard?.syncGanttDensity();
     if (typeof applyFontScale === 'function') applyFontScale(c.fontScale);
     if (typeof applyPetVisible === 'function') applyPetVisible();
     if (typeof applyDockVisible === 'function') applyDockVisible();
     if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
     if (typeof renderPetSVG === 'function') renderPetSVG(c.gender);
     if (typeof updatePet === 'function') updatePet();
+    global.CompanionHost?.sync?.();
+    global.refreshCompanionSettings?.();
     if (typeof render === 'function') render();
     if (typeof applyRemind === 'function') applyRemind();
     if (typeof applyShape === 'function') applyShape();
@@ -226,12 +248,7 @@
   function routeToWorkWindow(panel, extra) {
     /* The main workspace owns business detail pages so users keep navigation context.
        Only terminal tools and task creation remain separate native windows. */
-    const standalone = panel === 'console' || panel === 'multi' ||
-                       panel === 'add';
-
-
-
-
+    const standalone = panel === 'console' || panel === 'add';
 
     if (!standalone && (global.__deskPanel === 'workspace' || global.__deskPanel === 'preferences') && global.WorkspaceHost) {
       global.WorkspaceHost.open(panel, extra || {});
@@ -264,10 +281,6 @@
   global.openAddEntry = function () {
     if (routeToWorkWindow('history', { createRequirement: true })) return;
     return global.WorkEntrySheet?.openTask({ source: '需求池', requirement: true, saveOnly: true, triageStage: 'intake' });
-  };
-  /* Open the multi-terminal console in a separate native window. */
-  global.openMultiEntry = function () {
-    if (!routeToWorkWindow('multi') && typeof openMultiConsole === 'function') openMultiConsole();
   };
   global.openNoticeEntry = function () {
     if (!routeToWorkWindow('notices') && typeof openNoticePanel === 'function') openNoticePanel();
@@ -344,36 +357,23 @@
     if (!routed && typeof openTaskCenter === 'function') openTaskCenter();
     else if (!routed && typeof openHistoryBoard === 'function') openHistoryBoard();
   };
-  /* Employees and leaders read work briefs in the client; administration manages their rules. */
-  global.openBriefsEntry = function (extra) {
-    if (!routeToWorkWindow('briefs', extra || {}) && typeof openBriefsPanel === 'function') {
-      openBriefsPanel(extra || {});
-    }
-  };
-  /* Keep team and inbox entry points and redirect legacy daily reports to work briefs. */
-  global.openTeamEntry = function (entry) {
-    const e = entry || 'team';
-    if (e === 'daily') {
-      global.openBriefsEntry({ period: 'daily', scope: 'mine' });
-      return;
-    }
-    if (!routeToWorkWindow(e, { teamEntry: e }) && typeof openTeamPanel === 'function') {
-      openTeamPanel({ entry: e });
-    }
-  };
 
   /* Synchronize desktop visibility preferences with the main process. */
   /*
    * cfg owns dock, pet, and tray visibility. Report changes to the main-process startup
    * cache; tray actions update and persist cfg through the same broadcast flow.
    */
-  function reportFlags() {
+  function reportFlags(editedFields = []) {
     try {
       if (!(global.soduWorkAPI && soduWorkAPI.reportDeskFlags)) return;
       const c = (typeof Store !== 'undefined' && Store._cfg) || {};
-      soduWorkAPI.reportDeskFlags({
-        dock: c.dockVisible === true, pet: c.petVisible === true, tray: c.trayVisible !== false,
-      });
+      const flags = {
+        dock: c.dockVisible === true && c.tasksOn !== false, pet: c.petVisible === true, tray: c.trayVisible !== false,
+      };
+      // Startup, hydration and tray echoes are snapshots, not requests to reopen a panel.
+      if (flags.pet && editedFields.includes('petVisible')) flags.enableWidget = 'pet';
+      if (flags.dock && editedFields.includes('dockVisible')) flags.enableWidget = 'dock';
+      soduWorkAPI.reportDeskFlags(flags);
     } catch (e) { /* Browser previews have no main process or tray. */ }
   }
 
@@ -383,13 +383,15 @@
       /index\.html|desk\.html/.test(location.pathname)) {
     soduWorkAPI.onDeskFlags((f) => {
       if (typeof Store === 'undefined' || !Store._cfg) return;
-      if ('dock' in f) Store._cfg.dockVisible = !!f.dock;
+      if ('dock' in f) { Store._cfg.dockVisible = !!f.dock; Store._cfg.tasksOn = true; }
       if ('pet' in f) Store._cfg.petVisible = !!f.pet;
       if ('tray' in f) Store._cfg.trayVisible = !!f.tray;
       if (typeof saveCfg === 'function') saveCfg();
       if (typeof applyPetVisible === 'function') applyPetVisible();
       if (typeof applyDockVisible === 'function') applyDockVisible();
       if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
+      global.CompanionHost?.sync?.();
+      global.refreshCompanionSettings?.();
     });
   }
   /* Report authoritative preferences on startup to refresh the main-process cache. */
@@ -398,7 +400,7 @@
   global.WinSync = {
     push: push,
     reportFlags: reportFlags,
-    pushCfg: () => { push('cfg'); reportFlags(); },
+    pushCfg: editedFields => { push('cfg'); reportFlags(editedFields); },
     pushNotices: () => push('notices'),
     pushTeamCap: () => push('teamcap'),
     pushTasks: () => push('tasks'),

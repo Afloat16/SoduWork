@@ -694,3 +694,20 @@ test('cloud timer ignores an old local submit and resets for the authoritative r
     assert.match(view.metricsHtml(false), /data-thinking-elapsed>未记录</);
   } finally { view.stopThinkingClock(); Date.now = originalNow; }
 });
+
+test('device-only continuation stays editable across incomplete, missing and unresolved history', () => {
+  for (const reasonCode of ['HISTORY_INCOMPLETE', 'HISTORY_UNRESOLVED_TOOLS', 'HISTORY_TOO_LARGE',
+    'NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNCONFIRMED_USER_TAIL', 'RUNNER_HISTORY_BUSY', undefined]) {
+    const snap = { localReplica: true, execution: { readOnly: true, canForkOnDevice: true, canContinueOnDevice: false },
+      historyRecovery: { reasonCode, bodyMissing: !reasonCode, incomplete: true } };
+    assert.equal(status.canSendHistoryDraft(snap), true);
+    const view = status.createThinking(() => ({ ref: 'preview', sessionId: 'device', snap }));
+    assert.match(view.statusHtml(false), /发送后将在新对话中继续/);
+    if (!reasonCode) assert.match(view.statusHtml(false), /仅使用当前输入.*data-session-retry/);
+    if (reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL') assert.match(view.statusHtml(false), /避免重复发送/);
+    assert.doesNotMatch(view.statusHtml(false), /仅可查看/);
+    assert.equal(status.canSendHistoryDraft({ ...snap, cloudHandoff: { canSend: false } }), false);
+    assert.equal(status.canSendHistoryDraft({ ...snap, openBlocked: true }), false);
+    assert.equal(status.canSendHistoryDraft({ ...snap, execution: { ...snap.execution, canContinueOnDevice: true } }), false);
+  }
+});

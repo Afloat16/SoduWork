@@ -37,7 +37,7 @@
   },
   "mcp-studio": {
     "name": "MCP 快速配置",
-    "description": "在对话中创建、检查 MCP 配置，交付导入文件，指导客户端测试和公司共享。"
+    "description": "在对话中创建、检查 MCP 配置，交付导入文件，指导客户端测试和本机使用。"
   },
   "meeting-to-action": {
     "name": "会议到行动",

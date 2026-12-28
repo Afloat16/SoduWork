@@ -6,11 +6,14 @@
 <title>SoduWork · 桌面任务助手</title>
 <!-- Theme variables. -->
 <link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="theme/buttons.css">
 <!-- Component styles. -->
 <link rel="stylesheet" href="components/pet/pet.css">
+<link rel="stylesheet" href="components/pet/companion.css">
 <link rel="stylesheet" href="components/panels/feedback-toast.css">
 <!-- Panel styles load in cascade order. -->
 <link rel="stylesheet" href="components/panels/panels-base.css">
+<link rel="stylesheet" href="components/pet/companion-menu.css">
 <link rel="stylesheet" href="components/panels/im-remote.css">
 <link rel="stylesheet" href="components/panels/panels-session-memory.css">
 <link rel="stylesheet" href="components/panels/agent-brand.css">
@@ -49,11 +52,10 @@
 <link rel="stylesheet" href="components/panels/task-trace-rail-view.css">
 <link rel="stylesheet" href="components/panels/task-evolution-view.css">
 <link rel="stylesheet" href="components/panels/panels-desk-session.css">
-<link rel="stylesheet" href="components/panels/panels-aidesk-control.css">
-<link rel="stylesheet" href="components/panels/panels-aidesk-office.css">
 <link rel="stylesheet" href="components/panels/panel-forms.css">
 <link rel="stylesheet" href="components/settings/client-update-view.css">
 <link rel="stylesheet" href="components/panels/panels.css">
+<link rel="stylesheet" href="components/panels/empty-state.css">
 <link rel="stylesheet" href="components/panels/panels-forward-plugin.css">
 <!-- Load shared cursor policy after component styles so it takes precedence. -->
 <link rel="stylesheet" href="theme/cursor.css">
@@ -73,7 +75,7 @@
   // Send a heartbeat immediately, then every two seconds.
   window.soduWorkAPI.sendHeartbeat();
   setInterval(function(){
-    try{window.soduWorkAPI.sendHeartbeat();}catch(e){}
+    try{window.soduWorkAPI.sendHeartbeat(window.CompanionHost?.nativeVisible);}catch(e){}
   },2000);
 })();
 </script>
@@ -99,7 +101,8 @@
     </div>
     <svg class="pet-svg" id="petSvg" viewBox="0 0 120 120"></svg>
     <!-- SoduWork action art is inserted and controlled by soduwork-pet-skin.js. -->
-    <span class="pet-unread-badge" id="petUnreadBadge" aria-hidden="true" hidden></span>
+    <button type="button" class="sw-btn pet-action-badge" id="petActionBadge" aria-label="查看待办" title="查看待办" hidden>?</button>
+    <button type="button" class="sw-btn pet-unread-badge" id="petUnreadBadge" aria-label="通知" title="通知" hidden></button>
   </div>
   <div class="pet-bubble" id="petBubble"></div>
   <div class="edge-dock" id="edgeDock" title="桌面快捷导航"></div>
@@ -108,7 +111,7 @@
   <!-- The skin shortcut reuses overflow-menu styling and interactive-region registration with its own row layout. -->
   <div class="dock-more dock-skin" id="dockSkin"></div>
   <div class="ctx-menu" id="ctxMenu"></div>
-  <!-- Settings, skin management, and team pages live in desk.html. Route through win-bridge Entry functions so opening them does not release the desktop overlay's always-on-top state. -->
+  <!-- Settings, skin management, and inbox pages live in desk.html. Route through win-bridge Entry functions so opening them does not release the desktop overlay's always-on-top state. -->
   <!-- Requirement creation lives in the native workspace window rather than a desktop-overlay mask. -->
 </div>
 <!-- Load scripts in dependency order. -->
@@ -158,12 +161,17 @@
 <script src="core/i18n.js"></script>
 <script src="core/user.js"></script>
 <script src="core/skin-registry.js"></script>
+<script src="components/pet/companion-registry.js"></script>
+<script src="components/companion-3d/adapter.js"></script>
+<script src="components/pet/companion-renderer.js"></script>
+<script src="components/pet/companion-behavior.js"></script>
 <script src="core/electron.js"></script>
 <script src="core/drag.js"></script>
 <!-- Load the routing and state-invalidation bridge in both windows. -->
 <script src="core/win-bridge.js"></script>
 <script src="core/notifications.js"></script>
 <script src="core/task-conversation-navigation.js"></script>
+<script src="components/skin-manager/skin-art.js"></script>
 <script src="components/pet/characters.js"></script>
 <script src="components/pet/pet-ui.js"></script>
 <!-- The desktop dock owns shortcuts, positioning, and dragging independently of pet animation. -->
@@ -214,6 +222,7 @@
 <script src="components/requirements/requirement-fields.js"></script>
 <script src="components/panels/work-entry-sheet.js"></script>
 <script src="components/panels/panels-misc.js"></script>
+<script src="components/pet/companion-menu.js"></script>
 <script src="components/panels/message-follow-up.js"></script>
 <script src="components/panels/panels-desk.js"></script>
 <script src="components/panels/panels-schedules-methods.js"></script>
@@ -247,6 +256,7 @@
 <script src="components/panels/capability-art.js"></script>
 <script src="components/panels/panels-capability-plugins.js"></script>
 <script src="components/panels/panels-capability-directory.js"></script>
+<script src="core/connector-setup.js"></script>
 <script src="components/panels/connector-config.js"></script>
 <script src="components/panels/connector-auth.js"></script>
 <script src="components/panels/connector-editor.js"></script>
@@ -268,15 +278,14 @@
 <script src="components/panels/cloud-environment-setup.js"></script>
 <script src="components/panels/custom-agents.js"></script>
 <script src="components/panels/panels-codeacct.js"></script>
-<!-- Load execution narrative after panels-desk.js because it reads _deskData and _deskTaskId lexical bindings. -->
-<script src="components/panels/panels-desk-agent.js"></script>
-<script src="components/panels/panels-aidesk-office.js"></script>
 <script src="components/shared/execution-tool-args.js"></script>
 <script src="components/panels/task-execution-stream.js"></script>
 <script src="components/panels/panels.js"></script>
-<!-- Keep the shared skin model here for theme changes and remote commands. Skin grids, terminals, team views, and Gantt UI load in the workspace. -->
+<!-- Keep the shared skin model here for theme changes and personal preference sync. Skin grids, terminals, inbox views, and Gantt UI load in the workspace. -->
 <script src="components/skin-manager/skin-model.js"></script>
 <script src="components/pet/soduwork-pet-skin.js"></script>
+<script src="components/pet/companion-host.js"></script>
+<script src="components/pet/companion-activity.js"></script>
 <!-- Load settings helpers in both windows because scale, font, visibility, and workRoot are shared effects despite workspace-only form DOM. -->
 <script src="components/settings/access-preferences.js"></script>
 <script src="components/settings/client-update-view.js"></script>

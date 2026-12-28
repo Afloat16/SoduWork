@@ -168,7 +168,12 @@ test('automation editor keeps model selection independent from the chosen Agent'
   await run(ctx, '_schLoadExecutionAgents({})');
   const piModels = run(ctx, '_schModelFieldHtml("", "local:pi")');
   assert.ok(piModels.indexOf('local:model-0123456789abcdef0123456789abcdef') < piModels.indexOf('soduwork-prd-large'));
-  assert.match(piModels, /glm5\.2 · 自己模型 · 本机/);
+  assert.match(piModels, />glm5\.2<\/option>/);
+  assert.doesNotMatch(piModels, /自己模型| · 本机/);
+  const labelFor = label => run(ctx, '_schNormalizeLocalModelOptions(' +
+    JSON.stringify({ usable: [{ ...localModel, label }] }) + ')[0].label');
+  assert.equal(labelFor('Custom display name'), 'Custom display name');
+  assert.equal(labelFor('  '), localModel.modelName);
   assert.match(run(ctx, '_schModelFieldHtml("", "local:pi")'), /selected/);
   // Native catalogs load only when that substrate is selected.
   await run(ctx, '_schLoadNativeModelOptions(_schAgents.filter(item => item.id === "local:codex"))');

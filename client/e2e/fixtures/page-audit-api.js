@@ -24,17 +24,14 @@
     cloudEnvironments: {environments: [], permissions: {canCreate: true}},
     listLibrary: {items: [], folders: [], total: 0},
     getLibraryStorageStatus: {local: {available: true}, minio: {configured: true, available: true}},
-    getTeamCapability: {canManage: true, teamModuleVisible: true, assigned: true, meId: 'fixture-user', meName: 'Fixture User'},
-    getTeam: {members: [], canManage: true, organizations: [], orgs: []},
-    getTeamTasks: {tasks: [], members: []},
-    getTeamInbox: {items: []},
+    getTeamCapability: {canManage: true, assigned: true, meId: 'fixture-user', meName: 'Fixture User'},
+    getTeamInbox: {items: [], members: []},
     getProjects: [], getTasks: [], listRepos: [], listTeammates: [],
     listSchedules: [], listScheduleTemplates: [], listScheduleRuns: [],
     mateMessages: {items: []},
     pluginAudienceCandidates: {users: [], teams: []},
     teamMates: [], myUsage: {days: 30, summary: {}, bySource: [], byAgent: [], trend: [], recent: [], quality: {}},
-    getWorkReports: {period: {label: 'Today', isCurrent: true}, capability: {canManage: true}, personal: {hasMaterial: false}, team: {}},
-    getConfig: {}, getAiDesks: {desks: [], tasks: []}, aiDesks: {desks: [], tasks: []},
+    getConfig: {},
   };
   global.fixtureData = rows;
   global.fixtureApiCall = async (key, ...args) => {
@@ -44,18 +41,19 @@
     if (key === 'getTasks') return plain(fixtureTasks);
     if (key === 'getTask') return plain(fixtureTasks.find(t => t.id === args[0]) || null);
     if (key in rows) return plain(rows[key]);
-    return {ok: true, items: [], skills: [], enabled: [], schedules: [], runs: [], agents: [], desks: []};
+    return {ok: true, items: [], skills: [], enabled: [], schedules: [], runs: [], agents: []};
   };
   global.fixtureInstallApi = () => {
+    const clientAuthSnapshot = () => ({state: 'active', user: {id: 'fixture-user'}});
     global.SoduWorkAPI = new Proxy({
       online: true, clientId: 'fixture-device',
       taskStorageKey: () => fixtureOwner,
-      clientAuthSnapshot: () => ({state: 'active'}),
+      clientAuthSnapshot,
     }, {get: (target, key) => key in target ? target[key] : (...args) => fixtureApiCall(key, ...args)});
     global.initData = async () => {
       tasks = fixtureTasks; Store._tasks = fixtureTasks; Store._taskState = 'ready';
       Store._startupPromise = Promise.resolve();
-      dispatchEvent(new CustomEvent('soduwork-device-auth', {detail: {state: 'active', user: {id: 'fixture-user'}}}));
+      dispatchEvent(new CustomEvent('soduwork-device-auth', {detail: clientAuthSnapshot()}));
     };
     global.__teamCap = plain(rows.getTeamCapability);
     addEventListener('soduwork-workspace-ready', () => {global.fixtureReady = true;});
@@ -78,7 +76,7 @@
     workPreview: {destroy: empty, occlude: empty, onNavigate: () => noop, onNavigation: () => noop, onComposerRefresh: () => noop, hide: empty},
     fileOpen: {list: empty, ack: empty, onPending: () => noop},
     recentWorkspace: {get: empty},
-    accessPreferences: {get: async () => ({ok: true, mode: 'standard'}), onChanged: () => noop},
+    accessPreferences: {get: async () => ({ok: true, mode: 'standard', revision: 0}), onChange: () => noop},
     getDefaultWorkRoot: async () => 'D:/isolated/page-audit',
     deviceAuthBootstrap: async () => ({ok: true, user: {id: 'fixture-user'}}),
     hubConnectionInfo: async () => ({hub: 'http://127.0.0.1:19999', internalTest: true, editable: false}),

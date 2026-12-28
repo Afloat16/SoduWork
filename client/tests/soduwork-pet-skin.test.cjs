@@ -85,6 +85,24 @@ test('SoduWork desktop pet renders the approved local logo and task status', () 
   assert.match(petSvg.innerHTML, /class="soduwork-status-dot"/);
 });
 
+test('the default desktop logo uses the same borderless art as the companion picker', () => {
+  const petSvg = { innerHTML: '' };
+  const context = {
+    cfg: { character: 'soduwork', gender: 'boy', _lastSkinId: 'soduwork-logo' },
+    document: { getElementById: (id) => id === 'petSvg' ? petSvg : null },
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    console
+  };
+  vm.runInNewContext(read('core/skin-registry.js'), context, { filename: 'skin-registry.js' });
+  vm.runInNewContext(read('components/pet/characters.js'), context, { filename: 'characters.js' });
+  context.renderPetSVG('boy');
+
+  assert.match(petSvg.innerHTML, /class="soduwork-logo-art"/);
+  assert.match(petSvg.innerHTML, /x="0" y="0" width="120" height="120"/);
+  assert.match(petSvg.innerHTML, /href="icon\.png"/);
+  assert.doesNotMatch(petSvg.innerHTML, /soduwork-shell|soduwork-status-dot/);
+});
+
 test('repeated task updates retain the pet SVG; actual theme/character changes repaint', () => {
   let paints = 0, content = '', color = '';
   const petSvg = { get innerHTML() { return content; }, set innerHTML(value) { content = value; paints++; } };
@@ -244,9 +262,28 @@ test('a missing pet preference does not start animation or frame loading', () =>
   f.skin.destroy();
 });
 
-for (const hiddenBy of ['setting', 'document']) {
+test('a napping brand companion wakes on the ready frame and pauses animation with its native window', () => {
+  const f = resumablePet();
+  f.skin.setState('resting'); f.complete();
+  assert.match(f.frame(), /resting\/frame-01\.png$/);
+  f.skin.setAwake(true); f.complete();
+  assert.match(f.frame(), /ready\/frame-01\.png$/);
+  assert.equal(f.timers.size, 0);
+  f.skin.setState('ready');
+  assert.equal(f.timers.size, 1);
+  f.context.CompanionHost = { nativeVisible: false };
+  f.skin.sync();
+  assert.equal(f.timers.size, 0);
+  f.context.CompanionHost.nativeVisible = true;
+  f.skin.sync();
+  assert.equal(f.timers.size, 1);
+  f.skin.destroy();
+});
+
+for (const hiddenBy of ['setting', 'document', 'native window']) {
   function hide(f, hidden) {
     if (hiddenBy === 'setting') f.context.cfg.petVisible = !hidden;
+    else if (hiddenBy === 'native window') f.context.CompanionHost = { nativeVisible: !hidden };
     else f.context.document.hidden = hidden;
     f.skin.sync();
   }

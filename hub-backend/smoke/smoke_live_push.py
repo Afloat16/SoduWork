@@ -40,13 +40,13 @@ def t_marks():
     items = [{"seq": 1, "kind": "say", "text": "第一句"},
              {"seq": 2, "kind": "do", "tool": "read", "text": "a.md"}]
     real_list, real_sess = ai_local.console_list_sync, ai_local.session_sync
-    ai_local.console_list_sync = lambda cfg, allowed: {"runs": runs}
+    ai_local.console_list_sync = lambda cfg, allowed, *, hub_marks: {"runs": runs}
     ai_local.session_sync = lambda cfg, ref, since, limit: {
         "items": [x for x in items if x["seq"] > since]}
     try:
         sessions, advances = r._session_snapshots()
         chk("① 取样带回增量与推进建议", len(sessions) == 1
-            and len(sessions[0]["items"]) == 2 and advances == [("ref-lp", 2, "running")],
+            and len(sessions[0]["items"]) == 2 and advances == [("ref-lp", 2, "running:0:1:")],
             (sessions, advances))
         chk("① 取样本身不动 marks（发送成功前）", r._session_marks == {}, r._session_marks)
         sessions2, _ = r._session_snapshots()

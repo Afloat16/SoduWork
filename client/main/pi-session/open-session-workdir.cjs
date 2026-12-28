@@ -161,6 +161,23 @@ function create({ app, session, sharedHistory, shell, isRemote = () => false }) 
         if (typeof handle.verifyIndependentDraft !== 'function') throw unavailable();
         return await settledHistoryCopy(app, handle, actor, sharedHistory, assertActive);
       }
+      if (purpose === 'device-dialogue') {
+        // This transition authorizes a text handover only. The fresh chat
+        // chooses its own model, workspace, capabilities and account.
+        const row = await session.indexedHistoryRow(id);
+        assertActive();
+        if (!handle.localReplica || !row || row.deleted || row.id !== id) throw unavailable();
+        const local = access.classifyLocal(app, id, row);
+        if (!access.isDeviceChat(row, local)) throw unavailable();
+        access.assertDeviceReadable(app, id, actor, row, local);
+        const snapshot = handle.snapshot();
+        if (!snapshot.execution?.canForkOnDevice || snapshot.cloudHandoff) throw unavailable();
+        const messages = (snapshot.messages || []).filter(message =>
+          ['user', 'assistant'].includes(message.role) && !message.nativeStatusOnly && !message.legacyAcpPlan);
+        const contextPrompt = messages.length
+          ? require('../conversation/device-history-handover.cjs').brief({ messages }) : '';
+        return { ok: true, contextPrompt };
+      }
       const draft = purpose === 'new-chat';
       const reasonCode = draft && (handle.localReplica || handle.passiveCloudView) && handle.snapshot().historyRecovery?.reasonCode;
       const piDraft = reasonCode === 'HISTORY_UNRESOLVED_TOOLS';

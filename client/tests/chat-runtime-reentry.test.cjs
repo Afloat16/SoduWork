@@ -20,7 +20,8 @@ function fixture(runtime = 'opencode') {
   const ctx = {
     global: {}, document: { getElementById: () => null }, setTimeout: () => 1, clearTimeout() {},
     _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0, _readingPosition: null,
-    _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null,
+    _pendingDeviceEntry: null, _draftScopeEpoch: 0,
+    _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null, _pluginMention: null,
     _wd: {}, _mode: 'full', _sessionCaps: [], _sessionInputs: [], _activeCollabTaskId: '', _workModel: () => 'selected-model',
     _collabEntries: () => [], _mount() {}, _render() {}, _paintOpening() {},
     _pending: '', _pendingPlugins: [], _pendingAttachmentNames: [], _restoreFailedDraft() {},
@@ -50,6 +51,97 @@ function fixture(runtime = 'opencode') {
     section('  function sessionInfo()', '  function hasSession()'), ctx);
   return { ctx, opened, reset, api, applicationChecks };
 }
+
+test('moving from an unsent chat to history dismisses the pending plugin questions before the next mount', async () => {
+  const { ctx } = fixture();
+  let dismissals = 0;
+  ctx._pluginMention = { dismissQuestions: () => { dismissals++; } };
+  ctx._mount = () => assert.equal(dismissals, 1);
+  assert.equal(await ctx.enter('', 'history'), true);
+  assert.equal(dismissals, 1);
+});
+
+function deviceFixture() {
+  const { ctx, api, opened } = fixture();
+  const requests = [], released = [], rendered = [], events = [], frames = [];
+  ctx.performance = performance;
+  ctx.context = ctx;
+  ctx._choices = null;
+  ctx.global.ChatComposerBindings = { beginDeviceAccess() {}, finishDeviceAccess() {} };
+  ctx._workCards = null;
+  ctx.global.WorkspaceNavigation = { consumeApplicationRoute: (route, id) => route.chatId === id };
+  ctx.global.requestAnimationFrame = callback => frames.push(callback);
+  ctx._rememberConversationSnapshot = () => {};
+  ctx._paintBar = () => {};
+  ctx._mount = () => events.push('mount');
+  ctx._render = () => rendered.push(ctx._ref);
+  api.release = async ref => released.push(ref);
+  api.readLocalHistory = id => new Promise(resolve => {
+    events.push('read');
+    const ref = id + '-' + requests.length;
+    requests.push((details = {}) => resolve({ ok: true, ref, sessionId: id,
+      snapshot: { devicePage: true, localReplica: true, execution: { canContinueOnDevice: true },
+        messages: Array.from({ length: 40 }, () => ({ role: 'user', text: 'test' })),
+        history: { totalMessages: 15000, messageStart: 14960 } }, ...details }));
+  });
+  const enter = (id, options) => ctx.enter('', id, {
+    applicationRoute: { chatId: id, deviceHistory: true }, passiveHistory: true, ...options,
+  });
+  return { ctx, enter, requests, released, rendered, events, frames, opened };
+}
+
+test('a burst of clicks on one pending device page shares a read, one mount and a single transcript paint', async () => {
+  const f = deviceFixture();
+  f.ctx._cachedConversationSnapshot = () => ({ adapterId: 'pi', messages: [], tools: [] });
+  const pending = Array.from({ length: 8 }, () => f.enter('same'));
+  f.requests.forEach(finish => finish());
+  const results = await Promise.all(pending);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.events, ['read', 'mount']);
+  assert.deepEqual(f.rendered, ['same-0']);
+  assert.deepEqual(f.released, []);
+  assert.deepEqual(f.opened, []);
+  assert.ok(results.every(Boolean));
+});
+
+test('a superseded device read releases its own handle even after returning to the original page', async () => {
+  const f = deviceFixture();
+  const first = f.enter('a'), second = f.enter('b'), last = f.enter('a');
+  f.requests[2](); f.requests[1](); f.requests[0]();
+  assert.deepEqual(await Promise.all([first, second, last]), [false, false, true]);
+  assert.deepEqual(f.rendered, ['a-2']);
+  assert.deepEqual(f.released.sort(), ['a-0', 'b-1']);
+  assert.equal(f.ctx._ref, 'a-2');
+});
+
+test('a renewed owner scope or an explicit restore does not share a pending device request', async () => {
+  const f = deviceFixture();
+  const first = f.enter('a');
+  f.ctx._draftScopeEpoch++;
+  const second = f.enter('a');
+  const last = f.enter('a', { restoreReadingPosition: false });
+  assert.equal(f.requests.length, 3);
+  f.requests.forEach(finish => finish());
+  assert.deepEqual(await Promise.all([first, second, last]), [false, false, true]);
+  assert.deepEqual(f.released.sort(), ['a-0', 'a-1']);
+  assert.deepEqual(f.rendered, ['a-2']);
+  assert.equal(await f.enter('a'), true);
+  assert.deepEqual(f.rendered, ['a-2', 'a-2']);
+  assert.equal(f.requests.length, 3);
+});
+
+test('a failed mount releases its overlapping device read and permits a clean retry', async () => {
+  const f = deviceFixture();
+  f.ctx._mount = () => { throw Error('mount failed'); };
+  await assert.rejects(f.enter('a'), /mount failed/);
+  f.requests[0]();
+  f.ctx._mount = () => {};
+  const retry = f.enter('a');
+  f.requests[1]();
+  assert.equal(await retry, true);
+  assert.deepEqual(f.released, ['a-0']);
+  assert.deepEqual(f.rendered, ['a-1']);
+});
 
 test('returning to a sent chat mounts its cached Agent and model before work cards finish restoring', async () => {
   const { ctx } = fixture();
@@ -93,6 +185,62 @@ test('only the same authorized archive, owner, Agent and model reuse a confirmed
   assert.equal(remember('a', make()), 'hub-id');
   remember('a', make('other', 'Unconfirmed'), false);
   assert.equal(remember('a', make('other')), 'other');
+});
+
+test('the navigation cache bounds inactive transcript bytes, retaining recent chats and model labels', () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const large = n => ({ adapterId: 'pi', modelSelection: { name: 'model-' + n },
+    messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: '文'.repeat(1024 * 1024) }] }],
+    tools: [], execution: { canContinueOnDevice: true }, accessPolicy: { mode: 'standard' } });
+  for (let i = 0; i < 12; i++) {
+    const snap = large(i);
+    ctx._rememberConversationSnapshot(String(i), snap);
+    ctx._trimConversationSnapshots();
+    assert.equal(snap.messages.length, 1, 'never mutate the authoritative snapshot');
+  }
+  const oldest = ctx._cachedConversationSnapshot('0');
+  assert.equal(oldest.messages.length, 0);
+  assert.equal(oldest.modelSelection.name, 'model-0');
+  assert.equal(oldest.previewAccessMode, 'standard');
+  assert.equal(oldest.execution, undefined);
+  assert.equal(ctx._cachedConversationSnapshot('11').messages.length, 1);
+  ctx._draftOwnerScope = () => 'someone-else';
+  assert.equal(ctx._cachedConversationSnapshot('0'), null);
+});
+
+test('navigation weighs nested tool payloads on departure, never on every stream update', () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const small = { adapterId: 'pi', messages: [{ role: 'user', text: 'keep me' }] };
+  ctx._rememberConversationSnapshot('small', small);
+  let reads = 0;
+  const image = { get data() { reads++; return 'x'.repeat(8 * 1024 * 1024); } };
+  const snap = { adapterId: 'pi', messages: [], tools: [{ readImages: [image] }],
+    modelSelection: { name: 'big' } };
+  for (let i = 0; i < 100; i++) ctx._rememberConversationSnapshot('large', { ...snap, index: i });
+  assert.equal(reads, 0);
+  ctx._trimConversationSnapshots();
+  assert.equal(ctx._cachedConversationSnapshot('large').tools.length, 0);
+  assert.equal(ctx._cachedConversationSnapshot('small'), small);
+  assert.equal(reads, 1);
+  assert.equal(snap.tools.length, 1);
+});
+
+test('an evicted transcript reopens from the native handle without replaying stale tools or permissions', async () => {
+  const { ctx, opened } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const snap = { adapterId: 'pi', messages: [{ text: '文'.repeat(4 * 1024 * 1024) }],
+    modelSelection: { name: 'test' }, accessPolicy: { mode: 'full' }, tools: [{ id: 'old' }] };
+  ctx._rememberConversationSnapshot('big', snap);
+  ctx._trimConversationSnapshots();
+  const frames = [];
+  ctx._paintOpening = () => frames.push(ctx._snap);
+  assert.equal(await ctx.enter('', 'big'), true);
+  assert.equal(opened.at(-1).id, 'big');
+  assert.deepEqual(frames, [null]);
+  assert.equal(ctx._snap.status, 'idle');
+  assert.equal(ctx._snap.accessPolicy, undefined);
 });
 
 test('reentering a live DeepSeek conversation while attachment settles preserves its execution handle', async () => {
@@ -312,6 +460,46 @@ test('a later application redirect cancels an older pending ordinary history pre
   resolve({ ok: true, handled: false });
   assert.equal(await older, false);
   assert.equal(opened.length, 0); assert.equal(reset.length, 0);
+});
+
+test('creating work from shared history enters an independent draft and never restores the source execution context', async () => {
+  const {ctx, api, opened, reset} = fixture();
+  let owner = 'current', finish;
+  const writes = [], requests = [];
+  ctx.crypto = require('node:crypto').webcrypto;
+  ctx.window = ctx.global;
+  ctx.global.SoduWorkAPI = { taskStorageKey: () => owner };
+  api.workCards = async id => ({ok:true, sharedOnDevice:id==='shared', workOnly:id!=='shared', cards:[]});
+  api.reserveWorkConversation = async request => {
+    requests.push(request);
+    return {ok:true, sessionId:'new-form'};
+  };
+  api.saveWorkCard = async (id, card) => {writes.push([id, card]); return {ok:true, card};};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-work-cards.js'), 'utf8'), ctx);
+  ctx._workCards = ctx.global.ChatWorkCards.create(ctx);
+  assert.equal(await ctx.enter('', 'shared'), true);
+  ctx._sessionOptions.cwd = 'source-workspace';
+  const command = {id:'work.requirement.create', text:'Current request'};
+  const seed = await ctx._workCards.prepare(command, {projectId:'previous', bindingContext:{repoId:'prior'}});
+  assert.equal(ctx._sessionId, 'new-form');
+  assert.equal(ctx._snap.workOnly, true);
+  assert.deepEqual(reset, ['shared']);
+  assert.deepEqual(opened.map(row=>row.id), ['shared'], 'a new form must not launch the Agent');
+  assert.equal(requests[0].cwd, undefined);
+  assert.equal(requests[0].draftSelection.modelName, '');
+  assert.equal(seed.projectId, undefined);
+  assert.equal(Object.keys(seed.bindingContext).length, 0);
+  await ctx._workCards.flush();
+  assert.deepEqual(writes.map(([id])=>id), ['new-form']);
+  assert.equal(await ctx.enter('', 'shared'), true);
+  api.reserveWorkConversation = () => new Promise(resolve => {finish=resolve;});
+  const pending = ctx._workCards.prepare(command);
+  owner = 'different';
+  ctx._workCards.clearScope();
+  finish({ok:true, sessionId:'stale-form'});
+  assert.equal(await pending, null);
+  assert.equal(ctx._sessionId, 'shared');
+  assert.deepEqual(writes.map(([id])=>id), ['new-form']);
 });
 
 test('re-entering the same work-only conversation preserves its choices for the first ordinary send', async () => {

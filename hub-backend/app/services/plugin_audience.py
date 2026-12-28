@@ -16,9 +16,14 @@ MAX_ORG_UNITS = 100
 
 class VersionAccess(set):
     """Version publication grants plus the current plugin-wide use policy."""
-    def __init__(self, values=(), overrides=None):
+    def __init__(self, values=(), *, decisions=None, policies=None):
         super().__init__(values)
-        self.overrides = overrides or {}
+        self.decisions = decisions or {}
+        self.policies = policies or {}
+
+    def mode(self, version):
+        rule = self.policies.get(version.plugin_id, {}).get("use", {})
+        return normalize(version.visibility) if rule.get("mode", "inherit") == "inherit" else rule["mode"]
 
 
 def normalize(value) -> str:
@@ -31,7 +36,9 @@ def normalize(value) -> str:
 def ids(raw, limit: int = MAX_USERS, label: str = "人") -> list[str]:
     values: list[str] = []
     for item in raw if isinstance(raw, list) else []:
-        value = str(item or "").strip()[:64]
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > 64:
+            raise ValueError("指定成员或团队的标识无效")
+        value = item.strip()
         if value and value not in values:
             values.append(value)
     if len(values) > limit:
@@ -39,17 +46,50 @@ def ids(raw, limit: int = MAX_USERS, label: str = "人") -> list[str]:
     return values
 
 
+async def candidates(session: AsyncSession, org_id: str | None) -> dict:
+    """List eligible principals for publication and live access using the same company boundary."""
+    unit, user = models.OrgUnit, models.User
+    teams = select(unit.id, unit.name, unit.parent_id).order_by(unit.sort, unit.name, unit.id)
+    members = select(user.id, user.display_name, user.username, user.org_id).where(
+        user.is_active.is_(True), user.account_deleted_at.is_(None))
+    # Only the super-admin endpoint can pass a platform plugin without an owner.
+    if org_id is not None:
+        scope = await rbac.company_org_ids_for_org(session, org_id)
+        teams = teams.where(unit.id.in_(scope))
+        members = members.where(user.org_id.in_(scope))
+    orgs = {row.id: row for row in (await session.execute(teams)).all()}
+
+    def path(org):
+        names, seen = [], set()
+        while org in orgs and org not in seen:
+            seen.add(org)
+            names.append(orgs[org].name)
+            org = orgs[org].parent_id
+        return " / ".join(reversed(names))
+
+    paths = {key: path(key) for key in orgs}
+    rows = await session.execute(members.order_by(user.display_name, user.username, user.id))
+    return {
+        "items": [{"id": row.id, "name": row.display_name or row.username, "username": row.username,
+                   "orgId": row.org_id or "", "orgName": orgs[row.org_id].name if row.org_id in orgs else "",
+                   "orgPath": paths.get(row.org_id, "")} for row in rows],
+        "orgUnits": [{"id": row.id, "name": row.name, "parentId": row.parent_id or "",
+                      "path": paths[row.id], "orgPath": paths[row.id]}
+                     for row in sorted(orgs.values(), key=lambda item: paths[item.id])],
+    }
+
+
 async def validate_users(session: AsyncSession, org_id: str | None, raw) -> list[str]:
     wanted = ids(raw)
     if not wanted:
         raise ValueError("选择指定人员时，至少要选择一位成员")
-    rows = list((await session.execute(select(models.User).where(
-        models.User.id.in_(wanted), models.User.is_active.is_(True)
-    ))).scalars().all())
-    scope = await rbac.subtree_org_ids(session, org_id) if org_id else {None}
-    valid = {row.id for row in rows if row.org_id in scope}
+    scope = await rbac.company_org_ids_for_org(session, org_id)
+    users = select(models.User.id).where(
+        models.User.id.in_(wanted), models.User.is_active.is_(True), models.User.account_deleted_at.is_(None),
+        models.User.org_id.in_(scope) if org_id is not None else models.User.org_id.is_(None))
+    valid = set((await session.execute(users)).scalars())
     if valid != set(wanted):
-        raise ValueError("指定人员中包含无效、停用或不属于当前组织树的账号")
+        raise ValueError("指定人员中包含无效、停用或不属于当前公司的账号")
     return wanted
 
 
@@ -61,10 +101,10 @@ async def validate_org_units(session: AsyncSession, org_id: str | None, raw) -> 
         models.OrgUnit.id.in_(wanted)
     ))).scalars().all())
     valid = set(rows)
-    if org_id:
-        valid &= await rbac.subtree_org_ids(session, org_id)
+    if org_id is not None:
+        valid &= await rbac.company_org_ids_for_org(session, org_id)
     if valid != set(wanted):
-        raise ValueError("指定团队中包含无效或不属于当前组织树的部门")
+        raise ValueError("指定团队中包含无效或不属于当前公司的部门")
     return wanted
 
 
@@ -93,19 +133,20 @@ async def replace(session: AsyncSession, version: am.PluginVersion, visibility,
     return wanted_users or wanted_orgs
 
 
-async def allowed_version_ids(session: AsyncSession, version_ids, user_id: str) -> set[str]:
+async def allowed_version_ids(session: AsyncSession, version_ids, user_id: str, *, plugins=None) -> VersionAccess:
     wanted = {str(item or "") for item in version_ids if str(item or "")}
-    if not wanted:
-        return set()
+    if not wanted and plugins is None:
+        return VersionAccess()
     from . import plugin_access
-    plugins = (await session.execute(select(am.Plugin).join(
-        am.PluginVersion, am.PluginVersion.plugin_id == am.Plugin.id).where(
-        am.PluginVersion.id.in_(wanted)).distinct())).scalars().all()
-    decisions = await plugin_access.decisions(session, plugins, user_id)
-    overrides = {key: value["useOverride"] for key, value in decisions.items()
-                 if value["useOverride"] is not None}
-    if not user_id:
-        return VersionAccess(overrides=overrides)
+    if plugins is None:
+        plugins = (await session.execute(select(am.Plugin).join(
+            am.PluginVersion, am.PluginVersion.plugin_id == am.Plugin.id).where(
+            am.PluginVersion.id.in_(wanted)).distinct())).scalars().all()
+    policies = await plugin_access.policies(session, [p.id for p in plugins])
+    decisions = await plugin_access.decisions(session, plugins, user_id, policy_rows=policies)
+    access = VersionAccess(decisions=decisions, policies=policies)
+    if not user_id or not wanted:
+        return access
     user = await session.get(models.User, user_id)
     orgs = (await rbac.ancestor_org_ids(session, user.org_id)
             if user is not None and user.org_id else set())
@@ -122,13 +163,14 @@ async def allowed_version_ids(session: AsyncSession, version_ids, user_id: str) 
         am.PluginAudience.version_id.in_(wanted),
         or_(*principals),
     ))).scalars().all())
-    return VersionAccess(rows, overrides)
+    access.update(rows)
+    return access
 
 
 def visible(version: am.PluginVersion, allowed: set[str]) -> bool:
-    overrides = getattr(allowed, "overrides", {})
-    if version.plugin_id in overrides:
-        return overrides[version.plugin_id]
+    override = getattr(allowed, "decisions", {}).get(version.plugin_id, {}).get("useOverride")
+    if override is not None:
+        return override
     return normalize(getattr(version, "visibility", ORGANIZATION)) == ORGANIZATION \
         or version.id in allowed
 

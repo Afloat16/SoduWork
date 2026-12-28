@@ -13,7 +13,6 @@ import httpx
 folder = Path(tempfile.mkdtemp(prefix="soduwork-repository-api-"))
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///" + (folder / "test.db").as_posix()
 os.environ["REPOSITORY_SYNC_INTERVAL_SECONDS"] = "0"
-os.environ["REPORT_AUTO"] = "false"
 
 from app import automation_models as am, models
 from app.auth import sign_token

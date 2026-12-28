@@ -19,6 +19,7 @@ const attachmentContract = require('./attachment-contract');
 const pluginContext = require('./plugin-context');
 const visionContract = require('./vision-contract');
 const outputContinuation = require('./output-continuation');
+const { emptyAssistantStop } = require('./turn-outcome');
 const modelErrors = require('./model-errors');
 const goalQuality = require('../conversation/goal-quality');
 const goalLoop = require('../conversation/goal-loop');
@@ -475,7 +476,8 @@ function apply(state, ev, toolsById) {
       }
       const msg = _current(state, m.sourceAgent);
       Object.assign(msg, agentSource.fields(m.sourceAgent));
-      const terminalIssue = _syncAssistantContent(state, msg, m.content);
+      const emptyStop = emptyAssistantStop(m);
+      const terminalIssue = emptyStop ? null : _syncAssistantContent(state, msg, m.content);
       msg.done = true;
       msg.completedAt = messageTime.epoch(m.completedAt);
       msg.usageAt = msg.completedAt || messageTime.epoch(m.timestamp);
@@ -489,13 +491,6 @@ function apply(state, ev, toolsById) {
       msg.afterToolResult = ev.afterToolResult === true;
       state.lastErrorAfterToolResult = msg.afterToolResult;
       state.lastStopReason = msg.stopReason;
-      // Archive entries retain the terminal message but predate the live
-      // incomplete status. Reclassify the final content during replay.
-      if (ev.replay) {
-        const from = state.messages.length - 1;
-        state.incompleteReason = outputContinuation.thinkingBudgetExhausted({ state }, from) ? 'reasoning-limit'
-          : outputContinuation.hasUnansweredThinking({ state }, from) ? 'missing-answer' : '';
-      }
       state.rawStopReason = msg.rawStopReason;
       state.lastAssistantError = msg.errorMessage;
       state.lastErrorLocalOnly = msg.usageLocalOnly;
@@ -512,6 +507,18 @@ function apply(state, ev, toolsById) {
         msg.usage = m.usage.cost?.total === 0 && m.usage.costKnown === undefined
           ? { ...m.usage, costKnown: false } : m.usage;
         state.usage = msg.usage;
+      }
+      // Billed tokens or progress before a tool can mask an empty final reply.
+      // Preserve the existing no-output diagnosis for input-only turns.
+      if (emptyStop && msg.blocks.every(block => block.kind === 'text' && !block.text.trim()) &&
+          (ev.replay || _produced(state))) {
+        state.incompleteReason = 'missing-answer';
+      } else if (ev.replay) {
+        const from = state.messages.length - 1;
+        state.incompleteReason = outputContinuation.thinkingBudgetExhausted({ state }, from) ? 'reasoning-limit'
+          : outputContinuation.hasUnansweredThinking({ state }, from) ? 'missing-answer' : '';
+      } else if (state.incompleteReason === 'missing-answer') {
+        state.incompleteReason = '';
       }
       const contextUsage = reportedContextUsage(m);
       if (contextUsage) state.contextUsage = contextUsage;
@@ -595,7 +602,7 @@ function apply(state, ev, toolsById) {
 
     case 'extension_ui_request':
       // Only dialog requests suspend for user input; notifications and status updates do not.
-      if (['select', 'confirm', 'input', 'editor'].indexOf(ev.method) >= 0) {
+      if (['select', 'confirm', 'input', 'editor', 'askUserQuestion'].indexOf(ev.method) >= 0) {
         state.pendingUi = ev;
         return { kind: 'ui', request: ev };
       }
@@ -670,6 +677,7 @@ function statusText(state) {
     if (state.incompleteReason === 'context-full') {
       return '会话上下文已超过模型窗口，自动压缩后仍未恢复。这个会话在新窗口模型下才能继续；请新建会话接着做，或在模型管理里检查该模型的上下文窗口配置。';
     }
+    if (state.incompleteReason === 'missing-html') return '本轮未能核实所需的 HTML 文件。请检查会话成果中的网页文件。';
     if (state.incompleteReason === 'missing-image') {
       return '本轮未能确认生成了可打开的本地图片。请检查会话成果和图片生成工具。';
     }
@@ -722,7 +730,7 @@ function create({ archiveReplay = false } = {}) {
     status: () => deriveStatus(state),
     abort: () => { preparation.clear(state); state.aborted = true; },
     markIncomplete: (reason) => {
-      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'missing-image', 'length', 'context-full'].includes(reason) ? reason : 'length';
+      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'missing-image', 'missing-html', 'length', 'context-full'].includes(reason) ? reason : 'length';
     },
     recoverProtocol: () => {
       const last = state.messages[state.messages.length - 1];

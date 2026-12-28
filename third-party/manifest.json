@@ -3,6 +3,15 @@
   "description": "审核过的原始许可快照；许可文件需随各自交付物分发，不能用此清单代替全文。",
   "notices": [
     {
+      "id": "soduwork-legacy-mit",
+      "name": "SoduWork material previously distributed under MIT",
+      "version": "9725624f276512ce6898a9cb8e1a6b4bdef91f83",
+      "license": "MIT",
+      "source": "https://github.com/mdiri-ai/SoduWork/blob/9725624f276512ce6898a9cb8e1a6b4bdef91f83/LICENSE",
+      "path": "third-party/licenses/soduwork-legacy-MIT.txt",
+      "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+    },
+    {
       "id": "cordis-core",
       "name": "@cordisjs/core",
       "version": "3.18.1",
@@ -48,12 +57,12 @@
       "sha256": "8e75fc0e776c62ccadb8178ece8d3daa9ba7601fb0a49b2dfb0ea9a7a5c0aa07"
     },
     {
-      "id": "diff2html",
-      "name": "diff2html",
-      "license": "MIT",
-      "source": "https://github.com/rtfpessoa/diff2html/tree/41fdbdb9cb226a88b5eeafe5231121a7eea91983",
-      "path": "client/vendor/markdown/LICENSE.diff2html",
-      "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+      "id": "pierre-diffs",
+      "name": "@pierre/diffs",
+      "license": "Apache-2.0",
+      "source": "https://www.npmjs.com/package/@pierre/diffs/v/1.7.3",
+      "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+      "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
     },
     {
       "id": "marked",
@@ -188,10 +197,10 @@
   "piVersion": "1.10.0",
   "vendored": [
     {
-      "name": "diff2html",
-      "version": "3.4.56",
-      "path": "client/vendor/markdown/diff2html.min.js",
-      "sha256": "a2110a09cee157bd5466da77be02107ac81a0baa2bc1f3fe81aac8183314598e"
+      "name": "@pierre/diffs",
+      "version": "1.7.3",
+      "path": "client/vendor/markdown/pierre-diffs.min.js",
+      "sha256": "1c14415ab958de52552bdd6b449b257edce0c5d77105906940546c9a972e2c17"
     },
     {
       "name": "Matt Pocock engineering skill: code-review",
@@ -1290,7 +1299,7 @@
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/writing-skills/UPSTREAM.md",
-      "sha256": "0d614c1675c00f12edb204dbca60b7e3bc6d06ac4dc56cae44160a181546bfc5"
+      "sha256": "b85a31f58b8f7025cda2d8c3b874eeb89c49e144c3eef744813457955aa1505c"
     },
     {
       "name": "Superpowers development skill: writing-skills",

@@ -46,10 +46,10 @@ def check(name: str, condition: bool, detail="") -> None:
 
 errors = audit(ROOT, GROUPS)
 check("all commercial evidence is executable and registered", not errors, errors)
-check("the baseline covers exactly UJ-01 through UJ-16",
+check("the baseline covers all active journeys",
       tuple(JOURNEYS) == REQUIRED_IDS)
 check("P0 and P1 have explicit, non-overlapping journey sets",
-      len(journey_ids("p0")) == 9 and len(journey_ids("p1")) == 7
+      len(journey_ids("p0")) == 8 and len(journey_ids("p1")) == 7
       and set(journey_ids("p0")).isdisjoint(journey_ids("p1")))
 check("every product-required journey has a real Electron path",
       all(item.get("product") for item in JOURNEYS.values()
@@ -90,7 +90,7 @@ receipt = build_receipt(
 check("a partial run produces a blocked receipt",
       receipt["schemaVersion"] == SCHEMA_VERSION
       and receipt["status"] == "blocked"
-      and len(receipt["journeys"]) == 16)
+      and len(receipt["journeys"]) == len(REQUIRED_IDS))
 passing_results = [{
     "key": "quality", "label": "quality", "status": "passed",
     "exitCode": 0, "durationMs": 1,

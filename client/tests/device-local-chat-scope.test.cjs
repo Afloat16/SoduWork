@@ -29,14 +29,14 @@ test('revalidating an open reader detects a switched account without enumerating
   assert.equal(profiles.mock.callCount(), 0);
 });
 
-test('native data with a private memory remains account and Hub scoped on the desktop', t => {
+test('native transcripts with private memory stay on the desktop without sharing the binding', t => {
   const f = fixture(t, ['private-memory-a']), before = fs.readFileSync(f.binding, 'utf8');
   assert.equal(access.classifyLocal(f.app, f.row.id, f.row).kind, 'protected');
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, f.row.id, f.actor(f.a), f.row));
   for (const actor of [f.b, { ...f.a, hub: 'https://other.invalid' }, null]) {
-    assert.throws(() => access.assertLocalMutation(f.app, f.row.id, f.actor(actor), f.row));
+    assert.doesNotThrow(() => access.assertLocalMutation(f.app, f.row.id, f.actor(actor), f.row));
     assert.throws(() => access.assertReadable(f.app, f.row.id, f.actor(actor), f.row));
-    assert.throws(() => access.assertDeviceReadable(f.app, f.row.id, f.actor(actor), f.row));
+    assert.equal(access.assertDeviceReadable(f.app, f.row.id, f.actor(actor), f.row).sharedOnDevice, true);
   }
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, f.row.id, f.actor(f.a), f.row));
   assert.throws(() => access.assertOwner(f.app, f.row.id, f.actor(f.b), f.row), /账号/);
@@ -46,7 +46,7 @@ test('native data with a private memory remains account and Hub scoped on the de
   assert.notEqual(access.classifyLocal(f.app, 'acct-source', f.row).kind, 'ordinary');
 });
 
-test('conflicting requirement ownership cannot transfer native history read or execution authority', t => {
+test('different requirement owners can use one native transcript without acquiring execution authority', t => {
   const f = fixture(t), child = 'native-child';
   f.save('conversation-runtime-segments', f.row.id, { version: 1, id: f.row.id, owner: runtime.scope(f.a),
     segments: [{ sessionId: child, adapterId: 'pi' }], active: { sessionId: child, adapterId: 'pi' } });
@@ -57,7 +57,7 @@ test('conflicting requirement ownership cannot transfer native history read or e
   assert.throws(() => access.assertOwner(f.app, f.row.id, f.actor(f.a), row));
   assert.throws(() => access.assertOwner(f.app, f.row.id, f.actor(f.b), row), /当前账号/);
   assert.throws(() => access.assertReadable(f.app, f.row.id, f.actor(f.b), row));
-  assert.throws(() => access.assertLocalMutation(f.app, f.row.id, f.actor(f.b), row));
+  assert.equal(access.assertLocalMutation(f.app, f.row.id, f.actor(f.b), row).sharedOnDevice, true);
   assert.equal(JSON.parse(fs.readFileSync(f.binding, 'utf8')).owner, runtime.scope(f.a));
   assert.throws(() => access.assertOwner(f.app, f.row.id, f.actor(f.b), { ...row, workOwner: 'unrelated-owner' }));
   assert.throws(() => access.assertReadable(f.app, f.row.id, f.actor(f.a), row));
@@ -79,6 +79,9 @@ test('persisted task, acceptance, handoff and corrupt metadata never become ordi
     const row = { ...f.row, title: 'Just an ordinary chat', historyAliasIds: ['alias'] };
     assert.notEqual(access.classifyLocal(f.app, row.id, row).kind, 'ordinary', directory);
     assert.throws(() => access.assertOwner(f.app, row.id, f.actor(f.b), row), directory);
+    const read = () => access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row);
+    if (directory === 'conversation-handoffs' || typeof value === 'string') assert.throws(read);
+    else assert.equal(read().sharedOnDevice, true);
   }
 });
 
@@ -146,16 +149,16 @@ test('a protected parent also protects raw children before history merging can r
   assert.equal(access.visible(f.app, [f.row, child], f.a).length, 2);
 });
 
-test('an ordinary Runner chat becomes private when an automation or requirement card is saved', t => {
+test('a local Runner chat stays shared after saving an automation or requirement card', t => {
   const f = fixture(t), row = { ...f.row, adapterId: 'harness2', path: undefined };
   assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'ordinary');
   assert.equal(access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row).sharedOnDevice, true);
   f.save('conversation-work-cards', row.id, { version: 1, sessionId: row.id, owner: runtime.scope(f.a),
     cards: [{ actionId: 'work.automation.create' }] });
   assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'protected');
-  assert.throws(() => access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row));
+  assert.equal(access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row).sharedOnDevice, true);
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, row.id, f.actor(f.a), row));
-  assert.throws(() => access.assertLocalMutation(f.app, row.id, f.actor(f.b), row));
+  assert.equal(access.assertLocalMutation(f.app, row.id, f.actor(f.b), row).sharedOnDevice, true);
   f.save('conversation-work-cards', row.id, { version: 1, sessionId: row.id, owner: runtime.scope(f.a),
     cards: [{ actionId: 'work.requirement.create' }] });
   assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'protected');

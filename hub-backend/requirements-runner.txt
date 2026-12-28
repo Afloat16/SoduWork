@@ -15,7 +15,8 @@ pywinpty>=3.0; sys_platform == "win32"
 PyYAML>=6.0.3,<7
 
 # BSD-3-Clause / MIT: bounded, read-only commercial database connectors.
-pg8000==1.31.5
+# pg8000 1.31.6 supports Scramp 1.5's TLS channel binding API.
+pg8000==1.31.6
 PyMySQL[rsa]==1.2.3
 # Apache-2.0 / BSD-3-Clause: RSA authentication and explicit frozen-package notices.
 cryptography==50.0.2

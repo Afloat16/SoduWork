@@ -39,6 +39,35 @@ test('gateway defaults and explicit selections are scoped by runtime in requests
   } finally { global.fetch = original; config.invalidate(); }
 });
 
+test('only bot configuration reads recover transient failures under the original selection and deadline', async t => {
+  const delays = [];
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async ms => { delays.push(ms); });
+  const calls = [];
+  const read = async (url, init) => {
+    calls.push([url, init.signal]);
+    if (calls.length < 3) return Response.json({detail:'busy'}, {status:calls.length===1?429:503});
+    return Response.json({ok:true, key:'fixture', model:'chosen', providerKey:'test'});
+  };
+  const opts = { botModelPreflight:true, providerId:'test' };
+  const reply = await config.fetchModel(identity,'chosen',8000,read,false,'qwen',opts);
+  assert.equal(reply.ok,true);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(([url,signal])=>url===calls[0][0] && signal===calls[0][1]));
+  assert.deepEqual(delays,[500,1500]);
+  for (const [status,detail,bot,expected] of [
+    [503,'unavailable',false,1], [401,'unauthorized',true,1], [403,'denied',true,1],
+    [429,{code:'TOKEN_QUOTA_EXCEEDED'},true,1], [429,{code:'insufficient_quota'},true,1],
+    [503,{retryable:false},true,1], [503,'down',true,3]
+  ]) {
+    let count=0;
+    const failed = await config.fetchModel(identity,'chosen',8000,async()=>{
+      count++; return Response.json({detail},{status});
+    },false,'pi',{botModelPreflight:bot});
+    assert.equal(failed.ok,false);
+    assert.equal(count,expected,JSON.stringify(detail));
+  }
+});
+
 test('historical model recovery can bypass a stale Agent preference without changing normal defaults', async () => {
   const original = global.fetch;
   const calls = [];
@@ -116,6 +145,34 @@ test('a fresh segment requires the current account selection even when it carrie
   }
   assert.equal(calls.length, 4);
   assert.ok(calls.every(call => call.name === 'selected-now' && call.allowHistorical === false));
+});
+
+test('historical Pi and Runner lookups reject partial or substituted rows without trying the default', async t => {
+  const calls = [];
+  let reply;
+  t.mock.method(require('../main/local-model-privacy.cjs'), 'prepare', async () => {});
+  const pi = require('../main/pi-session/session-open').create({
+    loadSdk: async () => ({ ok: true, sdk: {} }), _openTiming() {},
+    goalContract: { normalize: () => ({ intent: 'chat' }) },
+    modelConfig: { prepare: async (_app, _identity, name, options) => { calls.push({ name, ...options }); return reply; } },
+  });
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: runtimeCatalog.runtime('qwen'),
+    runnerRuntime: { rpc: async () => { throw Error('Unexpected execution'); } },
+    modelConfig: { fetchModel: async (_identity, name, _timeout, _fetch, _reload, _agent, options) => {
+      calls.push({ name, ...options }); return reply;
+    } } });
+  const invalid = [null, {}, { id: 'different-default' }, { id: 'original', quotaProvider: 'other' },
+    { id: 'original', historical: true, key: 'history-only' }];
+  for (const model of invalid) {
+    reply = { ok: true, model };
+    const selected = { ref: 'archived', cwd: os.tmpdir(), modelName: 'original', resumedConversation: true,
+      ...(model?.id === 'original' ? { modelProviderId: 'bound' } : {}) };
+    assert.equal((await pi.open({ app: {}, identity, ...selected })).code, 'LOCAL_HISTORY_MODEL_UNAVAILABLE');
+    await assert.rejects(adapter.createSession({ runtimeId: 'archived', identity, native: { runner: { openOptions: selected } } }),
+      error => error.code === 'RUNNER_MODEL_UNAVAILABLE');
+  }
+  assert.equal(calls.length, invalid.length * 2);
+  assert.ok(calls.every(call => call.name === 'original' && call.allowHistorical && !call.ignoreAgentPreference));
 });
 
 test('every Runner gateway adapter resolves its own default at open and after model changes; account runtimes bypass it', async () => {

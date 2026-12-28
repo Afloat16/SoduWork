@@ -53,6 +53,21 @@ test('add-task entry is icon-only but retains a name, tooltip and original picke
   assert.equal(opened, 2);
 });
 
+test('queue add action closes an open picker without reopening it', async () => {
+  const sandbox = { window: {}, document: { activeElement: null } };
+  vm.runInNewContext(read('chat-send-queue.js'), sandbox);
+  let opened = 0, closed = 0;
+  const host = { dataset: {}, classList: { add() {}, toggle() {} } };
+  const ctx = { _snap: { execution: { queue: [] } }, _localQueue: [], _collabEntries: () => [],
+    _collabTasks: new Map(), _collabPicker: { open: true }, _collabAction: action => { if (action === 'picker-close') closed++; },
+    esc: s => String(s), _openTaskPicker: () => opened++ };
+  const queue = sandbox.window.ChatSendQueue.create(ctx);
+  queue._renderQueue({ querySelector: () => host });
+  await queue._queueAction('add');
+  assert.equal(opened, 0);
+  assert.equal(closed, 1);
+});
+
 test('neutral add-task icon retains contrast, themed focus, touch and reduced-motion support', () => {
   const css = read('panels-chat.css');
   assert.match(css, /button\[data-queue-action="add"\]\{[^}]*width:28px;height:28px/);
@@ -66,8 +81,11 @@ test('neutral add-task icon retains contrast, themed focus, touch and reduced-mo
   assert.doesNotMatch(css, /\.nqueue-toolbar>div:first-child\{[^}]*position:absolute/);
   const rule = css.match(/button\[data-queue-action="add"\]\{([^}]+)\}/)[1];
   assert.match(rule, /border-radius:999px/);
-  const background = rule.match(/(?:^|;)background:(#[0-9a-f]{6})(?:;|$)/i)?.[1];
-  const foreground = rule.match(/(?:^|;)color:(#[0-9a-f]{6})(?:;|$)/i)?.[1];
+  assert.match(rule, /background:var\(--bg-2\)/);
+  assert.match(rule, /color:var\(--ink-2\)/);
+  const defaults = read('../../theme/variables.css').match(/:root\s*\{([^}]+)\}/)[1];
+  const background = defaults.match(/--bg-2:\s*(#[0-9a-f]{6});/i)?.[1];
+  const foreground = defaults.match(/--ink-2:\s*(#[0-9a-f]{6});/i)?.[1];
   assert.ok(background && foreground, 'Neutral button supplies both foreground and background');
   const luminance = hex => hex.slice(1).match(/../g).map(part => parseInt(part, 16) / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)

@@ -127,6 +127,15 @@
     const key = () => binding && binding.ref === ctx._ref && binding.epoch === ctx._draftScopeEpoch ? binding.key : '';
     const revisionOf = snap => snap?.localReplica === true && typeof snap.history?.pageRevision === 'string'
       ? snap.history.pageRevision : '';
+    function mergeDevicePageSnapshot(previous, next) {
+      if (!previous?.devicePage || !next) return next;
+      const merged = { ...next, devicePage: true };
+      for (const key of ['adapterId', 'displayName', 'modelSelection', 'previewAccessMode']) {
+        if (Object.hasOwn(previous, key)) merged[key] = previous[key];
+      }
+      if (previous.historyRecovery && !next.historyRecovery) merged.historyRecovery = previous.historyRecovery;
+      return merged;
+    }
     const revision = () => binding?.stale ? '' : revisionOf(ctx._snap);
     function clear(id, scope) {
       const target = keyFor(id, scope);
@@ -225,7 +234,8 @@
       const raw = bodies.join('');
       const display = { ...snap, localReplica: true, status: 'idle' };
       const paint = () => {
-        const html = global.ChatOutputLinks?.decorate(raw, ctx._outs || [], ctx._ref, display) ?? raw;
+        const html = global.ChatOutputLinks?.decorate(raw, ctx._outs || [], ctx._ref,
+          { ...display, replyFiles: ctx._replyFiles }) ?? raw;
         const nodes = Array.from(global.ChatDomPatch.htmlFragment(html).children);
         let n = 0;
         for (const row of owners.values()) {
@@ -263,6 +273,12 @@
         pageHost = page;
         summaries.apply(page);
         page.addEventListener('click', event => {
+          const branch = event.target.closest('[data-local-fork]');
+          if (branch) {
+            event.stopPropagation();
+            if (page.isConnected && !ctx._snap?.busy) global.LocalChatFork?.reply(pageContext, branch);
+            return;
+          }
           const olderTools = event.target.closest('[data-earlier-tools]');
           if (olderTools) {
             const generation = pageGeneration;
@@ -293,7 +309,7 @@
           const button = event.target.closest('[data-tool],[data-tool-detail-retry]');
           if (!button) return;
           const retry = button.dataset.toolDetailRetry;
-          if (global.ChatToolDetails?.activate(pageContext, retry || button.dataset.tool, retry != null)) event.stopPropagation();
+          if (global.ChatToolDetails?.activate(pageContext, retry || button.dataset.tool, (retry !== null && retry !== undefined))) event.stopPropagation();
         });
       });
       return fragment;
@@ -521,7 +537,7 @@
           if (!current() || !reply?.ok || !reply.snapshot) return false;
           // The request expands subsequent runtime publications too. Prefer a
           // newer event covering this window; retry a stale initial refresh.
-          if (ctx._snap === before) { ctx._snap = reply.snapshot; break; }
+          if (ctx._snap === before) { ctx._snap = mergeDevicePageSnapshot(ctx._snap, reply.snapshot); break; }
           if (windowSize() >= limit) break;
           if (attempt === 2) return false;
         }
@@ -570,11 +586,21 @@
         paint(apply);
       });
     }
-    async function revealSearchMatch(query, isCurrent = () => true) {
+    async function revealSearchMatch(query, isCurrent = () => true, hit) {
       const words = String(query || '').toLocaleLowerCase().split(/\s+/u).filter(Boolean);
       if (!words.length || !isCurrent()) return false;
       const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
       const current = () => isCurrent() && ref === ctx._ref && epoch === ctx._viewEpoch && scope === ctx._draftScopeEpoch;
+      if (ctx._snap?.devicePage && hit?.pageRevision) {
+        // The worker searched full text and titles. The display page can omit
+        // both, so seek its absolute hit only in the same transcript revision.
+        const index = hit.messageIndex;
+        if (hit.pageRevision !== revisionOf(ctx._snap) || !Number.isSafeInteger(index) ||
+            index < 0 || index >= ctx._snap.history.totalMessages) return false;
+        if (archive && index < earliestLiveIndex() && !archive.querySelector('[data-history-index="' + index + '"]'))
+          closeEarlier();
+        return restore({ follow: false, messageStart: index, anchor: { index, offset: 24 } }, current, true);
+      }
       if (!await restore({ top: 0, follow: false, messageStart: 0, messageLimit: 2000 }, current) || !current()) return false;
       const title = String(ctx._snap?.title || '').toLocaleLowerCase();
       const index = (ctx._snap?.messages || []).findIndex(message => {

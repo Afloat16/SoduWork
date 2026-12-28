@@ -1,5 +1,4 @@
 export default {
-  '账户与安全': 'Accounts & security',
   '注册邮件、协议与个人数据处理': 'Registration email, policies and personal data requests',
   '邮件配置已保存': 'Mail settings saved',
   '确认发件设置变更': 'Confirm sender settings',
@@ -47,7 +46,7 @@ export default {
   '授权码与验证码不会显示在发送记录中。': 'App passwords and verification codes are not shown in delivery history.',
   '保存运营信息': 'Save operator information',
   '个人数据处理请求': 'Personal data requests',
-  '查看导出与注销处理进度；清理失败后可重新排队。': 'View export and account deletion progress. Failed cleanup can be queued again.',
+  '查看个人数据导出和账号注销进度。注销清理失败时，可重新处理。': 'Track personal data exports and account deletions. You can retry cleanup if it fails during account deletion.',
   '刷新处理状态': 'Refresh request status',
   '账号注销': 'Account deletion',
   '数据导出': 'Data export',

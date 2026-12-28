@@ -1,7 +1,3 @@
-
-
-
-
 /* Main container. */
 .skin-manager{
   position:fixed;z-index:65;
@@ -71,11 +67,14 @@
 /* Groups. */
 .skin-section{margin-bottom:20px}
 .skin-section:last-child{margin-bottom:0}
+.skin-section-head{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  margin-bottom:clamp(12px,1.55cqi,22px);
+}
 .skin-section-title{
   display:flex;align-items:center;gap:8px;
   padding:4px 8px;
   font-size:var(--ui-font-16,16px);font-weight:600;color:var(--ink);
-  margin-bottom:10px;
 }
 .skin-section-title .hint{
   font-size:var(--ui-font-13,13px);font-weight:400;color:var(--ink-3);
@@ -163,20 +162,6 @@
   object-fit:contain;
 }
 .sp-soduwork-stage.frame-fail .sp-soduwork-frame{display:none}
-.sp-soduwork-shell{
-  position:relative;width:50px;height:50px;border-radius:17px;
-  background:linear-gradient(145deg,#fff 4%,#f5f9ff 58%,#dce9ff);
-  border:1.5px solid #8fb8ff;
-  box-shadow:0 6px 14px rgba(79,143,245,.18),inset 0 1px 0 #fff;
-}
-.sp-soduwork-dot{
-  position:absolute;width:11px;height:11px;border-radius:4px;
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.4);
-}
-.sp-soduwork-dot.orange{left:11px;top:11px;background:#ffac2f}
-.sp-soduwork-dot.blue{right:11px;top:11px;background:#4f8ff5}
-.sp-soduwork-dot.mint{left:11px;bottom:11px;background:#20c79a}
-.sp-soduwork-dot.pink{right:11px;bottom:11px;background:#ef5f92}
 .sp-soduwork-status{
   position:absolute;right:-4px;top:-4px;width:8px;height:8px;border-radius:50%;
   background:#20c79a;border:2px solid #f3f7ff;
@@ -267,38 +252,6 @@
   padding:2px 6px;border-radius:var(--r-sm);
 }
 
-/* User identity row. */
-.skin-user-bar{
-  display:flex;align-items:center;gap:10px;
-  padding:10px 12px;margin-bottom:8px;
-  background:var(--bg-1);
-  border-radius:var(--r-md);
-}
-.skin-user-bar .su-avatar{
-  width:36px;height:36px;border-radius:50%;
-  background:var(--accent);color:#fff;
-  display:flex;align-items:center;justify-content:center;
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-lg) * var(--font-scale, 1)));font-weight:600;flex-shrink:0;
-  box-shadow:var(--shadow-xs);
-}
-.skin-user-bar .su-info{flex:1;min-width:0;}
-.skin-user-bar .su-name{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-md) * var(--font-scale, 1)));font-weight:600;color:var(--ink);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.skin-user-bar .su-uid{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-4);font-family:var(--font-mono);
-  margin-top:2px;
-}
-.skin-user-bar .su-edit{
-  width:28px;height:28px;border-radius:var(--r-sm);border:none;
-  background:var(--bg-2);color:var(--ink-3);
-  font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));
-  display:flex;align-items:center;justify-content:center;
-  transition:background-color .15s ease;
-}
-.skin-user-bar .su-edit:hover{background:var(--bg-3);}
-
 /* Owned-skin badge. */
 .skin-card.mine .sp-mine-badge{
   position:absolute;top:6px;right:6px;
@@ -309,4 +262,223 @@
 }
 .skin-tags .si-tag.t-mine{
   background:rgba(245,158,11,.12);color:#d97706;
+}
+
+/* The illustration and the color samples describe the skin being previewed.
+   The selection, focus ring and current status use the actual active theme. */
+#skinBody{container:skin-picker / inline-size}
+#skinBody .skin-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(12px,1.2cqi,20px)}
+#skinBody .skin-section-title{
+  padding:0;gap:10px;
+  font-size:max(13px,calc(clamp(16px,1.8cqi,23px) * var(--font-scale,1)));font-weight:700;
+}
+#skinBody .skin-section-title::before{content:"";height:1.25em;width:.32em;border-radius:4px;background:var(--section-marker,var(--accent))}
+#skinBody .skin-section-title .hint{font-size:max(var(--font-min-readable,12px),.85em)}
+#skinBody .skin-count:lang(zh)::after{content:" 款"}
+
+/* theme-allow: SoduWork illustration swatches */
+.skin-hero,.skin-choice{
+  --a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b;
+  --scene-bg:#edf4ff;
+  --scene-fill:
+    radial-gradient(ellipse at 12% 76%,color-mix(in srgb,var(--a) 14%,transparent),transparent 64%),
+    linear-gradient(145deg,color-mix(in srgb,var(--scene-bg) 74%,var(--a) 26%),var(--scene-bg));
+}
+/* theme-allow: Glass illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff;--scene-bg:#eaf6ff}
+/* theme-allow: Multicolor illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6;--scene-bg:#fff3e6}
+/* theme-allow: Ice illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff;--scene-bg:#f1ecff}
+/* theme-allow: Cinnabar illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9;--scene-bg:#fff0eb}
+/* theme-allow: Jade illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce;--scene-bg:#eef2ed}
+/* theme-allow: Aurora Shell illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{
+  --a:#55baff;--b:#50ddd4;--c:#b497ff;--d:#ffb8a2;--scene-bg:#eaf3ff;
+}
+
+.skin-hero{
+  position:relative;display:flex;align-items:center;box-sizing:border-box;
+  aspect-ratio:1303 / 306;min-height:0;padding:14px 4.8%;
+  overflow:hidden;background:linear-gradient(90deg,var(--accent-soft),var(--scene-bg));border-radius:clamp(16px,2.3cqi,36px);
+  margin-bottom:clamp(14px,1.4cqi,24px);
+}
+.skin-scene{display:block;width:100%;height:100%;object-fit:contain;object-position:center;pointer-events:none;position:relative;z-index:0}
+/* Featured PNGs share one illustration canvas. Keep the source aspect ratio so
+   spheres, cubes and boxes stay physically proportioned at every window size. */
+.skin-hero .skin-scene{
+  position:absolute;inset:0;object-fit:cover;object-position:right center;
+  transform:translate3d(var(--skin-hero-shift-x,0%),var(--skin-hero-shift-y,0%),0)
+    scale(var(--skin-hero-scale-x,var(--skin-hero-scale,1)),var(--skin-hero-scale-y,var(--skin-hero-scale,1)));
+  transform-origin:right center;
+}
+/* The generated hero scenes have different focal-object bounds. These small
+   adjustments keep their visual center and scale consistent without changing
+   the artwork canvas or the copy column. */
+.skin-hero[data-id="bear-ruby"]{
+  --skin-hero-scale:1.08;--skin-hero-shift-x:2%;--skin-hero-shift-y:-3%;
+}
+.skin-hero[data-id="jade-orb"]{--skin-hero-scale:1.04;--skin-hero-shift-x:3%}
+/* Keep the remaining material focal points slightly farther to the right in
+   the split layout. Aurora Shell keeps its original framing. */
+.skin-hero:not([data-id="bear-vivid"]):not([data-id="soduwork-signature"]) .skin-scene{
+  object-position:80% center;
+}
+.skin-hero::after,.skin-choice::before{
+  display:none;
+}
+
+.skin-legacy{position:absolute;right:5%;width:40%;height:76%;border-radius:12px;object-fit:cover;object-position:center top}
+.skin-copy{position:relative;z-index:2;max-width:49%;display:grid;justify-items:start;gap:clamp(9px,1.35cqi,22px);color:var(--ink)}
+.skin-in-use{
+  display:flex;align-items:center;white-space:nowrap;gap:.8em;padding:.42em 1em;border-radius:999px;
+  background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
+  font:600 max(12px,min(16px,calc(1.6cqi * var(--font-scale,1))))/1.3 var(--font-ui);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent),0 3px 8px color-mix(in srgb,var(--accent) 10%,transparent);
+}
+.skin-in-use::before{content:"";flex:none;width:.82em;height:.45em;border:solid currentColor;border-width:0 0 .16em .16em;transform:translateY(-14%) rotate(-45deg)}
+.skin-copy strong{
+  font:750 max(17px,calc(clamp(21px,3.95cqi,64px) * var(--font-scale,1)))/1.17 var(--font-ui);
+  letter-spacing:0;overflow-wrap:anywhere;
+}
+.skin-hero[data-id="soduwork-logo"] strong{font-size:max(18px,calc(clamp(21px,4.25cqi,68px) * var(--font-scale,1)))}
+.skin-colors{display:flex;gap:clamp(4px,.45cqi,7px);flex:none}
+.skin-colors i{width:clamp(8px,1.05cqi,15px);aspect-ratio:1;border-radius:50%;background:var(--a)}
+.skin-colors i:nth-child(2){background:var(--b)}
+.skin-colors i:nth-child(3){background:var(--c)}
+.skin-colors i:nth-child(4){background:var(--d)}
+.skin-hero .skin-colors{gap:clamp(6px,1.55cqi,24px)}
+/* theme-allow: Light catching the rim of the sample tiles */
+.skin-hero .skin-colors i{
+  width:clamp(15px,2.46cqi,40px);border-radius:26%;
+  box-shadow:inset 0 1px 2px #fff8,0 3px 9px color-mix(in srgb,var(--a) 15%,transparent);
+}
+
+.skin-choice{
+  display:flex;flex-direction:column;text-align:left;padding:0;color:var(--ink);
+  cursor:pointer;overflow:hidden;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+  background:var(--scene-bg);
+}
+.skin-scene-frame{
+  position:relative;display:block;width:100%;aspect-ratio:1.94;overflow:hidden;flex:none;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--a) 16%,var(--scene-bg)),var(--scene-bg));
+  border-radius:14px 14px 0 0;
+}
+/* Each card already includes the matching sidebar icon, foreground and shadow. */
+.skin-scene-frame .skin-scene{object-fit:cover;object-position:center bottom}
+.skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
+.skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
+.skin-choice.active::after{
+  width:clamp(23px,2.2cqi,30px);height:auto;aspect-ratio:1;top:6px;right:7px;
+  /* Clip only the optional gradient to the tick, leaving the disc white. */
+  background:var(--selection-check,none) text,var(--bg-0);
+  color:var(--selection-check-ink,var(--accent));
+  font-size:clamp(14px,1.4cqi,19px);box-shadow:0 2px 7px color-mix(in srgb,var(--accent) 26%,transparent);
+}
+@media (forced-colors:active){
+  .skin-choice.active::after{color:ButtonText}
+}
+.skin-caption{
+  display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;
+  position:relative;z-index:2;background:color-mix(in srgb,var(--bg-0) 92%,transparent);
+  padding:6px clamp(10px,1.65cqi,24px);gap:6px;font:650 max(12px,calc(clamp(14px,1.45cqi,19px) * var(--font-scale,1)))/1.28 var(--font-ui);
+}
+.skin-label{overflow-wrap:anywhere}
+.skin-choice:not([data-id="box-biz"],[data-id="jade-orb"]) .skin-colors i:last-child{display:none}
+
+@container skin-picker (max-width:920px){#skinBody .skin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container skin-picker (max-width:675px){
+  #skinBody .skin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .skin-caption .skin-colors{display:none}
+  .skin-in-use{padding:5px 10px;gap:6px}
+  .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
+  .skin-hero .skin-scene{
+    left:0;width:100%;object-position:right center;mask-image:none;
+  }
+}
+@container skin-picker (max-width:415px){
+  .skin-hero{min-height:116px;padding:12px 4%}
+  .skin-caption{padding:9px}
+}
+@container skin-picker (max-width:290px){#skinBody .skin-grid{grid-template-columns:1fr}}
+
+/* Keep typography relative to the actual artwork column. The source has
+   generous side margins, so crop those before cropping the illustration. */
+.appearance-top {
+  display:grid; grid-template-columns:minmax(0,1fr);
+  gap:20px; margin-bottom:22px;
+}
+#skinPreview { container:skin-preview / inline-size; display:grid; align-items:center }
+#skinPreview .skin-hero {
+  width:100%; height:100%; min-height:24cqi; max-height:36cqi;
+}
+#skinBody .skin-display-controls { display:flex;align-items:center;gap:10px;min-width:0; }
+#skinBody .skin-display-control { display:flex;align-items:center;gap:7px;min-height:30px;padding-left:12px;border-left:1px solid var(--line-2,var(--line)); }
+#skinBody .skin-display-label { color:var(--ink-3);font-size:var(--ui-font-12,12px);white-space:nowrap; }
+#skinBody .skin-display-control .seg { padding:2px; }
+#skinBody .skin-display-control .seg button { min-width:29px;min-height:27px;padding:3px 7px;font-size:var(--ui-font-12,12px); }
+#skinBody .skin-display-motion { cursor:pointer; }
+#skinBody .skin-display-motion:has(input:disabled) { cursor:default; }
+#skinBody .skin-display-motion.pref-switch input {
+  order:0;flex:none;width:30px;height:18px;margin:0 0 0 2px;padding:2px;
+  border:1px solid color-mix(in srgb,var(--ink) 9%,transparent);
+  box-shadow:inset 0 1px 2px color-mix(in srgb,var(--ink) 12%,transparent),0 1px 1px color-mix(in srgb,var(--ink) 5%,transparent);
+  transition:background .18s ease,box-shadow .18s ease,border-color .18s ease;
+}
+#skinBody .skin-display-motion.pref-switch input::before {
+  width:12px;height:12px;
+  box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 22%,transparent);
+  transition:transform .18s cubic-bezier(.2,.8,.2,1),box-shadow .18s ease;
+}
+#skinBody .skin-display-motion.pref-switch input:checked::before { transform:translateX(12px); }
+#skinBody .skin-display-motion.pref-switch input:checked {
+  border-color:transparent;
+  box-shadow:inset 0 1px 2px color-mix(in srgb,var(--ink) 14%,transparent),0 2px 5px color-mix(in srgb,var(--accent) 22%,transparent);
+}
+#skinBody .skin-display-motion.pref-switch input:disabled { cursor:default; }
+#skinBody .skin-display-motion.pref-switch input:enabled:hover {
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),inset 0 1px 2px color-mix(in srgb,var(--ink) 12%,transparent);
+}
+#skinBody .skin-display-motion.pref-switch input:focus-visible {
+  outline:2px solid var(--accent);outline-offset:3px;
+}
+#skinBody .seg { display:flex; padding:3px; gap:2px; border-radius:9px; background:var(--bg-1) }
+#skinBody .seg button {
+  flex:1; border:0; border-radius:6px; min-height:30px; min-width:34px; padding:4px 8px;
+  font-size:var(--ui-font-14,14px); color:var(--ink-2); background:transparent;
+}
+#skinBody .seg button:hover { background:var(--action-subtle,var(--accent-soft)); color:var(--accent) }
+#skinBody .seg button.active {
+  font-weight:650; color:var(--accent); background:var(--bg-0);
+  box-shadow:0 1px 4px color-mix(in srgb,var(--ink) 16%,transparent);
+}
+#skinBody :is(button,input):focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+#skinBody .seg:lang(en) button { flex:1 0 auto }
+@container skin-picker (920px < width <= 1200px) {
+  .appearance-top { gap:16px }
+  /* Keep the featured artwork's 1303:306 canvas intact in the narrow
+     side-by-side layout. A stretched hero makes object-fit:cover crop the
+     artwork's left window into the copy column on small Retina viewports. */
+  #skinPreview .skin-hero {
+    height:auto;min-height:0;max-height:none;aspect-ratio:1303 / 306;
+  }
+  #skinBody .skin-display-controls { gap:8px; }
+}
+@container skin-picker (max-width:920px) {
+  .appearance-top { grid-template-columns:minmax(0,1fr); gap:16px }
+  #skinPreview .skin-hero { height:auto; min-height:max(136px,23.48cqi); max-height:none }
+  #skinBody .skin-section-head { align-items:flex-start; flex-wrap:wrap; }
+  #skinBody .skin-display-controls { width:100%; padding-left:8px; }
+}
+@container skin-picker (max-width:675px) {
+  #skinPreview .skin-hero { min-height:clamp(120px,27cqi,154px) }
+  #skinBody .skin-display-controls { padding-left:0; }
+}
+@container skin-picker (max-width:415px) {
+  #skinBody .skin-display-controls { gap:7px; }
+  #skinBody .skin-display-control { padding-left:8px; }
+  #skinBody .skin-display-label { font-size:var(--ui-font-12,12px); }
 }

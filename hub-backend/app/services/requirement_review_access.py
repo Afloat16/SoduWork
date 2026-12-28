@@ -58,6 +58,15 @@ async def pending_assignments(session, task_ids, user_id=None, *, artifact_id=No
 
 async def pending_review_assignments(session, task_ids, user_id=None, *, artifact_id=None, request_id=None):
     """Include the current request identity without separating it from its recipient checks."""
+    query = _pending_review_query(user_id, artifact_id=artifact_id, request_id=request_id)
+    ids = list(dict.fromkeys(task_ids))
+    found = set()
+    for offset in range(0, len(ids), 500):
+        found.update((await session.execute(query.where(models.Task.id.in_(ids[offset:offset + 500])))).all())
+    return found
+
+
+def _pending_review_query(user_id, *, artifact_id=None, request_id=None):
     task, artifact, request = models.Task, am.ArtifactVersion, am.ApprovalRequest
     assignment, decision = am.ApprovalAssignment, am.ApprovalDecision
     latest_artifact = select(artifact.id).where(
@@ -94,11 +103,38 @@ async def pending_review_assignments(session, task_ids, user_id=None, *, artifac
         query = query.where(artifact.id == artifact_id)
     if request_id is not None:
         query = query.where(request.id == request_id)
-    ids = list(dict.fromkeys(task_ids))
-    found = set()
-    for offset in range(0, len(ids), 500):
-        found.update((await session.execute(query.where(task.id.in_(ids[offset:offset + 500])))).all())
-    return found
+    return query
+
+
+async def private_review_cards(session, client, *, visible=None, tid=None):
+    """Give an assigned reviewer the same limited card in the list and detail.
+
+    A review is not a task access grant. Keep these rows out of execution and
+    shared-task projections, and never expose an inaccessible project identifier.
+    """
+    if not client.user_ref:
+        return {}
+    task, request = models.Task, am.ApprovalRequest
+    query = _pending_review_query(client.user_ref).with_only_columns(
+        task, request.id, request.artifact_version_id)
+    if tid is not None:
+        query = query.where(task.id == tid)
+    else:
+        # The creator already has list access, including legacy creator-only
+        # gates. Narrow the search to this member's own active assignments.
+        query = query.where(am.ApprovalAssignment.user_id == client.user_ref, visible.is_not(True))
+    rows = (await session.execute(query)).all()
+    projects = set()
+    project_ids = {row.project_id for row, _, _ in rows if row.project_id}
+    if project_ids:
+        from . import requirement_projects
+        allowed = await requirement_projects.visible_query(session, client)
+        projects = set(await session.scalars(allowed.with_only_columns(models.Project.id).where(
+            models.Project.id.in_(project_ids))))
+    return {row.id: {**review_summary(row), "requirementStage": "reviewing", "canReview": True,
+                     "reviewRequestId": rid, "reviewArtifactId": aid,
+                     "projectId": row.project_id if row.project_id in projects else None}
+            for row, rid, aid in rows}
 
 
 def review_summary(task):

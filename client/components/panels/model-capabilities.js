@@ -37,6 +37,7 @@
   // Older reports lack detail codes; unknown provider values must never become UI copy.
   const knownMessage = (messages, key) => typeof key === 'string' && Object.hasOwn(messages, key) ? messages[key] : '';
   function checkDiagnostic(key, check, retained) {
+    if (check.status === 'passed') return '';
     const stage = knownMessage(stages, check.stage);
     const detail = key === 'imageInput' && check.detailCode === 'expected_output_mismatch'
       ? '未收到与图片中六位数字完全一致的回复'
@@ -199,7 +200,8 @@
       return '<small><span>' + label + '</span>' +
         (previous.checkedAt ? ' <time data-user-content data-md-checked-at="' + e(previous.checkedAt) + '">' + e(new Date(previous.checkedAt).toLocaleString(global.SoduWorkI18n?.getLocale?.() || undefined)) + '</time>' : '') + '</small>';
     };
-    return '<details class="md-cap-report"><summary>检测结果' + (time ? '<time data-user-content data-md-checked-at="' + e(result.checkedAt) + '">' + e(time) + '</time>' : '') + '</summary><dl>' +
+    const passed = ['connection', ...Object.keys(names)].every(key => result.checks?.[key]?.status === 'passed');
+    return '<details class="md-cap-report"><summary><span>' + (passed ? '全部检测通过' : '检测结果') + '</span>' + (time ? '<time data-user-content data-md-checked-at="' + e(result.checkedAt) + '">' + e(time) + '</time>' : '') + '</summary><dl>' +
       rows.map(([key, check]) => {
         const retained = key === 'imageInput' && retainedImage;
         const status = retained && check.status === 'unsupported' ? '本次检测未通过' : statusNames[check.status] || statusNames.inconclusive;

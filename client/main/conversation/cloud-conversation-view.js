@@ -3,6 +3,7 @@
 // A passive projection of the existing Hub task, never an executor. Reopening
 // a handed-off conversation must not initialize a local model, CLI or SDK.
 const stream = require('../pi-session/event-stream');
+const remoteHistory = require('./remote-history.cjs');
 const windowed = require('../pi-session/snapshot-window');
 const outputs = require('../pi-session/outputs');
 const journal = require('./task-output-journal');
@@ -15,14 +16,11 @@ const isTextDelta = row => row.kind === 'runtime' && row.item.kind === 'cloud-te
 
 function remoteHistoryRow(record) {
   return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
-    at: record.at, cwd: '',
-    workspaceName: record.target?.runnerKind === 'work-computer' ? 'work computer' : 'cloud',
-    workspaceLabel: record.target?.runnerName || record.target?.host || 'cloud',
-    locationMode: 'remote', location: record.target?.runnerKind || 'cloud',
+    at: record.at, ...remoteHistory.locationFields(record.target),
     adapterId: record.adapterId, taskId: record.taskId, taskIds: record.taskId ? [record.taskId] : [], state: record.remoteState,
     ref: record.ref, owner: record.owner, ownerClientId: record.ownerClientId || '', workflowKnown: record.workflowKnown,
     workflow: record.workflow,
-    cloud: true, remoteProjection: true, canSend: record.canSend === true,
+    remoteProjection: true, canSend: record.canSend === true,
     readOnly: record.canSend !== true };
 }
 
@@ -173,7 +171,7 @@ async function create({ app, ref, record, saved, recordOf = () => record, replay
       const remoteState = recordOf()?.remoteState || '';
       if (cachedSnapshot && cachedState === remoteState) return cachedSnapshot;
       cachedState = remoteState; cachedUi = null;
-      if (/^(completed|done|failed|stopped|cancelled|canceled|error)$/.test(recordOf()?.remoteState || '')) preparation.clear(acc.state);
+      if (remoteHistory.isTerminal(remoteState)) preparation.clear(acc.state);
       const remote = acc.snapshot(), count = (base.messages || []).length;
       const pending = base.pendingUser && !remote.messages.some(row => row.role === 'user') ? [base.pendingUser] : [];
       return cachedSnapshot = { ...base, ...remote, adapterId: saved.adapterId, displayName: base.displayName,
@@ -184,7 +182,7 @@ async function create({ app, ref, record, saved, recordOf = () => record, replay
         turnMetrics: [...(base.turnMetrics || []), ...(remote.turnMetrics || []).map(row => ({ ...row,
           fromMessage: row.fromMessage + count + pending.length, toMessage: row.toMessage + count + pending.length }))],
         tools: [...(base.tools || []), ...remote.tools.map(row => ({ ...row, after: Number(row.after || 0) + count + pending.length }))],
-        toolPreparations: ['running', 'queued'].includes(recordOf()?.remoteState)
+        toolPreparations: remoteHistory.isActive(remoteState)
           ? (remote.toolPreparations || []).map(row => ({ ...row, after: row.after + count + pending.length })) : [],
         execution: { configured: false, visible: false, queue: [] }, status: 'idle' };
     },
@@ -200,7 +198,7 @@ async function create({ app, ref, record, saved, recordOf = () => record, replay
       require('../pi-session/tool-detail').find(base.tools, id); },
     appendTaskBatch(operations) { appendRows(operations.map(batchRow)); },
     status: () => recordOf()?.remoteState || 'idle',
-    inFlight: () => ['running', 'queued'].includes(recordOf()?.remoteState), goalView: () => null,
+    inFlight: () => remoteHistory.isActive(recordOf()?.remoteState), goalView: () => null,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     historyRow() {
       const current = recordOf() || record;
@@ -211,8 +209,8 @@ async function create({ app, ref, record, saved, recordOf = () => record, replay
           current.sessionId === record.sessionId;
         return remoteHistoryRow(owned ? current : record);
       }
-      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
-      workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
+      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true,
+      ...remoteHistory.locationFields(current.target),
       adapterId: saved.adapterId, at: current.at || 0, state: current.remoteState || 'idle',
       taskId: taskId(), taskIds: handle.taskIds, remoteProjection: current.remoteProjection === true,
       canSend: handle.remoteContinuation, readOnly: !handle.remoteContinuation }; },

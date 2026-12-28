@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 104 330 320" preserveAspectRatio="none">
+  <!-- Two equal alpha masks. The scene supplies the skin gradient and the light strokes. -->
+  <g fill="none" stroke="currentColor">
+    <path opacity=".35" d="M-48 133C27 114 52 246 153 217S290 101 378 177"/>
+    <path opacity=".48" d="M-48 141C27 128 52 253 153 220S290 119 378 180"/>
+    <path opacity=".63" d="M-48 149C27 142 52 260 153 223S290 137 378 183"/>
+    <path opacity=".35" d="M-48 181C27 198 52 288 153 235S290 209 378 195"/>
+    <path opacity=".22" d="M-48 189C27 212 52 295 153 238S290 227 378 198"/>
+    <path opacity=".14" d="M-48 197C27 226 52 302 153 241S290 245 378 201"/>
+  </g>
+  <g transform="translate(0 160)">
+    <g fill="none" stroke="currentColor">
+      <path stroke-width="1.9" d="M-48 157C27 156 52 267 153 226S290 155 378 186"/>
+      <path opacity=".76" d="M-48 165C27 170 52 274 153 229S290 173 378 189"/>
+      <path opacity=".62" d="M-48 173C27 184 52 281 153 232S290 191 378 192"/>
+    </g>
+    <defs><path id="spark" d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9Z"/></defs>
+    <use href="#spark" x="246" y="137"/>
+    <use href="#spark" transform="translate(261 128) scale(.48)"/>
+    <use href="#spark" transform="translate(57 190) scale(.8)"/>
+  </g>
+</svg>

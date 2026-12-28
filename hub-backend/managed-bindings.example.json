@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "authorizationServers": {
+    "staff": {
+      "issuer": "https://login.example/realms/staff",
+      "discovery": "auto"
+    },
+    "automation": {
+      "issuer": "https://identity.example",
+      "tokenUrl": "https://identity.example/token"
+    }
+  },
+  "bindings": [
+    {
+      "id": "work-items",
+      "label": "Work items",
+      "version": 1,
+      "environment": "test",
+      "orgIds": ["replace-with-hub-org-id"],
+      "transport": "mcpHttp",
+      "url": "https://work.example/mcp",
+      "flow": "authorizationCodePkce",
+      "issuerRef": "staff",
+      "clientId": "registered-public-client",
+      "scopes": ["items.read"],
+      "identityUrl": "https://work.example/me",
+      "identityPath": ["user", "id"],
+      "organizationHeader": "X-Application-Key",
+      "organizationKeyRef": "WORK_GATEWAY",
+      "tools": [
+        {
+          "name": "my_items",
+          "description": "List work items assigned to the signed-in user.",
+          "readOnly": true,
+          "scope": "self",
+          "fixed": {"owner": "$subject"},
+          "parameters": {"page": "integer"}
+        }
+      ]
+    },
+    {
+      "id": "library",
+      "label": "Library",
+      "version": 1,
+      "environment": "test",
+      "userIds": ["replace-with-hub-user-id"],
+      "transport": "httpsApi",
+      "url": "https://library.example/api",
+      "flow": "personalKey",
+      "personalHeader": "X-API-Key",
+      "identityUrl": "https://library.example/api/me",
+      "identityPath": ["id"],
+      "tools": [
+        {
+          "name": "find_articles",
+          "description": "Search articles in the engineering collection.",
+          "readOnly": true,
+          "scope": "resource",
+          "path": "/articles",
+          "fixed": {"collection": "engineering"},
+          "parameters": {"query": "string"},
+          "required": ["query"]
+        }
+      ]
+    },
+    {
+      "id": "quality-reports",
+      "label": "Quality reports",
+      "version": 1,
+      "environment": "test",
+      "orgIds": ["replace-with-hub-org-id"],
+      "transport": "httpsApi",
+      "url": "https://reports.example/api",
+      "flow": "clientCredentials",
+      "issuerRef": "automation",
+      "clientId": "registered-service-client",
+      "clientSecretRef": "REPORTS_CLIENT",
+      "tokenAuth": "client_secret_basic",
+      "scopes": ["reports.read"],
+      "tools": [
+        {
+          "name": "team_reports",
+          "description": "Fetch the quality team's monthly reports.",
+          "readOnly": true,
+          "scope": "resource",
+          "path": "/reports",
+          "fixed": {"team": "quality"},
+          "parameters": {"month": "string"}
+        }
+      ]
+    }
+  ]
+}

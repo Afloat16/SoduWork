@@ -153,28 +153,24 @@
       ]
     },
     {
-      "id": "diff2html-3.4.56",
-      "license": "MIT",
-      "source": "https://github.com/rtfpessoa/diff2html/tree/41fdbdb9cb226a88b5eeafe5231121a7eea91983",
-      "reviewBasis": "Version and transformation recorded in client/vendor/markdown/README.md; original notice and license headers preserved. DOMPurify uses its Apache-2.0 licensing option where applicable.",
+      "id": "pierre-diffs-1.7.3",
+      "license": "Apache-2.0",
+      "source": "https://www.npmjs.com/package/@pierre/diffs/v/1.7.3",
+      "reviewBasis": "Offline browser build using client/scripts/build-pierre-diffs.cjs. Includes Highlights and Pierre themes. Retained upstream notices and dependency licenses (Apache-2.0, MIT, BSD-3-Clause).",
       "notices": [
         {
-          "path": "client/vendor/markdown/LICENSE.diff2html",
-          "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+          "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+          "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
         }
       ],
       "files": [
         {
-          "path": "client/vendor/markdown/LICENSE.diff2html",
-          "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+          "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+          "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
         },
         {
-          "path": "client/vendor/markdown/d2h-theme.js",
-          "sha256": "f1cd252c9614ea9f5c8f8c12fe1189b8179b27f187f990b481e2a19cd8ae23ce"
-        },
-        {
-          "path": "client/vendor/markdown/diff2html.min.js",
-          "sha256": "a2110a09cee157bd5466da77be02107ac81a0baa2bc1f3fe81aac8183314598e"
+          "path": "client/vendor/markdown/pierre-diffs.min.js",
+          "sha256": "1c14415ab958de52552bdd6b449b257edce0c5d77105906940546c9a972e2c17"
         }
       ]
     },
@@ -202,19 +198,19 @@
     },
     {
       "id": "markdown-resource-documentation",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:LICENSE",
-      "reviewBasis": "Project-maintained technical documentation; root MIT declaration supplied by the project, not third-party re-licensing.",
+      "reviewBasis": "Project-maintained documentation covered by the root license. Vendored libraries retain their own licenses.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
         {
           "path": "client/vendor/markdown/README.md",
-          "sha256": "b61201a34257ad92944534fa96618b2e5027257592ffd38df4282ad876771a95"
+          "sha256": "95661b5095c4440374a9f531f92bdb0e8324ca55dca0f7d4215ebf572ecb1ba4"
         }
       ]
     },
@@ -510,13 +506,13 @@
     },
     {
       "id": "connector-record-README",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
@@ -528,13 +524,13 @@
     },
     {
       "id": "connector-record-sources",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [

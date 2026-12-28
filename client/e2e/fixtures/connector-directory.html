@@ -22,7 +22,7 @@ window.SoduWorkAPI={capabilityCatalog:async()=>structuredClone(catalog),myMcpSer
 const renderStub=(content,title)=>{content.innerHTML='<section class="cap-section"><div class="cap-section-head"><b>'+title+'</b><span>隔离页面 · 不连接真实服务</span></div><div class="cap-empty">工具栏交互验证</div></section>'};
 window.SoduWorkCapabilityPlugins={load:async()=>({items:[],submissions:[]}),snapshot:()=>({items:[],submissions:[]}),managedCount:()=>33,marketCount:()=>26,hasPendingReview:()=>false,revision:()=> 'fixture',render:content=>renderStub(content,'我的插件')};
 window.SoduWorkCapabilityPlugins.hasCompleteCatalog=()=>true;
-window.SoduWorkCapabilityDirectory={appCount:()=>3,renderApps:content=>renderStub(content,'连接外部系统'),renderMarket:content=>renderStub(content,'企业能力市场')};
+window.SoduWorkCapabilityDirectory={renderMarket:content=>renderStub(content,'企业能力市场')};
 </script>
 <script src="components/panels/skill-catalog-sync.js"></script>
 <script src="components/panels/plugin-catalog-sync.js"></script>
@@ -35,6 +35,7 @@ window.SoduWorkCapabilityDirectory={appCount:()=>3,renderApps:content=>renderStu
 <script src="components/panels/im-remote.js"></script>
 <script src="components/panels/connector-directory.js"></script>
 <script src="components/panels/connector-selection.js"></script>
+<script src="core/connector-setup.js"></script>
 <script src="components/panels/connector-config.js"></script>
 <script src="components/panels/connector-auth.js"></script>
 <script src="components/panels/connector-editor.js"></script>
@@ -48,16 +49,17 @@ Object.assign(SoduWorkAPI,{
  im:{catalog:async()=>({available:window.imAvailable===true,connections:[],
    providers:[{id:'wecom',name:'企业微信自建应用',fields:[{key:'corp_id',label:'Corp ID',secret:false}]}]})},
  preflightMyMcpServer:async spec=>{requests.push({action:'preflight',spec});return{ok:true}},
- probeMyMcpServer:async spec=>{requests.push({action:'probe',spec});if(window.holdProbe)await new Promise(resolve=>window.finishProbe=resolve);return failProbe?{ok:false,error:'授权已失效'}:{ok:true,authenticationTested:true,tools:['read']}},
+ probeMyMcpServer:async spec=>{requests.push({action:'probe',spec});if(window.holdProbe)await new Promise(resolve=>window.finishProbe=resolve);return failProbe?{ok:false,error:'授权已失效'}:{ok:true,authenticationTested:true,connectionState:'verified',tools:['read']}},
  saveMyMcpServer:async spec=>{requests.push({action:'save',spec});saved.push(spec);const index=connectionData.personal.findIndex(row=>row.id===spec.id);const row={...spec,canEdit:true,canDelete:true};if(index<0)connectionData.personal.push(row);else connectionData.personal[index]=row;return structuredClone(connectionData)},
+ renameMyMcpServer:async(id,name,originalName)=>{const row=connectionData.personal.find(item=>item.id===id);if(!row||row.name!==originalName)throw Error('stale');row.name=name;return {ok:true,...structuredClone(connectionData)}},
  capabilityCatalog:async()=>structuredClone(catalog)
 });
 catalog.mcpTemplates.push({key:'connector-google-drive',name:'Google Drive',configurable:true,description:'搜索与读取云端文件',connectionFields:[{key:'GOOGLE_ACCESS_TOKEN',label:'访问令牌',required:true,secret:true},{key:'ALLOW_WRITES',label:'允许写入',type:'boolean'}]});
 window.oauthState='connected';window.oauthCancelled=0;window.oauthAvailable=true;
 window.soduWorkAPI={openExternal:async()=>{}};
 Object.assign(SoduWorkAPI,{
- connectorOAuthProviders:async()=>({providers:[{id:'google-drive',label:'Google Drive',available:oauthAvailable,tokenField:'GOOGLE_ACCESS_TOKEN'}]}),
- startConnectorOAuth:async()=>({attemptId:'fixture-attempt',authorizationUrl:'https://accounts.google.com/o/oauth2/v2/auth'}),
+ connectorOAuthProviders:async()=>({providers:[{id:'google-drive',label:'Google Drive',available:oauthAvailable,tokenField:'GOOGLE_ACCESS_TOKEN',redirectUri:'https://hub.example.com/api/v1/mcp-servers/oauth/callback',scopes:['https://www.googleapis.com/auth/drive.readonly']}]}),
+ startConnectorOAuth:async()=>({attemptId:'fixture-attempt',authorizationUrl:'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=https://hub.example.com/api/v1/mcp-servers/oauth/callback&response_type=code&state=fixture-attempt.nonce&code_challenge=ccccccccccccccccccccccccccccccccccccccccccc&code_challenge_method=S256&scope=https://www.googleapis.com/auth/drive.readonly'}),
  connectorOAuthStatus:async()=>({state:oauthState,oauth:{provider:'google-drive',connectionId:'fixture-binding'}}),
  cancelConnectorOAuth:async()=>{oauthCancelled++}
 });

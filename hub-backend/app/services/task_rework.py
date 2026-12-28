@@ -259,6 +259,97 @@ async def return_to_rework(session: AsyncSession, task: models.Task, *, why: str
     return False
 
 
+async def bot_claim_id(session, task):
+    """Identify one uninterrupted, account- and device-bound claim in a visible project."""
+    from . import repository_issue_access, requirement_projects
+    if (task.origin not in {"local", "dispatch"} or not task.project_id or task.archived_at or task.repo_id
+            or not task.owner_client_id or not task.owner_user_id or task.owner_user_id != task.assignee_user_id
+            or await repository_issue_access.linked(session, task.id)
+            or await session.scalar(select(am.WorkflowRun.id).where(am.WorkflowRun.task_id == task.id).limit(1))):
+        return None
+    device = await session.get(models.Client, task.owner_client_id, populate_existing=True)
+    user = await session.get(models.User, task.owner_user_id, populate_existing=True)
+    if (not device or device.revoked_at or device.auth_state != "active" or device.user_ref != task.owner_user_id
+            or not user or not user.is_active or user.account_deleted_at):
+        return None
+    projects = await requirement_projects.visible_query(session, device)
+    if not await session.scalar(projects.where(models.Project.id == task.project_id)):
+        return None
+    event = models.TaskEvent
+    rows = list(await session.scalars(select(event).where(event.task_id == task.id,
+        event.kind.in_(("claim", "release", "assign", "unassign", "reassign", "task.handoff")))
+        .order_by(event.at.desc()).limit(2)))
+    if not rows or rows[0].kind != "claim" or (len(rows) > 1 and rows[0].at == rows[1].at):
+        return None
+    detail = rows[0].detail or {}
+    if (detail.get("userId") == user.id and detail.get("clientId") == device.id
+            and not detail.get("source") and detail.get("projectAutomation", task.project_id) == task.project_id):
+        return rows[0].id
+    return None
+
+
+async def bot_revision(session, task, request_id, *, queued=False):
+    """Rebuild the one allowed revision from the original receipt and fixed, AI-rejected delivery."""
+    from fastapi import HTTPException
+
+    from . import delivery_bundle, release_control
+
+    if task.status != "doing" or task.reviewed_at or not request_id:
+        return None
+    current = (task.work_routing or {}).get("conversationTurn") or {}
+    event = models.TaskEvent
+    turns = list(await session.scalars(select(event.detail).where(
+        event.task_id == task.id, event.kind == "conversation.turn",
+        event.detail["state"].as_string() == "queued").order_by(event.at.desc(), event.id.desc()).limit(2)))
+    if len(turns) < (2 if queued else 1):
+        return None
+    source = turns[1 if queued else 0]
+    guard = source.get("requirementBot") or {}
+    if (guard.get("allowRework") is not True or guard.get("artifactOnly") is not False
+            or source.get("executor") != "native" or source.get("reworkRequestId")
+            or guard.get("requirementVersion") != task.requirement_version or guard.get("projectId") != task.project_id
+            or not source.get("botClaimId") or source["botClaimId"] != await bot_claim_id(session, task)
+            or any(current.get(key) != turns[0].get(key) for key in (
+                "turnId", "conversationId", "executor", "botAgentId", "botClaimId", "requirementBot"))):
+        return None
+    if queued and (current.get("reworkRequestId") != request_id or current.get("botAgentId") != source.get("botAgentId")
+                   or current.get("botClaimId") != source["botClaimId"]):
+        return None
+    request = await session.get(am.ApprovalRequest, request_id, populate_existing=True)
+    artifact = await release_control.latest_artifact(session, task.id)
+    ref = "conversation:" + source["conversationId"]
+    if (not request or request.task_id != task.id or request.action != "review" or request.status != "rejected"
+            or not artifact or artifact.kind != "files" or artifact.state != "rejected" or artifact.url
+            or artifact.id != request.artifact_version_id or artifact.source_ref != ref):
+        return None
+    # A later manual submission can reference the same conversation or files.
+    # Only the original automatic review ticket carries the executor's opt-in.
+    if not await session.scalar(select(event.id).where(
+            event.task_id == task.id, event.kind == "artifact.submitted_for_review",
+            event.detail["auto"].as_boolean().is_(True), event.detail["ref"].as_string() == ref,
+            event.detail["versionId"].as_string() == artifact.id,
+            event.detail["requestId"].as_string() == request_id).limit(1)):
+        return None
+    rejected = await session.scalar(select(am.ApprovalDecision).where(
+        am.ApprovalDecision.request_id == request_id, am.ApprovalDecision.decision == "reject"))
+    report = ((request.context or {}).get("aiAcceptanceReports") or {}).get(rejected.user_id) if rejected else None
+    if (not report or (report.get("report") or {}).get("verdict") != "reject"
+            or report.get("sourceApprovalId") != request_id or report.get("artifactVersionId") != artifact.id
+            or report.get("requirementVersion") != task.requirement_version):
+        return None
+    rows = list(await session.scalars(select(models.Attachment).where(
+        models.Attachment.task_id == task.id, models.Attachment.role == "output",
+        models.Attachment.source_ref == ref, models.Attachment.evidence_meta["identifier"].as_string() == source["turnId"])))
+    try:
+        files = delivery_bundle.select_artifact(rows, artifact)
+    except HTTPException:
+        return None
+    if not files or not any((row.evidence_meta or {}).get("category") == "primary" for row in files):
+        return None
+    return {"requestId": request_id, "versionId": artifact.id, "ref": ref,
+            "feedback": rejected.note[:1000], "botFileIds": [row.id for row in files]}
+
+
 async def resume_after_rejection(
     session: AsyncSession,
     task: models.Task,
@@ -269,6 +360,7 @@ async def resume_after_rejection(
     actor: str = "SoduWork",
     fallback_on_missing_ref: bool = False,
     wait_for_executor: bool = False,
+    automatic_review: bool = False,
 ) -> dict:
     """Retain executor-owned feedback or resume the exact authorized AI run."""
     from . import ai_exec, task_status
@@ -314,18 +406,25 @@ async def resume_after_rejection(
 
     if wait_for_executor or not ref or ref.startswith("conversation:"):
         await _lock_rework_task(session, task)
+        if automatic_review:
+            await session.refresh(task)
         if not await return_to_rework(session, task, why="验收退回待返修"):
             return {"mode": "human", "started": False, "error": "需求状态已变化，请刷新后再安排返修"}
     if wait_for_executor:
-        # Rejecting delivery requests revision; it does not authorize another
-        # model run on the executor's behalf. The existing continuation action
-        # consumes this marker, while background retry scans leave it untouched.
-        task.work_routing = {**dict(task.work_routing or {}), "reworkPending": {
+        # The executor consumes this marker. A rejection alone cannot authorize
+        # a model run and background retry scans leave the marker untouched.
+        pending = {
             "state": "awaiting_executor", "feedback": feedback[:1000], "ref": ref,
             "requestId": request_id, "versionId": artifact_version_id, "actor": actor,
             "at": datetime.now(timezone.utc).isoformat(), "attempts": 0,
             "messageId": _message_id(request_id),
-        }}
+        }
+        current = (task.work_routing or {}).get("conversationTurn") or {}
+        if automatic_review and (current.get("requirementBot") or {}).get("allowRework") is True:
+            revision = await bot_revision(session, task, request_id)
+            if revision and all(pending.get(k) == v for k, v in revision.items() if k != "botFileIds"):
+                pending["botFileIds"] = revision["botFileIds"]
+        task.work_routing = {**dict(task.work_routing or {}), "reworkPending": pending}
         await session.commit()
         return {"mode": "executor", "started": False, "ref": ref,
                 "fallback": "rework_pending",

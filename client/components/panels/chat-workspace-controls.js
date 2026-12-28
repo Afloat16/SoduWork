@@ -4,6 +4,13 @@
   function create(ctx) {
 function previewKey(file) { return ctx.workScope() + ':' + locationKey(file); }
 
+    // A fork preview belongs to a verified history page, outside the live file index.
+    function toolbarFile(id) {
+      const selected = ctx.activeTab()?.file;
+      if (selected && global.LocalChatFork?.fileRef?.(selected)) return fileKey(selected) === id ? selected : null;
+      return ctx.WB.files.find(item => fileKey(item) === id || item.path === id);
+    }
+
 function loadText(tab, inlineText) {
       const file = tab.file;
       const key = previewKey(file);
@@ -20,7 +27,8 @@ function loadText(tab, inlineText) {
       ctx.WB.previewKey = key; ctx.WB.previewLoading = true; ctx.WB.previewText = ''; ctx.WB.previewError = ''; ctx.WB.previewTooBig = false;
       const api = ctx.sessionApi();
       const current = () => ownsPreview() && ctx.WB.previewKey === key && ctx.WB.previewRequest === token;
-      const request = ctx.links.readPreview(file, api, ctx.context().ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read', current);
+      const ref = global.LocalChatFork?.fileRef?.(file) || ctx.context().ref;
+      const request = ctx.links.readPreview(file, api, ref, tab.kind === 'image' ? 'image-full' : tab.kind === 'video' ? 'preview' : 'read', current);
       Promise.resolve(request).then((got) => {
         if (!current()) return;
         if (!got || got.ok === false) ctx.WB.previewError = (got && got.reason) || '这份文件暂时读不出来';
@@ -75,8 +83,9 @@ async function referenceSvg(tab, dispatch) {
         } else if (history) {
           // Only the verified history reader may access archived revisions.
           // Never retry a denied or truncated read against today's workspace.
-          if (!ref || !file.artifactId) throw Error(unavailable);
-          result = await api.artifactAction(ref, file.artifactId, 'svg-source');
+          const source = global.LocalChatFork?.fileRef?.(file) || ref;
+          if (!source || !file.artifactId) throw Error(unavailable);
+          result = await api.artifactAction(source, file.artifactId, 'svg-source');
         } else {
           if (!ref || (!file.artifactId && !file.path)) throw Error(unavailable);
           result = await api.readOutputBinary(ref, file.artifactId ? { artifactId: file.artifactId } : file.path);
@@ -123,7 +132,7 @@ function matchesInput(file, input) {
 
 function fileChangeFor(file) {
       if (file?.archivedReadOnly || file?.versionId) return null;
-      if (!file || file.readSnapshot) return null;
+      if (!file || file.readSnapshot) return file?.readSnapshot?.change || null;
       if (file.change && typeof file.change === 'object') return file.change;
       const changes = ctx.WB.fileChanges && Array.isArray(ctx.WB.fileChanges.files) ? ctx.WB.fileChanges.files : [];
       return changes.find(change => ctx.links.workspaceFileTarget(change.path, [file],
@@ -202,12 +211,17 @@ function restoreFileView(tab) {
       saved.scroll.forEach(({ selector, top, left }) => {
         const node = ctx.WB.root?.querySelector(selector);
         if (node) { node.scrollTop = top; node.scrollLeft = left; }
+        else if (selector === '.ncw-diff-body') {
+          // The offline viewer loads asynchronously on the first comparison.
+          const diff = ctx.WB.root?.querySelector('sw-code-diff');
+          if (diff) diff.initialScroll = { top, left };
+        }
       });
       delete tab.identityView;
     }
 
 function canEditFile(file) {
-      if (!file && !ctx.WB?.historyPreview && !file.archivedReadOnly || file.readSnapshot || file.taskId || !(file.path || file.relative)) return false;
+      if (!file || ctx.WB?.historyPreview || file.archivedReadOnly || file.readSnapshot || file.taskId || !(file.path || file.relative)) return false;
       // Markdown preview can return only a prefix of a large file. Its source
       // remains readable, but must not overwrite the full document with that prefix.
       return !(ctx.WB.previewTooBig && ctx.WB.previewKey === previewKey(file) && ctx.previewKind(file) === 'markdown');
@@ -310,15 +324,16 @@ function diffTexts(file) {
     }
 
 function codeModeToolbar(tab, libraryButton) {
-      if (tab.file?.readSnapshot) return '<div class="ncw-code-modebar" data-read-snapshot>' +
-        '<span data-user-content>' + ctx.esc(tab.label) + '</span><span>读取时快照</span>' +
-        (tab.kind === 'image' ? '' : '<button type="button" data-wb-code-copy title="复制读取时快照">复制</button>') + '</div>';
       const change = fileChangeFor(tab.file);
       const diff = change ? '<button type="button" data-wb-code-view="diff" aria-pressed="' + (tab.view === 'diff') + '">' +
         '<span aria-hidden="true">↔</span><span>Diff</span></button>' : '';
+      const views = '<button type="button" data-wb-code-view="code" aria-pressed="' + (tab.view === 'code') + '">源码</button>' + diff;
+      if (tab.file?.readSnapshot) return '<div class="ncw-code-modebar" data-read-snapshot>' +
+        '<span data-user-content>' + ctx.esc(tab.label) + '</span>' + (change ? '<span>修改时快照</span>' + views : '<span>读取时快照</span>') +
+        (tab.kind === 'image' ? '' : '<button type="button" data-wb-code-copy title="复制快照">复制</button>') + '</div>';
       const draft = fileDraft(tab.file);
       return ctx.info.documentToolbar(tab, libraryButton, false, fileLocation(tab)) + '<div class="ncw-code-modebar" role="toolbar" aria-label="代码查看方式">' +
-        '<button type="button" data-wb-code-view="code" aria-pressed="' + (tab.view === 'code') + '">源码</button>' + diff +
+        views +
         '<button type="button" data-wb-code-copy title="复制当前文件">复制</button>' +
         '<button type="button" data-wb-code-save' + (draft && !draft.saved && !tab.saving ? '' : ' disabled') + (canEditFile(tab.file) ? '' : ' hidden') + ' title="保存到当前工作区">保存</button></div>';
     }
@@ -332,25 +347,15 @@ function diffBody(tab) {
       const data = diffTexts(tab.file);
       if (!data) return '<div class="ncw-diff-empty">这份文件还没有可比较的变更记录。</div>';
       if (data.unavailable) return '<div class="ncw-diff-empty">文件较大或为二进制文件，暂不生成文本 Diff。</div>';
-      const D = global.Diff;
-      const H = global.Diff2Html;
-      let body = '';
-      if (D && D.createTwoFilesPatch && H && H.html) {
-        const patch = D.createTwoFilesPatch(tab.label, tab.label, data.before, data.after, '', '', { context: 3 });
-        body = H.html(patch, { drawFileList: false, outputFormat: 'line-by-line', matching: 'lines', renderNothingWhenEmpty: false });
-      } else if (global.ChatTools?.diffHtml) body = global.ChatTools.diffHtml(data.before, data.after, tab.label);
-      else body = '<pre class="ncw-diff-raw">' + ctx.esc(data.after) + '</pre>';
-      const add = data.action === 'created' ? 1 : data.after.split('\n').length;
-      const del = data.action === 'deleted' ? 1 : data.before.split('\n').length;
-      return '<div class="ncw-diff-surface"><div class="ncw-diff-summary"><b>' + ctx.esc(tab.label) + '</b>' +
-        '<span class="ncw-change-badge">' + ctx.esc(data.action === 'created' ? '新增' : data.action === 'deleted' ? '删除' : '修改') + '</span>' +
-        '<span class="add">+' + add + '</span><span class="del">-' + del + '</span></div>' +
-        '<div class="ncw-diff-body">' + body + '</div></div>';
+      return '<div class="ncw-diff-surface">' +
+        global.ChatDiff.html(data.before, data.after, tab.label, data.action) + '</div>';
     }
 
 function tabBody(tab) {
       if (!tab) return '';
-      if (tab.kind === 'pending-output') return ctx.context().outputsReady
+      if (tab.kind === 'pending-output' && tab.pendingOutput?.failed)
+        return '<div class="ncw-empty" role="status">无法读取历史成果，请重新点击文件链接重试。</div>';
+      if (tab.kind === 'pending-output') return !tab.replyRequest && ctx.context().outputsReady
         ? '<div class="ncw-empty" role="status">这条会话中没有可打开的对应文件</div>'
         : '<div class="ncw-loading" role="status"><span></span>正在准备预览…</div>';
       if (tab.kind === 'files') return ctx.filesHtml();
@@ -427,13 +432,17 @@ async function copyLocation(tab, button) {
       ctx.WB.locationRequest = token;
       let location = ctx.locationFor(tab);
       const absolute = absolutePath;
-      if (file && !absolute(location) && !/^https?:\/\//i.test(location)) {
+      const archivedMedia = file?.archivedReadOnly && file.versionId && ['image', 'video'].includes(tab.kind);
+      if (archivedMedia || (file && !absolute(location) && !/^https?:\/\//i.test(location))) {
         // Public artifact metadata omits absolute paths. Ask the existing
         // workspace-authorized resolver; remote files do not imply local bytes.
         if (!file.artifactId || file.taskId || file.attachmentId || file.cloudPending) return;
         const key = fileKey(file), at = file.at, size = file.size;
         try {
-          const result = await ctx.sessionApi()?.artifactAction?.(ref, file.artifactId, 'location');
+          const source = global.LocalChatFork?.fileRef?.(file) || ref;
+          const result = archivedMedia
+            ? await ctx.sessionApi()?.openLocalDelivery?.(source, [file.artifactId], { locationOnly: true })
+            : await ctx.sessionApi()?.artifactAction?.(source, file.artifactId, 'location');
           const current = tab === active ? tab.file : ctx.WB.files.find(item => fileKey(item) === key);
           if (!ownsPreview() || ctx.WB.locationRequest !== token || ctx.workScope() !== scope || ctx.context().ref !== ref ||
               ctx.activeTab() !== active || !current || fileKey(current) !== key || current.at !== at || current.size !== size) return;
@@ -524,9 +533,9 @@ function bindWorkbench(root, getContext) {
         }
         if (hit.hasAttribute('data-wb-image-retry') || hit.hasAttribute('data-wb-video-retry')) { ctx.WB.previewKey = ''; ctx.paint(); return; }
         if (hit.hasAttribute('data-wb-image-copy')) {
-          const file = ctx.WB.files.find(item => ctx.artifactKey(item) === hit.dataset.wbImageCopy);
+          const file = toolbarFile(hit.dataset.wbImageCopy);
           if (!file || hit.disabled) return;
-          const copyContext = { ref: ctx.context().ref, api: ctx.sessionApi() };
+          const copyContext = { ref: global.LocalChatFork?.fileRef?.(file) || ctx.context().ref, api: ctx.sessionApi() };
           hit.disabled = true; ctx.info.buttonStatus(hit, '正在复制…', ctx.ICONS.image);
           Promise.resolve().then(() => global.ConversationAttachments.copyOutputImage(file, copyContext))
             .then(result => { if (result && result.ok === false) throw Error(result.reason || '复制失败'); ctx.info.copied(hit, '复制图片', ctx.ICONS.image); })
@@ -537,7 +546,7 @@ function bindWorkbench(root, getContext) {
         if (hit.hasAttribute('data-wb-code-view')) {
           const tab = ctx.activeTab();
           const view = hit.dataset.wbCodeView;
-          if (!tab || tab.file?.readSnapshot || !hasSourceViews(tab)) return;
+          if (!tab || (tab.file?.readSnapshot && !tab.file.readSnapshot.change) || !hasSourceViews(tab)) return;
           if (view !== 'code' && view !== 'diff') return;
           tab.autoPreview = false;
           tab.view = view;
@@ -657,9 +666,16 @@ function bindWorkbench(root, getContext) {
           return;
         }
         if (hit.hasAttribute('data-wb-file-open')) {
-          const file = ctx.WB.files.find((item) => fileKey(item) === hit.dataset.wbFileOpen ||
-            item.path === hit.dataset.wbFileOpen);
-          if (file) ctx.artifactRequest(ctx.sessionApi(), ctx.context().ref, file, 'open');
+          const file = toolbarFile(hit.dataset.wbFileOpen);
+          if (file) {
+            const ref = global.LocalChatFork?.fileRef?.(file) || ctx.context().ref;
+            const action = file.archivedReadOnly && file.versionId && ['image', 'video'].includes(ctx.previewKind(file))
+              ? 'open-media-copy' : 'open';
+            const current = ctx.previewOwner();
+            Promise.resolve(ctx.artifactRequest(ctx.sessionApi(), ref, file, action)).then(result => {
+              if (result?.ok === false && current()) global.petSay?.(result.reason || '文件暂时不可用');
+            }).catch(() => { if (current()) global.petSay?.('文件暂时不可用'); });
+          }
           return;
         }
         if (hit.hasAttribute('data-wb-nav')) {

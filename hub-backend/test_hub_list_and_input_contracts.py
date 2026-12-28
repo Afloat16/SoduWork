@@ -17,7 +17,7 @@ from app import automation_models, models
 from app.db import Base, get_session
 from app.deps import current_client, current_user
 from app.library_models import LibraryFolder, LibraryItem
-from app.api import admin, approvals, clients, deliveries, environments, first_chat, library, quotas, runner_ws, tasks, usage, work_catalog
+from app.api import admin, approvals, clients, config, deliveries, environments, library, quotas, runner_ws, tasks, usage
 from app.permissions import ALL_KEYS
 
 
@@ -48,8 +48,8 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         self.user._perms = set(ALL_KEYS)
         api = self.app = FastAPI()
-        for router in (admin.router, approvals.router, clients.router, deliveries.router, environments.router, first_chat.router,
-                       library.router, runner_ws.router, tasks.router, usage.router, work_catalog.admin_router):
+        for router in (admin.router, approvals.router, clients.router, deliveries.router, environments.router,
+                       library.router, runner_ws.router, tasks.router, usage.router):
             api.include_router(router)
 
         async def database():
@@ -68,6 +68,31 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, expected, (method, path, response.status_code))
         return response.json()
 
+    async def test_client_push_permissions_and_supported_actions(self):
+        path = "admin/clients/row-0/push"
+        self.user.is_super = False
+        self.user._perms = set()
+        update = {"type": "command", "action": "apply-update"}
+        notice = {"type": "notice", "text": "Maintenance"}
+        reload = {"type": "command", "action": "reload"}
+        with patch.object(admin.hub, "publish", new_callable=AsyncMock) as publish, \
+                patch.object(admin.hub, "is_online", return_value=True):
+            await self.request("POST", path, 403, json=notice)
+            self.user._perms.add("client.control")
+            await self.request("POST", "admin/clients/row-1/push", 403, json=notice)
+            await self.request("POST", path, 403, json=update)
+            await self.request("POST", path, 403, json={"type": "command", "action": "set-skin",
+                                                        "payload": {"skinId": "box-biz"}})
+            await self.request("POST", path, 403, json={"type": "config.patch", "patch": {"remind": "off"}})
+            publish.assert_not_awaited()
+            for body in (notice, reload, update):
+                if body == update:
+                    self.user._perms.add("client.update")
+                result = await self.request("POST", path, json=body)
+                self.assertEqual(result, {"ok": True, "delivered": True})
+                event = body if body == notice else {**body, "payload": None}
+                publish.assert_awaited_with("row-0", event)
+
     async def test_create_task_rejects_missing_or_blank_title(self):
         schemas = self.app.openapi()["components"]["schemas"]
         self.assertIn("title", schemas["TaskCreate"]["required"])
@@ -80,20 +105,6 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         await self.request("POST", "tasks", 422, json={"due": True})
         async with self.sessions() as session:
             self.assertEqual(await session.scalar(select(func.count()).select_from(models.Task)), 0)
-
-    async def test_invalid_team_scope_preserves_setting_and_audit(self):
-        path = "admin/team-module-scope"
-        await self.request("PUT", path, json={"scope": " EVERYONE "})
-        for body in ({}, {"scope": None}, {"scope": []}, {"scope": "everyoen"}):
-            with self.subTest(body=body):
-                await self.request("PUT", path, expected=422, json=body)
-        self.assertEqual(await self.request("GET", path), {"scope": "everyone"})
-        async with self.sessions() as session:
-            audit_count = await session.scalar(select(func.count()).select_from(models.AuditLog)
-                                               .where(models.AuditLog.action == "team.module_scope"))
-            self.assertEqual(audit_count, 1)
-        saved = await self.request("PUT", path, json={"scope": "managers"})
-        self.assertEqual(saved["scope"], "managers")
 
     async def test_directory_reads_follow_admin_and_selector_permissions(self):
         self.user.is_super = False
@@ -130,40 +141,34 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         self.user.org_id = None
         self.assertEqual(await self.request("GET", "admin/orgs?limit=1"), {"items": [], "total": 0})
 
-    async def test_first_chat_uses_current_models_and_only_the_signed_in_accounts_recent_report(self):
-        async def reporting_device(session=Depends(get_session)):
+    async def test_private_legacy_config_is_hidden_and_preserved_by_generic_settings(self):
+        async def device(session=Depends(get_session)):
             return await session.get(models.Client, self.device.id)
 
-        self.app.dependency_overrides[current_client] = reporting_device
+        self.app.include_router(config.router)
+        self.app.dependency_overrides[current_client] = device
+        saved = {"theme": "light", "firstChatReadiness": {"owner": "previous-user"},
+                 "personalConversationRelay": {"expiresAt": 1234}}
         async with self.sessions() as session, session.begin():
-            device = await session.get(models.Client, self.device.id)
-            device.platform = "linux/x64"
-            device.config = {"theme": "light"}
-            session.add(models.ModelProvider(id="service", name="Fixture", base_url="https://fixture.invalid/v1",
-                                             api_key="fixture-key", enabled=True))
-            session.add(models.ModelDef(id="image-only", provider_id="service", name="picture", modality="image"))
-        expected = {"providerReady": True, "chatModelReady": False, "runtimeReady": None, "modelReady": None}
-        self.assertEqual(await self.request("GET", "admin/first-chat-readiness"), expected)
-        async with self.sessions() as session, session.begin():
-            session.add(models.ModelDef(id="chat-model", provider_id="service", name="chat", modality="chat"))
-        expected["chatModelReady"] = True
-        await self.request("PUT", "first-chat-readiness", 422, json={"runtimeReady": "true", "modelReady": True})
-        await self.request("PUT", "first-chat-readiness", json={"runtimeReady": True, "modelReady": False})
-        self.assertEqual(await self.request("GET", "admin/first-chat-readiness"),
-                         {**expected, "runtimeReady": True, "modelReady": False})
-        with patch.object(first_chat, "time", return_value=first_chat.time() + first_chat.REPORT_TTL + 1):
-            self.assertEqual(await self.request("GET", "admin/first-chat-readiness"), expected)
-        async with self.sessions() as session, session.begin():
-            device = await session.get(models.Client, self.device.id)
-            self.assertEqual(admin._admin_client_config(device.config), {"theme": "light"})
-            device.auth_version += 1
-        self.assertEqual(await self.request("GET", "admin/first-chat-readiness"), expected)
-        await self.request("PUT", "first-chat-readiness", json={"runtimeReady": True, "modelReady": True})
-        self.user.id = "row-1"
-        self.assertEqual(await self.request("GET", "admin/first-chat-readiness"), expected)
-        self.user.is_super = False
-        self.user._perms = set()
-        await self.request("GET", "admin/first-chat-readiness", 403)
+            (await session.get(models.Client, self.device.id)).config = saved
+
+        path = "admin/clients/" + self.device.id
+        self.assertEqual((await self.request("GET", path))["config"], {"theme": "light"})
+        self.assertEqual(await self.request("GET", "config"), {"theme": "light"})
+        with patch.object(admin.hub, "publish", new_callable=AsyncMock) as publish:
+            for key in ("firstChatReadiness", "personalConversationRelay"):
+                with self.subTest(key=key):
+                    await self.request("POST", path + "/push", 403, json={
+                        "type": "config.patch", "patch": {key: {}, "uiScale": "large"}})
+            publish.assert_not_awaited()
+        await self.request("PUT", "config", 422, json={"firstChatReadiness": {}, "uiScale": "large"})
+        with patch("app.services.client_domain_events.device_changed", new_callable=AsyncMock):
+            # Older devices can echo the retired lease while changing a valid preference.
+            result = await self.request("PUT", "config", json={"personalConversationRelay": {}, "mute": True})
+        self.assertEqual(result, {"theme": "light", "mute": True})
+        async with self.sessions() as session:
+            client = await session.get(models.Client, self.device.id)
+            self.assertEqual(client.config, {**saved, "mute": True})
 
     async def test_delete_distinguishes_missing_resources_from_in_use(self):
         for resource in ("orgs", "roles"):
@@ -520,8 +525,6 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         await self.request("POST", "tasks", 400, json={"title": "invalid", "assigneeUserId": "missing"})
         for value in (True, False):
             await self.request("POST", "tasks", 422, json={"title": "invalid", "due": value})
-        await self.request("POST", "team/tasks", 400, json={"title": "invalid", "toInbox": True,
-                                                           "assigneeUserId": "missing"})
         async with self.sessions() as session:
             self.assertEqual(await session.scalar(select(func.count()).select_from(models.Task)), 0)
         task = await self.request("POST", "tasks", json={"title": "valid", "due": 1900000000000})
@@ -538,12 +541,10 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dispatch_requester_limits_apply_before_creating_tasks(self):
         for path, target in (("admin/dispatch", {"targets": ["row-0"]}),
-                             ("team/tasks", {"assigneeUserId": "row-0"}),
                              ("tasks/assigned", {"assigneeUserId": "row-1"})):
             with self.subTest(path=path):
                 fields = {"requesterName": "名" * 64, "requesterContact": "a" * 200}
-                if path != "team/tasks":
-                    fields["requesterUserId"] = "u" * 36
+                fields["requesterUserId"] = "u" * 36
                 payload = {"title": "External request", **target, **fields}
                 for field, value in fields.items():
                     rejected = await self.request("POST", path, 422, json={**payload, field: value + "x"})
@@ -552,22 +553,7 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
                 task = accepted["task"] if path == "tasks/assigned" else accepted["tasks"][0]
                 self.assertEqual({key: task[key] for key in fields}, fields)
         async with self.sessions() as session:
-            self.assertEqual(await session.scalar(select(func.count()).select_from(models.Task)), 3)
-
-    async def test_workflow_guide_targets_effective_plugin_in_selected_org(self):
-        async with self.sessions() as session:
-            for plugin_id, org_id, enabled in (
-                ("platform-flow", None, True), ("local-flow", "row-0", False),
-            ):
-                session.add(automation_models.Plugin(id=plugin_id, org_id=org_id,
-                                                     key="shared-flow", name="Flow", enabled=enabled))
-            await session.commit()
-
-        for org_id, plugin_id, enabled in (("row-0", "local-flow", False), ("row-1", "platform-flow", True)):
-            with self.subTest(org_id=org_id):
-                catalog = await self.request("GET", "admin/work-catalog", params={"orgId": org_id})
-                matches = [row for row in catalog["workflows"] if row["key"] == "shared-flow"]
-                self.assertEqual([(row["id"], row["enabled"]) for row in matches], [(plugin_id, enabled)])
+            self.assertEqual(await session.scalar(select(func.count()).select_from(models.Task)), 2)
 
     async def test_catalog_and_environment_inputs(self):
         for body in ({"name": "fixture", "type": "unlisted"},
@@ -585,73 +571,23 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.request("PATCH", endpoint, json={"orgId": env.get("orgId")})
         self.assertEqual((saved["name"], saved.get("orgId")), ("testing", env.get("orgId")))
         await self.request("PATCH", f"admin/environments/{env['id']}", 400, json={"tier": "unlisted"})
-        await self.request("POST", "admin/work-catalog/professions", 400,
+        await self.request("POST", "admin/positions", 400,
                            json={"orgId": "row-0", "name": "Analyst", "category": "unlisted"})
 
     async def test_profession_writes_identify_invalid_competencies(self):
-        for path in ("admin/work-catalog/professions", "admin/positions"):
-            with self.subTest(path=path):
-                profile = {"orgId": "row-0", "name": path.rsplit("/", 1)[-1]}
-                rejected = await self.request("POST", path, 400, json={**profile, "competencies": 12345})
-                self.assertEqual(rejected["detail"], "competencies 必须是数组")
-                created = await self.request("POST", path, json={**profile, "competencies": ["Planning"]})
-                endpoint = f"{path}/{created['id']}"
-                for value in (12345, 0, "Planning"):
-                    rejected = await self.request("PATCH", endpoint, 400, json={"competencies": value})
-                    self.assertEqual(rejected["detail"], "competencies 必须是数组")
-                unchanged = await self.request("PATCH", endpoint, json={"description": "Updated profile"})
-                self.assertEqual(unchanged["competencies"], ["Planning"])
-                updated = await self.request("PATCH", endpoint, json={"competencies": ["Writing"]})
-                self.assertEqual(updated["competencies"], ["Writing"])
-
-    async def test_scenario_writes_reject_invalid_fields_without_changing_the_draft(self):
-        route = "admin/work-catalog/scenarios"
-        draft = {"orgId": "row-0", "key": "draft-report", "name": "Report", "enabled": False}
-        contract = {"kind": "artifact", "summary": "Report", "deliverables": ["report.md"],
-                    "acceptance": ["Reviewed"]}
-        for value in (12345, "report", []):
-            rejected = await self.request("POST", route, 400, json={**draft, "outputContract": value})
-            self.assertIn("outputContract", rejected["detail"])
-        saved = await self.request("POST", route, json={**draft, "outputContract": contract})
-        endpoint = f"{route}/{saved['id']}"
-        for fields, invalid in (({"outputContract": 0}, "outputContract"),
-                                ({"outputContract": {"deliverables": "report.md"}}, "deliverables"),
-                                ({"outputContract": {"acceptance": 0}}, "acceptance"),
-                                ({"intentHints": "report"}, "intentHints"),
-                                ({"positionIds": 0}, "positionIds"),
-                                ({"requiredCapabilities": {}}, "requiredCapabilities")):
-            with self.subTest(fields=fields):
-                rejected = await self.request("PATCH", endpoint, 400, json=fields)
-                self.assertIn(invalid, rejected["detail"])
-        updated = await self.request("PATCH", endpoint, json={"name": "Renamed report"})
-        self.assertEqual(updated["outputContract"], contract)
-
-    async def test_catalog_reads_existing_empty_list_contract(self):
-        route = "admin/work-catalog/scenarios"
-        saved = await self.request("POST", route, json={
-            "orgId": "row-0", "key": "legacy-draft", "name": "Legacy draft", "enabled": False})
-        async with self.sessions() as session:
-            row = await session.get(models.WorkScenario, saved["id"])
-            row.output_contract = []
-            await session.commit()
-        catalog = await self.request("GET", "admin/work-catalog?orgId=row-0")
-        entry = next(scene for scene in catalog["scenarios"] if scene["id"] == saved["id"])
-        self.assertEqual(entry["outputContract"], saved["outputContract"])
-        updated = await self.request("PATCH", f"{route}/{saved['id']}", json={"name": "Renamed"})
-        self.assertEqual(updated["outputContract"], saved["outputContract"])
-
-    async def test_existing_scenario_key_returns_conflict_in_its_organization(self):
-        route = "admin/work-catalog/scenarios"
-        body = {"orgId": "row-0", "key": "review", "name": "First review", "enabled": False}
-        first = await self.request("POST", route, json=body)
-        duplicate = await self.request("POST", route, 409, json={**body, "key": " REVIEW ", "name": "Second review"})
-        self.assertEqual(duplicate["detail"], "这个场景标识已经存在")
-        catalog = await self.request("GET", "admin/work-catalog?orgId=row-0")
-        matching = [item for item in catalog["scenarios"] if item["key"] == "review"]
-        self.assertEqual([(item["id"], item["name"]) for item in matching], [(first["id"], "First review")])
-        other = await self.request("POST", route, json={**body, "orgId": "row-1"})
-        self.assertNotEqual(other["id"], first["id"])
-        await self.request("POST", route, 400, json={**body, "key": "bad key"})
+        path = "admin/positions"
+        profile = {"orgId": "row-0", "name": "Analyst"}
+        rejected = await self.request("POST", path, 400, json={**profile, "competencies": 12345})
+        self.assertEqual(rejected["detail"], "competencies 必须是数组")
+        created = await self.request("POST", path, json={**profile, "competencies": ["Planning"]})
+        endpoint = f"{path}/{created['id']}"
+        for value in (12345, 0, "Planning"):
+            rejected = await self.request("PATCH", endpoint, 400, json={"competencies": value})
+            self.assertEqual(rejected["detail"], "competencies 必须是数组")
+        unchanged = await self.request("PATCH", endpoint, json={"description": "Updated profile"})
+        self.assertEqual(unchanged["competencies"], ["Planning"])
+        updated = await self.request("PATCH", endpoint, json={"competencies": ["Writing"]})
+        self.assertEqual(updated["competencies"], ["Writing"])
 
     async def test_users_and_positions_require_an_existing_department(self):
         body = {"username": "candidate", "password": "example-password", "orgId": "missing"}

@@ -282,13 +282,10 @@ class DispatchCreate(BaseModel):
 
 
 @with_config(ConfigDict(extra="allow"))
-class TeamTaskCreate(TypedDict, total=False):
-    """Preserve the team's dispatch and inbox options alongside its external requester fields."""
+class AssignedTaskCreate(TypedDict, total=False):
+    """Preserve assignment options alongside the validated requester fields."""
     requesterName: Optional[RequesterName]
     requesterContact: Optional[RequesterContact]
-
-
-class AssignedTaskCreate(TeamTaskCreate, total=False):
     requesterUserId: Optional[RequesterUserId]
 
 

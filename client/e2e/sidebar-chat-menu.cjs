@@ -51,7 +51,8 @@ if (typeof electron === 'string') {
       for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
         'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
       nativeLog = fs.openSync(path.join(root, 'electron.log'), 'w');
-      native = spawn(electron, [__filename, root], { cwd: client, windowsHide: true, env, stdio: ['ignore', nativeLog, nativeLog] });
+      native = spawn(electron, [__filename, root], { cwd: client, windowsHide: env.SODUWORK_FORK_INTERACTIVE !== '1',
+        env, stdio: ['ignore', nativeLog, nativeLog] });
       await until(() => native.exitCode !== null || native.signalCode !== null, 'Electron E2E completion', 300000);
       report = JSON.parse(fs.readFileSync(path.join(root, 'electron-report.json'), 'utf8'));
       assert.equal(native.exitCode, 0, report.error || 'Electron failed');
@@ -93,6 +94,11 @@ if (typeof electron === 'string') {
   assert.ok(path.basename(root).startsWith('soduwork-personal-quota-'));
   const ready = JSON.parse(fs.readFileSync(path.join(root, 'ready.json'), 'utf8'));
   const appRoot = path.join(root, 'soduwork-account-five-b29');
+  // Electron can restore the system drive's ProgramFiles. Honor the same
+  // standard Git for Windows installation for both default and fork fixtures.
+  if (/^[A-Za-z]:[\\/]Program Files[\\/]Git[\\/]bin[\\/]bash\.exe$/i.test(process.env.SODUWORK_TEST_BASH || '')) {
+    process.env.ProgramFiles = path.resolve(process.env.SODUWORK_TEST_BASH, '../../..');
+  }
   const profile = path.join(appRoot, 'profile'), workspace = path.join(appRoot, 'workspace');
   for (const dir of [profile, workspace, path.join(appRoot, 'home')]) fs.mkdirSync(dir, {recursive:true});
   process.env.SODUWORK_USER_DATA=profile; process.env.SODUWORK_TEST_HUB_URL=ready.hub;
@@ -103,7 +109,9 @@ if (typeof electron === 'string') {
   }
   app.disableHardwareAcceleration();app.setAppPath(client);
   fs.writeFileSync(path.join(profile,'autostart-initialized'),'isolated B29 QA');
-  fs.writeFileSync(path.join(profile,'chat-config.json'),JSON.stringify({workDir:workspace,mode:'readonly'}));
+  const materials = process.env.SODUWORK_FORK_FILES === '1' && process.env.SODUWORK_FORK_E2E === '1';
+  const media = process.env.SODUWORK_FORK_E2E === '1' && process.env.SODUWORK_FORK_MEDIA_DIR;
+  fs.writeFileSync(path.join(profile,'chat-config.json'),JSON.stringify({workDir:workspace,mode:materials||media?'standard':'readonly'}));
   fs.writeFileSync(path.join(profile,'desk-flags.json'),JSON.stringify({dock:false,pet:false,tray:false}));
   const report={ok:false,root,cases:[],errors:[],screenshots:[],requests:[],geometry:[],
     boundary:'Unmodified production main.js, preload.js and desk.html; real auth, conversation IPC and original Pi engine/SDK and TCP Hub with isolated SQLite. Deterministic model provider, synthetic account and temporary profile. OS startup, shortcuts, computer-use, Runner and update installation disabled in test entry only. Native mouse/keyboard events drive menus and rename; no replaced renderer HTML or chat handlers.'};
@@ -115,7 +123,7 @@ if (typeof electron === 'string') {
   const js=async code=>{const r=await win.webContents.executeJavaScript(`(async()=>{try{return {ok:true,value:await eval(${JSON.stringify(code)})}}catch(error){return {ok:false,error:String(error.stack||error)}}})()`,true);if(!r.ok)throw Error(r.error);return r.value;};
   const wait=(code,label=code,ms=30000)=>until(()=>js(code),label,ms);
   const nativePoint=p=>({x:Math.round(p.x*win.webContents.getZoomFactor()),y:Math.round(p.y*win.webContents.getZoomFactor())});
-  async function click(selector){
+  async function click(selector,modifiers=[]){
     await wait(`!!document.querySelector(${JSON.stringify(selector)})`);
     await js(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'nearest'})`);
     await win.webContents.capturePage();
@@ -123,7 +131,7 @@ if (typeof electron === 'string') {
     win.webContents.sendInputEvent({type:'mouseMove',...nativePoint(hover)});await delay(100);await win.webContents.capturePage();
     const point=await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);if(!e.contains(document.elementFromPoint(x,y)))throw Error('Obscured '+${JSON.stringify(selector)});return{x,y}})()`);
     win.webContents.sendInputEvent({type:'mouseMove',...nativePoint(point)});
-    for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...nativePoint(point),button:'left',clickCount:1});
+    for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...nativePoint(point),button:'left',clickCount:1,modifiers});
     await delay(80);
   }
   function key(keyCode,modifiers=[]){for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode,modifiers});}
@@ -142,7 +150,25 @@ if (typeof electron === 'string') {
   }
   (async()=>{
     require('./fixtures/full-client-isolation.cjs').install({app,electron,root:appRoot,workspace,client,report});
-    require('./fixtures/full-client-inprocess-runtime.cjs').install({client,report});
+    if (process.env.SODUWORK_FORK_WORKER !== '1') require('./fixtures/full-client-inprocess-runtime.cjs').install({client,report});
+    if (process.env.SODUWORK_FORK_E2E === '1') {
+      if (process.env.SODUWORK_FORK_RUNNER === '1')
+        require('./fixtures/local-chat-fork.cjs').installRunner(report);
+      // Use the archive service's recycle adapter. Never access the user's Windows recycle bin.
+      const history = require('../main/pi-session/history-ipc.js');
+      const install = history.install;
+      history.install = options => install({ ...options, trash: async (_shell, file) => {
+        const base = fs.realpathSync(path.join(profile, 'pi-agent', 'sessions'));
+        const origin = fs.realpathSync(file);
+        const rel = path.relative(base, origin);
+        assert.ok(!rel.startsWith('..') && !path.isAbsolute(rel) && fs.statSync(origin).isFile());
+        assert.ok(report.recycleId && origin.endsWith('_' + report.recycleId + '.jsonl'));
+        const target = path.join(appRoot, 'recycled-' + report.recycleId + '.jsonl');
+        assert.ok(!fs.existsSync(target));
+        fs.renameSync(origin, target);
+        report.recycled = report.recycleId;
+      } });
+    }
     app.setLoginItemSettings=()=>{throw Error('Autostart disabled in isolated QA')};
     electron.globalShortcut.register=()=>false;electron.shell.openExternal=async()=>{throw Error('External navigation disabled')};
     require('../main/runner-runtime').install=()=>{
@@ -154,7 +180,8 @@ if (typeof electron === 'string') {
       for(const channel of ['client-update-check','client-update-install','client-update-resolve'])ipcMain.handle(channel,()=>({ok:false,error:'disabled in isolated QA'}));
     };
     app.on('browser-window-created',(_event,w)=>{
-      w.show=()=>{};w.showInactive=()=>{};w.focus=()=>{};w.webContents.setBackgroundThrottling(false);
+      if (process.env.SODUWORK_FORK_INTERACTIVE !== '1') { w.show=()=>{};w.showInactive=()=>{};w.focus=()=>{}; }
+      w.webContents.setBackgroundThrottling(false);
       w.webContents.on('console-message',(_e,details)=>{if(details?.level==='error')report.errors.push(details.message);});
     });
     await app.whenReady();
@@ -165,15 +192,139 @@ if (typeof electron === 'string') {
     await until(()=>{win=BrowserWindow.getAllWindows().find(w=>/\/desk\.html(?:[?#]|$)/.test(w.webContents.getURL()));return win;},'production desk window',60000);
     win.setContentSize(1100,760);
     await wait(`document.querySelector('#soduWorkClientAuthGate')?.checkVisibility()`, 'production login gate',45000);
-    await click('[data-auth-mode=password]');await delay(600);await fill('#soduWorkAuthAccount',ready.account);await fill('#soduWorkAuthPassword',ready.password);await click('#soduWorkClientAuthGate [type=submit]');
+    await wait(`document.querySelector('#soduWorkAuthPassword:enabled')?.checkVisibility()`, 'password login ready', 45000);
+    await fill('#soduWorkAuthAccount',ready.account);await fill('#soduWorkAuthPassword',ready.password);
+    // Only open a session in the newly authenticated document.
+    await Promise.all([
+      require('node:events').once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(45000) }),
+      click('#soduWorkClientAuthGate [type=submit]')
+    ]);
     await wait(`!document.querySelector('#soduWorkClientAuthGate')?.checkVisibility() && !!document.querySelector('#wsProjectAdd')`,'authenticated production workspace',45000);
+    if(await js("document.querySelector('#soduworkFirstRun[open]')?.checkVisibility()")){
+      await click('#soduworkFirstRun .sw-intro-top .sw-intro-quiet');
+      await wait("!document.querySelector('#soduworkFirstRun[open]')");
+    }
     mark('full production desktop login to isolated real Hub');
-    const opened=await js(`soduWorkAPI.conversationSession.open({adapterId:'pi',modelName:'platform-model',cwd:${JSON.stringify(workspace)}})`);
+    let cwd = process.env.SODUWORK_FORK_SCRATCH === '1' ? '' : workspace;
+    if (process.env.SODUWORK_FORK_E2E === '1' && process.env.SODUWORK_FORK_WORKTREE === '1') {
+      cwd = path.join(workspace, 'qa-repo');
+      fs.mkdirSync(cwd);
+      const git = (...args) => require('node:child_process').execFileSync('git', args, { cwd, windowsHide: true,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+      git('init', '--quiet');
+      fs.writeFileSync(path.join(cwd, 'file.txt'), 'first');
+      git('add', 'file.txt');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-s', '-m', 'Test shared base');
+      fs.writeFileSync(path.join(cwd, 'file.txt'), 'dirty');
+    }
+    const readOnlyFork = process.env.SODUWORK_FORK_E2E === '1' && process.env.SODUWORK_FORK_READONLY === '1';
+    const opened=await js(`soduWorkAPI.conversationSession.open(${JSON.stringify({adapterId:'pi',
+      modelName:readOnlyFork ? 'platform-other' : 'platform-model',cwd})})`);
     assert.equal(opened.ok,true,JSON.stringify(opened));
-    const sent=await js(`soduWorkAPI.conversationSession.send(${JSON.stringify(opened.ref)},'B29 sidebar menu verification',[],{})`);assert.equal(sent.ok,true,JSON.stringify(sent));
+    if (process.env.SODUWORK_FORK_E2E === '1') mark('ordinary local conversation opened');
+    const inputs = [];
+    if (materials) {
+      electron.shell.showItemInFolder = filename => { report.revealed = path.basename(filename); };
+      electron.shell.openExternal = async url => { report.external = url; };
+      const png = electron.nativeImage.createFromBitmap(Buffer.alloc(64 * 64 * 4, 255), { width: 64, height: 64 }).toPNG();
+      for (const [name, type, data] of [['sample.png', 'image/png', png], ['fixture.log', 'text/plain', Buffer.from('LOCAL_ATTACHMENT')]]) {
+        const filename = path.join(appRoot, 'home', name);
+        fs.writeFileSync(filename, data);
+        inputs.push({ name, type, path: filename, size: data.length });
+      }
+    }
+    if (media) {
+      assert.equal(cwd, '');
+      fs.mkdirSync(path.join(root, 'media'));
+      for (const name of ['tone.mp3', 'orbit.mp4', 'proof.pdf', 'sun.png']) {
+        if (name === 'proof.pdf' && process.env.SODUWORK_FORK_PRINT_PDF === '1') {
+          const printer = new electron.BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+          try {
+            await printer.loadURL('data:text/html,' + encodeURIComponent('<h1>FORK 1971 ONE</h1><h1 style="break-before:page">FORK 1971 TWO</h1>'));
+            const pdf = await printer.webContents.printToPDF({});
+            fs.writeFileSync(path.join(root, 'media', name), pdf);
+          } finally { printer.destroy(); }
+          continue;
+        }
+        const source = path.join(media, name);
+        const stat = fs.lstatSync(source);
+        assert.ok(stat.isFile() && stat.size > 0 && stat.size < 5000000);
+        const bytes = fs.readFileSync(source);
+        if (name === 'proof.pdf') assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+        fs.writeFileSync(path.join(root, 'media', name), bytes);
+      }
+    }
+    const prompt = media ? 'B29 media' : 'B29 sidebar menu verification' + (materials ? ' B29 materials' : '');
+    const sent=await js(`soduWorkAPI.conversationSession.send(${JSON.stringify(opened.ref)},${JSON.stringify(prompt)},${JSON.stringify(inputs)},{})`);assert.equal(sent.ok,true,JSON.stringify(sent));
+    if (materials || media || readOnlyFork) {
+      const snap = await until(async () => {
+        const state = await js(`soduWorkAPI.conversationSession.snapshot(${JSON.stringify(opened.ref)})`);
+        const current = state.snapshot || state;
+        assert.notEqual(current.status, 'unreachable', current.statusText || current.completion?.error);
+        return current.status === 'idle' && current.messages?.at(-1)?.stopReason === 'stop' && current;
+      }, 'completed source reply and tool output', 45000);
+      if (readOnlyFork) {
+        assert.equal(snap.modelSelection.name, 'platform-other');
+        assert.equal(snap.accessPolicy.mode, 'standard');
+        const ref = JSON.stringify(opened.ref);
+        const selected = await js(`soduWorkAPI.conversationSession.selectModel(${ref},'platform-model','fixture-platform')`);
+        assert.ok(selected.ok, selected.reason);
+        const changed = await js(`soduWorkAPI.conversationSession.setAccessMode(${ref},'readonly',${snap.accessPolicy.revision})`);
+        assert.ok(changed.ok, changed.reason);
+        mark('model and access mode changed after the last completed turn without another send');
+      }
+      report.inputs = [snap.status, snap.uiRequest?.method, snap.messages?.map(m => [m.role, m.stopReason, m.errorMessage, m.attachments?.length]), snap.tools?.map(t=>[t.name,t.state])];
+      flush();
+      await js('NativeChat.refreshHistory?.()');
+    }
     await wait(`document.querySelectorAll('.ws-chat-row').length>0`,'real session history row',60000);
     await js(`soduWorkAPI.conversationSession.renameHistory(${JSON.stringify(opened.sessionId)},'B29 original conversation')`);
     await delay(300);report.chatId=opened.sessionId;mark('original Pi session and persistent conversation history');
+    if (process.env.SODUWORK_FORK_E2E === '1') {
+      if (media) {
+        await require('./fixtures/local-fork-media.cjs')({ win, js, click, wait, key, fill, shot, mark, opened,
+          openMenu, delay, report, root, electron });
+      } else if (process.env.SODUWORK_FORK_INTERACTIVE !== '1') {
+        await require('./fixtures/local-chat-fork.cjs')({ win, js, click, wait, key, fill, shot, mark, opened, openMenu,
+          ready, delay, json, report, profile });
+      } else {
+        win.on('page-title-updated', event => event.preventDefault());
+        win.setTitle('SoduWork · Local fork QA 1971');
+        win.setSkipTaskbar(false);
+        win.setOpacity(1);
+        win.setSize(1020, 700);
+        win.center();
+        win.show();
+        win.focus();
+        mark('manual inspection ready');
+        await wait(`!!document.querySelector('#nchatScroll .ws-fork-history')`, 'manual direct fork', 150000);
+        await delay(4000);
+        await shot('manual-fork');
+        if (!materials) {
+          const first = await js('NativeChat.sessionInfo().sessionId');
+          assert.ok(first && first !== opened.sessionId);
+          await wait("!!document.querySelector('.ws-chat-menu:popover-open [data-fork-reply]')", 'manual answer menu', 75000);
+          await shot('manual-answer-menu');
+          await wait("document.querySelector('#nchatTitle')?.textContent === 'B29 original conversation (3)'",
+            'manual reply fork without sending', 50000);
+          assert.notEqual(await js('NativeChat.sessionInfo().sessionId'), first);
+          await wait("!!document.querySelector('.ws-fork-page [data-local-fork]')");
+          await shot('manual-third');
+          mark('manual sidebar and answer forks create separate chats before sending');
+        }
+        if (materials) {
+          await wait(`!!document.querySelector('.catt-preview-body img')?.naturalWidth`, 'manual image inspection', 90000);
+          await shot('manual-image');
+          mark('manual image inspection');
+          await wait(`ChatWorkbench.state().open && document.body.innerText.includes('INHERITED_INTERMEDIATE')`,
+            'manual intermediate file', 90000);
+          await shot('manual-middle');
+          mark('manual intermediate file inspection');
+        }
+      }
+      report.ok = true;
+      return;
+    }
     for(let i=0;i<10;i++){
       await click('#wsProjectAdd');await fill('#wsProjectName','B29 project '+String(i).padStart(2,'0'));await click('.ws-project-save');await wait(`!document.querySelector('.ws-project-dialog[open]')`);
     }
@@ -204,8 +355,12 @@ if (typeof electron === 'string') {
     await openMenu(opened.sessionId);win.setContentSize(1050,730);await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);assert.equal(await js(`!!document.querySelector('.ws-chat-more[aria-expanded=true]')`),false);mark('window resize dismisses menu and clears expanded state');
     await openMenu(opened.sessionId);await js(`document.querySelector('#wsSideScroll').scrollTop=0`);await delay(100);assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden])')`),false);mark('scroll closes anchored menu instead of leaving stale hit targets');
     await openMenu(opened.sessionId);
-    win.webContents.reload();await wait(`!!document.querySelector('.ws-chat-row')`,'production renderer reload',45000);
-    assert.equal(await js(`[...document.querySelectorAll('.ws-chat-title')].some(e=>e.textContent==='B29 renamed successfully')`),true);assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden]),.ws-chat-more[aria-expanded=true]')`),false);await openMenu(opened.sessionId);assert.ok(visibleGeometry(await menuGeometry('reopened-after-reload')));key('Escape');await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);mark('renamed conversation persists and menu reopens cleanly after renderer reload');
+    const reloaded = require('node:events').once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(45000) });
+    win.webContents.reload();
+    await reloaded;
+    const restoredTitle = `[data-chat-id="${opened.sessionId}"] .ws-chat-title-text`;
+    await wait(`document.querySelector(${JSON.stringify(restoredTitle)})?.textContent === 'B29 renamed successfully'`, 'renamed session after reload', 45000);
+    assert.equal(await js(`!!document.querySelector('.ws-chat-menu:not([hidden]),.ws-chat-more[aria-expanded=true]')`),false);await openMenu(opened.sessionId);assert.ok(visibleGeometry(await menuGeometry('reopened-after-reload')));key('Escape');await wait(`!document.querySelector('.ws-chat-menu:not([hidden])')`);mark('renamed conversation persists and menu reopens cleanly after renderer reload');
     report.ok=true;
   })().catch(async error=>{report.error=String(error.stack||error);await shot('failure').catch(()=>{});console.error(report.error);}).finally(async()=>{
     await require('../main/agent-runtime/process-session.js').dispose().catch(error=>{report.ok=false;report.cleanupError=String(error)});

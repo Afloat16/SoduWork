@@ -29,16 +29,19 @@ app.whenReady().then(async () => {
       modes: ['standard','readonly','full'] } }),
     setAccessPolicy(policy) { fixture.access.upgradeToFull(policy); return { ok: true, effective: 'current-turn' }; } };
   let fullConfirmations = 0;
-  function HiddenConsent(options) {
+  function TestConsent(options) {
     const dialog = new BrowserWindow({ ...options, webPreferences: { ...options.webPreferences, backgroundThrottling: false } });
-    dialog.show = () => {}; dialog.focus = () => {}; return dialog;
+    // A macOS sheet must actually be presented before hide can cancel it.
+    if (process.platform !== 'darwin') { dialog.show = () => {}; dialog.focus = () => {}; }
+    return dialog;
   }
-  const nativeConsent = require('../main/access-control/full-access-consent').create({ ...electron, BrowserWindow: HiddenConsent,
+  const nativeConsent = require('../main/access-control/full-access-consent').create({ ...electron, BrowserWindow: TestConsent,
     themeSource: { snapshot: () => ({ theme: 'azure', tokens: {} }), subscribe: () => () => {} } });
   const dialogReady = async () => {
     for (let n = 0; n < 300; n++) {
       const dialog = BrowserWindow.getAllWindows().find(row => row.getParentWindow() === win);
-      if (dialog && await dialog.webContents.executeJavaScript('document.body.dataset.ready === "true"')) return dialog;
+      if (dialog && (process.platform !== 'darwin' || dialog.isVisible()) &&
+          await dialog.webContents.executeJavaScript('document.body.dataset.ready === "true"')) return dialog;
       await delay(15);
     }
     throw Error('Full access native confirmation did not load');
@@ -54,6 +57,7 @@ app.whenReady().then(async () => {
   }));
   ipcMain.handle('pi-session-answer-ui', require('../main/access-control/ipc').answerHandler({ get: ref => ref === 'access-e2e' ? handle : null }));
   await win.loadFile(path.join(__dirname, 'fixtures/access-controls.html'));
+  if (process.platform === 'darwin') win.show();
   await fixture.send('write', { path: 'normal.txt', content: 'normal write' });
   assert.equal(fs.readFileSync(path.join(fixture.workspace, 'normal.txt'), 'utf8'), 'normal write');
   report.cases.push('ordinary write completes without confirmation');
@@ -114,7 +118,7 @@ app.whenReady().then(async () => {
   const changeMode = () => win.webContents.executeJavaScript('void soduWorkAPI.conversationSession.setAccessMode("access-e2e","full",' +
     fixture.access.policy.revision + ')');
   await changeMode(); let dialog = await dialogReady();
-  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
+  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), false);
   await clickConsent(dialog, '#consentCancel'); await delay(100);
   assert.equal(fullConfirmations, 1); assert.equal(fixture.access.policy.mode, 'standard');
   assert.equal(fs.existsSync(fullTarget), false); assert.equal(fixture.access.broker.pending().length, 1);
@@ -125,7 +129,7 @@ app.whenReady().then(async () => {
   assert.equal(dialog.isDestroyed(), true, 'hiding the native prompt should cancel the outstanding consent');
   assert.equal(fixture.access.policy.mode, 'standard');
   await changeMode(); dialog = await dialogReady();
-  await clickConsent(dialog, '#consentAcknowledged'); await clickConsent(dialog, '#consentAllow'); await turn;
+  await clickConsent(dialog, '#consentAllow'); await turn;
   assert.equal(fullConfirmations, 3); assert.equal(fixture.access.policy.mode, 'full');
   assert.equal(fs.readFileSync(fullTarget, 'utf8'), 'full consent');
   await fixture.send('write', { path: path.join(root, 'full-next.txt'), content: 'no repeat approval' });

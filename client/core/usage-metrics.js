@@ -61,6 +61,37 @@
     return [...groups.values()].sort((a,b) => b.tokens - a.tokens || String(a.label).localeCompare(String(b.label)));
   }
 
+  // Each source has its own identity space. Older responses can be truncated
+  // mid-operation, so never infer a group from time, title or model.
+  function recentWork(rows, source, complete) {
+    if (!complete) return rows;
+    const groups = new Map();
+    for (const row of rows) {
+      const id = source === 'local' ? row.sourceId : row.eventId;
+      const key = id ? JSON.stringify([row.sourceType, id]) : row;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return Array.from(groups.values(), parts => {
+      const first = parts[0]; // Both readers deliver newest first.
+      if (parts.length === 1) return first;
+      const result = { ...first, parts };
+      const measured = parts.filter(row => count(row.tokens) !== undefined &&
+        !(row.tokens === 0 && row.quality === 'unknown'));
+      result.incomplete = measured.length !== parts.length;
+      for (const field of ['tokens','input','output','cacheRead','cacheWrite','reasoning','requests','durationMs','costMicrousd']) {
+        const values = ['requests','durationMs','costMicrousd'].includes(field) ? parts : measured;
+        result[field] = values.length && values.every(row => count(row[field]) !== undefined)
+          ? values.reduce((total,row) => total + row[field], 0) : null;
+      }
+      result.costKnown = parts.every(row => row.costKnown && row.currency === first.currency);
+      if (parts.some(row => row.quality !== first.quality)) result.quality = 'mixed';
+      result.multipleModels = parts.some(row => row.model !== first.model || row.modelRef !== first.modelRef || row.provider !== first.provider);
+      result.multipleAgents = parts.some(row => row.agent !== first.agent);
+      return result;
+    });
+  }
+
   function quotaPeriods(quota) {
     if (!quota || typeof quota.enabled !== 'boolean') return [];
     const period = { period: quota.period, resetAt: quota.resetsAt, expiresAt: quota.expiresAt };
@@ -75,7 +106,7 @@
     return rows;
   }
 
-  const metrics = { rank, quotaPeriods, runtimeName, agentKind, otherAgentTokens };
+  const metrics = { recentWork, rank, quotaPeriods, runtimeName, agentKind, otherAgentTokens };
   if (typeof module !== 'undefined' && module.exports) module.exports = metrics;
   else global.SoduWorkUsageMetrics = metrics;
 })(globalThis);

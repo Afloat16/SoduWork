@@ -80,6 +80,17 @@ assert.equal(batch.errors, 1);
 assert.equal(batch.state, 'running');
 assert.equal(batch.title, '正在运行命令');
 assert.equal(batch.detail, '正在运行命令');
+const fileBatch = tools.batchSummary([
+  { id: 'write-1', name: 'write', args: { path: 'C:/work/index.html' }, state: 'done' },
+  { id: 'write-2', name: 'write', args: { path: 'C:/work/app.js' }, state: 'done' },
+]);
+assert.equal(fileBatch.title, '已写入文件');
+assert.equal(fileBatch.detail, 'index.html、app.js');
+const liveFileBatch = tools.batchSummary([
+  { id: 'write-live', name: 'write', args: { path: 'C:/work/index.html' }, state: 'running' },
+]);
+assert.equal(liveFileBatch.title, '正在写入文件');
+assert.equal(liveFileBatch.detail, '写入 index.html');
 const batchMarkup = tools.batchHtml(batchItems, 'round-1', true,
   () => { throw Error('Command summaries must not render child rows'); });
 assert.match(batchMarkup, /data-tool-node="batch:commands:round-1"/);
@@ -192,3 +203,24 @@ assert.equal(tools.batchSummary([modelErrorPreview]).errors, 0);
 assert.equal(tools.batchSummary([modelErrorPreview]).state, 'cancelled');
 assert.equal(tools.batchSummary([{ ...modelErrorPreview, isError: true }]).state, 'error');
 console.log('conversation workspace checks passed');
+
+const repair = running('soduwork_agent_setup', { action: 'install', agentKey: 'codex', runnerId: 'desktop' },
+  { partial: JSON.stringify({ state: 'running', operation: 'update', message: 'Checking package' }) });
+assert.equal(tools.render(repair).title, '修复底座');
+assert.match(tools.render(repair).sub, /codex.*desktop\s+Checking package/);
+const failed = tools.render({ ...repair, state: 'done', result: JSON.stringify({ message: '<script>test</script>' }) });
+assert.doesNotMatch(failed.body, /<script>/);
+assert.doesNotMatch(failed.sub, /正在自动跟踪/);
+
+const deniedInstall = { ...repair, state: 'error', isError: true, partial: '',
+  result: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
+const deniedCard = tools.render(deniedInstall);
+assert.match(deniedCard.sub, /未获授权，未执行/);
+assert.match(deniedCard.body, /Access denied by user or policy/);
+assert.doesNotMatch(deniedCard.sub + deniedCard.body, /查询进度|自动跟踪/);
+const plainError = tools.render({ ...deniedInstall, result: 'Unexpected <script>error</script>' });
+assert.match(plainError.body, /Unexpected &lt;script&gt;/);
+assert.doesNotMatch(plainError.sub + plainError.body, /查询进度|未获授权|<script>/);
+const interrupted = tools.render({ ...repair, state: 'done',
+  result: JSON.stringify({ state: 'unavailable', message: '请在原会话查询进度，勿重复提交。' }) });
+assert.match(interrupted.sub, /请在原会话查询进度/);

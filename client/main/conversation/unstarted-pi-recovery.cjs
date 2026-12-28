@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { assertNoLinks } = require('../plugin-resources');
 const proofs = new WeakMap();
 
@@ -69,7 +70,25 @@ function frozen(record, body) {
   return [...saved.values()];
 }
 
-async function verified({ app, session, row, record, sources, guard, matchesRevision, retiredOnly = false }) {
+// Startup migration and incremental segment storage mask local model metadata.
+// Compare in the storage direction only: never normalize the candidate prefix
+// or change the independent replica used to verify the native journals.
+function matchesPrefix(prefix, snapshot) {
+  if (!prefix?.messages?.length || !Array.isArray(snapshot?.messages) ||
+      prefix.messages.length !== snapshot.messages.length ||
+      !isDeepStrictEqual(prefix.tools, snapshot.tools)) return false;
+  if (isDeepStrictEqual(prefix.messages, snapshot.messages)) return true;
+  const { cleanSegmentPrefix } = require('../local-model-privacy.cjs');
+  try {
+    const stored = cleanSegmentPrefix({ messages: snapshot.messages }, { rememberMissing: false });
+    return isDeepStrictEqual(prefix.messages, stored.messages);
+  } catch {
+    // An unavailable legacy alias cannot prove equality. Keep the read-only view.
+    return false;
+  }
+}
+
+async function verified({ app, session, row, record, sources, guard, matchesRevision, retiredOnly = false, reuse }) {
   const parts = [...record.segments, record.active];
   if (new Set(parts.map(part => part.sessionId)).size !== parts.length) return false;
   const originals = new Map([[record.id, row.path], ...record.segments.map(part => [part.sessionId, part.path])]);
@@ -117,7 +136,14 @@ async function verified({ app, session, row, record, sources, guard, matchesRevi
   if (retiredOnly) return true;
   for (const id of [record.id, ...parts.map(part => part.sessionId)]) {
     const handle = session.findBySessionId?.(id);
-    if (handle && !handle.localReplica) return false;
+    if (!handle || handle.localReplica) continue;
+    // An unsent Pi allocation can outlive its window during the release grace
+    // period. Only that same idle, admission-fenced handle may be reattached.
+    if (handle !== reuse || id !== record.id || handle.sessionId !== id || handle.adapterId !== 'pi' ||
+        record.active.piAdmissionVersion !== 1 || handle.nativeSessionId !== record.active.sessionId) return false;
+    const switching = require('../agent-runtime/switchable-conversation');
+    const snapshot = handle.snapshot();
+    if (switching.busy(handle, snapshot) || switching.goalSwitchBlocked(snapshot)) return false;
   }
   return true;
 }
@@ -139,4 +165,4 @@ async function retire(previous, recovery, fallback) {
   return [...previous.segments, { ...previous.active, piRetiredUnwritten: 1 }];
 }
 
-module.exports = { applies, frozen, verified, stillUnwritten, remember, covers, carry, retire };
+module.exports = { applies, frozen, matchesPrefix, verified, stillUnwritten, remember, covers, carry, retire };

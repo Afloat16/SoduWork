@@ -10,7 +10,7 @@ html[data-desk-panel]{
   --font-min-readable:var(--ui-font-12, 12px);
   --text-xs:12px;--text-sm:13px;--text-base:14px;--text-md:15px;
   --text-lg:17px;--text-xl:20px;--text-2xl:24px;
-  --ux-ink:#19202c;--ux-muted:#6f7785;--ux-faint:#9aa2af;
+  --ux-ink:var(--ink);--ux-muted:var(--ink-3);--ux-faint:var(--ink-4);
   --ux-line:color-mix(in srgb,var(--ink) 8%,transparent);
   --ux-paper:color-mix(in srgb,var(--bg-0) 97%,var(--bg-1));
   --ux-subtle:color-mix(in srgb,var(--bg-1) 78%,var(--bg-0));
@@ -23,7 +23,7 @@ html[data-desk-panel="workspace"] body{
 
 /* Allow text selection in workspace content while keeping controls and navigation unselectable. */
 html[data-desk-panel="workspace"] :is(
-  #aiDeskPanel,#historyBoard,#teamPanel,#schPanel,#skPanel,#capPanel,#mdPanel,#agPanel,
+  #historyBoard,#inboxPanel,#schPanel,#skPanel,#capPanel,#mdPanel,#agPanel,
   #caPanel,#noticePanel,#skinManager,#settingsPanel,#composePanel
 ){-webkit-user-select:text;user-select:text}
 html[data-desk-panel="workspace"] :is(button,input,textarea,select,label,summary,.ws-nav,.ws-list){
@@ -34,7 +34,7 @@ html[data-desk-panel="workspace"] :is(input,textarea,select,[contenteditable="tr
 
 /* Use one consistent page heading per window. */
 html[data-desk-panel="workspace"] :is(
-  #aiDeskPanel>.dk-head,#historyBoard>.hb-head,#teamPanel>.tp-head,
+  #historyBoard>.hb-head,#inboxPanel>.tp-head,
   #schPanel>.sch-head,#skPanel>.sch-head,#capPanel>.sch-head,#mdPanel>.sch-head,#agPanel>.sch-head,
   #caPanel>.sch-head,#noticePanel>.np-head,#skinManager>.sm-head
 ){
@@ -43,16 +43,16 @@ html[data-desk-panel="workspace"] :is(
   box-shadow:none;color:var(--ux-ink)
 }
 html[data-desk-panel="workspace"] :is(
-  .dk-head-title,.hb-title,.ap-head-copy>b,.tp-head-title,.sch-h-title,.np-title,.sm-title
+  .hb-title,.ap-head-copy>b,.sch-h-title,.np-title,.sm-title
 ){
   font-family:var(--font-display);font-size:var(--ui-font-22, 22px);font-weight:650;
   line-height:1.25;letter-spacing:-.025em;color:var(--ux-ink)
 }
 html[data-desk-panel="workspace"] :is(
-  .dk-head-sub,.ap-head-copy>small,.tp-head-sub,.sch-h-sub,.np-sub,.sm-sub
+  .ap-head-copy>small,.sch-h-sub,.np-sub,.sm-sub
 ){font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.45;color:var(--ux-muted)}
 html[data-desk-panel="workspace"] :is(
-  .dk-head-kicker,.ap-head-copy>span,.tp-head-kicker,.sch-h-kicker
+  .ap-head-copy>span,.sch-h-kicker
 ){
   font-family:var(--font-latin);font-size:max(var(--font-min-readable, 14.5px), 10.5px);font-weight:650;
   letter-spacing:.12em;color:color-mix(in srgb,var(--accent) 72%,var(--ux-muted))
@@ -60,11 +60,11 @@ html[data-desk-panel="workspace"] :is(
 
 /* Keep control hit regions stable with visible focus and no hover displacement. */
 html[data-desk-panel="workspace"] :is(
-  .btn-mini,.dk-head button,.ap-icon-btn,.ap-tabs button,.tp-tabs button,
+  .btn-mini,.ap-icon-btn,.ap-tabs button,
   .sch-head button,.np-head button,.sm-head button
 ){font-family:var(--font-ui);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:550}
 html[data-desk-panel="workspace"] :is(
-  .btn-mini,.dk-head button,.ap-icon-btn,.sch-head button,.np-head button,.sm-head button
+  .btn-mini,.ap-icon-btn,.sch-head button,.np-head button,.sm-head button
 ){min-height:36px;border-radius:10px}
 html[data-desk-panel="workspace"] :is(button,input,textarea,select,summary):focus-visible{
   /* Neutral keyboard focus keeps the workspace calm and avoids a blue glow
@@ -79,10 +79,7 @@ html[data-desk-panel="workspace"] #caPanel>.sch-body>*{max-width:1040px}
 html[data-desk-panel="workspace"] .cfg-panel .sch-body{
   padding:20px clamp(18px,2.2vw,34px) 32px;background:transparent
 }
-html[data-desk-panel="workspace"] .cfg-panel .cfg-summary-main small,
-html[data-desk-panel="workspace"] .cfg-panel .ca-section-main small,
-html[data-desk-panel="workspace"] .cfg-panel .ag-row-x,
-html[data-desk-panel="workspace"] .cfg-panel .md-row-n{
+html[data-desk-panel="workspace"] .cfg-panel .cfg-summary-main small,html[data-desk-panel="workspace"] .cfg-panel .ag-row-x,html[data-desk-panel="workspace"] .cfg-panel .md-row-n{
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.55;color:var(--ux-muted)
 }
 html[data-desk-panel="workspace"] .cfg-panel .cfg-eyebrow{font-size:max(var(--font-min-readable, 14.5px), 10.5px)}
@@ -94,7 +91,6 @@ html[data-desk-panel="workspace"] .cfg-panel :is(.ag-row-nm,.md-row-nm,.ca-secti
 html[data-desk-panel="workspace"] .tfd-shell{gap:12px;font-size:var(--ui-font-14-5, 14.5px)}
 html[data-desk-panel="workspace"] .tfd-hero{padding:18px 20px;border-radius:14px}
 html[data-desk-panel="workspace"] .tfd-hero h3{font-size:var(--ui-font-21, 21px)}
-html[data-desk-panel="workspace"] .tfd-loop-list button{min-height:60px}
 html[data-desk-panel="workspace"] :is(.tfd-route-wrap,.tfd-section){padding:15px 16px;border-radius:14px}
 html[data-desk-panel="workspace"] .tfd-route li b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px))}
 html[data-desk-panel="workspace"] .tfd-node>summary{min-height:48px}
@@ -122,7 +118,7 @@ html[data-desk-panel="workspace"] .cp-box>textarea{min-height:112px;padding:19px
 
 @media(max-width:920px){
   html[data-desk-panel="workspace"] :is(
-    #aiDeskPanel>.dk-head,#historyBoard>.hb-head,#teamPanel>.tp-head,
+    #historyBoard>.hb-head,#inboxPanel>.tp-head,
     #schPanel>.sch-head,#skPanel>.sch-head,#capPanel>.sch-head,#mdPanel>.sch-head,#agPanel>.sch-head,
     #caPanel>.sch-head,#noticePanel>.np-head,#skinManager>.sm-head
   ){min-height:72px;padding:12px 15px}
@@ -151,7 +147,6 @@ html[data-desk-panel="add"] .add-page-kicker{
 html[data-desk-panel="add"] .add-page-sub{
   margin-left:12px;color:var(--ux-muted);font:400 var(--ui-font-14-5, 14.5px)/1.45 var(--font-ui);letter-spacing:0
 }
-html[data-desk-panel="add"] #addMask .aiq{margin-bottom:8px}
 html[data-desk-panel="add"] #addMask .field{margin-bottom:10px}
 html[data-desk-panel="add"] #addMask :is(input[type=text],input[type=date],input[type=datetime-local],textarea,select){
   padding:9px 11px

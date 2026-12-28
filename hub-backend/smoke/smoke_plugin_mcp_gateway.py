@@ -89,15 +89,13 @@ async def seed():
             secret_hash=device_auth.hash_secret(SECRET),
             auth_state="active", user_ref=USER, mcp_enabled=["worklog"])
         session.add(client)
-        session.add(models.AppSetting(
-            key=mcp_servers.SETTING_KEY,
-            value=json.dumps([{
-                "id": "mcp-worklog", "name": "worklog", "type": "http",
-                "url": "https://mcp.internal.example/rpc",
-                "headers": {"X-Company-Key": "server-secret-never-leak"},
-                "description": "Read approved work records", "enabled": True,
-                "enabledTools": ["records_search", "oversized_schema"],
-            }], ensure_ascii=False)))
+        await mcp_servers.save(session, [{
+            "id": "mcp-worklog", "name": "worklog", "type": "http",
+            "url": "https://mcp.internal.example/rpc",
+            "headers": {"X-Company-Key": "server-secret-never-leak"},
+            "description": "Read approved work records", "enabled": True,
+            "enabledTools": ["records_search", "oversized_schema"],
+        }])
         session.add(am.Plugin(
             id=PLUGIN, key="worklog-method", name="Worklog method",
             description="Prepare a grounded status report", enabled=True,

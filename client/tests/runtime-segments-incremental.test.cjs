@@ -21,6 +21,108 @@ function fixture(t) {
 function append(record, message) {
   return {...record, prefix: {...record.prefix, messages: [...record.prefix.messages, message]}};
 }
+
+test('large recovered chats keep the verified identity index independent of the transcript', async t => {
+  const f = fixture(t);
+  const row = append({...f.row, deviceHistoryComplete: true}, {role: 'user', text: '文'.repeat(256 * 1024)});
+  await segments.save(f.app, row);
+  assert.equal(f.stored().version, 2);
+  assert.ok(fs.statSync(f.file).size < 1024);
+  assert.deepEqual(segments.read(f.app, row.id).prefix, row.prefix);
+});
+
+test('one-time compaction preserves legacy rows and active readers, including all non-message fields', async t => {
+  const f = fixture(t), row = append({...f.row, deviceHistoryComplete: true, custom: {value: 10}},
+    {role: 'assistant', text: 'x'.repeat(512 * 1024)});
+  row.prefix.extra = ['retained'];
+  fs.mkdirSync(f.dir);
+  fs.writeFileSync(f.file, JSON.stringify(row));
+  const held = segments.read(f.app, row.id);
+  const identity = segments.identities(f.app);
+  assert.equal(await segments.compactHistory(f.app), 0, 'requires the desktop lock');
+  f.app.hasSingleInstanceLock = () => true;
+  assert.equal(await segments.compactHistory(f.app), 1);
+  assert.equal(f.stored().version, 2);
+  assert.ok(fs.statSync(f.file).size < 1024);
+  assert.deepEqual(segments.identities(f.app), identity);
+  assert.equal(segments.read(f.app, row.id), held);
+  assert.deepEqual(require('../main/conversation/runtime-prefix.cjs').read(f.file, f.stored().prefixParts), row.prefix);
+  assert.deepEqual(f.stored().custom, row.custom);
+  assert.equal(await segments.compactHistory(f.app), 0);
+});
+
+test('the limited startup pass prioritizes the largest transcript before smaller records', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.dir);
+  const rows = ['sample-one', 'sample-two'].map(id => ({
+    id, name: crypto.createHash('sha256').update(id).digest('hex') + '.json',
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  rows.forEach(({id, name}, index) => fs.writeFileSync(path.join(f.dir, name),
+    JSON.stringify(append({...f.row, id}, {role: 'user', text: 'x'.repeat((index + 1) * 300 * 1024)}))));
+  let locked = true;
+  f.app.hasSingleInstanceLock = () => locked;
+  assert.equal(await segments.compactHistory(f.app, {budgetMs: 0}), 0);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (to.endsWith('.json')) locked = false;
+  });
+  assert.equal(await segments.compactHistory(f.app), 1);
+  assert.deepEqual(rows.map(({name}) => JSON.parse(fs.readFileSync(path.join(f.dir, name))).version), [1, 2]);
+});
+
+test('history compaction never overwrites changed, invalid or unavailable originals', async t => {
+  const f = fixture(t), row = append({...f.row, deviceHistoryComplete: true}, {role: 'user', text: 'x'.repeat(512 * 1024)});
+  fs.mkdirSync(f.dir);
+  f.app.hasSingleInstanceLock = () => true;
+  const original = JSON.stringify(row), updated = original.replace('first', 'other');
+  for (const data of [original.slice(0, -1), JSON.stringify({...row, prefixParts: []}),
+    JSON.stringify({...row, prefix: {...row.prefix, tools: {}}})]) {
+    fs.writeFileSync(f.file, data);
+    assert.equal(await segments.compactHistory(f.app), 0);
+    assert.equal(fs.readFileSync(f.file, 'utf8'), data);
+  }
+  fs.writeFileSync(f.file, original);
+  const write = fsp.writeFile;
+  const change = t.mock.method(fsp, 'writeFile', async (...args) => {
+    await write(...args);
+    if (args[0].startsWith(f.file + '.')) fs.writeFileSync(f.file, updated);
+  });
+  assert.equal(await segments.compactHistory(f.app), 0);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), updated);
+  change.mock.restore();
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.file) throw Error('destination busy');
+    rename(from, to);
+  });
+  assert.equal(await segments.compactHistory(f.app), 0);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), updated);
+});
+
+test('a lost lock or damaged part before publication leaves the complete original available', async t => {
+  const f = fixture(t), row = append(f.row, {role:'user', text:'a'.repeat(512 * 1024)});
+  fs.mkdirSync(f.dir);
+  const bytes = JSON.stringify(row);
+  fs.writeFileSync(f.file, bytes);
+  let locked = true, loseLock = true;
+  f.app.hasSingleInstanceLock = () => locked;
+  const write = fsp.writeFile;
+  t.mock.method(fsp, 'writeFile', async (file, data, opts) => {
+    await write(file, data, opts);
+    if (path.dirname(file) !== f.dir) return;
+    if (loseLock) locked = false;
+    else fs.truncateSync(path.join(f.parts, JSON.parse(data).prefixParts[0] + '.part'));
+  });
+  assert.equal(await segments.compactHistory(f.app), 0);
+  assert.equal(locked, false);
+  locked = true;
+  loseLock = false;
+  assert.equal(await segments.compactHistory(f.app), 0);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), bytes);
+  assert.deepEqual(segments.read(f.app, row.id).prefix, row.prefix);
+});
+
 test('legacy history upgrades at its next switch, later switches write only the new part and manifest', async t => {
   const f = fixture(t);
   const large = append(f.row, {role: 'user', text: 'a'.repeat(8 * 1024 * 1024)});
@@ -75,7 +177,7 @@ test('metadata-only reads verify v2 manifest bytes once per lookup and full read
   meta.active.sessionId = 'modified-by-caller';
   assert.equal(segments.identities(f.app)[0].active.sessionId, first.id);
   assert.equal(digest.mock.callCount(), 2);
-  assert.equal(read.mock.callCount(), 1, 'unchanged metadata needs no second read to parse it again');
+  assert.equal(read.mock.callCount(), 0, 'the small header is parsed directly from its verified digest buffer');
   fs.writeFileSync(f.file, JSON.stringify({...header, owner: 'other'}));
   assert.equal(segments.read(f.app, first.id, true).owner, 'other');
   assert.deepEqual(segments.read(f.app, first.id).prefix.messages, first.prefix.messages);

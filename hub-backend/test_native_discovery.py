@@ -1,4 +1,4 @@
-"""Isolated query-budget, lease, scope and migration regression tests."""
+"""Isolated query-budget, scope and migration regression tests."""
 import importlib.util
 import json
 import os
@@ -24,75 +24,24 @@ from app.api import remote_screen as screen, personal_conversation_relay as rela
 from app.services import native_discovery as discovery
 
 
-class Redis:
-    def __init__(self, clock):
-        self.clock, self.values = clock, {}
-
-    async def set(self, key, value, ex):
-        self.values[key] = (value, self.clock() + ex)
-
-    async def exists(self, key):
-        return key in self.values and self.values[key][1] > self.clock()
-
-
-def cluster(enabled=False, redis=None):
-    return SimpleNamespace(enabled=enabled, healthy=True, redis=redis,
-                           key=lambda kind, key: f"isolated:{kind}:{key}")
-
-
-class PresenceTests(unittest.IsolatedAsyncioTestCase):
+class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_quota_refresh_hint_is_scoped_and_protocol_two_only(self):
         message = {"t": "native-discovery", "protocol": 2, "topics": ["quota"]}
-        self.assertEqual(discovery.heartbeat_topics(json.dumps(message)), ["quota"])
-        self.assertIsNone(discovery.heartbeat_topics(json.dumps({**message, "protocol": 1})))
+        self.assertEqual(discovery.heartbeat_request(json.dumps(message))["topics"], ["quota"])
+        self.assertIsNone(discovery.heartbeat_request(json.dumps({**message, "protocol": 1})))
         from app.realtime import hub
         with patch.object(hub, "publish", new_callable=AsyncMock) as publish:
             await discovery.wake("device", "owner", "quota")
             publish.assert_awaited_once_with("device", {"type": "native-discovery", "topic": "quota"}, user_id="owner")
 
-    async def test_local_lease_scope_expiry_and_memory_bound(self):
-        time = [10.0]
-        presence = discovery.Presence(cluster(), lambda: time[0], max_entries=2)
-        await presence.touch("pc", "alice")
-        self.assertTrue(await presence.available("pc", "alice"))
-        self.assertFalse(await presence.available("pc", "bob"))
-        self.assertFalse(await presence.available("other", "alice"))
-        self.assertFalse(await presence.available("pc", "alice", 2))
-        time[0] = 39.9
-        self.assertTrue(await presence.available("pc", "alice"))
-        time[0] = 40
-        self.assertFalse(await presence.available("pc", "alice"))
-        for device in ["a", "b", "c"]:
-            await presence.touch(device, "alice")
-        self.assertEqual(len(presence.entries), 2)
-
-    async def test_cross_worker_lease_is_shared_and_redis_failure_never_falls_back(self):
-        time = [1.0]
-        shared = cluster(True, Redis(lambda: time[0]))
-        first, second = discovery.Presence(shared), discovery.Presence(shared)
-        await first.touch("pc", "alice")
-        self.assertTrue(await second.available("pc", "alice"))
-        self.assertFalse(await second.available("pc", "bob"))
-        time[0] = 31
-        self.assertFalse(await second.available("pc", "alice"))
-        shared.healthy = False
-        with self.assertRaises(discovery.PresenceUnavailable): await first.touch("pc", "alice")
-        with self.assertRaises(discovery.PresenceUnavailable): await second.available("pc", "alice")
-        self.assertEqual(len(first.entries), 0)
-
-    async def test_heartbeat_uses_authenticated_binding_and_only_relay_advertises_execution(self):
-        presence = discovery.Presence(cluster())
-        with patch.object(discovery, "presence", presence):
-            self.assertTrue(await discovery.heartbeat(json.dumps({"t": "native-discovery", "protocol": 1,
-                "device": "victim", "owner": "victim", "topics": ["personal-relay"]}), "pc", "alice"))
-            self.assertTrue(await presence.available("pc", "alice"))
-            self.assertFalse(await presence.available("victim", "victim"))
-            self.assertTrue(await discovery.heartbeat(json.dumps({"t": "native-discovery", "protocol": 1,
-                "topics": ["remote-screen"]}), "screen-only", "alice"))
-            self.assertFalse(await presence.available("screen-only", "alice"))
-            for raw in ["{}", "[]", "not json", "x" * 513, json.dumps({"t": "native-discovery",
-                    "protocol": 1, "topics": ["other"]})]:
-                self.assertFalse(await discovery.heartbeat(raw, "pc", "alice"))
+    def test_discovery_ignores_retired_relay_and_malformed_frames(self):
+        def frame(*topics):
+            return json.dumps({"t": "native-discovery", "protocol": 1, "topics": topics})
+        for raw in ["{}", "[]", "not json", "x" * 513, frame(), frame("other"), frame("personal-relay"),
+                    frame("remote-screen", "unknown")]:
+            self.assertIsNone(discovery.heartbeat_request(raw))
+        for raw in (frame("remote-screen"), frame("personal-relay", "remote-screen")):
+            self.assertEqual(discovery.heartbeat_request(raw), {"protocol": 1, "topics": ["remote-screen"]})
 
     async def test_wake_is_device_and_account_scoped(self):
         from app.realtime import Hub
@@ -105,12 +54,13 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
         await hub.connect("pc", bob, user_id="bob")
         await hub.connect("other", other, user_id="alice")
         with patch("app.realtime.hub", hub):
+            await discovery.wake("pc", "alice", "personal-relay")
             await discovery.wake("pc", "alice", "remote-screen")
         alice.send_json.assert_awaited_once_with({"type": "native-discovery", "topic": "remote-screen"})
         bob.send_json.assert_not_awaited()
         other.send_json.assert_not_awaited()
 
-    async def test_websocket_wiring_throttles_heartbeats_and_keeps_authenticated_epoch(self):
+    async def test_websocket_throttles_screen_heartbeats_on_authenticated_device(self):
         from fastapi import WebSocketDisconnect
         from app.api import ws as api
         from app.services import update_nudges
@@ -125,22 +75,19 @@ class PresenceTests(unittest.IsolatedAsyncioTestCase):
                 if self.calls > 4: raise WebSocketDisconnect()
                 if self.calls == 1: return '{"t":"ping"}'
                 return json.dumps({"t": "native-discovery", "protocol": 1,
-                    "device": "victim", "owner": "victim", "topics": ["personal-relay"]})
+                    "device": "victim", "owner": "victim", "topics": ["remote-screen"]})
             async def close(self, **_): pass
         socket = Socket()
         hub = SimpleNamespace(connect=AsyncMock(return_value=True), disconnect=AsyncMock())
         device = SimpleNamespace(user_ref="alice", auth_version=7, app_version="test")
-        touch = AsyncMock(return_value=True)
         times = iter([0, 5, 15])
         with patch.object(api, "SessionLocal", Session), patch.object(api, "hub", hub), \
              patch.object(api.device_auth, "client_from_transport", AsyncMock(return_value=device)), \
              patch.object(update_nudges, "latest_client_release", AsyncMock(return_value=None)), \
              patch.object(update_nudges, "nudge_stale_client", AsyncMock()), \
-             patch.object(discovery.presence, "touch", touch), \
              patch.object(api, "time", SimpleNamespace(monotonic=lambda: next(times))):
             await api.ws(socket, "pc", secret="", device_session="isolated-session")
-        self.assertEqual(touch.await_count, 2)
-        touch.assert_awaited_with("pc", "alice", 7)
+        hub.connect.assert_awaited_once_with("pc", socket, accept=True, user_id="alice")
         self.assertEqual([row["type"] for row in socket.sent],
                          ["ready", "native-discovery-ready", "native-discovery-ready"])
         hub.disconnect.assert_awaited_once_with("pc", socket)
@@ -162,9 +109,6 @@ class QueryTests(unittest.IsolatedAsyncioTestCase):
         self.statements, self.commits = [], []
         event.listen(self.engine.sync_engine, "before_cursor_execute", self.record)
         event.listen(self.engine.sync_engine, "commit", self.committed)
-        self.presence = discovery.Presence(cluster())
-        self.patcher = patch.object(discovery, "presence", self.presence)
-        self.patcher.start()
 
     def record(self, _conn, _cursor, statement, _parameters, _context, _executemany):
         self.statements.append(statement)
@@ -174,7 +118,6 @@ class QueryTests(unittest.IsolatedAsyncioTestCase):
     def reset(self): self.statements.clear(); self.commits.clear()
 
     async def asyncTearDown(self):
-        self.patcher.stop()
         await self.session.close()
         await self.engine.dispose()
 
@@ -208,14 +151,14 @@ class QueryTests(unittest.IsolatedAsyncioTestCase):
         await relay.poll(self.pc, self.session)
         self.assertEqual(self.statements, [])
         self.assertEqual(self.commits, [])
-        self.assertNotIn(relay.PREFIX, self.pc.config)
+        self.assertNotIn("personalConversationRelay", self.pc.config)
         async with self.factory() as other:
             pc = await other.get(Client, "pc")
             self.reset()
             await relay.poll(pc, other)
             self.assertEqual(len(self.statements), 0)
             self.assertEqual(self.commits, [])
-            self.assertNotIn(relay.PREFIX, pc.config)
+            self.assertNotIn("personalConversationRelay", pc.config)
             self.assertEqual(pc.config["keep"], "unchanged")
 
     async def test_screen_poll_does_not_let_expired_history_hide_live_grants(self):

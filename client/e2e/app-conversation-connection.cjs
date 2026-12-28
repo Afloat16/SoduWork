@@ -71,7 +71,7 @@ app.whenReady().then(async () => {
   const resolve = async () => {
     const result = await grants.resolve({ app, pluginIds: [plugin.pluginId], cwd: root,
       appContext: ownership.forSession(handle), identityOf: async () => { throw Error('Application connection must not request a Hub connector'); } });
-    leases.push(result.grant); return JSON.parse(fs.readFileSync(result.grant.configFile)).servers['fixture-app-service'];
+    leases.push(result.grant); return require('../../skills/mcp-tools/scripts/lease-file.cjs').load(result.grant.configFile).servers['fixture-app-service'];
   };
   ownership.bind(handle, composer.webContents, plugin.pluginId, app);
   const firstTurn = {}; ownership.guardSend(handle, firstTurn); await firstTurn.beforeTurn();
@@ -116,7 +116,7 @@ app.whenReady().then(async () => {
   });
   await js(host.webContents, 'window.fixtureCatalog=' + JSON.stringify({ items: [item] }) + ';window.SoduWorkAPI={pluginCatalog:async()=>fixtureCatalog,taskStorageKey:()=>"fixture-owner"};' +
     'document.head.insertAdjacentHTML("beforeend",' + JSON.stringify('<link rel="stylesheet" href="' + require('node:url').pathToFileURL(path.resolve(__dirname, '../theme/variables.css')).href + '"><link rel="stylesheet" href="' + require('node:url').pathToFileURL(path.resolve(__dirname, '../components/panels/panels-chat.css')).href + '"><link rel="stylesheet" href="' + require('node:url').pathToFileURL(path.resolve(__dirname, '../components/panels/panels-apps.css')).href + '"><style>body{margin:0;padding:20px;background:var(--bg-0);font:14px sans-serif}#aux{display:none}</style>') + ');' +
-    'document.body.innerHTML=\'<section id="fixture"><div id="nchatList" class="nchat-inner"></div><div id="aux"><textarea id="nchatInput"></textarea><button id="nchatSend"></button><div id="nchatQueue"></div><div id="nchatTaskSuggest"></div><button id="nchatWd"></button></div></section>\';');
+    'document.body.innerHTML=\'<section id="fixture" class="nchat-main"><div id="nchatScroll"><span data-history-status></span><div id="nchatList" class="nchat-inner"></div></div><div id="aux"><textarea id="nchatInput"></textarea><button id="nchatSend"></button><div id="nchatQueue"></div><div id="nchatTaskSuggest"></div><button id="nchatWd"></button></div></section>\';');
   for (const source of ['core/plugin-icon.js', 'components/panels/chat-plugin-mention-model.js',
     'components/panels/chat-message-plugins.js', 'components/panels/plugin-ui-host.js',
     'components/panels/panels-apps.js', 'components/panels/chat-composer-bindings.js']) {
@@ -162,10 +162,15 @@ app.whenReady().then(async () => {
   assert.equal(windows.length, beforeOpen + 1, 'reopening focuses the same app window just like the app list');
   const sizes = [];
   for (const width of [760, 640, 520, 500, 460, 360, 280, 220, 640]) {
-    await js(host.webContents, 'document.querySelector("#fixture").style.width=' + JSON.stringify(width + 'px'));
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await js(host.webContents, `(async () => {
+      const pane = document.querySelector('#fixture');
+      pane.style.width = '${width}px';
+      await Promise.all(pane.getAnimations({ subtree: true })
+        .filter(animation => animation instanceof CSSTransition)
+        .map(animation => animation.finished.catch(() => {})));
+    })()`);
     const size = await js(host.webContents, `(()=>{const card=document.querySelector('[data-chat-app]'),copy=card.querySelector('.appsx-card-txt'),button=card.querySelector('[data-chat-open-app]');
-      return {width:card.getBoundingClientRect().width,container:card.parentElement.clientWidth,copy:copy.clientWidth,
+      return {width:card.getBoundingClientRect().width,container:card.parentElement.getBoundingClientRect().width,copy:copy.clientWidth,
         open:getComputedStyle(button).display!=='none',overflow:card.scrollWidth>card.clientWidth,
         title:getComputedStyle(copy.querySelector('b')).textOverflow,description:getComputedStyle(copy.querySelector('small')).textOverflow}})()`);
     assert.equal(size.width, size.container); assert.equal(size.overflow, false, 'no overflow at pane width ' + width);

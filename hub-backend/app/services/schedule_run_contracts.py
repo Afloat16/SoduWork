@@ -154,7 +154,7 @@ def normalize_personal_plugin_snapshot(s) -> dict:
 
 
 RUN_ACTIVE = ("starting", "running", "waiting")
-RUN_TERMINAL = ("succeeded", "failed", "cancelled")
+RUN_TERMINAL = ("succeeded", "failed", "cancelled", "skipped")
 RUN_TRIGGERS = ("timer", "manual", "retry")
 
 
@@ -318,6 +318,9 @@ def _new_run(s, trigger: str, idempotency_key: str = ""):
     origin = ({"triggerOrigin": "timer" if trigger == "timer" or (
         trigger == "retry" and bool(getattr(s, "once_fired", False))) else "manual"}
         if getattr(s, "every", "") == "once" else {})
+    if trigger in ("timer", "retry") and idempotency_key.startswith(trigger + ":"):
+        from .schedules import trigger_instant
+        origin["scheduledAt"] = trigger_instant(s, trigger).isoformat()
     started_at = datetime.now(timezone.utc)
     return models.AiScheduleRun(
         idempotency_key=(str(idempotency_key or "")[:180]

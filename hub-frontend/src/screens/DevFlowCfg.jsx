@@ -1,19 +1,7 @@
 import { translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { useState } from 'react'
 import { api } from '../api.js'
-import { Icon, Modal, toast, SelectMenu } from '../ui.jsx'
-
-
-
-
-
-
-
-
-
-
-
-
+import { Icon, Modal, SelectMenu } from '../ui.jsx'
 
 export const SHOT = localeMap(() => ([
   ['auto', '界面类改动要截图', '默认。改界面必须留图自证；纯后端贴请求/响应或测试输出。'],
@@ -37,7 +25,7 @@ const humanize = (s) => Object.keys(VAR_CN).reduce((acc, k) => acc.split(k).join
 
 /** Summarize the effective workflow and distinguish repository overrides from inherited defaults. */
 export function DevFlowSummary({ cfg, inherit, steps }) {
-  const uiLocale = useLocale();
+  useLocale();
   const c = cfg || {}
   const eff = (k, d) => c[k] || (inherit || {})[k] || d
   const own = (k) => (inherit ? !!(Array.isArray(c[k]) ? c[k].length : String(c[k] || '').trim()) : false)
@@ -61,7 +49,7 @@ export function DevFlowSummary({ cfg, inherit, steps }) {
 
 /** Edit steps within the dialog; empty values inherit the default structure. */
 function StepEditor({ steps, fallback, onChange }) {
-  const uiLocale = useLocale();
+  useLocale();
   const list = steps && steps.length ? steps : null
   const shown = list || fallback || []
   const set = (i, k, v) => onChange(shown.map((s, j) => (j === i ? { ...s, [k]: v } : s)))
@@ -112,8 +100,8 @@ function StepEditor({ steps, fallback, onChange }) {
 }
 
 /** Sectioned configuration dialog; inherit indicates repository overrides with blank-value fallback. */
-export function DevFlowModal({ value, inherit, defaultSteps, presets, title, repoId, onClose, onSave }) {
-  const uiLocale = useLocale();
+export function DevFlowModal({ value, inherit, defaultSteps, title, repoId, onClose, onSave }) {
+  useLocale();
   const [v, setV] = useState(value || {})
   const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setV({ ...v, [k]: e.target.value })
@@ -129,21 +117,6 @@ export function DevFlowModal({ value, inherit, defaultSteps, presets, title, rep
         <button className="btn btn-primary" disabled={busy}
           onClick={async () => { setBusy(true); try { await onSave(v) } finally { setBusy(false) } }}>{busy ? tx("保存中…") : tx("保存")}</button>
       </>}>
-      {presets && (
-        <div className="df-sec">
-          <span className="df-sec-t">{tx("套用预设")}</span>
-          <span className="df-sec-d">{tx("选一套常见流派打底，再改成贵公司的样子")}</span>
-          <span className="ml-auto" />
-          <SelectMenu className="f-in df-preset" value="" onChange={(e) => {
-            const p = presets.find((x) => x.id === e.target.value)
-            if (p) { setV({ ...v, ...p.cfg }); toast(tx("已套用「") + p.name + tx("」，可以接着改")) }
-          }}>
-            <option value="">{tx("选一套…")}</option>
-            {presets.map((p) => <option key={p.id} value={p.id} title={p.desc}>{p.name}</option>)}
-          </SelectMenu>
-        </div>
-      )}
-
       <div className="df-sec"><span className="df-sec-t">{tx("分支与提交")}</span></div>
       <div className="df-grid">
         <label className="df-field">
@@ -200,8 +173,8 @@ export function DevFlowModal({ value, inherit, defaultSteps, presets, title, rep
 }
 
 /** Preview the backend-rendered execution prompt using the same rendering path as actual dispatch. */
-export function DevFlowPreview({ cfg, repoId, label }) {
-  const uiLocale = useLocale();
+export function DevFlowPreview({ cfg, repoId }) {
+  useLocale();
   const [open, setOpen] = useState(false)
   const [txt, setTxt] = useState(null)
   async function show() {
@@ -211,7 +184,7 @@ export function DevFlowPreview({ cfg, repoId, label }) {
   }
   return (
     <>
-      <button className="btn btn-ghost btn-sm" onClick={show}><Icon name="external" />{label || tx("预览真正文")}</button>
+      <button className="btn btn-ghost btn-sm" onClick={show}><Icon name="external" />{tx("预览真正文")}</button>
       {open && (
         <Modal wide title={tx("AI 收到的就是这段（未保存的改动也照这份预览）")} icon="tree" onClose={() => setOpen(false)}
           foot={<button className="btn btn-ghost" onClick={() => setOpen(false)}>{tx("关闭")}</button>}>

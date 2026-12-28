@@ -63,6 +63,39 @@ test('role cards do not request members without access or turn a failed count in
   assert.equal(count(), 2)
 })
 
+test('organization management keeps department actions and respects member visibility', async t => {
+  let showMembers = false, reads = 0
+  const page = await createComponentHarness(new URL('../src/screens/Orgs.jsx', import.meta.url), {
+    dependencies: {
+      '../api.js': { getUser: () => ({}), can: key => key === 'org.manage' || (showMembers && key === 'user.manage'), api: {
+        orgs: () => ({ data: [{ id: 'dept', name: 'Research' }] }),
+        users: () => {
+          reads++
+          return { data: [
+            { id: '1', orgId: 'dept', username: 'Jane', isActive: true },
+            { id: '2', orgId: 'dept', username: 'Alex', isActive: false },
+          ] }
+        },
+      } },
+      '../ui.jsx': { useAsync: read => read(), Icon: 'i' },
+      '../BusinessRecords.jsx': { RecordSource: 'span', useBusinessRecords: () => ({ matches: () => true }) },
+      '../FilterControls.jsx': { FilterInput: 'input' },
+      '../admin-motion.js': { animateTreeChange() {} }, './org-governance.css': {},
+    },
+  })
+  t.after(() => page.unmount())
+  const counts = () => page.nodes(n => n.type === 'dd', page.nodes(n => n.props.className === 'og-summary')[0])
+    .map(n => n.props.children)
+  assert.deepEqual(counts(), [1])
+  assert.equal(reads, 0)
+  showMembers = true
+  page.render({})
+  assert.deepEqual(counts(), [1, 2, 1])
+  const edit = page.nodes(n => n.type === 'button' && n.props.children === tx('编辑'))[0]
+  page.act(edit.props.onClick)
+  assert.equal(page.nodes(n => n.props.spec?.org?.id === 'dept').length, 1)
+})
+
 test('every backend catalog label carries en, ja and ko entries', () => {
   assert.ok(catalogStrings.length >= 45, `catalog extraction broke: ${catalogStrings.length} entries`)
   const missing = []

@@ -72,16 +72,21 @@ _MEM_LINES = 4000               # Bound in-memory events; events.jsonl retains t
 _WIN = os.name == "nt"
 
 
+def _explicit_npm_roots() -> list[str]:
+    roots = []
+    for name in ("npm_config_prefix", "NPM_CONFIG_PREFIX"):
+        prefix = str(os.environ.get(name) or "").strip()
+        if prefix:
+            roots.append(os.path.join(os.path.abspath(prefix),
+                         *(("node_modules",) if _WIN else ("lib", "node_modules"))))
+    return roots
+
+
 def _npm_roots() -> list[str]:
     """Enumerate package trees; an unrelated first tree cannot hide an Agent."""
     from .agent_installation import known_bin_dirs
     from .agent_npm_runtime import configured_global_root
-    candidates = []
-    for name in ("npm_config_prefix", "NPM_CONFIG_PREFIX"):
-        prefix = str(os.environ.get(name) or "").strip()
-        if prefix:
-            candidates.append(os.path.join(os.path.abspath(prefix),
-                              *(("node_modules",) if _WIN else ("lib", "node_modules"))))
+    candidates = _explicit_npm_roots()
     configured = configured_global_root()
     if configured:
         candidates.append(configured)
@@ -102,10 +107,9 @@ def _npm_roots() -> list[str]:
 
 
 def _npm_root() -> str:
-    roots = _npm_roots()
     if _WIN:
-        return next(iter(roots), "")
-    return next((root for root in roots if os.path.isdir(root)), "")
+        return next(iter(_explicit_npm_roots() or _npm_roots()), "")
+    return next((root for root in _npm_roots() if os.path.isdir(root)), "")
 
 
 def _real_bin(cands: list[str], names: list[str], *, exclude=None) -> str | None:
@@ -124,6 +128,10 @@ def _real_bin(cands: list[str], names: list[str], *, exclude=None) -> str | None
     directories = path_directories(windows=_WIN)
     for n in names:
         w = shutil.which(n, path=os.pathsep.join(directories)) if _WIN else shutil.which(n)
+        # On Windows the first lookup already covered every normalized directory.
+        # A second pass is only useful to look beyond a rejected shim.
+        if _WIN and not w:
+            continue
         if not w or rejected(w):
             w = next((hit for directory in directories
                       if (hit := shutil.which(n, path=directory)) and not rejected(hit)), None)
@@ -184,6 +192,11 @@ def _bundled_pi_node() -> str | None:
     """The packaged SoduWork executable can act as Node via ELECTRON_RUN_AS_NODE."""
     p = str(os.environ.get("SODUWORK_BUNDLED_NODE") or "").strip()
     return os.path.abspath(p) if p and os.path.isfile(p) else None
+
+def _pi_runtime_issue() -> str:
+    from .agent_setup_runtime import bundled_pi_issue
+    return bundled_pi_issue()
+
 
 def _pi_cli_js() -> str | None:
     """Locate Pi's dist/cli.js in @earendil-works/pi-coding-agent and run it directly with Node. Pi
@@ -312,30 +325,7 @@ def _codex_args(sid: str, mode: str, ws: str | None, cfg: dict | None = None,
         p = str(img or "").strip()
         if p and os.path.isfile(p):
             args.append("--image=" + p)
-    servers = (cfg or {}).get("mcpConfig")
-    if isinstance(servers, dict):
-        for name, spec in servers.items():
-            if not isinstance(spec, dict) or not spec.get("command"):
-                continue
-            # SoduWork's MCP bridge enforces plugin tool allowlists.
-            # Directly configuring raw servers would bypass allowedTools, so controlled calls use the shared bridge.
-            if ("allowedTools" in spec or spec.get("enabledTools")
-                    or spec.get("disabledTools")):
-                continue
-            # Restrict TOML dotted-path keys to supported ASCII characters.
-            safe = "".join(c for c in str(name)
-                           if c.isascii() and (c.isalnum() or c in "-_"))[:48]
-            if not safe:
-                continue
-            args += ["-c", "mcp_servers.%s.command=%s" % (
-                safe, json.dumps(str(spec["command"]), ensure_ascii=False))]
-            argv_list = [str(x) for x in (spec.get("args") or [])]
-            args += ["-c", "mcp_servers.%s.args=%s" % (
-                safe, json.dumps(argv_list, ensure_ascii=False))]
-            args += ["-c", "mcp_servers.%s.startup_timeout_sec=%d" % (
-                safe, min(120, max(3, int(spec.get("startupTimeoutSeconds") or 10))))]
-            args += ["-c", "mcp_servers.%s.tool_timeout_sec=%d" % (
-                safe, min(300, max(3, int(spec.get("toolTimeoutSeconds") or 60))))]
+    # Native command-line MCP overrides would expose args and bypass the Runner lease.
     return args
 
 
@@ -416,6 +406,8 @@ _NATIVE_PROFILES = {
     "pi": {
         "name": "Pi",
         "bin": _pi_bin,
+        "runtime_issue": _pi_runtime_issue,
+        "runtime_probe": _pi_runtime_issue,
         "needs_llm": True,          # Use execution-scoped managed Pi model configuration.
         "own_session": True,
         "start": lambda sid, mode, ws, cfg=None: _pi_args(sid, mode, cfg),
@@ -646,6 +638,10 @@ def _append_events(ref: str, items: list[dict]) -> None:
     run = _RUNS[ref]
     if error := history_write_error(run):
         raise HistoryWriteError(error)
+    lines = run.get("lines")
+    if isinstance(lines, local_history_tail.PackedTail):
+        # Thaw only the resumed job, before committing a new sequence to disk.
+        run["lines"] = list(lines)
     try:
         _write_event_batch(ref, items)
     except (OSError, ValueError, TypeError) as exc:
@@ -900,6 +896,29 @@ def _restore_stream_checkpoint(run: dict, events=None) -> None:
     run["terminal"] = terminal
 
 
+def compact_settled_tail() -> None:
+    """Pack at most one newly settled job per collection pass, outside the run lock."""
+    with _LOCK:
+        for ref, run in _RUNS.items():
+            lines = run.get("lines")
+            if (run.get("state") in {"done", "failed", "stopped", "interrupted"}
+                    and isinstance(lines, list) and len(lines) >= local_history_tail.PAGE_ROWS
+                    and run.get("_compactAttemptSeq") != run.get("seq")):
+                seq = run["_compactAttemptSeq"] = run["seq"]
+                snapshot = lines.copy()
+                break
+        else:
+            return
+    try:
+        packed = local_history_tail.compact(snapshot)
+    except (ValueError, TypeError, RecursionError):
+        return  # A legacy payload must not interrupt event delivery.
+    with _LOCK:
+        if (_RUNS.get(ref) is run and run.get("lines") is lines and run["seq"] == seq
+                and run.get("state") != "running" and packed is not snapshot):
+            run["lines"] = packed
+
+
 def reclaim() -> dict:
     """Reclaim archived sessions at Runner startup. Resume durable spool parsing from its cursor
     and recover the exit code; monitor live legacy processes without spools as detached. Mark
@@ -969,6 +988,8 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
             else:
                 run["lines"], run["seq"] = local_history_tail.restore(
                     os.path.join(_STORE, ref, "events.jsonl"), run, _MEM_LINES, _restore_stream_checkpoint)
+            if run.get("state") != "running":
+                run["lines"] = local_history_tail.compact(run["lines"])
         except (OSError, ValueError, TypeError, RecursionError):
             # Neither a stale metadata cursor nor a truncated JSONL record
             # authorizes appending to this ref or replaying its native spool.
@@ -1272,15 +1293,14 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
         # Preserve native journal bindings while keeping all CLI writes under Runner control.
         codex_home = _codex_runtime_home.prepare(env, runtime_root or _data_root(), runtime_ref)
         codex_temp = env["TMPDIR"]
-    # Pass the out-of-repository MCP configuration path to the bridge.
-    if (cfg or {}).get("mcpServers"):
-        env["SODUWORK_MCP_SERVERS"] = str(cfg["mcpServers"])
-    if isinstance((cfg or {}).get("mcpConfig"), dict):
-        # Inject this dispatch's configuration into the subprocess without persisting credentials on the device.
-        env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(cfg["mcpConfig"], ensure_ascii=False)
+    # Only a finalized task launch can attach a short-lived connector lease.
+    from .connector_model_policy import private_env
+    for key in list(env):
+        if private_env(key):
+            del env[key]
     # Resolve plugin secrets only on the execution machine; plaintext enters only that subprocess environment.
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
-        if any(str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
+        if any(private_env(key) or str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
             continue
         if str(target).upper() != "SODUWORK_HUB_ORIGIN" and source in os.environ:
             env[str(target)] = os.environ[str(source)]

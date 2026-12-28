@@ -17,6 +17,18 @@ _PUBLIC_ALTERNATIVES = {
 }
 
 
+def failure_kind(code: int, output: str) -> str:
+    """Classify only the final attempt. Never send npm output to the chat tool."""
+    if code == 124:
+        return "timeout"
+    codes = re.findall(r"npm\s+(?:ERR!|error)\s+code\s+([A-Z_0-9]+)", output)
+    last = codes[-1] if codes else ""
+    if last in _NETWORK_CODES:
+        return "network"
+    return {"EACCES": "permission", "EPERM": "permission", "ENOSPC": "disk",
+            "ENOTCACHED": "cache", "EBADENGINE": "engine"}.get(last, "")
+
+
 def _alternative(npm: list[str], env: dict) -> str:
     if any(value and (key.upper() in {"NPM_TOKEN", "NODE_AUTH_TOKEN", "NPM_CONFIG_KEY", "NPM_CONFIG_CERT"}
                      or re.search(r"(?:auth|password|username|keyfile|certfile)", key, re.I))

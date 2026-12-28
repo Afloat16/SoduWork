@@ -130,7 +130,7 @@ function register(fixture) {
 
 // Give the archive scan its own file-level timeout without reducing coverage.
 function registerOversized(fixture) {
-  test('retired device registration opens an oversized Runner archive only for the original account on the original Hub', async t => {
+  test('oversized local Runner text survives registration, memory, Hub and account changes without inheriting execution', async t => {
     const f = await setup(t, fixture, 'opencode'), history = f.installed.deviceHistory;
     const runtime = require('../../main/platform-connections/runtime.cjs');
     const { hub } = f.owner, clientId = 'retired-device';
@@ -220,17 +220,27 @@ function registerOversized(fixture) {
       } else if (cli === 'harness2') {
         assert.equal((await f.login()).ok, true);
       }
-      if (['opencode', 'codex', 'qwen', 'claude', 'harness2'].includes(cli)) {
+      if (['codex', 'claude', 'harness2'].includes(cli)) {
+        // A switch of actor or routing always invalidates an existing handle.
         await assertHidden(() => page(opened.ref));
         await assertHidden(() => page(opened.ref, { messageLimit: 1 }));
         await assertHidden(() => f.handlers.get('pi-session-open-session-workdir')(f.event, opened.ref, 'new-chat'));
-        await assertHidden(open);
+      } else if (['opencode', 'qwen'].includes(cli)) {
+        assert.deepEqual(texts((await page(opened.ref)).snapshot), visible);
       }
       await handle.close();
-      if (cli === 'opencode') {
-        assert.ok((await list()).chats.every(row => row.id !== id));
-        saveRoute(clientId);
+      if (cli === 'codex') await assertHidden(open);
+      else if (['opencode', 'qwen', 'claude', 'harness2'].includes(cli)) {
+        assert.ok((await list()).chats.some(row => row.id === id), cli);
+        const reopened = await open();
+        assert.equal(reopened.ok, true, cli + ': ' + reopened.reason);
+        assert.equal(reopened.sharedOnDevice, true);
+        assert.deepEqual(texts(reopened.snapshot), visible);
+        assert.equal(reopened.snapshot.execution.canContinueOnDevice, false);
+        assert.deepEqual(await f.handlers.get('pi-session-open-session-workdir')(f.event, reopened.ref, 'new-chat'), { ok: true });
+        await f.bridge.get(reopened.ref).close();
       }
+      if (cli === 'opencode') saveRoute(clientId);
       if (cli === 'claude') { await f.selectHub(hub); await f.identity(); }
       fs.renameSync(file, template);
     }

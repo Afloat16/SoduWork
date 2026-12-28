@@ -3,6 +3,8 @@ import test from 'node:test'
 import { createComponentHarness } from './helpers/react-harness.mjs'
 import * as healthVersion from '../src/health-version.js'
 import * as adminHistory from '../src/admin-history.js'
+import * as adminMotion from '../src/admin-motion.js'
+import * as accountSettingsAccess from '../src/account-settings-access.js'
 import { setLocale, t as translate } from '../src/i18n.js'
 
 function browserHistory(events, hash) {
@@ -62,6 +64,8 @@ async function mount(t, { permissions = ['identity.manage', 'task.view'], cached
     './ui.jsx': { Icon: 'Icon', Loading: 'Loading', ThemeToggle: 'ThemeToggle', ToastHost: 'ToastHost' },
     './health-version.js': healthVersion,
     './admin-history.js': adminHistory,
+    './admin-motion.js': adminMotion,
+    './account-settings-access.js': accountSettingsAccess,
   } })
   page.render(); await page.flush()
   t.after(() => {
@@ -75,6 +79,30 @@ async function mount(t, { permissions = ['identity.manage', 'task.view'], cached
   return { page, account, legal, screen, values, events, history, links }
 }
 
+for (const [role, access, title] of [
+  ['super administrator', { isSuper: true, permissions: [] }, '账户与安全'],
+  ['combined administrator', { permissions: ['identity.manage', 'client.view', 'client.assign'] }, '账户与安全'],
+  ['mail administrator', { permissions: ['identity.manage'] }, '邮件与协议设置'],
+  ['policy administrator', { permissions: ['client.view', 'client.assign'] }, '登录策略'],
+]) {
+  test('account navigation, title and search reflect the current scope of a ' + role, async t => {
+    const { page, account, history, links } = await mount(t, {
+      ...access, hash: '#/account-security', cachedPermissions: ['identity.manage', 'client.view', 'client.assign'],
+    })
+    assert.equal(account().props.children[1].props.children, title)
+    assert.equal(page.nodes(node => node.type === 'h1')[0].props.children, title)
+    assert.equal(document.title, title + ' · ' + translate('brand.admin'))
+    const search = value => {
+      const input = page.nodes(node => node.type === 'input' && node.props.type === 'search')[0]
+      page.act(() => input.props.onChange({ target: { value } }))
+      return links().map(link => link.props.href)
+    }
+    assert.deepEqual(search('邮件与协议设置'), title === '登录策略' ? [] : ['#/account-security'])
+    assert.deepEqual(search('登录策略'), title === '邮件与协议设置' ? [] : ['#/account-security'])
+    assert.equal(history.location.hash, '#/account-security')
+  })
+}
+
 test('identity administrator can open account security from the visible organization navigation', async t => {
   const { page, account, screen, values } = await mount(t)
   assert.ok(account(), 'mail configuration needs a reachable navigation entry')
@@ -83,6 +111,21 @@ test('identity administrator can open account security from the visible organiza
   assert.equal(account().props['aria-current'], 'page')
   assert.equal(values.get('soduwork-hub-screen'), 'account-security')
 })
+
+for (const [permissions, allowed] of [
+  [['client.view', 'client.assign'], true],
+  [['client.assign'], false],
+  [['client.view'], false],
+]) {
+  test('login policy preserves the original execution network permissions: ' + permissions.join('/'), async t => {
+    const { account, screen } = await mount(t, {
+      permissions: ['task.view', ...permissions], active: 'account-security',
+      cachedPermissions: ['task.view', 'identity.manage'],
+    })
+    assert.equal(!!account(), allowed)
+    assert.equal(screen(), allowed ? 'account-security' : 'overview')
+  })
+}
 
 test('saved account security selection reopens the configured page after refresh', async t => {
   const { account, screen } = await mount(t, { active: 'account-security', isSuper: true })

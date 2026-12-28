@@ -59,17 +59,19 @@ function ApprovalPage({ page, setPage, select, formatAge }) {
       const started = row.createdAt && new Date(row.createdAt)
       const actions = [row.canDecide && 'approve', row.canDecide && 'reject', row.canTransfer && 'transfer', row.canWithdraw && 'withdraw'].filter(Boolean)
       return <li key={row.id}>
-        <strong>{row.taskTitle || row.id}</strong>
-        <div>{gateNames[row.action] || row.action}{row.artifactLabel && ' · ' + row.artifactLabel}{row.environmentId && ' · ' + row.environmentId}</div>
-        {started && <div title={started.toLocaleString(locale)}>{tx('已等待 {0}', [formatAge(Math.floor((Date.now() - started.getTime()) / 1000))])}
-          {row.overdue && <strong className="ops-approval-overdue"> · {tx('审批已超时')}</strong>}</div>}
-        {row.dueAt && <div>{tx('审批提醒时间：{0}', [new Date(row.dueAt).toLocaleString(locale)])}</div>}
-        <div>{row.canViewDetails
-          ? tx('待处理人：{0}', [assignees || tx('未分配')])
-          : tx('当前账号无权查看这项审批的对象和处理人。')}</div>
+        <div className="ops-approval-summary">
+          <strong>{row.taskTitle || row.id}</strong>
+          <div>{gateNames[row.action] || row.action}{row.artifactLabel && ' · ' + row.artifactLabel}{row.environmentId && ' · ' + row.environmentId}</div>
+          {started && <div title={started.toLocaleString(locale)}>{tx('已等待 {0}', [formatAge(Math.floor((Date.now() - started.getTime()) / 1000))])}
+            {row.overdue && <strong className="ops-approval-overdue"> · {tx('审批已超时')}</strong>}</div>}
+          {row.dueAt && <div>{tx('审批提醒时间：{0}', [new Date(row.dueAt).toLocaleString(locale)])}</div>}
+          <div>{row.canViewDetails
+            ? tx('待处理人：{0}', [assignees || tx('未分配')])
+            : tx('当前账号无权查看这项审批的对象和处理人。')}</div>
+        </div>
         <div className="ops-approval-actions">
           {row.canViewDetails && can('task.view') && <button className="btn btn-ghost xs" onClick={() => select(row, 'task')}>{tx('查看需求')}</button>}
-          {actions.map(action => <button key={action} className="btn btn-ghost xs" onClick={() => select(row, action)}>{actionNames[action]}</button>)}
+          {actions.map(action => <button key={action} className={action === 'approve' ? 'btn btn-primary xs' : 'btn btn-ghost xs'} onClick={() => select(row, action)}>{actionNames[action]}</button>)}
         </div>
       </li>
     })}</ul>

@@ -1,0 +1,166 @@
+/* One local canvas or sprite per visible character. The parent owns sizing. */
+.companion-visual {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  place-items: center;
+  pointer-events: none;
+  user-select: none;
+}
+.companion-picture {
+  display: block;
+  position: relative;
+  width: min(100cqw,100cqh);
+  height: min(100cqw,100cqh);
+  overflow: hidden;
+}
+.companion-picture img {
+  display: block;
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+}
+.companion-visual[data-model-portrait] .companion-picture {
+  width: min(100cqw, calc(100cqh * var(--model-ratio)));
+  height: auto;
+  aspect-ratio: var(--model-ratio);
+}
+.companion-visual:has(canvas) .companion-picture { display: none; }
+.companion-visual canvas { position: absolute; inset: 0; }
+.companion-visual[data-renderer="pixel"] canvas {
+  margin: auto;
+  width: min(100cqw,100cqh);
+  height: min(100cqw,100cqh);
+  image-rendering: pixelated;
+}
+.companion-visual[data-renderer="pixel"] .companion-picture,
+.companion-visual[data-renderer="pixel"] img { image-rendering: pixelated; }
+.companion-visual[data-renderer="pixel"] img { width: 100%; height: 100%; }
+.companion-visual[data-renderer="pixel"][data-pose] .companion-picture { animation: none; }
+/* Keep the logical pixels aligned at 3x when the interface scale is 100%. */
+.pet.companion-active[data-companion-id^="pixel-"] {
+  opacity: 1;
+  transform: scale(var(--ui-scale,1));
+  transition-property: transform;
+}
+.pet.companion-active[data-companion-id^="pixel-"] .pet-shadow { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .companion-visual[data-pixel-card] img { display: none; }
+  .companion-visual[data-pixel-card] .companion-picture {
+    background: var(--pixel-atlas) no-repeat 0 0 / 1200% 1700%;
+    animation: companion-pixel-idle 2s steps(12, end) infinite;
+  }
+}
+/* Background percentages are relative to the difference in widths (11 cells). */
+@keyframes companion-pixel-idle { to { background-position-x: calc(1200% / 11); } }
+.pet.companion-active .pet-svg { display: none; }
+.pet.companion-active .companion-visual { z-index: 1; }
+.pet.companion-active .pet-ring { z-index: 2; }
+.pet.companion-active .pet-shadow { bottom: -2px; }
+.pet.companion-active[data-companion-id="basketball-chick"] .pet-unread-badge { top: 4%; right: 20%; }
+/* Only a pending decision gets a button. Failure feedback stays passive. */
+.pet .pet-action-badge,
+.pet.companion-active[data-companion-feedback="failed"]::after {
+  position: absolute;
+  top: 3%;
+  left: 3%;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 50% 50% 20% 50%;
+  border: 1px solid currentColor;
+  background: var(--bg-0);
+  color: color-mix(in srgb, var(--accent) 60%, var(--ink));
+  box-shadow: var(--shadow-sm);
+  font: 750 16px/1 var(--font-ui);
+}
+.pet .pet-action-badge[hidden] { display: none; }
+.pet .pet-action-badge:is(:hover, :focus-visible) {
+  background: var(--action-subtle, var(--accent-soft));
+  color: var(--ink);
+}
+.pet:not(.companion-active) .pet-action-badge { top: -5px; left: -4px; }
+.pet.companion-active[data-companion-feedback="failed"]::after {
+  content: "!";
+  pointer-events: none;
+  /* theme-allow: use the same status red fallback as the unread badge */
+  color: color-mix(in srgb, var(--s-bad, #e5484d) 75%, var(--ink));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pet[data-companion-feedback="waiting"] .companion-visual {
+    animation: companion-question .9s ease-in-out;
+  }
+  .pet[data-companion-feedback="failed"] .companion-visual {
+    animation: companion-hesitate .44s ease-in-out;
+  }
+  .pet.dragging[data-companion-feedback] .companion-visual { animation-play-state: paused; }
+  .companion-visual[data-pose] .companion-picture, .pet.soduwork-sprite-active .soduwork-pet-sprite {
+    translate: var(--companion-x,0%) var(--companion-y,0%);
+    rotate: var(--companion-turn,0deg);
+    transition: translate .18s ease-out, rotate .2s ease-out;
+  }
+  .companion-visual[data-pose="resting"] .companion-picture {
+    animation: companion-hover 5s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="ready"] .companion-picture {
+    animation: companion-attention 3.2s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="working"] .companion-picture {
+    animation: companion-focus 2.2s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="complete"] .companion-picture {
+    animation: companion-cheer .9s ease-out;
+  }
+  .pet.dragging .companion-visual .companion-picture { animation-play-state: paused; }
+  :is(.companion-visual[data-pose],.pet.soduwork-sprite-active) :is(.companion-picture,.soduwork-pet-sprite)[data-gesture="hop"] {
+    animation: companion-hop .62s ease-out;
+  }
+  :is(.companion-visual[data-pose],.pet.soduwork-sprite-active) :is(.companion-picture,.soduwork-pet-sprite)[data-gesture="cheer"] {
+    animation: companion-cheer .85s ease-out;
+  }
+  .companion-visual[data-pose] [data-gesture="drag"] { rotate: -9deg; translate: 0 5%; }
+  .companion-visual[data-pose] [data-gesture="sleep"] { animation: companion-doze 4.6s ease-in-out infinite; }
+}
+@keyframes companion-question {
+  35%,60% { rotate: -3deg; }
+}
+@keyframes companion-hesitate {
+  20%,65% { translate: -2px; }
+  40%,80% { translate: 2px; }
+}
+@keyframes companion-hop {
+  0%,60%,100% { transform: translateY(0); }
+  30% { transform: translateY(-8%) rotate(3deg); }
+  80% { transform: translateY(-2%); }
+}
+@keyframes companion-doze {
+  0%,100% { transform: translateY(0); }
+  50% { transform: translateY(1.5%) rotate(-1deg); }
+}
+@keyframes companion-hover {
+  0%,100% { transform: translateY(0); }
+  50% { transform: translateY(-2.5%); }
+}
+@keyframes companion-attention {
+  0%,28%,100% { transform: none; }
+  11% { transform: translateY(-3%) rotate(4deg); }
+  19% { transform: rotate(-2deg); }
+}
+@keyframes companion-focus {
+  0%,40%,100% { transform: none; }
+  18%,28% { transform: translateY(1%) rotate(-2deg); }
+  23% { transform: translateY(-1%); }
+}
+@keyframes companion-cheer {
+  0%,48%,77%,100% { transform: none; }
+  24% { transform: translateY(-9%) rotate(-5deg); }
+  62% { transform: translateY(-3%) rotate(3deg); }
+  87% { transform: translateY(-1%); }
+}

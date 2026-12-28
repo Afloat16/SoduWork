@@ -5,8 +5,12 @@
   const close = document.getElementById('consentClose');
   const allow = document.getElementById('consentAllow');
   const checkbox = document.getElementById('consentAcknowledged');
+  // Session-level escalation is already an explicit user choice from the
+  // permission picker. Keep persistent defaults and automated grants explicit.
+  checkbox.checked = false;
+  allow.disabled = true;
   const appearanceKeys = ['--bg-0','--bg-1','--bg-2','--bg-3','--ink','--ink-2','--ink-3','--ink-4',
-    '--line','--line-2','--line-3','--accent','--accent-hover','--accent-soft','--accent-soft-2','--font-ui','--font-display','--font-scale'];
+    '--line','--line-2','--line-3','--accent','--accent-hover','--accent-soft','--accent-soft-2','--access-risk','--font-ui','--font-display','--font-scale'];
   let data, finished = false, newestTheme;
   function applyAppearance(appearance) {
     if (!appearance) return;
@@ -84,6 +88,9 @@
       adjustment: 'You can change access from the chat composer at any time.',
     };
     data = { ...fallback, ...data };
+    const sessionEscalation = data.scopeId === 'session' || data.scopeId === 'fork';
+    checkbox.checked = sessionEscalation;
+    allow.disabled = !sessionEscalation;
     if (data.bounds) {
       place(data.bounds);
       document.body.classList.add('anchored');

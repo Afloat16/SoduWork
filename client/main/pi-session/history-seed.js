@@ -65,7 +65,9 @@ function _seed(acc, piSession, options) {
   let entries = [];
   try { entries = piSession.sessionManager && piSession.sessionManager.getEntries() || []; } catch (e) { entries = []; }
   const hasEntryMessages = entries.some((item) => item && item.type === 'message' && item.message);
-  const sequence = hasEntryMessages ? entries : msgs.map((message) => ({ type: 'message', message }));
+  // Inherited messages are already displayed by the source-backed history view.
+  const sequence = hasEntryMessages ? (entries.some(e => e?.soduworkInherited === true)
+    ? entries.filter(e => e?.soduworkInherited !== true) : entries) : msgs.map((message) => ({ type: 'message', message }));
   const page = opts.page;
   const bounds = page ? { tailStart: page.from, lastFinalEntry: -1 } :
     snapshotWindow.seedBounds(sequence, opts.maxMessages, goalFinalizer.ENTRY_TYPE);

@@ -123,16 +123,18 @@ if (typeof electron === 'string') {
       { acceptanceSession: true, taskRef: context.task.id, acceptanceMode: mode, approvalId: context.approvalId }, identity);
     const submit = active.submit.bind(active);
     active.submit = (text, files, options) => {
-      captures.push({ text, promptText: options.promptText, submissionId: options.submissionId });
+      captures.push({ text, promptText: options.promptText, submissionId: options.submissionId,
+        acceptanceReportPath: options.acceptanceReportPath });
       const submitted = submit(text, files, options); completions.push(submitted.completion); return submitted;
     };
     provider.reply(async () => {
       if (triggerMutation) { const mutate = triggerMutation; triggerMutation = null; await mutate(); }
       if (mode === 'auto') {
-        const prompt = captures.at(-1).promptText;
-        const match = prompt.match(/UTF-8 JSON 写入 ("[^\n]+")，每条标准/);
-        assert.ok(match, 'The actual runtime prompt specifies the report destination');
-        fs.writeFileSync(JSON.parse(match[1]), JSON.stringify({ verdict: 'approve', summary: 'Synthetic provider verified the selected timeline',
+        const { acceptanceReportPath, promptText } = captures.at(-1);
+        assert.ok(path.isAbsolute(acceptanceReportPath));
+        assert.equal(path.dirname(acceptanceReportPath), active.cwd);
+        assert.ok(promptText.includes(JSON.stringify(acceptanceReportPath)), 'The prompt specifies the assigned report destination');
+        fs.writeFileSync(acceptanceReportPath, JSON.stringify({ verdict: 'approve', summary: 'Synthetic provider verified the selected timeline',
           checks: context.criteria.map(row => ({ criterion: row.id, result: 'pass', evidence: 'Synthetic fixture evidence; latest instruction timestamp retained.' })) }));
       }
       return { text: 'Synthetic review analysis completed; original, supplemental and rework instructions were inspected.' };
@@ -154,18 +156,27 @@ if (typeof electron === 'string') {
       const nativeModules = {
         './skill-turn': require('../main/pi-session/skill-turn'), '../conversation/requirement-context': require('../main/conversation/requirement-context'),
         '../conversation/acceptance-session': require('../main/conversation/acceptance-session'),
+        '../conversation/device-local-continuation.cjs': require('../main/conversation/device-local-continuation.cjs'),
+        '../conversation/history-access': require('../main/conversation/history-access'),
+        '../conversation/requirement-partitions.cjs': require('../main/conversation/requirement-partitions.cjs'),
+        '../device-auth-request': require('../main/device-auth-request'),
+        '../requirement-diagnostics.cjs': require('../main/requirement-diagnostics.cjs'),
+        './creation-turn.cjs': require('../main/pi-session/creation-turn.cjs'),
+        './attachments': require('../main/pi-session/attachments'),
+        './paired-history-inputs.cjs': require('../main/pi-session/paired-history-inputs.cjs'),
         './app-mcp-grant.cjs': { nativePluginId: () => '', guardSend() {} }, '../app-conversation-connection.cjs': { association: () => '' },
       };
       const main = vm.createContext({ require: name => { assert.ok(nativeModules[name], name); return nativeModules[name]; }, ipcMain,
         app: { isPackaged: false, getPath: () => root }, path, session: { get: ref => ref === active?.ref ? active : null },
         sendIdentityOf: async () => identity, identityOf: async () => identity, memories: { assertOwner() {} },
         updateWorkloads: { guard: () => ({ ok: true }) }, _cloudHandoff: { guard: () => false }, workDir: () => root,
-        startReceipts: {}, taskInput: require('../main/pi-session/task-input'), attachments: require('../main/pi-session/attachments'),
+        firstTurnTitle: { accepted() {} },
+        startReceipts: {}, taskInput: require('../main/pi-session/task-input'), attachments: nativeModules['./attachments'],
         pluginDebug: { guard: () => '', submitConversation: async () => null }, BrowserWindow, authorizeAI: undefined,
         _publish() {}, _uiWindow: { snapshot: () => active.snapshot() }, _contextSnapshot: (_handle, snapshot) => snapshot,
         _scheduleRelease() {}, console });
       const source = read('main/pi-session/ipc.js');
-      vm.runInContext(source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-queue-cancel'")), main);
+      vm.runInContext(source.slice(source.indexOf('  function prepareRequirementPartition('), source.indexOf("  ipcMain.handle('pi-session-queue-cancel'")), main);
       ipcMain.handle('review-context-get', () => active.snapshot());
       const preload = path.join(root, 'preload.cjs');
       fs.writeFileSync(preload, "const{contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('reviewNative',{send:(...a)=>ipcRenderer.invoke('pi-session-send',...a),snapshot:()=>ipcRenderer.invoke('review-context-get')});");
@@ -193,7 +204,16 @@ if (typeof electron === 'string') {
         assert.equal(provider.requests.length, 1);
         const wire = JSON.stringify(provider.requests[0].messages.findLast(row => row.role === 'user').content);
         assert.match(captures.at(-1).promptText, /本轮验收人新增说明[^\n]*\nCheck spelling\. REVIEWER-NOTE-END/);
-        for (const row of context.requirementTimeline.rows) assert.ok(wire.includes(row.text.replace(/\n/g, '\\n')), row.kind + ' full content must reach the provider');
+        if (mode === 'manual') assert.equal(captures.at(-1).acceptanceReportPath, undefined);
+        const rows = context.requirementTimeline.rows;
+        for (const row of rows) {
+          assert.ok(wire.includes(row.text.replace(/\n/g, '\\n')), row.kind + ' full content must reach the provider');
+          const second = row.at?.slice(0, 19);
+          if (second && rows.some(other => other !== row && other.at?.startsWith(second))) {
+            const fraction = row.at.match(/\.\d{6}/)[0];
+            assert.ok(wire.includes(fraction + '（北京时间）'), 'Same-second edits keep their Hub microseconds');
+          }
+        }
         assert.match(wire, /真实记录时间最新/); assert.match(wire, /时间相同或未记录/); assert.match(wire, /REVIEWER-NOTE-END/);
         assert.match(wire, /criterion-1/); assert.match(wire, /被覆盖内容/);
         const posts = calls.slice(start).filter(row => row.method === 'POST');

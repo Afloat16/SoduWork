@@ -10,7 +10,7 @@ import './plugin-admin-polish.css'
 
 export function OperationsTaskDialog({ taskId, onClose }) {
   const { data: task, error, reload } = useAsync(() => api.taskDetail(taskId))
-  return <Modal title={tx('查看需求')} icon="task" onClose={onClose}>
+  return <Modal title={tx('查看需求')} icon="layers" onClose={onClose}>
     {error ? <ErrorState msg={error.message} onRetry={reload} /> : !task ? <Loading /> :
       <section className="ops-task-detail"><h3>{task.title}</h3>
         <p>{REQUIREMENT_LABELS[requirementStage(task)]} · <code>{task.id}</code></p>

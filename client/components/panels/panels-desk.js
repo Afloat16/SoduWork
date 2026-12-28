@@ -1,227 +1,7 @@
-/*
- * AI-team execution state, task workspace, and notifications. Office cards use
- * panels-aidesk-office.js; details reuse shared traces.
- */
-let _deskData = { desks: [] };
-let _deskFocusTid = '';    /* Task passed from another view, possibly already delivered and absent from active stations. */
-let _deskTaskId = '';      /* Current task-workspace ID. */
-let _deskTimer = null;
-let _deskPushTimer = null;
-let _deskRequest = null;
-let _deskRefreshQueued = false;
-let _deskQueuedFocus = '';
-function _deskPanelVisible() {
-  const panel = document.getElementById('aiDeskPanel');
-  return !!(panel && panel.classList.contains('show') &&
-    document.visibilityState !== 'hidden');
-}
-
-function _queueDeskRefresh(focusTaskId, delay) {
-  if (focusTaskId) _deskQueuedFocus = String(focusTaskId);
-  _deskRefreshQueued = true;
-  clearTimeout(_deskPushTimer);
-  _deskPushTimer = setTimeout(() => {
-    _deskPushTimer = null;
-    if (!_deskPanelVisible()) {
-      _deskRefreshQueued = false;
-      _deskQueuedFocus = '';
-      return;
-    }
-    const focus = _deskQueuedFocus;
-    _deskRefreshQueued = false;
-    _deskQueuedFocus = '';
-    _loadDesks(focus);
-  }, Math.max(0, Number(delay) || 0));
-}
-
-/*
- * Coalesce Runner session events into a 180 ms refresh instead of waiting for
- * twenty-second polling or repainting every command.
- */
-window.addEventListener('soduwork-work-execution', (ev) => {
-  if (!_deskPanelVisible()) return;
-  const tid = String(((ev || {}).detail || {}).taskId || '');
-  if (tid && !_dkFindTask(tid) && _deskFocusTid && tid !== _deskFocusTid) return;
-  _queueDeskRefresh('', 180);
-});
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && _deskPanelVisible()) {
-    _queueDeskRefresh('', 0);
-  }
-});
-
-/* Route workspace actions into an independent, non-topmost native window from the overlay.
-   Open in place within the workspace or when no Electron bridge is available. */
-function openAIDeskEntry(focusTaskId) {
-  if (focusTaskId && typeof openTaskConversation === 'function') {
-    return openTaskConversation(focusTaskId, '', {source: 'task-live', navigation: true});
-  }
-  /*
-   * Use core/win-bridge.js routeToWorkWindow; a true result means navigation was handled and
-   * must not be repeated locally.
-   */
-  if (typeof WinSync !== 'undefined' &&
-      WinSync.routeToWorkWindow('aidesk', { taskId: focusTaskId || '' })) return;
-  openAIDesk(focusTaskId || '');
-}
-
-function openAIDesk(focusTaskId) {
-  if (focusTaskId && typeof openTaskConversation === 'function') {
-    return openTaskConversation(focusTaskId, '', {source: 'task-live', navigation: true});
-  }
-  let p = document.getElementById('aiDeskPanel');
-  if (!p) {
-    p = document.createElement('div');
-    p.id = 'aiDeskPanel'; p.className = 'desk-panel';
-    /* Default to the agent workbench; task cards open the shared conversation. */
-    p.innerHTML =
-      '<div class="dk-head ws-page-head"><div class="dk-title"><span class="dk-title-kicker" data-i18n="eyebrow.ai_team">AI TEAM</span>' +
-        '<span class="dk-title-name">AI 团队</span><span class="dk-sub" id="dkSub"></span></div>' +
-      '<div class="dk-acts">' +
-        '<span class="dk-live-badge" id="dkLiveStatus"><i></i><b data-i18n="eyebrow.ready">READY</b></span>' +
-        '<button class="dk-agent-manage" id="dkAgentManage" type="button">Agent 管理</button>' +
-        '<button class="dk-refresh" id="dkRefresh" title="刷新执行状态">' +
-          '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>刷新</button>' +
-        '<button class="dk-close" id="dkClose">✕</button></div></div>' +
-      '<div class="dk-main dk-office-layout">' +
-        '<section class="dk-roster dk-office-stage" id="dkRoster" aria-label="AI 数字办公室"></section>' +
-        '<aside class="dk-body dk-office-inspector" id="dkBody" aria-label="办公室观察窗"></aside>' +
-      '</div>' ;
-
-    document.body.appendChild(p);
-    document.getElementById('dkClose').addEventListener('click', closeAIDesk);
-    const _agentManage = document.getElementById('dkAgentManage');
-    if (_agentManage) _agentManage.addEventListener('click', () => {
-      if (typeof openAgentsEntry === 'function') openAgentsEntry();
-      else if (window.WorkspaceHost) WorkspaceHost.open('agents', {});
-    });
-    const _rb = document.getElementById('dkRefresh');
-    if (_rb) _rb.addEventListener('click', async () => {
-      _rb.disabled = true; _rb.classList.add('is-loading');
-      await _loadDesks('');
-      _rb.disabled = false; _rb.classList.remove('is-loading');
-    });
-    /*
-     * Let CSS position near-full-window panels; makeDraggable/placeDockPopup would conflict
-     * with fixed edge offsets.
-     */
-  }
-  p.classList.add('show');
-  if (typeof expandForOverlay === 'function') expandForOverlay();
-  /*
-   * Leave always-on-top state to electron.js _TOP_DROPPERS so closing one panel cannot
-   * override another open panel.
-   */
-  _loadDesks(focusTaskId || '');
-  /* Poll every twenty seconds only while work is active. */
-  if (_deskTimer) clearInterval(_deskTimer);
-  _deskTimer = setInterval(() => {
-    if (!_deskPanelVisible()) return;
-    if ((_deskData.desks || []).some(d => d.busy)) _queueDeskRefresh('', 0);
-  }, 20000);
-}
-
-function closeAIDesk() {
-  const p = document.getElementById('aiDeskPanel');
-
-  if (p && p.classList.contains('show')) {
-    p.classList.remove('show');
-    if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();
-  }
-  if (_deskTimer) { clearInterval(_deskTimer); _deskTimer = null; }
-  if (_deskPushTimer) { clearTimeout(_deskPushTimer); _deskPushTimer = null; }
-  _deskRefreshQueued = false;
-  _deskQueuedFocus = '';
-  if (typeof closeConsole === 'function') closeConsole();
-}
-
-async function _loadDesks(focusTaskId) {
-  const body = document.getElementById('dkBody');
-  if (!body || !window.SoduWorkAPI || !SoduWorkAPI.aiDesks) return;
-  const focus = typeof focusTaskId === 'string' ? focusTaskId : '';
-  if (_deskRequest) {
-    _deskRefreshQueued = true;
-    if (focus) _deskQueuedFocus = focus;
-    return _deskRequest;
-  }
-  if (!_deskPanelVisible()) return null;
-  const request = _fetchDesks(body, focus);
-  _deskRequest = request;
-  try {
-    return await request;
-  } finally {
-    if (_deskRequest === request) _deskRequest = null;
-    if (_deskRefreshQueued && _deskPanelVisible()) _queueDeskRefresh('', 180);
-  }
-}
-
-async function _fetchDesks(body, focusTaskId) {
-  if (!(_deskData.desks || []).length) {
-    body.innerHTML = '<div class="dk-blank">正在看谁在干活…</div>';
-    body.dataset.sig = '';        /* Invalidate the render signature after manual DOM changes. */
-  }
-  const r = await SoduWorkAPI.aiDesks();
-  if (document.getElementById('dkBody') !== body) return;
-  _deskData = r || { desks: [] };
-  const desks = _deskData.desks || [];
-  if (focusTaskId) { void window.openTaskConversation?.(focusTaskId, '', {navigation:true}); return _deskData; }
-  /* Default to the global execution overview; executor selection remains a sidebar filter. */
-  if (!_dkPick || (_dkPick !== '__all__' &&
-      !desks.some(d => (d.key || d.name) === _dkPick))) _dkPick = '__all__';
-  _renderDesks();
-  return _deskData;
-}
-
-function _renderDesks() {
-  const roster = document.getElementById('dkRoster');
-  const body = document.getElementById('dkBody');
-  const sub = document.getElementById('dkSub');
-  if (!roster || !body) return;
-  const desks = _deskData.desks || [];
-  const main = body.parentElement;
-  const isTaskView = false;
-  if (main) {
-    main.classList.toggle('is-task-view', isTaskView);
-  }
-  if (sub) {
-    const s = _deskData.summary || {};
-    const text = (s.running || 0) + ' 条运行中 · ' +
-      ((s.waiting || 0) + (s.failed || 0)) + ' 条需要处理';
-    if (sub.textContent !== text) sub.textContent = text;
-  }
-  const live = document.getElementById('dkLiveStatus');
-  if (live) {
-    const running = Number(((_deskData.summary || {}).running) || 0);
-    live.classList.toggle('is-live', running > 0);
-    const label = live.querySelector('b');
-    const text = running > 0 ? 'LIVE' : 'READY';
-    if (label && label.textContent !== text) label.textContent = text;
-  }
-  // Compare only visible content and preserve live card nodes during refresh.
-  const sig = _dkOfficeSceneHtml(desks);
-  if (roster._officeMarkup !== sig) {
-    _dkOfficePatchScene(roster, sig);
-    roster._officeMarkup = sig;
-  }
-  const d = _dkPick === '__all__' ? null
-    : (desks.find(x => (x.key || x.name) === _dkPick) || null);
-  if (body.firstChild) body.replaceChildren();
-
-}
-
-/* Compute elapsed time from the dispatch ISO timestamp; use an unspecified label when unavailable. */
-function _sinceTxt(at) {
-  const t = at ? Date.parse(at) : NaN;
-  if (!t) return '一会儿了';
-  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
-  if (m < 1) return '不到 1 分钟';
-  if (m < 60) return m + ' 分钟';
-  const h = Math.round(m / 6) / 10;
-  return (h < 24 ? h + ' 小时' : Math.round(h / 24) + ' 天');
-}
-
+/* Received and sent notifications in the desktop and workspace windows. */
 let _noticeFolder = 'received';
 let _noticeLoad = { received: {}, sent: {} };
+let _noticeReadAll = { pending: false, error: '' };
 let _noticeScope = '';
 let _noticeLimits = { received: 100, sent: 100 };
 function _syncNoticeScope() {
@@ -229,6 +9,7 @@ function _syncNoticeScope() {
   if (scope !== _noticeScope) {
     _noticeScope = scope;
     _noticeLoad = { received: {}, sent: {} };
+    _noticeReadAll = { pending: false, error: '' };
     _noticeLimits = { received: 100, sent: 100 };
     _noticeExpanded.clear();
     _noticeVisibleRows.clear();
@@ -294,6 +75,28 @@ async function _readLocalNotice(read) {
   } finally { if (_syncNoticeScope() === scope) _renderNoticePanel(); }
 }
 
+function _readNoticeRow(row, scope) {
+  if (!row || _syncNoticeScope() !== scope) return;
+  const serverId = row.getAttribute('data-server-message');
+  if (serverId) return _readReceivedNotice(serverId, scope);
+  return _readLocalNotice(() => markNoticeRead(row.getAttribute('data-nnotice')));
+}
+async function _markAllNoticesRead() {
+  const scope = _syncNoticeScope(), state = _noticeReadAll;
+  if (state.pending || _noticeFolder !== 'received') return;
+  state.pending = true;
+  state.error = '';
+  _renderNoticePanel();
+  try {
+    await MateNoticeSync.markAllRead();
+  } catch (error) {
+    state.error = error?.message || '已读状态未同步，请重试';
+  } finally {
+    state.pending = false;
+    if (_syncNoticeScope() === scope && state === _noticeReadAll) _renderNoticePanel();
+  }
+}
+
 function openNoticePanel() {
   let p = document.getElementById('noticePanel');
   if (!p) {
@@ -301,7 +104,8 @@ function openNoticePanel() {
     p.id = 'noticePanel'; p.className = 'notice-panel';
     p.innerHTML =
       '<div class="np-head ws-page-head"><div class="np-title"><span data-i18n="nav.notices">通知</span> <span class="np-sub" id="npSub"></span></div>' +
-      '<div class="np-acts"><button type="button" class="np-clear" id="npClear" title="清空本机通知">清空</button><button type="button" class="np-close" id="npClose" aria-label="关闭通知">✕</button></div></div>' +
+      '<div class="np-acts"><button type="button" class="sw-btn sw-btn-subtle np-read-all" id="npReadAll" title="保留通知记录，并向同事发送已读回执">全部已读</button>' +
+      '<button type="button" class="np-clear" id="npClear" title="清空本机通知">清空</button><button type="button" class="np-close" id="npClose" aria-label="关闭通知">✕</button></div></div>' +
       '<div class="np-toolbar"><nav class="np-tabs" aria-label="通知分类"><button type="button" data-notice-folder="received">收到的消息</button><button type="button" data-notice-folder="sent">发送的通知</button></nav></div>' +
       '<div class="np-body" id="npBody"></div>';
     document.body.appendChild(p);
@@ -310,6 +114,7 @@ function openNoticePanel() {
       const tab = event.target.closest('[data-notice-folder]'); if (!tab) return;
       void _loadMateNoticeFolder(tab.getAttribute('data-notice-folder'));
     });
+    document.getElementById('npReadAll').addEventListener('click', _markAllNoticesRead);
     document.getElementById('npClear').addEventListener('click', async () => {
       const scope = _syncNoticeScope();
       try { if (typeof clearNotices === 'function') await clearNotices(); }
@@ -321,7 +126,7 @@ function openNoticePanel() {
       if (!['Enter', ' '].includes(e.key) || !e.target.matches('.np-row')) return;
       e.preventDefault(); e.target.click();
     });
-    document.getElementById('npBody').addEventListener('click', (e) => {
+    document.getElementById('npBody').addEventListener('click', async (e) => {
       if (e.target.closest('[data-notice-more]')) {
         _noticeLimits[_noticeFolder] += 100;
         const top = document.getElementById('npBody').scrollTop;
@@ -367,6 +172,12 @@ function openNoticePanel() {
         }).catch(() => {});
         return;
       }
+      // Capture the source before opening a viewer. Users can switch folders or accounts.
+      const row = e.target.closest('.np-row');
+      if (!row) return;
+      const scope = _syncNoticeScope();
+      const notice = _noticeVisibleRows.get(row.getAttribute('data-nnotice'));
+      const unread = _noticeFolder === 'received' && notice && !notice.read ? row : null;
       const expand = e.target.closest('[data-notice-expand]');
       if (expand) {
         e.preventDefault(); e.stopPropagation();
@@ -376,6 +187,7 @@ function openNoticePanel() {
         expand.setAttribute('aria-expanded', String(open));
         expand.closest('.np-copy').classList.toggle('is-expanded', open);
         expand.textContent = open ? '收起全文' : '展开全文';
+        if (open) await _readNoticeRow(unread, scope);
         return;
       }
       const preview = e.target.closest('[data-notice-preview]');
@@ -384,15 +196,21 @@ function openNoticePanel() {
         const url = preview.getAttribute('data-notice-preview') || '';
         try { const parsed = new URL(url);
           if (!['http:', 'https:'].includes(parsed.protocol) || /^(localhost|127\.|0\.0\.0\.0|::1)$/i.test(parsed.hostname)) throw Error('unsafe');
-          if (typeof window.soduWorkAPI?.openExternal === 'function') void window.soduWorkAPI.openExternal(url);
-        } catch (_) { if (typeof petSay === 'function') petSay('网页预览地址无效，已保留完整 ZIP 附件'); }
+          const result = await window.soduWorkAPI.openExternal(url);
+          if (result?.ok !== true || result.canceled) throw Error('preview failed');
+        } catch (_) {
+          if (_syncNoticeScope() === scope && typeof petSay === 'function') petSay('网页预览打开失败，已保留完整 ZIP 附件');
+          return;
+        }
+        await _readNoticeRow(unread, scope);
         return;
       }
       const file = e.target.closest('[data-notice-file]');
-      if (file) { e.preventDefault(); e.stopPropagation(); void _downloadNoticeFile(file); return; }
-      const row = e.target.closest('.np-row');
-      if (!row) return;
-      const notice = _noticeVisibleRows.get(row.getAttribute('data-nnotice'));
+      if (file) {
+        e.preventDefault(); e.stopPropagation();
+        if (await _downloadNoticeFile(file)) await _readNoticeRow(unread, scope);
+        return;
+      }
       if (notice?.kind === 'legal_update') {
         const noticeScope = _syncNoticeScope();
         Promise.resolve().then(() => {
@@ -411,10 +229,7 @@ function openNoticePanel() {
         });
         return;
       }
-      const serverId = row.getAttribute('data-server-message');
-      if (serverId && _noticeFolder === 'received') {
-        void _readReceivedNotice(serverId, _syncNoticeScope());
-      } else if (_noticeFolder === 'received') void _readLocalNotice(() => markNoticeRead(row.getAttribute('data-nnotice')));
+      void _readNoticeRow(unread, scope);
       _renderNoticePanel();
       const tid = row.getAttribute('data-ntask');
       if (tid && typeof openDetailEntry === 'function') openDetailEntry(tid);
@@ -446,9 +261,8 @@ function _noticePresentation(n) {
     : fallback;
   let text = String(legal && globalThis.LegalUpdates ? LegalUpdates.noticeText(n.legalUpdate) : translated).replace(/^[\s\u23f0\u21bb\u2705\ud83d\udce5]+/u, '').trim();
   if (mate && n.bodyText == null && n.senderName && text.startsWith(n.senderName + '：')) text = text.slice(n.senderName.length + 1).trim();
-  const report = !mate && text.match(/^(日报已生成|周报已生成)[：:]\s*([\s\S]*)$/);
   const labels = { task: '任务动态', remind: '提醒', recur: '循环任务', system: '系统通知', notice: '工作通知', client_update: '客户端更新', mate_receipt: '消息回执', plugin_lifecycle: '发布状态更新' };
-  let title = esc(legal ? (globalThis.SoduWorkI18n?.translateText?.('系统消息') || '系统消息') : report ? report[1] : labels[n.kind] || '工作通知');
+  let title = esc(legal ? (globalThis.SoduWorkI18n?.translateText?.('系统消息') || '系统消息') : labels[n.kind] || '工作通知');
   if (n.kind === 'mate_receipt') {
     const status = { accepted: '已发送', delivered: '已送达', read: '已读' }[n.receiptStatus] || '消息回执';
     title = esc(status + ' · ' + (n.recipientName || n.senderName || '对方'));
@@ -473,8 +287,8 @@ function _noticePresentation(n) {
   if (n.kind === 'plugin_lifecycle' && _noticeFolder === 'sent' && n.recipientName) {
     title += ' · <span data-user-content>' + esc(n.recipientName) + '</span>';
   }
-  const icon = mate ? '<svg class="np-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a8 8 0 0 1-8 8H4l1.6-4A8 8 0 1 1 20 11.5Z"/><path d="M8 10h8M8 14h5"/></svg>' : report ? '<svg class="np-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>' : _nkIcon(legal ? 'system' : n.kind);
-  return { text: report ? report[2] : text, title, icon, mate, report: !!report };
+  const icon = mate ? '<svg class="np-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a8 8 0 0 1-8 8H4l1.6-4A8 8 0 1 1 20 11.5Z"/><path d="M8 10h8M8 14h5"/></svg>' : _nkIcon(legal ? 'system' : n.kind);
+  return { text, title, icon, mate };
 }
 
 globalThis.addEventListener?.('soduwork-locale-change', () => {
@@ -492,6 +306,7 @@ function _renderNoticePanel() {
   const list = _noticeRows(_noticeFolder).slice();
   list.sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
   const unread = _noticeFolder === 'sent' ? 0 : list.filter(n => !n.read).length;
+  if (_noticeFolder === 'received' && !unread) _noticeReadAll.error = '';
   const tabs = document.querySelectorAll('#noticePanel .np-tabs [data-notice-folder]');
   tabs.forEach(tab => {
     const active = tab.getAttribute('data-notice-folder') === _noticeFolder;
@@ -499,7 +314,16 @@ function _renderNoticePanel() {
   });
   if (sub) sub.innerHTML = '<span>' + list.length + ' 条</span>' + (unread ? ' <b class="np-unread-pill">' + unread + ' 未读</b>' : '');
   const clear = document.getElementById('npClear');
-  if (clear) clear.hidden = _noticeFolder === 'sent';
+  if (clear) {
+    clear.hidden = _noticeFolder === 'sent';
+    clear.disabled = _noticeReadAll.pending || !list.length;
+  }
+  const readAll = document.getElementById('npReadAll');
+  if (readAll) {
+    readAll.hidden = _noticeFolder === 'sent';
+    readAll.disabled = _noticeReadAll.pending || !unread;
+    readAll.setAttribute('aria-busy', String(_noticeReadAll.pending));
+  }
   const loading = _noticeLoad[_noticeFolder] || {};
   const status = loading.error ? '<div class="np-load-status" role="status"><span>' + esc(loading.error) + '</span><button type="button" data-notice-retry>重试</button></div>' :
     loading.pending ? '<div class="np-load-status" role="status">正在加载通知…</div>' : '';
@@ -514,7 +338,9 @@ function _renderNoticePanel() {
   const dayLabel = k => k === today ? '今天' : k === yesterday ? '昨天' : (parseInt(k.slice(5, 7), 10) + '月' + parseInt(k.slice(8), 10) + '日');
   const groups = new Map();
   list.slice(0, _noticeLimits[_noticeFolder]).forEach((n, index) => { const key = dayKey(n.at); if (!groups.has(key)) groups.set(key, []); groups.get(key).push({ n, index }); });
-  let h = (loading.error ? status : '') + '<div class="np-stream">';
+  const readError = unread && _noticeReadAll.error
+    ? '<div class="np-load-status" role="status">' + esc(_noticeReadAll.error) + '</div>' : '';
+  let h = (loading.error ? status : '') + readError + '<div class="np-stream">';
   groups.forEach((entries, day) => {
     h += '<section class="np-day-group"><div class="np-day"><span>' + dayLabel(day) + '</span><span class="np-day-count">' + entries.length + ' 条</span></div><div class="np-day-items">';
     entries.forEach(({ n, index }) => {
@@ -525,7 +351,7 @@ function _renderNoticePanel() {
       const long = view.text.length > 240 || view.text.split('\n').length > 4;
       const isUnread = _noticeFolder !== 'sent' && !n.read;
       const files = Array.isArray(n.attachments) ? n.attachments : [];
-      h += '<article class="np-row nk-' + esc(n.kind || 'notice') + (isUnread ? ' unread' : '') + (view.report ? ' is-report' : '') + '" tabindex="0"' +
+      h += '<article class="np-row nk-' + esc(n.kind || 'notice') + (isUnread ? ' unread' : '') + '" tabindex="0"' +
         ' data-nnotice="' + esc(key) + '"' + (n.serverMessageId && n.kind !== 'mate_receipt' && _noticeFolder === 'received' ? ' data-server-message="' + esc(n.serverMessageId) + '"' : '') + (n.taskId ? ' data-ntask="' + esc(n.taskId) + '"' : '') + '>' +
         '<span class="np-ico" aria-hidden="true">' + view.icon + '</span><div class="np-copy' + (expanded ? ' is-expanded' : '') + '"><div class="np-message-head"><h3 class="np-subject">' + view.title + '</h3>' +
         '<div class="np-message-meta">' + (isUnread ? '<span class="np-unread-dot" title="未读" aria-label="未读"></span>' : '') + '<time class="np-time">' + tm + '</time>' +
@@ -551,8 +377,12 @@ function _renderNoticePanel() {
   // An unchanged background refresh must not replace a row between pointer
   // down and click, or disturb keyboard focus and expanded message content.
   if (body._noticeMarkup === markup && body.querySelector('.np-stream')) return;
+  const focusedExpand = document.activeElement?.getAttribute?.('data-notice-expand');
   body._noticeMarkup = markup;
   body.innerHTML = markup;
+  if (focusedExpand) {
+    body.querySelector('[data-notice-expand="' + CSS.escape(focusedExpand) + '"]')?.focus({preventScroll:true});
+  }
   /*
    * Offer follow-up conversations only for colleague messages with attachments; retain
    * delegated propagation and busy-state handling.
@@ -603,6 +433,7 @@ async function _downloadNoticeFile(button) {
     if (typeof window.soduWorkAPI?.[method] !== 'function') throw Error('请更新客户端后打开或下载附件');
     const result = await window.soduWorkAPI[method]({url, filename:file.filename});
     if (result && result.ok === false && !result.canceled && !result.cancelled) throw Error(result.reason || '附件未能打开或下载');
+    return preview && result?.ok === true && !result.canceled && !result.cancelled && current();
   } catch (error) {
     if (!current() || error?.code === 'STALE_TASK_SCOPE') return;
     if ((error?.code === 'LIBRARY_NAME_CONFLICT' || /同名/.test(error.message || '')) && window.SoduWorkLibraryDialogs?.create) {

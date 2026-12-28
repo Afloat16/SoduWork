@@ -140,6 +140,14 @@ app.whenReady().then(async () => {
   const oldCount = fixture.requests.length; await send('继续完成并检索。');
   await until(() => fixture.requests.length > oldCount, 'active request');
   await until(() => js("document.querySelector('#nchatInput').value === ''"), 'sent input cleared');
+  await until(() => js("document.querySelector('#nchatSend')?.title === '停止生成'"), 'stop available');
+  await click('#nchatInput');
+  await js("document.querySelector('#nchatInput').addEventListener('keydown', e => { window.emptyEnterHandled = e.key === 'Enter' && e.defaultPrevented; }, { once: true })");
+  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Enter' });
+  await until(() => js('window.emptyEnterHandled'), 'empty Enter consumed by the composer');
+  assert.equal(cancellations, 0);
+  assert.equal(handle.snapshot().execution.running, true);
+  report.cases.push('Empty Enter in the composer leaves the active reply running.');
   await js("(()=>{const input=document.querySelector('#nchatInput');input.value='保留这段草稿';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
   await until(() => js("document.querySelector('#nchatSend')?.title === '停止生成'"), 'single stop action');
   await click('#nchatSend');

@@ -37,6 +37,8 @@
   }
   function compatibility(task, session) {
     const row = task || {}, current = session || {}, ec = row.executionContext || row.workRouting?.executionContext || {};
+    if (current.sharedOnDevice) return '这条本机共享会话不能执行当前账号的需求。请选择当前账号的会话，或新建会话。';
+    if (current.historyReadOnly) return '本地历史为只读，请使用当前账号新建会话继续';
     if (current.cloudHandoff) return '当前会话已转到云端，请在需求池安排执行';
     if (relation(row, current) === 'other') return '所属项目或工程不同，请选择对应会话';
     const binding = row.workRouting?.conversationTurn;

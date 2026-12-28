@@ -35,7 +35,7 @@ async function read(source, profile, expected) {
     if ((await fs.promises.stat(small)).size > limits.MAX_PACKAGE_BYTES) throw Error('普通插件内容超过 10 MiB');
     const body = require('./plugin-package-reader.cjs').readPersonalArchive(await fs.promises.readFile(small), index);
     require('./personal-plugins').build(body);
-    for (const [name, row] of Object.entries(index)) {
+    for (const name of Object.keys(index)) {
       const target = path.join(folder, name);
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(path.join(folder, String(result[name].part)), target);

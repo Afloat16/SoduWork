@@ -333,7 +333,7 @@ test('a cold Runner segment restores the picked provider only for its saved mode
   const routes = [];
   const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, adapter, config) {
     routes.push({ name, adapter, provider: config.providerId });
-    return { ok: true, model: { id: name, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+    return { ok: true, model: { id: name, quotaProvider: config.providerId, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
   } } });
   const id = 'original-provider-conversation';
   const opened = await f.bridge.open({ ...options(f), adapterId: 'qwen', modelName: 'shared-model', modelProviderId: 'first',
@@ -358,6 +358,52 @@ test('a cold Runner segment restores the picked provider only for its saved mode
     await f.restart();
   }
 });
+for (const adapterId of ['pi', 'qwen']) test('only a verified owner can replace a retired model on a cold ' + adapterId + ' segment', async t => {
+  const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, _agent, config) {
+    if (name === 'retired') return { ok: false, reason: 'Retired model' };
+    return { ok: true, model: { id: name, quotaProvider: config.providerId, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+  } } });
+  const accessPolicy = require('../main/access-control/policy').create('readonly', f.root);
+  const first = await f.bridge.open({ ...options(f), adapterId: adapterId === 'pi' ? 'qwen' : 'pi', accessPolicy });
+  const id = first.session.sessionId;
+  await send(first.session, 'Before switching');
+  const switched = await first.session.selectAgent(adapterId, { modelName: 'old' });
+  assert.equal(switched.ok, true, switched.reason);
+  await send(first.session, 'After switching');
+  await f.restart();
+  const before = segments.read(f.app, id);
+  const saved = { ...before, active: { ...before.active, modelName: 'retired', modelProviderId: 'old-service', reasoningEffort: 'old-effort' } };
+  await segments.save(f.app, saved);
+  const request = { ...options(f), runtimeConversationId: id, modelName: 'replacement', modelProviderId: 'new-service',
+    reasoningEffort: 'stale', thinkingLevel: 'stale', accessPolicy: require('../main/access-control/policy').create('full', f.root) };
+  assert.equal((await f.bridge.open(request)).ok, false, 'ordinary restores ignore the composer picker');
+  assert.equal((await f.bridge.open({ ...request, ownerModelReplacement: true, identity: identity('bob') })).ok, false);
+  assert.equal(segments.read(f.app, id).active.modelName, 'retired');
+  const reopened = await f.bridge.open({ ...request, ownerModelReplacement: true });
+  assert.equal(reopened.ok, true, reopened.reason);
+  assert.equal(reopened.session.sessionId, id);
+  assert.equal(reopened.session.snapshot().modelSelection.name, 'replacement');
+  const updated = segments.read(f.app, id);
+  assert.deepEqual(updated.segments, before.segments);
+  assert.deepEqual(updated.accessPolicy, before.accessPolicy);
+  assert.equal(updated.active.sessionId, saved.active.sessionId);
+  assert.equal(updated.active.modelName, 'replacement');
+  assert.equal(updated.active.modelProviderId, 'new-service');
+  assert.equal(updated.active.reasoningEffort, undefined);
+  if (adapterId === 'pi') {
+    assert.equal(f.openings.at(-1).thinkingLevel, '');
+    assert.equal(f.openings.at(-1).ownerModelReplacement, undefined);
+  }
+  await f.restart();
+  const again = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+  assert.equal(again.ok, true, again.reason);
+  assert.equal(again.session.snapshot().modelSelection.name, 'replacement');
+  await f.restart();
+  await segments.save(f.app, { ...saved, deviceShared: true, executionOwner: segments.scope(request.identity), executionHub: request.identity.hub });
+  assert.equal((await f.bridge.open({ ...request, ownerModelReplacement: true })).ok, false);
+  assert.equal(segments.read(f.app, id).active.modelName, 'retired');
+});
+
 test('retiring a recovered segment waits for its actual user receipt before freezing the changed prompt', async t => {
   const f = fixture(t);
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
@@ -381,7 +427,19 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
 
-for (const outcome of ['ended', 'interrupted before restart']) test(
+test('the last turn keeps its receipt warning when an unresolved tool cannot be placed', () => {
+  const { hasUnresolvedToolsInLatestTurn } = require('../main/conversation/tool-terminal-receipts.cjs');
+  const messages = ['user', 'assistant', 'user', 'assistant'].map(role => ({ role }));
+  const check = (...tools) => hasUnresolvedToolsInLatestTurn({ messages, tools });
+  const prior = { state: 'unknown', after: 1 };
+  assert.equal(check(prior, { state: 'done', after: 3 }, { phase: 'preparing', after: 3 }), false);
+  assert.equal(check(prior, { state: 'unknown', after: 2 }), true);
+  assert.equal(check(prior, { state: 'unknown' }), true);
+  assert.equal(check({ state: 'unknown', after: -1 }), true);
+  assert.equal(hasUnresolvedToolsInLatestTurn({ messages: [{ role: 'assistant' }], tools: [prior] }), true);
+});
+
+for (const outcome of ['ended', 'interrupted before restart', 'interrupted after reasoning cutoff', 'parallel writes interrupted', 'partial batch interrupted']) test(
   'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
   const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
   const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
@@ -403,6 +461,19 @@ for (const outcome of ['ended', 'interrupted before restart']) test(
     { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
       content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
         { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  if (outcome === 'interrupted after reasoning cutoff') {
+    entries.splice(-1, 0,
+      { type: 'message', id: 'limit', parentId: 'policy', message: { role: 'assistant', stopReason: 'length',
+        content: [{ type: 'thinking', thinking: 'fixture' }] } },
+      { type: 'message', id: 'retry', parentId: 'limit', message: { role: 'user', content: [{ type: 'text',
+        text: require('../main/pi-session/output-continuation').continuationPrompt(1, 'reasoning-limit') }] } });
+    entries.at(-1).parentId = 'retry';
+  }
+  if (outcome.endsWith('interrupted')) {
+    entries.at(-1).message.content.push({ type: 'toolCall', id: 'parallel-write', name: 'write', arguments: { path: 'output.txt' } });
+    if (outcome === 'partial batch interrupted') entries.push({ type: 'message', id: 'partial', parentId: 'operation',
+      message: { role: 'toolResult', toolCallId: 'parallel-write', toolName: 'write', content: [{ type: 'text', text: 'Saved' }] } });
+  }
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
   const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
@@ -443,6 +514,10 @@ for (const outcome of ['ended', 'interrupted before restart']) test(
     const newArchive = f.archives.get(handle.resumeLocation());
     assert.deepEqual(newArchive.messages, []);
     assert.equal(handle.snapshot().tools.find(tool => tool.callId === 'lost-call').state, 'unknown');
+    if (outcome.endsWith('interrupted')) {
+      assert.equal(handle.snapshot().tools.find(tool => tool.id === id + ':parallel-write').state,
+        outcome === 'partial batch interrupted' ? 'done' : 'unknown');
+    }
     assert.ok(!f.openings[0].contextPrompts.join('\n').includes('publish-fixture-agent'));
     f.busy = true;
     await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
@@ -455,7 +530,15 @@ for (const outcome of ['ended', 'interrupted before restart']) test(
     await history.close();
     await f.restart();
     history = openHistory();
-    assert.equal((await preview()).execution.canContinueOnDevice, true);
+    const next = await preview();
+    assert.equal(next.execution.canContinueOnDevice, true);
+    assert.equal(next.messages.at(-1).text, 'Pi reply');
+    const lost = next.tools.find(tool => tool.id === id + ':lost-call');
+    assert.equal(lost.state, 'unknown');
+    assert.ok(lost.after >= 0 && lost.after < next.messages.findLastIndex(message => message.role === 'user'),
+      'the missing receipt stays on the original visible turn');
+    assert.notEqual(next.historyRecovery?.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+    await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
     const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });
     assert.ok(resumed.ok, resumed.reason);
     assert.equal(resumed.session.sessionId, id);
@@ -789,7 +872,7 @@ test('retired runtime switches preserve the active runtime and transcript withou
 
 const options = f => ({ app: f.app, ref: 'chat-switch', cwd: f.root, identity: identity('alice'), adapterId: 'pi', modelName: 'model-a',
   resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, name: 'Meeting', context: 'Fixture plugin context' })) }) });
-async function send(handle, text) { const sent = handle.submit(text, [], {}); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
+async function send(handle, text, turn = {}) { const sent = handle.submit(text, [], turn); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
 
 test('a pending Pi archive read cannot publish after the logical conversation switches to another native Agent', async t => {
   const f = fixture(t), opened = await f.bridge.open(options(f)), handle = opened.session;
@@ -1487,7 +1570,7 @@ test('ordinary connector resolver survives Pi -> OpenCode -> Qwen -> Pi without 
   const h = opened.session;
   for (const agent of ['opencode', 'qwen']) {
     assert.equal((await h.selectAgent(agent)).ok, true);
-    await send(h, 'Read without selecting a plugin ' + agent);
+    await send(h, 'Read #fixture', { interactiveConnectors: true, submissionId: 'read-' + agent });
   }
   const notes = f.requests.filter(row => row.op === 'job.dispatch').map(row => row.input.task.note);
   assert.match(notes[0], /SWITCH-CONNECTOR-1/); assert.match(notes[1], /SWITCH-CONNECTOR-2/);
@@ -1580,7 +1663,7 @@ test('Runner 旧会话凭证失效时在首个恢复探针同步暴露可恢复�
   assert.deepEqual(calls, ['job.session']);
 });
 
-test('Runner 历史会话的失效模型回退到当前默认并同步清理选择', async t => {
+test('Runner preserves a retired historical model without retrying the current default', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-model-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const names = [];
@@ -1600,12 +1683,13 @@ test('Runner 历史会话的失效模型回退到当前默认并同步清理选�
       return { ok: true, model: { id: 'current-default', name: 'current-default', key: 'fixture-key', baseUrl: 'http://fixture.invalid' } };
     } },
   });
-  const session = await adapter.createSession({ consumer: 'chat', identity: identity('alice'), native: {
-    runner: { openOptions: { app: { getPath: () => root }, cwd: root, resumePath: 'runner-stale', modelName: 'retired-model' } },
-  } });
-  assert.deepEqual(names, ['retired-model', '']);
-  assert.equal(session.snapshot().modelSelection.name, 'current-default');
-  await session.dispose();
+  const preference = require('../main/conversation/model-selection').preference({ getPath: () => root }, 'runner-stale');
+  preference.write('retired-model', 'high');
+  await assert.rejects(adapter.createSession({ consumer: 'chat', identity: identity('alice'), native: {
+    runner: { openOptions: { app: { getPath: () => root }, cwd: root, resumePath: 'runner-stale' } },
+  } }), error => error.code === 'RUNNER_MODEL_UNAVAILABLE');
+  assert.deepEqual(names, ['retired-model']);
+  assert.deepEqual(preference.readSelection(), { name: 'retired-model', reasoningEffort: 'high' });
 });
 
 for (const [legacy, mode] of [['full', 'standard'], ['readonly', 'readonly']]) {

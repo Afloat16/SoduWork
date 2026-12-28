@@ -80,13 +80,14 @@ if (typeof electron === 'string') {
       await run(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await run(`window.ctx={_ref:'media-a',esc:s=>String(s),_liveTextKey:'1:0'};window.md=ChatMarkdown.create(ctx,()=>{});
-      window.list=document.getElementById('list');window.paint=(source,files=[],current=true)=>{
+      window.list=document.getElementById('list');window.paint=(source,files=[],current=true,request='')=>{
+        const user = document.createElement('div'); user.className = 'nmsg user'; user.textContent = request;
         const markup='<div class="nmsg ai" data-chat-node="message:1" data-message-owner="1" data-delivery-final="true" data-delivery-current="'+current+'"><div class="ntext">'+md.rich(source)+'</div></div>';
-        ChatDomPatch.patchList(list,ChatOutputLinks.decorate(markup,files,ctx._ref));ChatMedia.hydrate(list)
+        ChatDomPatch.patchList(list,ChatOutputLinks.decorate((request ? user.outerHTML : '') + markup,files,ctx._ref));ChatMedia.hydrate(list)
       };void 0;`);
     const block = (type, items) => '```soduwork-media\n' + JSON.stringify({ type, items }) + '\n```';
     const image = (name, title = name) => ({ url: origin + '/' + name, title });
-    const show = source => run('paint(' + JSON.stringify(source) + ');void 0;');
+    const show = (source, request = '') => run('paint(' + JSON.stringify(source) + ',[],true,' + JSON.stringify(request) + ');void 0;');
     await check('ordinary links, Markdown tracking images and raw video stay inert', async () => {
       await show(`[ordinary](${origin}/wide)\n\n![tracking](${origin}/tracking)\n\n<video autoplay src="${origin}/video"></video>`);
       assert.equal(await run('list.querySelectorAll("img[src],video[src]").length'), 0);
@@ -107,19 +108,23 @@ if (typeof electron === 'string') {
       }
       await run('delete window.ChatWorkbench;void 0;');
     });
-    await check('multiline media only creates local cards for indexed artifacts from the current turn', async () => {
+    await check('multiline local media stays literal until the current turn supplies a verified artifact', async () => {
       const file = { artifactId: 'cat', relative: 'output/cat.png', name: 'cat.png', changedInTurn: true, at: 42 };
       const payload = JSON.stringify({ type: 'image', items: [{ url: file.relative }] }, null, 2);
       const paint = (files, current = true) => run('paint(' + JSON.stringify(payload) + ',' + JSON.stringify(files) + ',' + current + ');void 0;');
+      const expectLiteral = async () => {
+        assert.deepEqual(await run('[...list.querySelectorAll("p[data-media-candidate=local]")].map(node=>node.textContent)'), [payload]);
+        assert.equal(await run('list.querySelectorAll("[data-output-image],[data-open-app],a,img,video").length'), 0);
+      };
       await paint([]);
-      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
-      assert.equal(await run('list.textContent.includes(\'"items"\')'), false);
+      await expectLiteral();
       await paint([file]);
-      assert.equal(await run('list.querySelector("[data-output-image]")?.dataset.outputImage'), file.artifactId);
+      assert.deepEqual(await run('[...list.querySelectorAll("[data-output-image]")].map(node=>node.dataset.outputImage)'), [file.artifactId]);
+      assert.equal(await run('list.textContent.includes(\'"items"\')'), false);
       await paint([{ ...file, changedInTurn: false }]);
-      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
+      await expectLiteral();
       await paint([file], false);
-      assert.equal(await run('list.querySelectorAll("[data-output-image]").length'), 0);
+      await expectLiteral();
     });
     await check('an archived Pi reply with bare media JSON preserves the URL and has no generated image', async () => {
       const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
@@ -138,19 +143,16 @@ if (typeof electron === 'string') {
       }
       assert.deepEqual(requests, []);
       const payload = JSON.stringify(media, null, 2);
-      await show(payload);
-      await run('list.innerHTML=ChatOutputLinks.decorate(\'<div class="nmsg user">Explain this JSON example</div>\'+list.innerHTML, [], ctx._ref);void 0;');
+      // The decorator needs the original request before resolving a media candidate.
+      await show(payload, 'Explain this JSON example');
       assert.ok(await run('list.textContent.includes(' + JSON.stringify(payload) + ')'));
+      assert.equal(await run('list.querySelectorAll("img,video,a").length'), 0);
     });
     await check('explicit remote brace media uses the canonical URL and reports a retryable source failure', async () => {
       const target = origin + '/broken-brace?width=800&sig=%22%7D';
       const payload = JSON.stringify({type:'image',items:[{url:target}]});
       const wrapped = '{soduwork-media} ' + payload + ' {/soduwork-media}';
-      const decorate = request => run(`(()=>{const user=document.createElement('div');user.className='nmsg user';
-        user.textContent=${JSON.stringify(request)};
-        list.innerHTML=ChatOutputLinks.decorate(user.outerHTML+list.innerHTML, [], ctx._ref);
-        ChatMedia.hydrate(list);})()`);
-      await show(wrapped); await decorate('展示参考图');
+      await show(wrapped, '展示参考图');
       await until('list.querySelector(".nmedia-item")?.dataset.mediaState==="error"');
       assert.equal(await run('list.querySelector("img").src'), target);
       assert.ok(await run('list.querySelector(".nmedia-status").textContent.includes(' + JSON.stringify(new URL(origin).host) + ')'));
@@ -158,7 +160,7 @@ if (typeof electron === 'string') {
       assert.equal(await run('list.querySelectorAll("[data-open-app],[data-output-image],.ndelivery").length'), 0);
       await show(block('image',[{url:target}]));
       assert.equal(await run('list.querySelector("img").src'), target);
-      await show(wrapped); await decorate('Explain this JSON example');
+      await show(wrapped, 'Explain this JSON example');
       assert.ok(await run('list.textContent.includes("{soduwork-media}") && !list.querySelector("img")'));
     });
     await check('a local image reply shows the verified drawing when it echoes the media format hint', async () => {
@@ -229,6 +231,11 @@ if (typeof electron === 'string') {
             const options={ref,api:{artifactAction:async (_ref,id,operation)=>{reads.push(id);return {ok:false}}}};
             ChatOutputLinks.hydrateImages(earlier,[later],options);
             ChatOutputLinks.hydrateVideos(earlier,[later],options);
+            // A retained image starts reading when Chromium reports its first visible frame.
+            if (earlier.querySelector('[data-output-image]')) {
+              earlier.scrollIntoView({block:'nearest'});
+              for (let i=0; i<60 && !reads.length; i++) await new Promise(requestAnimationFrame);
+            }
             await new Promise(resolve=>setTimeout(resolve,0));
             result.push([mode,earlier.querySelectorAll(selector).length,reads.length]);owner.remove();
           }
@@ -361,14 +368,24 @@ if (typeof electron === 'string') {
       const payload = JSON.stringify({ type: 'image', items: [{ url: local }] });
       for (const source of [block('image', [{ url: local }]), 'soduwork-media\n\n\x60\x60\x60json\n' + payload + '\n\x60\x60\x60',
         ['soduwork-media', '```' + payload, '```'].join('\n')]) {
-        await show('Before\n' + source + '\nAfter');
+        const reply = 'Before\n' + source + '\nAfter';
+        await show(reply);
         assert(await run('list.textContent.includes("Before") && list.textContent.includes("After")'));
         assert.equal(await run('/soduwork-media|items|Application Support/.test(list.textContent)'), false);
-        const decorate = path => run('ChatOutputLinks.decorate(list.innerHTML,' + JSON.stringify([
-          { artifactId: 'shot', name: 'shot.png', relative: 'shot.png', path, primary: false }
-        ]) + ',"local-path")');
-        assert(!(await decorate('/other/shot.png')).includes('data-output-image="shot"'));
-        assert((await decorate(local)).includes('data-output-image="shot"'));
+        const files = path => JSON.stringify([{ artifactId: 'shot', name: 'shot.png', relative: 'shot.png', path, primary: false }]);
+        // The missing-media label exposes only a basename. A late link scan must
+        // never turn that label into a link to another file with the same name.
+        assert.equal(await run('list.querySelector("[data-media-diagnostic=unindexed]")?.textContent.endsWith("shot.png")'), true);
+        assert.equal(await run('ChatOutputLinks.linkify(list,' + files('/other/shot.png') + ')'), 0);
+        const decorated = await run('ChatOutputLinks.decorate(list.innerHTML,' + files('/other/shot.png') + ',"local-path")');
+        assert.doesNotMatch(decorated, /data-(?:open-app|output-image)="shot"/);
+        // Refresh from the original reply so the full declared path is available.
+        const refresh = path => run('paint(' + JSON.stringify(reply) + ',' + files(path) + ');void 0;');
+        await refresh('/other/shot.png');
+        assert.equal(await run('list.querySelectorAll("[data-output-image],[data-open-app]").length'), 0);
+        await refresh(local);
+        assert.deepEqual(await run('[...list.querySelectorAll("[data-output-image]")].map(node=>node.dataset.outputImage)'), ['shot']);
+        assert.equal(await run('list.querySelectorAll("[data-media-diagnostic]").length'), 0);
       }
       const remote = JSON.stringify({ type: 'image', items: [image('wide')] });
       await show(['Before', 'soduwork-media', '```' + remote, '```', 'After'].join('\n'));

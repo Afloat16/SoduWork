@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -1322,7 +1323,9 @@ class Runner:
         """
         from app.services import ai_local, local_base, runner_usage_receipts
 
-        runs = list((ai_local.console_list_sync({}, None) or {}).get("runs") or [])
+        local_base.compact_settled_tail()
+        listing = ai_local.console_list_sync({}, None, hub_marks=self._session_marks)
+        runs = list((listing or {}).get("runs") or [])
         agents = {str(item.get("key") or ""): item for item in self._agent_inventory}
         collected = getattr(self, "_session_collected_at", {})
         runs.sort(key=lambda x: (collected.get(str(x.get("ref") or ""), 0),
@@ -1345,10 +1348,7 @@ class Runner:
             if is_local(run, ref) or is_local(owned_scope, ref):
                 continue
             state, seq = str(run.get("state") or ""), int(run.get("seq") or 0)
-            # A silent Agent launch changes neither output sequence nor state
-            # (preflight may already say running). Report its marker once too.
-            state_mark = ":".join((state, str(run.get("executionStartedAt") or 0),
-                                   str(run.get("round") or 1), str(run.get("admissionKey") or "")))
+            state_mark = ai_local.session_state_mark(run)
             cli = str(run.get("cli") or "")
             agent = agents.get(cli) or {}
             last_seq, last_state = self._session_marks.get(ref, (0, ""))
@@ -1537,6 +1537,23 @@ class Runner:
                     self._outbox_blocked = bool(full or getattr(self, "_capture_failed", False)
                                                or getattr(self, "_capture_pending", []))
                     self._admission_wake.set()
+            elif message.get("code") == "DELIVERY_FORBIDDEN":
+                stream = message.get("streamId")
+                key = (stream, message["deliverySeq"])
+                # A duplicate NACK arriving after cooldown but before the next
+                # send must not defer the same attempt a second time.
+                if not isinstance(stream, str) or not self._delivery_attempts.get(key, (0, 0))[0]:
+                    return
+                try:
+                    delay = await asyncio.to_thread(self._event_outbox.defer_forbidden, message)
+                except (OSError, sqlite3.Error) as exc:
+                    # Keep the normal in-memory transport retry on storage failures.
+                    log.warning("Runner event backoff could not be saved: %s", type(exc).__name__)
+                    return
+                if delay:
+                    self._delivery_attempts[key] = (0, time.monotonic() + delay)
+                    log.warning("Runner event DELIVERY_FORBIDDEN retained stream=%.8s seq=%d retrySeconds=%d",
+                                stream, key[1], delay)
             else:
                 log.warning("Runner event delivery awaits reconciliation: %s", str(message.get("code") or "")[:80])
             return
@@ -1786,7 +1803,7 @@ class Runner:
                     except ValueError as exc:
                         return {"ok": False, "error": str(exc)}
                 if isinstance(ctx.get("mcpConfig"), dict):
-                    # Server filesystem paths are not portable; keep actual dispatch configuration in memory and subprocess environment.
+                    # Server filesystem paths are not portable; the launch worker brokers the in-memory plan.
                     ctx["mcpServers"] = ""
                 workspace = dict(ctx.pop("workspace", {}) or {})
                 if workspace and not ctx.get("workspaceHandoff"):
@@ -2087,7 +2104,7 @@ class Runner:
 
     async def _mcp(self, m: dict) -> dict:
         """Run trusted personal/local MCP beside the employee, never on Hub."""
-        from app.services import mcp_http, mcp_servers
+        from app.services import connector_broker, mcp_servers
         op = str(m.get("op") or "")
         spec = dict(m.get("spec") or {})
         timeout = max(3, min(120, int(m.get("timeout") or 25)))
@@ -2111,32 +2128,11 @@ class Runner:
                     "at": int(time.time()),
                 }}
             if op == "mcp.list":
-                if spec.get("type") == "http":
-                    tools = await asyncio.to_thread(
-                        mcp_http.list_tools, spec, timeout)
-                else:
-                    tools = await asyncio.to_thread(
-                        mcp_servers.bridge_list_sync, name, spec,
-                        timeout=timeout)
-                tools = [item for item in tools if mcp_servers.tool_allowed(
-                    spec, str(item.get("name") or ""))]
+                tools = await asyncio.to_thread(connector_broker.discover, name, spec, timeout)
                 return {"ok": True, "data": {"tools": tools}}
             if op == "mcp.call":
-                tool = str(m.get("tool") or "").strip()[:200]
-                if not tool:
-                    raise ValueError("MCP 工具名不能为空")
-                if not mcp_servers.tool_allowed(spec, tool):
-                    raise ValueError("这个工具不在当前 MCP 连接的授权范围内")
-                arguments = m.get("arguments") or {}
-                if not isinstance(arguments, dict):
-                    raise ValueError("MCP 工具参数必须是对象")
-                if spec.get("type") == "http":
-                    result = await asyncio.to_thread(
-                        mcp_http.call, spec, tool, arguments, timeout)
-                else:
-                    result = await asyncio.to_thread(
-                        mcp_servers.bridge_call_sync, name, spec, tool,
-                        arguments, timeout=timeout)
+                result = await asyncio.to_thread(connector_broker.invoke, name, spec, m.get("tool"),
+                                                 m.get("arguments", {}), timeout)
                 return {"ok": True, "data": {"result": result}}
         except Exception as exc:  # noqa: BLE001 - RPC boundary must redact
             return {"ok": False, "error": mcp_servers.redact_diagnostic(
@@ -2201,8 +2197,10 @@ class Runner:
                 env = await runner_local_rpc.to_thread(agent_setup.node_env, key)
                 if not env.get("ok"):
                     return {"ok": False, "error": env.get("why") or "这台电脑没有 Node.js"}
-            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action,
-                **({"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}))
+            options = {"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}
+            if key == "codex" and action == "update" and m.get("repair") is True:
+                options["repair"] = True
+            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action, **options)
             return {"ok": True, "data": {"jobId": jid}}
         if op == "agent.probe":
             private = bool(m.get("_localParent") and llm.get("localOnly") is True)
@@ -2544,6 +2542,12 @@ def _release(handle) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--personal-connector"]:
+        from app.services import personal_connector
+        os.environ["PATH"] = _ensure_node_shim(
+            os.environ.get("PATH", ""), os.environ.get("SODUWORK_BUNDLED_NODE", ""),
+            os.environ.get("SODUWORK_DATA_ROOT", ""))
+        raise SystemExit(personal_connector.main())
     if sys.argv[1:2] == ["--museapp-acp"]:
         from app.services import museapp_acp
         raise SystemExit(museapp_acp.main())

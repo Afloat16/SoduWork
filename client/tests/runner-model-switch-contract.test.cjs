@@ -37,25 +37,61 @@ for (const agentId of ['qwen', 'codex']) test(agentId + ' sends provider model I
   await send('Same new model'); assert.equal(calls.filter(x => x.op === 'job.comment').at(-1).input.executionSelection, undefined);
 });
 
-test('an older Runner archive restores its model even when the first transcript read is still pending', async t => {
+for (const page of ['pending', 'partial']) test('an older Runner archive restores the original provider when the first page is ' + page, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-old-selection-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const row = { ref: 'legacy-chat', cli: 'qwen', model: 'wire-name', _modelMetadataPrivate: false };
+  let firstPage = true;
   const adapter = createRunnerRuntimeAdapter({ app: { getPath: () => root }, runtimeSpec: catalog.runtime('qwen'),
-    runnerRuntime: { async rpc(op) {
-      if (op === 'job.session') return new Promise(() => {});
-      if (op === 'runtime.sessions') return { ok: true, data: { runs: [
-        { ref: 'other-chat', cli: 'qwen', model: 'other-model', _modelMetadataPrivate: false },
-        { ref: 'legacy-chat', cli: 'qwen', model: 'original-model', _modelMetadataPrivate: false },
-      ] } };
+    runnerRuntime: { async rpc(op, input) {
+      if (op === 'job.session') {
+        if (firstPage) {
+          firstPage = false;
+          if (page === 'partial') return { ok: true, data: { ...row, status: 'done', items: [] } };
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+        return { ok: true, data: { ...row, ref: input.ref, status: 'done', items: [],
+          activeExecutionSelection: { agentId: 'qwen', modelName: 'original-model', providerId: 'original-provider' } } };
+      }
+      if (op === 'runtime.sessions') return { ok: true, data: { runs: [row] } };
       return { ok: true, data: {} };
     } },
-    modelConfig: { fetchModel: async (_, name) => ({ ok: true, model: { id: name || 'current-default' } }) },
+    modelConfig: { fetchModel: async (_, name, _timeout, _fetch, _force, _agent, options) => {
+      assert.equal(options.providerId, 'original-provider');
+      return { ok: true, model: { id: 'wire-name', selectionName: name, quotaProvider: options.providerId } };
+    } },
   });
   const session = await adapter.resumeSession({ runtimeId: 'test', identity: {}, native: {
     runner: { openOptions: { cwd: root, resumePath: 'legacy-chat' } },
   } });
-  try { assert.equal(session.snapshot().modelSelection.name, 'original-model'); }
+  try {
+    assert.equal(session.snapshot().modelSelection.name, 'original-model');
+    assert.equal(session.snapshot().modelSelection.providerId, 'original-provider');
+  }
   finally { await session.dispose(); }
+});
+
+test('an unverified Runner selection cannot be replaced or persisted as the default', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-unknown-selection-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
+  const app = { getPath: () => root };
+  const row = { ref: 'legacy-chat', cli: 'qwen', model: 'wire-name', _modelMetadataPrivate: false };
+  let page;
+  const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: catalog.runtime('qwen'),
+    runnerRuntime: { async rpc(op) {
+      if (op === 'runtime.sessions') return { ok: true, data: { runs: [row] } };
+      if (op === 'job.session') return page ? { ok: true, data: { ...row, status: 'done', items: [], ...page } } : new Promise(() => {});
+      throw Error(op);
+    } },
+    modelConfig: { fetchModel: async () => assert.fail('An unknown selection must remain a preview') },
+  });
+  for (page of [null, {}, { _modelMetadataPrivate: true },
+    { activeExecutionSelection: { agentId: 'dsh', modelName: 'other' } }]) {
+    await assert.rejects(adapter.resumeSession({ runtimeId: 'test', identity: {}, native: {
+      runner: { openOptions: { cwd: root, resumePath: row.ref } },
+    } }), { code: 'RUNNER_MODEL_UNAVAILABLE' });
+  }
+  assert.deepEqual(require('../main/conversation/model-selection').preference(app, row.ref).readSelection(), {});
 });
 
 test('resumed Runner history without saved model selection bypasses a stale Agent preference', async t => {

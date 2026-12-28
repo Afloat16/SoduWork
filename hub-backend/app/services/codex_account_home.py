@@ -202,6 +202,9 @@ def probe_revision(home: str, executable: str) -> str:
     return prefix + uuid.uuid5(_PROBE_GENERATION, repr(identity)).hex
 
 
+READ_TIMEOUT = "Codex 登录状态读取超时"
+
+
 def status(executable: str, env: dict) -> tuple[str, str]:
     """Check the same local account/read response used by codex-acp before opening a session."""
     from .acp_process import OwnedProcessGroup, close_process
@@ -214,6 +217,7 @@ def status(executable: str, env: dict) -> tuple[str, str]:
         return "", ""
     ownership = OwnedProcessGroup(proc.pid) if os.name != "nt" else None
     result = ("", "")
+    awaiting_response = threading.Event()
 
     def send(frame):
         proc.stdin.write(json.dumps(frame).encode("ascii") + b"\n")
@@ -226,7 +230,9 @@ def status(executable: str, env: dict) -> tuple[str, str]:
                 "clientInfo": {"name": "soduwork-runner", "version": "1"}}})
             expected = 1
             for _ in range(64):
+                awaiting_response.set()
                 line = proc.stdout.readline(65537)
+                awaiting_response.clear()
                 if not line.endswith(b"\n") or len(line) > 65536:
                     return
                 frame = json.loads(line)
@@ -252,7 +258,9 @@ def status(executable: str, env: dict) -> tuple[str, str]:
     reader.start()
     try:
         reader.join(timeout=6)
-        return ("", "") if reader.is_alive() else result
+        if reader.is_alive():
+            return "", READ_TIMEOUT if awaiting_response.is_set() else ""
+        return result
     finally:
         close_process(proc, [reader], ownership)
 

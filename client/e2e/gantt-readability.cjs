@@ -34,12 +34,18 @@ app.whenReady().then(async () => {
       ].map(t=>({...base,assigneeName:'测试执行负责人',status:'doing',myRoles:['executor','creator'],...t}));
       RequirementsBoard.render();return true;
     })()`);
+    await js('Store.cfg.uiScale = "small"');
     await click('[data-rq-scope="related"]');
     await click('.rq-menu-toggle'); await click('[data-rq-view="gantt"]');
     // The fixture month is fixed so clipping and last-day geometry remain deterministic.
     const current = new Date();
     const steps = (2026 - current.getFullYear()) * 12 + 10 - current.getMonth();
     for (let i = 0; i < Math.abs(steps); i++) await click('[data-gvnav="' + Math.sign(steps) + '"]');
+    await click('.rq-menu-toggle');
+    assert.deepEqual(await js(`Array.from(document.querySelectorAll('[data-rq-density][aria-pressed=true]'),
+      button => button.dataset.rqDensity)`), ['medium'], 'standard is selected even with small desktop widgets');
+    fs.writeFileSync(path.join(output, 'density-default.png'), (await win.webContents.capturePage()).toPNG());
+    await click('.rq-menu-toggle');
     for (const [width, height, zoom, theme] of [[1366,900,1,'vivid'],[900,900,1,'vivid'],[1366,900,1.5,'vivid'],[1200,900,1,'dark'],[600,600,1,'vivid'],[420,600,1,'vivid'],[1800,900,1,'vivid'],[3745,1100,1,'vivid']]) {
       win.setSize(width, height); win.webContents.setZoomFactor(zoom);
       await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)};document.querySelector('.gv-body').scrollLeft=0`); await pause(120);
@@ -99,12 +105,50 @@ app.whenReady().then(async () => {
       report.layouts.push({ width, height, zoom, theme, ...geometry });
     }
     const wideDays = [];
-    for (const scale of [.85, 1, 1.22]) {
-      wideDays.push(await js(`document.documentElement.style.setProperty('--ui-scale', ${scale}); document.querySelector('.gv-daynum').getBoundingClientRect().width`));
+    await click('.rq-menu-toggle');
+    for (const size of ['small', 'medium', 'large']) {
+      await click('[data-rq-density="' + size + '"]');
+      assert.equal(await js('document.querySelector("#rqMenu").matches(":popover-open")'), true);
+      assert.equal(await js('document.querySelector("[data-rq-density][aria-pressed=true]").dataset.rqDensity'), size);
+      wideDays.push(await js('document.querySelector(".gv-daynum").getBoundingClientRect().width'));
     }
     assert.ok(wideDays[0] < wideDays[1] && wideDays[1] < wideDays[2], 'density scales date columns on wide screens too: ' + wideDays);
-    await js(`document.documentElement.style.removeProperty('--ui-scale')`);
+    await click('.rq-menu-toggle');
     win.webContents.setZoomFactor(1); win.setSize(1366,900);
+    await js('document.querySelector(".gv-body").scrollLeft=0');
+    await pause(150);
+    await click('.rq-menu-toggle');
+    report.density = {};
+    for (const size of ['small', 'medium', 'large']) {
+      await click('[data-rq-density="' + size + '"]');
+      report.density[size] = await js(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const menu = rect('#rqMenu');
+        return {day:rect('.gv-daynum').width, row:rect('.gv-row:not(.gv-headrow)').height,
+          bar:rect('.gv-bar').height, menuFits:menu.right <= innerWidth && menu.bottom <= innerHeight};
+      })()`);
+      assert.ok(report.density[size].menuFits);
+      fs.writeFileSync(path.join(output, 'density-' + size + '.png'), (await win.webContents.capturePage()).toPNG());
+    }
+    for (const key of ['day','row','bar']) {
+      const {small,medium,large} = report.density;
+      assert.ok(small[key] < medium[key] && medium[key] < large[key], key);
+    }
+    await click('[data-rq-density="medium"]');
+    await click('.rq-menu-toggle');
+    report.cases.push('Live compact, standard and spacious density controls keep the settings menu open');
+    win.setSize(600,600);
+    await pause(120);
+    await js('document.querySelector(".gv-body").scrollLeft = 360');
+    await click('.rq-menu-toggle');
+    for (const size of ['small','large','medium']) {
+      await click('[data-rq-density="' + size + '"]');
+      const offset = await js('document.querySelector(".gv-body").scrollLeft / document.querySelector(".gv-headlane").offsetWidth');
+      assert.ok(Math.abs(offset - .3) < .002, 'preserve the first visible date on a narrow chart');
+    }
+    await click('.rq-menu-toggle');
+    win.setSize(1366,900);
+    await pause(120);
     await click('.gv-rowlabel [data-rq-open="last"]');
     assert.ok(await js(`!!document.querySelector('.rq-detail')`), 'full title opens the existing requirement detail');
     report.cases.push('fixed columns, ellipsis with full hover labels, visible native scrollbar drag, sticky names, exact date widths, month clipping, recurring and actual-only tasks, native pointer detail entry');

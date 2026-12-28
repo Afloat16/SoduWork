@@ -37,19 +37,27 @@ function resolver({ app, identityOf, identity, skillDirs, fetchPolicy, ensure, o
     const wanted = names(selected);
     if (!wanted.length) return { items: [] };
     const current = await currentIdentity();
-    const policy = await (fetchPolicy || require('../conversation/capabilities').fetchPolicy)(current, undefined, undefined, true);
+    const capabilities = require('../conversation/capabilities');
+    const policy = await (fetchPolicy || capabilities.fetchPolicy)(current, undefined, undefined, true);
     if (!policy?.ok) throw Error(policy?.reason || '无法确认当前技能授权');
+    const { hub, personal, assertCurrent } = capabilities.skillSources(app, current, policy, wanted);
+    const remote = wanted.filter(name => !personal.has(name));
     const revoked = new Set(policy.revoked || []);
-    const available = new Set((policy.skills || []).map(row => row.name));
-    const missing = wanted.filter(name => !available.has(name) || revoked.has(name));
+    const available = new Set((hub.skills || []).map(row => row.name));
+    const missing = remote.filter(name => !available.has(name) || revoked.has(name));
     if (missing.length) throw Error('技能已撤回或当前账号不可用：' + missing.join('、'));
-    const selectedSkills = policy.skills.filter(row => wanted.includes(row.name));
-    const localDirs = selectedSkills.some(row => !row.downloadable) ? await skillDirs() : [];
-    const synced = await (ensure || require('../conversation/skill-cache').ensure)({ app, identity: current,
-      policy: { ...policy, skills: selectedSkills, enabled: [] }, localDirs, names: wanted, selectedOnly: true });
-    if (!synced?.ok) throw Error(synced?.warning || '技能包同步失败');
+    let contracts = [];
+    if (remote.length) {
+      const selectedSkills = hub.skills.filter(row => remote.includes(row.name));
+      const localDirs = selectedSkills.some(row => !row.downloadable) ? await skillDirs() : [];
+      const synced = await (ensure || require('../conversation/skill-cache').ensure)({ app, identity: current,
+        policy: { ...hub, skills: selectedSkills, enabled: [] }, localDirs, names: remote, selectedOnly: true });
+      if (!synced?.ok) throw Error(synced?.warning || '技能包同步失败');
+      contracts = synced.contracts || [];
+    }
     await currentIdentity();
-    const items = wanted.map(name => (synced.contracts || []).find(row => row.name === name));
+    const checked = assertCurrent();
+    const items = wanted.map(name => checked.get(name) || contracts.find(row => row.name === name));
     if (items.some(row => !row?.path || !row.installed)) throw Error('所选技能没有完整安装，请刷新技能列表后重试');
     onResolved?.(submissionId, items);
     return { items };

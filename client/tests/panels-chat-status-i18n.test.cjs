@@ -467,8 +467,10 @@ test('incomplete archives and failed working copies show the applicable recovery
   ];
   for (const [warning, expected] of reasons) {
     current.snap.artifactCaptureWarning = warning;
-    assert.match(view.statusHtml(false), expected);
-    assert.doesNotMatch(view.statusHtml(false), /[\u4e00-\u9fff]/u);
+    // The source-language attributes are needed to switch locales without reopening the chat.
+    const visible = view.statusHtml(false).replace(/<[^>]*>/g, '');
+    assert.match(visible, expected);
+    assert.doesNotMatch(visible, /[\u4e00-\u9fff]/u);
   }
   view.stopThinkingClock();
 });

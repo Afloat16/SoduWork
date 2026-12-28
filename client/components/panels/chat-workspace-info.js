@@ -205,30 +205,28 @@
    * currentWorkFiles; it is only for choosing the one primary result to open.
    */
   function currentDeliveryFiles(snapshot, files) {
+    if (!files?.length) return [];
     const receipt = snapshot?.deliverySync;
     if (receipt?.currentTurn !== true && !snapshot?.fileChanges && !snapshot?.execution?.fileChanges) return [];
     if (receipt?.currentTurn === false) return [];
     const versions = Array.isArray(receipt?.artifactVersions) ? receipt.artifactVersions : [];
     const journal = currentWorkJournal(snapshot);
-    const journalOwns = file => Array.isArray(journal?.files) && journal.files.some(row =>
-      row && ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists !== false &&
-      (global.ChatOutputLinks || outputLinks)?.workspaceFileTarget(row.path, [file], journal.cwd) === file);
+    const paths = Array.isArray(journal?.files) ? journal.files.filter(row =>
+      row && ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists !== false
+    ).map(row => row.path) : [];
+    if (!versions.length && !paths.length) return [];
+    const journalOwns = paths.length ? (global.ChatOutputLinks || outputLinks)?.workspaceJournalMatcher(paths, journal.cwd) : null;
     // A changedInTurn flag alone is not ownership proof in a shared workspace:
     // another conversation may have written the same directory.  Prefer the
     // local delivery receipt, with the conversation's file journal as the
     // legacy/local fallback when a delivery sync has not been bound yet.
-    if (!versions.length && !journalOwnsAny(files || [], journalOwns)) return [];
-    const captured = file => (receipt?.artifactVersions || []).some(version =>
+    const captured = file => versions.some(version =>
       version && version.id === (file.artifactId || file.attachmentId || file.path || file.relative || file.name) &&
       String(version.at || 0) === String(file.at || 0) &&
       Number(version.size || 0) === Number(file.size || 0));
-    return (files || []).filter(file => file && !file.deleted &&
+    return files.filter(file => file && !file.deleted &&
       file.primary !== false && !file.processEvidence &&
-      (captured(file) || journalOwns(file)));
-  }
-
-  function journalOwnsAny(files, owns) {
-    return (files || []).some(file => owns(file));
+      (captured(file) || journalOwns?.(file)));
   }
 
   /* Use friendly wording that describes actual ongoing work. */

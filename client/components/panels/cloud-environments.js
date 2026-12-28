@@ -232,17 +232,13 @@
   function render() {
     if (!panel || !data) return;
     const rows = Array.isArray(data.environments) ? data.environments : [];
-    const canCreate = Boolean(data.permissions?.canCreate) && !rows.length;
-    const add = panel.querySelector('[data-ce-add]');
-    add.hidden = !canCreate; add.disabled = !canCreate;
-    add.title = canCreate ? '配置你的专属云端执行机' : (rows.length ? '每个账号只能配置一台专属云端执行机' : '当前账号暂时不能配置云端执行机');
     const body = panel.querySelector('[data-ce-body]');
     const signature = JSON.stringify(data, (key, value) => key === 'lastSeen' ? undefined : value);
     if (body.dataset.signature === signature) return;
     body.dataset.signature = signature;
     const opened = Array.from(body.querySelectorAll('details[open][data-ce-disclosure]')).map(item => [item.closest('[data-ce-server]')?.dataset.ceServer, item.dataset.ceDisclosure]);
     body.innerHTML = '<div class="ce-content">' +
-      (rows.length ? '<div class="ce-servers">' + rows.map(rowView).join('') + '</div>' : '<div class="ce-empty">' + cloudIcon + '<h3>还没有专属云端执行机</h3><p>' + (data.permissions?.canCreate ? '添加一台你自己的远程电脑。连接完成后，云端会话会自动使用它。' : '当前账号暂时没有配置权限，请联系管理员开通。') + '</p>' + (data.permissions?.canCreate ? '<button type="button" class="ce-primary" data-ce-add>配置专属执行机</button>' : '') + '</div>') +
+      (rows.length ? '<div class="ce-servers">' + rows.map(rowView).join('') + '</div>' : '<div class="ce-empty">' + cloudIcon + '<h3>还没有专属云端执行机</h3><p>' + (data.permissions?.canCreate ? '添加一台你自己的远程电脑。连接完成后，云端会话会自动使用它。' : '当前账号暂时没有配置权限，请联系管理员开通。') + '</p>' + (data.permissions?.canCreate ? '<button type="button" class="sw-btn sw-btn-primary ce-primary" data-ce-add>配置专属执行机</button>' : '') + '</div>') +
       (rows.length ? '<p class="ce-footer-note">在新会话中选择云端执行，即可使用这台电脑。</p>' : '') + '</div>';
     for (const item of body.querySelectorAll('details[data-ce-disclosure]')) {
       if (opened.some(([id, key]) => id === item.closest('[data-ce-server]')?.dataset.ceServer && key === item.dataset.ceDisclosure)) item.open = true;
@@ -288,7 +284,7 @@
   function open() {
     if (!panel) {
       panel = document.createElement('div'); panel.id = 'cloudEnvironmentPanel'; panel.className = 'sch-panel cfg-panel ce-panel';
-      panel.innerHTML = '<header class="sch-head ws-page-head"><div class="sch-h-txt"><b class="sch-h-title">云端电脑</b><i class="sch-h-sub">管理远程连接与执行底座</i></div><div class="sch-h-acts"><button type="button" class="btn-mini" data-ce-refresh>' + refreshIcon + '<span>刷新</span></button><button type="button" class="btn-mini primary" data-ce-add hidden><span aria-hidden="true">＋</span>配置执行机</button><button type="button" class="np-close" data-ce-close aria-label="关闭">×</button></div></header><p class="ce-load-error" data-ce-error role="alert" hidden></p><div class="sch-body" data-ce-body></div>';
+      panel.innerHTML = '<header class="sch-head ws-page-head"><div class="sch-h-txt"><b class="sch-h-title">云端环境</b><i class="sch-h-sub">管理远程连接与执行机</i></div><div class="sch-h-acts"><button type="button" class="btn-mini" data-ce-refresh>' + refreshIcon + '<span>刷新</span></button><button type="button" class="np-close" data-ce-close aria-label="关闭">×</button></div></header><p class="ce-load-error" data-ce-error role="alert" hidden></p><div class="sch-body" data-ce-body></div>';
       document.body.append(panel);
       panel.addEventListener('click', event => {
         scopeChanged();
@@ -305,7 +301,7 @@
       });
       if (typeof global.makeDraggable === 'function') global.makeDraggable(panel, panel.querySelector('header'));
     }
-    owner = ownerScope(); generation++; data = null; loading = false; recoveryJobs.clear(); panel.classList.add('show'); panel.querySelector('[data-ce-error]').hidden = true; panel.querySelector('[data-ce-add]').hidden = true;
+    owner = ownerScope(); generation++; data = null; loading = false; recoveryJobs.clear(); panel.classList.add('show'); panel.querySelector('[data-ce-error]').hidden = true;
     const body = panel.querySelector('[data-ce-body]'); delete body.dataset.signature; body.innerHTML = '<p class="ce-loading" role="status">正在检查你的云端环境…</p>';
     global.expandForOverlay?.(); void load();
   }

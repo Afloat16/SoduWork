@@ -157,7 +157,10 @@ if (typeof electron === 'string') {
           {pluginId:'local:disabled-method',personal:true,enabled:false,name:'停用方法'},
           {pluginId:'uninstalled-method',name:'未安装方法'},
         ] : []}),
-        listAttachments:async()=>[{name:'需求原文.txt',byAgent:false}],listTeammates:async()=>({mates:fixture.mode==='mates'?
+        listAttachments:async()=>[{name:'需求原文.txt',byAgent:false}],
+        listTeammates:async()=>({mates:fixture.mode==='directory'?
+          Array.from({length:240},(_,i)=>({id:'mate-'+i,name:'同事 '+i,org:'部门 '+i%12,canReceive:i%5!==4})):
+          fixture.mode==='mates'?
           [{id:'fixture-colleague',name:'测试同事',org:'体验组',canReceive:true,deviceCount:2},
             {id:'fixture-offline',name:'尚未启用同事',org:'体验组',canReceive:false}]:[]}),taskStorageKey:()=> 'isolated-executor',
         taskExecutionOptions:async body=>{calls.push({kind:'options',body:clone(body)});
@@ -657,6 +660,22 @@ if (typeof electron === 'string') {
       await click('[data-fwdtab="ai"]');await until(`Boolean(document.querySelector('.fwd-select-trigger[data-select-id="fwdAgentSelect"]'))`);
       assert.equal((await state()).agent,'local:pi');
     });
+    await run('大名单按部门和姓名筛选，禁用不可接收的同事并仅转交给选中人一次',async row=>{
+      await open('directory');await click('[data-fwdtab="mate"]');
+      const search=async text=>{
+        await click('#fwdMateSearch');await js("document.querySelector('#fwdMateSearch').select()");
+        await win.webContents.insertText(text);
+      };
+      await search('部门 11');
+      assert.equal(await js(`document.querySelectorAll('[data-fwd-choice="mate"]').length`),16);
+      await click('[data-fwd-mate-filter="all"]');
+      assert.equal(await js(`document.querySelectorAll('[data-fwd-choice="mate"]').length`),20);
+      assert.equal(await js(`document.querySelector('[data-aid="mate-239"]').disabled`),true);
+      await search('同事 238');
+      await click('[data-aid="mate-238"]');await click('#fwdConfirm');
+      row.handoffs=await js(`calls.filter(c=>c.kind==='handoff').map(c=>c.args.slice(0,2))`);
+      assert.deepEqual(row.handoffs,[['qa-task','mate-238']]);
+    });
     // Keep catalog/material reads deterministic, but exercise the real API
     // method and its real receipt/error conversion instead of the success stub.
     await js('RequirementAssignment.close();window.choiceFixtureAPI=window.SoduWorkAPI;void 0;');
@@ -971,10 +990,12 @@ if (typeof electron === 'string') {
       await click('#fwdConfirm');await until('Boolean(releaseOld)');await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));releaseOld({ok:true});void 0;`);await key('Shift');
       row.calls=await js('clone(calls)');assert(!row.calls.some(c=>c.kind==='navigate'));assert.equal(await js('toasts.length'),0);
     });
-    for(const [theme,color,width,height,plugin] of [['blue','#387cff',1280,960,false],['purple','#8b5cf6',1280,960,true],
+    for(const [theme,color,width,height,plugin,scale=1] of [['blue','#387cff',1280,960,false],['purple','#8b5cf6',1280,960,true],
+      ['blue','#387cff',960,540,false,1.5],
       ['blue','#387cff',375,667,false],['purple','#8b5cf6',680,760,true]]) {
       await run('蓝紫主题与窄屏布局 '+theme+' '+width+'×'+height,async row=>{
-        win.setContentSize(width,height);await js(`document.documentElement.style.setProperty('--accent',${JSON.stringify(color)});
+        win.setContentSize(width,height);await js(`document.documentElement.style.setProperty('--font-scale','${scale}');
+          document.documentElement.style.setProperty('--accent',${JSON.stringify(color)});
           document.documentElement.style.setProperty('--accent-soft',${JSON.stringify('color-mix(in srgb,'+color+' 9%,white)')});void 0;`);
         await open('multi');if(plugin)await select('#fwdPluginSelect','installed-method');
         row.geometry=await js(`(()=>{const p=document.querySelector('#fwdPop'),c=document.querySelector('#fwdConfirm'),r=p.getBoundingClientRect(),b=c.getBoundingClientRect();

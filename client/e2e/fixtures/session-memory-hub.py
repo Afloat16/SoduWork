@@ -20,7 +20,7 @@ for key in config.Settings.model_fields:
     os.environ.pop(key.upper(), None)
 os.environ.update(_isolated_env(dict(os.environ), ROOT, 0, "memory-http"))
 settings = config.Settings(_env_file=None, auth_secret="isolated-memory-e2e-signing-key",
-                           report_auto=False, repository_sync_interval_seconds=0)
+                           repository_sync_interval_seconds=0)
 config.get_settings = lambda: settings
 
 import uvicorn

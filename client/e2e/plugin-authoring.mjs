@@ -153,7 +153,7 @@ try {
   fs.mkdirSync(path.join(cwd, '.soduwork'), { recursive: true });
   fs.writeFileSync(path.join(cwd, '.soduwork/delivery.json'), JSON.stringify({ schemaVersion: 1,
     deliverables: [{ path: drafts.DRAFT_NAME, kind: 'file' }] }));
-  updateControl({ since: Date.now(), history: false });
+  updateControl({ sessionId: 'trial', since: Date.now(), history: false });
   await click('#reopen');
   await page.waitFor(() => visibleArtifacts.length === 0, null);
   assert.equal(await page.run(() => document.querySelectorAll('[data-install-plugin-draft]').length), 0);
@@ -165,13 +165,13 @@ try {
   assert.equal(await page.run(() => visibleArtifacts.some(item => item.pluginDraft)), false);
   assert.equal(await page.run(() => document.querySelectorAll('[data-install-plugin-draft]').length), 0);
   checks.push('reopened trial history still excludes author draft through its persisted plugin time boundary');
-  updateControl({ since: 0, history: true, pluginSince: control.startedAt });
+  updateControl({ sessionId: 'authoring', since: 0, history: true, pluginSince: control.startedAt });
   await click('#reopen');
   await page.waitFor(() => visibleArtifacts.some(item => item.pluginDraft && !item.changedInTurn), null);
   assert.equal(await page.run(() => document.querySelectorAll('[data-install-plugin-draft]').length), 1);
   assert.equal(await page.run(() => visibleArtifacts.find(item => item.pluginDraft).artifactId), discovered.artifactId);
   await click('[data-install-plugin-draft]');
-  await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+  await page.waitFor(() => document.querySelector('#capLocalOnly')?.checkVisibility(), null);
   await page.run(() => { window.failCatalog = true; });
   await click('#capLocalOnly');
   await page.waitFor(() => document.querySelector('#capLocalTry'), null);
@@ -305,7 +305,8 @@ try {
   fs.writeFileSync(path.join(cwd, drafts.DRAFT_NAME), JSON.stringify(retryBody));
   await click('#reopen');
   await click('[data-install-plugin-draft]');
-  await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+  // A dismissed preview can still have a hidden button until the next preflight completes.
+  await page.waitFor(() => document.querySelector('#capLocalOnly')?.checkVisibility(), null);
   assert.equal(await page.run(() => document.querySelector('.nplugin-draft-error').hidden), true);
   assert.equal(await page.run(() => Array.from(document.querySelectorAll('.cap-plugin-preview b'))
     .find(node => node.checkVisibility())?.textContent), retryBody.name);

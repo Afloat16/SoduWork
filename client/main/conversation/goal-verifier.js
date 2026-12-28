@@ -267,8 +267,6 @@ function verify(options) {
     deliveryContract.classify(cwd, snapshot.files || []);
   const manifest = deliveryContract.readManifest(cwd);
   const strict = profile.kind === 'engineering' || profile.kind === 'interactive';
-  const complete = Boolean(profile.complete || profile.kind === 'interactive' ||
-    spec.complete || ['website', 'interactive'].includes(spec.workKind));
   const workKinds = Array.isArray(spec.workKinds) && spec.workKinds.length
     ? spec.workKinds : [spec.workKind];
   const expectedGroups = workKinds.map((kind) => EXPECTED_KINDS[kind])

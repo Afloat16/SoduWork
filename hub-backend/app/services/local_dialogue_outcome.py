@@ -36,15 +36,16 @@ def failure(run: dict, terminal: dict) -> dict:
     if str(terminal.get("result") or "").strip():
         return {}
     thinking = False
-    for row in current_rows(run):
+    # A streamed answer after the last tool still counts if the final envelope is blank.
+    for row in reversed(current_rows(run)):
         kind = row.get("kind")
         if kind == "say" and str(row.get("full") or row.get("text") or "").strip():
             return {}
         if kind == "thinking" and str(row.get("full") or row.get("text") or "").strip():
             thinking = True
-        if kind == "do" and row.get("tool"):
-            return {}
-        if kind == "out" and row.get("callId"):
+        if (kind == "do" and row.get("tool")) or (kind == "out" and row.get("callId")):
+            if terminal.get("emptyAssistantStop"):
+                break
             return {}
         if kind == "usage":
             # Neither prompt nor billed completion tokens prove an answer was

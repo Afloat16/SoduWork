@@ -6,7 +6,7 @@ const fs = require('./renderer-source.cjs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function fixture() {
+function fixture(status = 'todo') {
   const storage = new Map(), reads = [], opened = [], sent = [];
   let owner = 'alice';
   const global = { document: { getElementById: () => null }, setTimeout: () => 1,
@@ -15,11 +15,12 @@ function fixture() {
       getTask: id => new Promise((resolve, reject) => reads.push({ id, resolve, reject })) } };
   global.window = global;
   vm.createContext(global);
-  for (const name of ['chat-collaboration-store.js', 'chat-task-controller.js']) {
+  for (const name of ['chat-collaboration-store.js', 'chat-task-controller.js', 'chat-task-session.js',
+    'chat-collaboration.js', 'chat-acceptance-results.js', 'chat-send-queue.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels', name), 'utf8'), global);
   }
   global.ChatCollaborationStore.upsertTask('draft', {
-    taskId: 'requirement', title: 'Saved requirement', status: 'todo', adapterId: 'pi',
+    taskId: 'requirement', title: 'Saved requirement', status, adapterId: 'pi',
   });
   const ctx = { _sessionId: 'draft', _ref: '', _viewEpoch: 1,
     _sessionOptions: { adapterId: 'pi', modelName: 'chosen-model', reasoningEffort: 'high' },
@@ -31,12 +32,165 @@ function fixture() {
     _send: async (text, options) => { sent.push({ text, options }); return true; } };
   const controller = global.ChatTaskController.create(ctx);
   controller._restoreCollaboration('draft');
-  return { ctx, controller, reads, opened, sent, owner: value => { owner = value; },
+  return { ctx, controller, reads, opened, sent, global, owner: value => { owner = value; },
     start: options => controller._startTask(ctx._collabTasks.get('requirement').task, options) };
 }
 
 const task = extra => ({ id: 'requirement', title: 'Saved requirement', note: 'Full requirement details',
   status: 'todo', triageStage: 'ready', workRouting: {}, ...extra });
+
+function history(status = 'completed') {
+  const f = fixture(status), {ctx, global, controller} = f;
+  const host = { querySelectorAll: () => [], querySelector: () => null };
+  const queue = { dataset: {}, classList: { add() {}, toggle() {} } };
+  Object.assign(ctx, controller, global.ChatSendQueue.create(ctx), {
+    _snap: { localReplica: true, execution: { requirementPreview: true }, messages: [{role:'user'}] },
+    _localQueue: [], _queueHistoryOpen: true, esc: String,
+    _collabView: global.ChatCollaboration.create({ host }),
+    _render() {
+      ctx._collabView.render(ctx._collabState());
+      ctx._renderQueue({querySelector: () => queue});
+    },
+  });
+  global.TaskTraceApproval = { html: () => assert.fail('a completed approval cannot become actionable') };
+  const helper = global.ChatAcceptanceResults.create(ctx, { invalidate: ctx._render });
+  const entry = ctx._collabTasks.get('requirement');
+  const open = () => ctx._collabAction('open-task', {taskId: entry.taskId});
+  const restore = () => helper.timeline([entry], ctx._snap.messages);
+  return {...f, host, queue, entry, open, restore};
+}
+
+const reviewed = task({status:'done', requirementStage:'delivered', reviewedAt:100, updatedAt:110,
+  acceptanceCriteria:['Check the saved file'], actualStart:1000, actualEnd:65000});
+
+test('returning to a completed conversation restores the receipt and dossier without starting a task', async () => {
+  const f = history();
+  let traces = 0;
+  f.global.SoduWorkAPI.taskTrace = async () => {
+    traces++;
+    return {trace:{task:{...reviewed, actualStart:null, actualEnd:null}, approvals:[],
+      execution:{sessions:[{startedAt:1000,finishedAt:65000}]}}};
+  };
+  f.restore(); f.restore();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(traces,1);
+  assert.equal(f.reads.length,0);
+  assert.match(f.queue.innerHTML,/已验收 · 已办结/);
+  const opening = f.open();
+  assert.match(f.host.innerHTML,/Full requirement details/);
+  assert.match(f.host.innerHTML,/Check the saved file/);
+  assert.match(f.host.innerHTML,/1 分 4 秒/);
+  f.reads[0].resolve(reviewed);
+  await opening;
+  assert.equal(f.entry.task.workRouting,undefined,'viewing a receipt cannot grant execution authority');
+  assert.equal(f.entry.trace,null,'no approval controls in a completed receipt');
+  assert.deepEqual([f.sent.length,f.opened.length],[0,0]);
+});
+
+test('opening a restored detail rechecks Hub once, tolerates offline, and retries on the next click', async () => {
+  const f = history();
+  f.ctx._snap = {execution:{}};
+  const first = f.open();
+  f.open();
+  assert.equal(f.reads.length,1);
+  f.reads[0].reject(Error('offline'));
+  await first;
+  const next = f.open();
+  f.reads[1].resolve(reviewed);
+  await next;
+  assert.match(f.host.innerHTML,/Full requirement details/);
+  assert.match(f.host.innerHTML,/Check the saved file/);
+  assert.match(f.host.innerHTML,/1 分 4 秒/);
+  assert.match(f.queue.innerHTML,/已验收 · 已办结/);
+  assert.equal(f.reads.length,2);
+});
+
+test('a late preview trace cannot undo the current detail or expose stale review controls', async () => {
+  const f = history();
+  let finish;
+  f.global.SoduWorkAPI.taskTrace = () => new Promise(resolve => { finish = resolve; });
+  f.restore();
+  await Promise.resolve();
+  const opening = f.open();
+  f.reads[0].resolve(reviewed);
+  await opening;
+  finish({task:task({note:'Older brief',updatedAt:20}), approvals:[{action:'review',status:'pending',id:'old'}]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.host.innerHTML,/Full requirement details/);
+  assert.match(f.queue.innerHTML,/已验收 · 已办结/);
+  assert.equal(f.entry.trace,null);
+});
+
+test('a sparse binding recovers its completion status after access is restored', async () => {
+  const f = history('');
+  const first = f.open();
+  f.reads[0].reject(Object.assign(Error('denied'),{status:403}));
+  await first;
+  const retry = f.open();
+  f.reads[1].resolve(reviewed);
+  await retry;
+  assert.match(f.queue.innerHTML,/已验收 · 已办结/);
+  assert.match(f.host.innerHTML,/Full requirement details/);
+  assert.match(f.host.innerHTML,/ncollab-dossier-status is-completed/);
+  assert.doesNotMatch(f.host.innerHTML,/待开始|data-collab-action="start"/);
+});
+
+test('a completed or restricted detail retires a pending preview that arrived first', async () => {
+  for (const outcome of ['accepted', 'denied', 'restricted', 'review-revoked']) {
+    const f = history();
+    f.global.SoduWorkAPI.taskTrace = async () => ({
+      task:task({status:'doing',note:'Earlier brief',updatedAt:1,requirementStage:'reviewing'}),
+      approvals:[{action:'review',status:'pending',id:'previous'}],
+    });
+    f.restore();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.entry.verifiedPreviewReview,true);
+    const opening = f.open();
+    if (outcome === 'denied') f.reads[0].reject(Object.assign(Error('denied'),{status:403}));
+    else if (outcome === 'restricted') f.reads[0].resolve({id:'requirement',canViewExecution:false});
+    else if (outcome === 'review-revoked') f.reads[0].resolve(task({canReview:false}));
+    else f.reads[0].resolve(reviewed);
+    await opening;
+    assert.equal(f.restore().length,0,outcome);
+    assert.doesNotMatch(f.host.innerHTML,/Earlier brief/,outcome);
+    if (outcome === 'accepted') assert.match(f.queue.innerHTML,/已验收 · 已办结/);
+  }
+});
+
+test('a cached trace cannot grant review or execution rights missing on the confirmed board', async () => {
+  const f = history();
+  const brief = task({status:'doing', requirementStage:'reviewing', updatedAt:15});
+  f.global.Store = { confirmedTask: () => ({...brief,readOnly:true,canReview:false}) };
+  f.global.SoduWorkAPI.taskTrace = async () => ({
+    task:brief, approvals:[{action:'review',status:'pending',id:'previous'}],
+  });
+  f.restore();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.restore().length,0);
+  assert.equal(f.entry.trace,null);
+});
+
+test('history detail reads stay with the original account, view, binding and task', async () => {
+  for (const change of ['account', 'view', 'binding', 'task', 'reload']) {
+    const f = history(), opening = f.open();
+    assert.equal(f.reads.length,1);
+    if (change === 'account') f.owner('bob');
+    if (change === 'view') f.ctx._viewEpoch++;
+    if (change === 'binding') f.ctx._collabTasks.set('requirement',{...f.entry});
+    if (change === 'reload') f.entry.loadSeq = 5;
+    f.reads[0].resolve(change === 'task' ? {...reviewed,id:'other'} : reviewed);
+    await opening;
+    f.ctx._render();
+    assert.doesNotMatch(f.host.innerHTML,/Full requirement details/,change);
+    assert.doesNotMatch(f.queue.innerHTML,/已验收/,change);
+  }
+  for (const flags of [{sharedOnDevice:true}, {localReplica:true}]) {
+    const f = history();
+    f.ctx._snap = flags;
+    await f.open();
+    assert.equal(f.reads.length,0);
+  }
+});
 
 test('a restored index waits for full task data and preserves the draft model instead of its normalized empty model', async () => {
   const f = fixture();

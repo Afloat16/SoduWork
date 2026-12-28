@@ -187,6 +187,8 @@
     tabBox.setAttribute('aria-label', t('切换分类')); resultBox.setAttribute('aria-label', t('全局搜索'));
   }
   function open() {
+    // Global search includes remote account data even when opened by a shortcut.
+    if (document.documentElement.classList.contains('soduwork-auth-pending')) return;
     if (dialog?.open) { input.focus(); return; }
     if (document.querySelector('dialog[open]')) return;
     mount(); restoreFocus = document.activeElement; openEpoch++; observedScope = sources.scope(); active = 'all'; selected = 0; input.value = ''; status.textContent = ''; composing = false;

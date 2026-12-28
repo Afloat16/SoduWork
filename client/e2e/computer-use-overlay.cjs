@@ -27,6 +27,7 @@ if (typeof electron === 'string') {
     return response.json();
   };
   app.whenReady().then(async () => {
+    require('../main/native-locale.cjs').setLocale('zh-CN');
     const themeFile = path.join(root, 'theme.html'); fs.writeFileSync(themeFile, '<!doctype html><title>Isolated theme owner</title>');
     themeWindow = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
     await themeWindow.loadFile(themeFile);
@@ -43,12 +44,22 @@ if (typeof electron === 'string') {
     for (const win of windows) { assert.equal(win.isFocusable(), false); assert.equal(win.isAlwaysOnTop(), true); assert.equal(win.isVisible(), false); }
     const main = windows[0], second = windows[1], js = code => main.webContents.executeJavaScript(code);
     await delay(120);
-    const geometry = await js(`(()=>{const p=document.querySelector('.control-pill').getBoundingClientRect(),h=document.querySelector('.cursor-halo').getBoundingClientRect();return{label:document.querySelector('#controlLabel').textContent,pillCenter:p.x+p.width/2,cursor:[h.x+22,h.y+22],transparent:getComputedStyle(document.body).backgroundColor,events:getComputedStyle(document.body).pointerEvents,breathing:getComputedStyle(document.querySelector('.screen-edge')).animationName,globals:Object.keys(window.soduWorkComputerOverlay)}})()`);
+    const geometryScript = `(() => {
+      const pill = document.querySelector('.control-pill'), p = pill.getBoundingClientRect();
+      const shape = document.querySelector('.pointer-shape');
+      const tip = shape.getPointAtLength(0).matrixTransform(shape.getScreenCTM());
+      const bounds = shape.getBoundingClientRect();
+      return { label:document.querySelector('#controlLabel').textContent, pillCenter:p.x+p.width/2,
+        cursor:[tip.x,tip.y], visible:!pill.hidden, fits:bounds.right<=innerWidth && bounds.bottom<=innerHeight,
+        transparent:getComputedStyle(document.body).backgroundColor, events:getComputedStyle(document.body).pointerEvents,
+        breathing:getComputedStyle(document.querySelector('.screen-edge')).animationName, globals:Object.keys(window.soduWorkComputerOverlay) };
+    })()`;
+    const geometry = await js(geometryScript);
     report.initialGeometry = { ...geometry, bounds: main.getBounds(), contentBounds: main.getContentBounds() };
     assert.equal(geometry.label, 'SoduWork 正在操作电脑'); assert.ok(Math.abs(geometry.pillCenter - main.getContentBounds().width / 2) < 1);
     assert.deepEqual(geometry.cursor, [460, 340]); assert.equal(geometry.transparent, 'rgba(0, 0, 0, 0)');
     assert.equal(geometry.events, 'none'); assert.equal(geometry.breathing, 'breathe'); assert.deepEqual(geometry.globals, ['onState', 'ready']);
-    report.cases.push('Authenticated begin waits for real sandboxed Electron HUD renderers; centered pill, rainbow edge/halo, no focus or renderer input');
+    report.cases.push('Authenticated begin waits for sandboxed renderers with a centered pill and precise pointer tip, no focus or renderer input');
     const shot = await main.webContents.capturePage(), size = shot.getSize(), pixels = shot.toBitmap();
     const alpha = (x,y) => pixels[(Math.floor(y) * size.width + Math.floor(x)) * 4 + 3];
     const edges = [alpha(size.width/2, 1),alpha(size.width-2,size.height/2),alpha(size.width/2,size.height-2),alpha(1,size.height/2)];
@@ -59,13 +70,32 @@ if (typeof electron === 'string') {
     fs.writeFileSync(path.join(out, 'light.png'), (await main.webContents.capturePage()).toPNG());
     await js("document.body.style.backgroundColor='transparent'");
     await js('window.labelChanges=0;new MutationObserver(()=>labelChanges++).observe(document.querySelector("#controlLabel"),{childList:true,characterData:true,subtree:true})');
+    const click = () => request('/status', { scope: input.scope, leaseId: lease.leaseId, click: true });
+    await click();
+    await js('window.firstPulse=document.querySelector(".click-feedback").getAnimations()[0]; firstPulse.pause(); firstPulse.currentTime=80');
+    await click();
+    const secondClick = await js(`(() => {
+      const feedback = document.querySelector('.click-feedback'), pulse = feedback.getAnimations()[0];
+      if (!pulse || pulse === firstPulse) return false;
+      pulse.pause(); pulse.currentTime=80;
+      const r=feedback.getBoundingClientRect();
+      return Math.abs(r.x+r.width/2-460)<.01 && Math.abs(r.y+r.height/2-340)<.01;
+    })()`);
+    assert.ok(secondClick, 'a second click restarts the pulse at the same physical point');
+    await delay(60);
+    fs.writeFileSync(path.join(out, 'click.png'), (await main.webContents.capturePage()).toPNG());
     cursor = { x: 490, y: 380 }; await delay(80);
+    assert.equal(await js('document.querySelector(".click-feedback").getBoundingClientRect().right < 490'),true);
     assert.equal(await js('labelChanges'),0,'cursor motion must not repeat live announcements');
+    cursor = { x: 999, y: 699 }; await delay(80);
+    const corner = await js(geometryScript);
+    assert.deepEqual(corner.cursor, [999, 699]); assert.ok(corner.fits);
+    report.cases.push('Both clicks pulse at their original hotspot and the pointer stays on screen in the bottom right corner');
     cursor = { x: -260, y: 160 }; await delay(80);
     assert.equal(await js('document.querySelector(".control-pill").hidden'), true);
-    const secondary = await second.webContents.executeJavaScript(`(()=>{const p=document.querySelector('.control-pill').getBoundingClientRect(),h=document.querySelector('.cursor-halo').getBoundingClientRect();return{center:p.x+p.width/2,cursor:[h.x+22,h.y+22],visible:!document.querySelector('.control-pill').hidden}})()`);
-    assert.equal(secondary.visible, true); assert.ok(Math.abs(secondary.center - second.getContentBounds().width / 2) < 1); assert.deepEqual(secondary.cursor, [340, 160]);
-    report.cases.push('Negative-coordinate second display and mixed scale: halo follows DIP position and only active display has the pill');
+    const secondary = await second.webContents.executeJavaScript(geometryScript);
+    assert.equal(secondary.visible, true); assert.ok(Math.abs(secondary.pillCenter - second.getContentBounds().width / 2) < 1); assert.deepEqual(secondary.cursor, [340, 160]);
+    report.cases.push('Negative-coordinate second display and mixed scale: tip follows DIP position and only active display has the pill');
     const wc = themeWindow.webContents;
     ipcMain.emit('client-theme', { sender: wc, senderFrame: wc.mainFrame }, { theme: 'dark', tokens: { '--bg-0': '#20232b', '--ink': '#f3f5f9', '--ink-2': '#b8bfcc', '--line': '#424955' } });
     await delay(80);
@@ -78,7 +108,9 @@ if (typeof electron === 'string') {
     await second.webContents.debugger.attach('1.3');
     await second.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     assert.equal(await second.webContents.executeJavaScript('getComputedStyle(document.querySelector(".screen-edge")).animationName'), 'none');
-    assert.equal(await second.webContents.executeJavaScript('Array.from(document.querySelectorAll(".edge-light,.cursor-halo i")).every(n=>getComputedStyle(n).animationName==="none")'),true);
+    assert.equal(await second.webContents.executeJavaScript('Array.from(document.querySelectorAll(".edge-light,.control-pointer")).every(n=>getComputedStyle(n).animationName==="none")'),true);
+    await click();
+    assert.ok(await second.webContents.executeJavaScript('document.querySelector(".click-feedback").getAnimations()[0].effect.getKeyframes().every(frame=>!("scale" in frame))'));
     second.setBounds({x:0,y:0,width:360,height:640}); await delay(80);
     assert.ok(await second.webContents.executeJavaScript('(()=>{const r=document.querySelector(".control-pill").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.height<130})()'));
     fs.writeFileSync(path.join(out, 'narrow-english.png'), (await second.webContents.capturePage()).toPNG());
