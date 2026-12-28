@@ -50,6 +50,7 @@ async def seed():
         session.add(models.Task(
             id="task-review-mode", title="Prototype", status="doing",
             repo_id="repo-is-context-not-output"))
+        session.add(am.Plugin(id="plugin-review-mode", key="review-mode", name="Review delivery", enabled=True))
         session.add(am.PluginVersion(
             id="version-review-mode", plugin_id="plugin-review-mode",
             version="1.0.0", checksum="review-mode", trust_state="approved",

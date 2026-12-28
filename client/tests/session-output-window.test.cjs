@@ -170,6 +170,34 @@ test('private capture reports incomplete or oversized receipts without retrying 
   assert.match(warnings.at(-1), /归档失败/);
 });
 
+test('private capture retries one concurrent history change without rerunning the turn', async () => {
+  const { freezeTurn } = require('../main/conversation/delivery-workspace.cjs');
+  const warnings = [], calls = [];
+  const handle = {
+    deliveryWorkspace: {},
+    async captureArtifactTurn() {
+      calls.push('capture');
+      if (calls.length === 1) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+    },
+  };
+  await freezeTurn(handle, { files: [{ after: { hash: 'a'.repeat(64) } }] }, [{ role: 'user' }], value => warnings.push(value));
+  assert.deepEqual(calls, ['capture', 'capture']);
+  assert.deepEqual(warnings, []);
+});
+
+test('private capture reports concurrent history changes after one failed retry', async () => {
+  const { freezeTurn } = require('../main/conversation/delivery-workspace.cjs');
+  const warnings = [];
+  const handle = {
+    deliveryWorkspace: {},
+    async captureArtifactTurn() {
+      throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+    },
+  };
+  await freezeTurn(handle, { files: [{ after: { hash: 'a'.repeat(64) } }] }, [{ role: 'user' }], value => warnings.push(value));
+  assert.deepEqual(warnings, ['会话成果保存时历史已变化']);
+});
+
 test('a changed project alias cannot rebind a conversation delivery directory', t => {
   const dir = workspace(t), spaces = require('../main/conversation/delivery-workspace.cjs');
   const a = path.join(dir, 'a'), b = path.join(dir, 'b'), alias = path.join(dir, 'alias');

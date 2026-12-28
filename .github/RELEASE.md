@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-`ci.yml` and `security.yml` run ordinary push/PR checks and provide the shared quality gates for `release.yml`. Release branch pushes and tags do not trigger duplicate checks. Client tests run on Linux and Windows; source HTTP startup checks run on all three operating systems. The PostgreSQL job checks migrations, schema drift, backup and restore using a disposable database.
+`ci.yml` and `security.yml` run ordinary push/PR checks and provide the shared quality gates for `release.yml`. A push to a maintenance branch starts the shared source checks. Tags do not start them. Client tests run on Linux and Windows; source HTTP startup checks run on all three operating systems. The PostgreSQL job checks migrations, schema drift, backup and restore using a disposable database.
 
 **Draft release** defaults to the combined Client + Hub path, with source, Client and Hub subsets for diagnostics. Client and Hub preflight fails while `PUBLIC-SOURCE.json` sets `sourceOnly: true`, any item in `third-party/public-release.json` is pending, or previous-installer baselines are missing. The source path does not depend on these gates. `SODUWORK_INTERNAL_BUILD` cannot bypass publication gates. Workflow source does not establish a successful GitHub-hosted run.
 
@@ -92,6 +92,38 @@ To stop automatic drafts for individual maintenance branches, set the repository
 At minute 17 of every even UTC hour, the scheduler reads `client/version.json` at each protected maintenance branch head and dispatches the combined build with that version. Manual and scheduled combined builds share one draft with pending tag `vX.Y.Z`. A published version is skipped. A draft whose complete accepted manifest matches the version and commit is reused. The scheduler also skips a commit with an active build. The branch workflow repeats the draft check before packaging.
 
 For a newer commit the worker builds and accepts the packages first. It uploads changed files under temporary asset names on the existing draft, verifies their bytes, installs their final names and updates the release manifest last. Wait for the draft job to succeed before clicking **Publish release**. The draft then targets the accepted commit with the intended version tag. Retries can finish an interrupted asset update or restore the draft metadata from a complete manifest. A previous rolling build baked a different tag into its Hub image. The first versioned candidate replaces that legacy draft after verification.
+
+## Shared checks and retries
+
+Run `python3 tools/github/check_plan.py --package .` with Node 22 on a clean
+checkout to check the desktop acceptance scripts. This needs no npm install,
+signing credentials or Docker. It exercises the Linux smoke command with only
+the files visible through its read-only container mounts. It also tests the
+Windows compatibility fixtures, macOS verification helpers and renderer probes.
+Actual installer acceptance still runs on each native platform.
+
+**Draft release** and **On-demand client packages** check these inputs before
+waiting for source checks. They can share the push result only for the same
+repository, protected branch and commit. Both **Full source checks** and
+**Push checks verdict** must pass. Each release still runs its security scan.
+Missing, cancelled or incomplete push evidence triggers the full suite in the
+requesting workflow. A different package source also requires full checks.
+
+- For queued or running push checks, the quality plan links to the push run and
+  waits up to 55 minutes. If it times out, retry the plan once the push passes.
+- Once the plan identifies a trusted push, it retries failed API reads twice.
+  If GitHub remains unavailable, retry the blocked plan when access recovers.
+- For a failed push, inspect that run first. For a transient issue, rerun failed
+  jobs in the push run, then retry failed jobs in the blocked workflows.
+- For an installation or signing failure, inspect the affected platform's log
+  and diagnostics for that attempt. If the inputs are unchanged, use **Re-run
+  failed jobs** in the original workflow. A code fix needs a new commit and a
+  new candidate. Never combine signed artifacts across unrelated runs.
+
+Native builds prepare Python, install client dependencies and download prior
+installers concurrently. All three must succeed, including the pinned digest
+checks, before the build and signing step.
+
 ## Release procedure
 
 1. Create one long-lived `release/X.Y.x` maintenance branch for each supported minor series from reviewed public source. Reuse it for all patch releases in that series: `release/1.13.x` produces `v1.13.17`, `v1.13.18`, and later 1.13 tags. Client and Hub use the same full X.Y.Z version; the version is recorded in receipts and written to Hub OCI labels.
@@ -171,8 +203,9 @@ instruction in the release notes for users upgrading from an earlier client.
 
 > 如果 SoduWork 正在运行，请切回 SoduWork 并按 ⌘Q 退出。将新版 SoduWork.app 拖入「应用程序」，在访达提示时选择「替换」。复制完成后，从「应用程序」打开 SoduWork。
 
-For `client` and `all`, the `release-notes` job runs after preflight and before
-native builds. It compares the last published desktop ancestor release with the
+For `client` and `all`, draft preflight validates release notes before requesting
+quality checks or starting any builds. A coverage failure lists every uncovered
+commit ID for review. The job compares the last published desktop ancestor release with the
 candidate commit, including merge commits, and sends only commit titles to the model
 (no commit bodies or file lists). Reviewed `docs/releases/X.Y.Z.json`
 content takes precedence; otherwise the job calls the configured OpenAI-compatible
@@ -304,7 +337,7 @@ Run **On-demand client packages** on the protected maintenance branch whose seri
 
 For an already published stable version, leave `notes_baseline` empty. To build a new untagged version, enter the latest applicable **published stable tag's version**. Preflight uses reviewed notes if present, otherwise it generates and validates the four translations once using the Draft release provider configuration. All targets share this record. An unavailable provider or invalid evidence stops the build before signing. The notes baseline may differ from the version installed on users' devices. Update version files and native acceptance baselines first. The formal Draft release workflow also accepts the matching protected slashless maintenance branch.
 
-Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. Source checks can reuse a successful full push run at that exact protected commit. When the matching push checks are already running, the build waits up to 30 minutes for their result. Missing or unsuccessful evidence triggers full source checks. Previous installers download alongside the native build and must pass the pinned digest checks before upgrade acceptance. The release security scan runs every time packages are built. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
+Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
 
 Configure the following once before the first promotion:
 

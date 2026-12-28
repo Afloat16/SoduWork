@@ -602,7 +602,7 @@ function apply(state, ev, toolsById) {
 
     case 'extension_ui_request':
       // Only dialog requests suspend for user input; notifications and status updates do not.
-      if (['select', 'confirm', 'input', 'editor'].indexOf(ev.method) >= 0) {
+      if (['select', 'confirm', 'input', 'editor', 'askUserQuestion'].indexOf(ev.method) >= 0) {
         state.pendingUi = ev;
         return { kind: 'ui', request: ev };
       }
@@ -677,6 +677,7 @@ function statusText(state) {
     if (state.incompleteReason === 'context-full') {
       return '会话上下文已超过模型窗口，自动压缩后仍未恢复。这个会话在新窗口模型下才能继续；请新建会话接着做，或在模型管理里检查该模型的上下文窗口配置。';
     }
+    if (state.incompleteReason === 'missing-html') return '本轮未能核实所需的 HTML 文件。请检查会话成果中的网页文件。';
     if (state.incompleteReason === 'missing-image') {
       return '本轮未能确认生成了可打开的本地图片。请检查会话成果和图片生成工具。';
     }
@@ -729,7 +730,7 @@ function create({ archiveReplay = false } = {}) {
     status: () => deriveStatus(state),
     abort: () => { preparation.clear(state); state.aborted = true; },
     markIncomplete: (reason) => {
-      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'missing-image', 'length', 'context-full'].includes(reason) ? reason : 'length';
+      state.incompleteReason = ['action-handoff', 'output-loop', 'reasoning-limit', 'missing-answer', 'missing-image', 'missing-html', 'length', 'context-full'].includes(reason) ? reason : 'length';
     },
     recoverProtocol: () => {
       const last = state.messages[state.messages.length - 1];

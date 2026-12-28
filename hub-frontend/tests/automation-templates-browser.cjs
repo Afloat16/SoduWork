@@ -174,6 +174,9 @@ app.whenReady().then(async () => {
   await waitFor(toggleLabel + ' === "启用"', 'disabled state survives reload')
   win.setSize(390, 800); await sleep(150)
   assert.ok(await js('document.documentElement.scrollWidth <= innerWidth + 1'), 'narrow layout cannot overflow')
+  assert.ok(await js(`[...document.querySelectorAll('.at-card')].every(card =>
+    card.querySelector('.at-card-main p').clientWidth > 0 && card.scrollWidth <= card.clientWidth + 1
+  )`), 'template descriptions and actions fit inside each narrow card')
   await shot('templates-disabled-narrow')
   win.setSize(1280, 900)
   await clickToggle()

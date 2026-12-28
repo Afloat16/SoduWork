@@ -222,10 +222,12 @@ app.whenReady().then(async () => {
     }
   }
   await verifyArtwork('soduwork-logo');
-  assert.equal(await run(desk, `document.querySelector('.skin-card[data-id="soduwork-signature"]') !== null`), true,
-    'branded companion palette remains listed as an appearance theme');
   await screenshot(desk, 'appearance.png');
-  report.cases.push('Appearance keeps the branded palette while companion selection remains separate');
+  await click(desk, 'soduwork-signature');
+  await verifyArtwork('soduwork-signature');
+  assert.equal(await run(desk, `document.querySelector('.skin-card.active .skin-label').textContent`), '极光贝');
+  assert.equal(await run(desk, `document.querySelector('.skin-hero strong').textContent`), '极光贝');
+  report.cases.push('Aurora Shell uses the saved signature ID and matching card and banner');
   for (const id of ['bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb']) {
     await click(desk, id);
     await until(pet, `currentSkinId() === '${id}' && document.querySelector('#petSvg image')?.href.baseVal.endsWith('/${id}-pet.png')`, 'pet mark ' + id);
@@ -245,12 +247,16 @@ app.whenReady().then(async () => {
   }
   report.cases.push('Five transparent cutouts match the active hero and the synchronized pet');
   const remoteBefore = broadcasts;
-  await run(desk, `Store.applyServerEvent({type:'config.patch',patch:{character:'diamond',theme:'vivid',tube:'glass',_lastSkinId:'diamond-ice',_defaultLogoVersion:1}})`);
-  await until(desk, `currentSkinId() === 'diamond-ice' && document.querySelector('.skin-card[data-id="diamond-ice"]').classList.contains('active')`, 'remote skin is selected in the receiving window');
-  await until(pet, `currentSkinId() === 'diamond-ice' && document.documentElement.dataset.character === 'diamond'`, 'remote skin is rendered in the peer window');
+  const previous = await run(desk, 'JSON.stringify(cfg)');
+  await run(desk, `Store.applyServerEvent({type:'command',action:'set-skin',payload:{skinId:'diamond-ice'}});
+    Store.applyServerEvent({type:'config.patch',patch:{character:'diamond',theme:'vivid',tube:'glass',_lastSkinId:'diamond-ice',_defaultLogoVersion:1}});
+    Store.applyServerEvent({type:'config.patch',patch:{remind:'strong',uiScale:'large'}})`);
   await delay(100);
-  assert.equal(broadcasts - remoteBefore, 1, 'remote settings broadcast without a writeback loop');
-  report.cases.push('Persisted remote config patch renders in both windows and selects the correct appearance card');
+  assert.equal(await run(desk, 'JSON.stringify(cfg)'), previous);
+  assert.equal(await run(desk, `document.querySelector('.skin-card[data-id="jade-orb"]').classList.contains('active')`), true);
+  assert.equal(await run(pet, 'currentSkinId()'), 'jade-orb');
+  assert.equal(broadcasts, remoteBefore);
+  report.cases.push('Legacy remote skin and reminder pushes do not affect either window');
   await click(desk, 'box-biz');
   await until(pet, `currentSkinId() === 'box-biz'`, 'old box synchronized');
   await close(pet); await close(desk);

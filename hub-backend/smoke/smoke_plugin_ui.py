@@ -24,6 +24,7 @@ def ok(condition: bool, message: str) -> None:
 plugin_center = read(FRONT / "screens" / "PluginCenter.jsx")
 plugin_catalog = read(FRONT / "screens" / "PluginCatalogIndex.jsx")
 plugin_workspace = read(FRONT / "screens" / "PluginDetailWorkspace.jsx")
+distribution_state = read(FRONT / "screens" / "plugin-distribution-state.js")
 install_contract = read(FRONT / "screens" / "PluginInstallContract.jsx")
 screen = plugin_center + plugin_catalog + plugin_workspace
 center_screen = screen
@@ -173,7 +174,8 @@ ok("reject-version" in screen and "PluginRiskConfirm" in screen
    and "修改要求" in review and "重新提交会生成新的不可变版本" in review
    and "note.trim()" in review,
    "plugin review must return actionable feedback before a rejected version can be resubmitted")
-ok("org_units" in screen and "个团队" in screen
+ok("audienceText(version, audienceData, useMode)" in plugin_workspace
+   and "version.visibility === 'org_units'" in distribution_state and "个团队" in distribution_state
    and "团队范围随当前不可变版本固化" in overview,
    "team-scoped publication must be presented as teams rather than a member list")
 ok("PluginCatalogPolicy" in screen and "updatePluginCatalogPolicy" in client

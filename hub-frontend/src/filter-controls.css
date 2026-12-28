@@ -14,7 +14,23 @@
 }
 .app .content .admin-filter-options {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
-  gap: 10px; min-width: 0; max-width: 100%; margin-left: auto;
+  gap: clamp(20px, 1.4vw, 28px); min-width: 0; max-width: 100%; margin-left: auto;
+}
+.app .content .business-record-actions,
+.app .content .business-record-batch-actions {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: clamp(14px, 1vw, 20px);
+}
+.app .content .business-record-batch-actions { min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .app .content .business-record-batch-action {
+    animation: business-record-action-in 430ms cubic-bezier(.22, .8, .2, 1) both;
+    animation-delay: calc(var(--batch-index, 0) * 46ms);
+  }
+}
+@keyframes business-record-action-in {
+  from { opacity: 0; translate: 0 -7px; scale: .96; }
+  62% { opacity: 1; translate: 0 1px; scale: 1.012; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
 }
 .app .content .admin-filter-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .app .content :is(.admin-search, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) {
@@ -90,7 +106,7 @@
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) { display: flex; align-items: center; box-sizing: border-box; flex: 0 1 224px; width: 224px; min-width: 0; max-width: 100%; height: var(--filter-height); min-height: var(--filter-height); margin: 0; padding: 0 0 0 10px; gap: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) > span { flex: none; margin: 0; color: var(--ink-3); font: 600 14.5px/1.5 var(--sans); letter-spacing: inherit; white-space: nowrap; }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu { flex: 1; width: 0; min-width: 0; height: 36px; min-height: 36px; border: 0; background: transparent; }
-.app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger { padding: 0 11px; font: 14.5px/1.5 var(--sans); }
+.app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger { height: 36px; min-height: 36px; padding: 0 11px; font: 14.5px/1.5 var(--sans); }
 /* Header caption rules must not restyle the selected value inside a filter. */
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger > span { margin: 0; color: inherit; font: inherit; letter-spacing: inherit; }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu.has-clear .select-menu-trigger { padding-right: 36px; }
@@ -98,5 +114,7 @@
   .app .content :is(.admin-filterbar, .en-filters, .rb-filterbar) { padding: 10px; gap: 10px; }
   .app .content :is(.admin-search, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search) { flex-basis: 100%; width: 100%; order: 0; }
   .app .content .admin-filter-options { margin-left: 0; justify-content: flex-start; }
+  .app .content .business-record-actions,
+  .app .content .business-record-batch-actions { width: 100%; }
   .app .content :is(.ugc-filterbar > label, .admin-filter-field) { flex: 1 1 220px; }
 }

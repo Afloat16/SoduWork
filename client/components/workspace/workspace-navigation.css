@@ -4,9 +4,9 @@ html[data-desk-panel="workspace"]{
   --ws-main-bg:color-mix(in srgb,var(--bg-0) 88%,var(--bg-1));
   --ws-side:color-mix(in srgb,var(--bg-1) 88%,var(--bg-2));
   --ws-frame-top:2px;
-  --ws-frame-bottom:5px;
-  --ws-frame-right:5px;
-  --ws-frame-radius:10px;
+  --ws-frame-bottom:0px;
+  --ws-frame-right:0px;
+  --ws-frame-radius:10px 0 0 10px;
   --ws-panel-top:calc(var(--window-menu-height,0px) + var(--ws-frame-top));
 }
 html[data-desk-panel="workspace"]:is([data-workspace-view="history"],[data-workspace-view="workitems"]){--ws-side:#F9F9F9}
@@ -30,24 +30,38 @@ html[data-desk-panel="workspace"] body{
 .workspace-shell[data-layout="utility"] .ws-side{display:none}
 html[data-desk-panel="workspace"][data-workspace-layout="utility"]{--ws-main-left:var(--ws-rail-w,48px)!important}
 html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{display:none}
-.ws-rail{position:relative;z-index:100;min-width:0;display:flex;flex-direction:column;align-items:center;padding:18px 4px 10px;
+.ws-rail{position:relative;z-index:100;min-width:0;min-height:0;display:flex;flex-direction:column;align-items:center;padding:18px 4px 10px;
   --ws-rail-face-hi:color-mix(in srgb,var(--box-card-hi,var(--bg-0)) 60%,var(--bg-0));
   --ws-rail-face-lo:color-mix(in srgb,var(--box-card-lo,var(--bg-0)) 60%,var(--bg-2));
   --ws-rail-edge:color-mix(in srgb,var(--box-edge,var(--line)) 65%,var(--line));
   background:var(--ws-side);border-right:0;overflow:visible}
 .ws-rail-top,.ws-rail-bottom{--ws-rail-gap:6px;display:flex;flex-direction:column;align-items:center;gap:var(--ws-rail-gap);width:100%}
-.ws-rail-bottom{margin-top:auto}
-.ws-sidebar-apps{display:flex;flex-direction:column;align-items:center;gap:6px;max-height:30vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;width:100%;flex-shrink:0}
-.ws-sidebar-apps:empty{display:none}
-.ws-sidebar-app img{width:23px;height:23px;object-fit:contain;border-radius:5px}
-.workspace-app-panel{display:none;position:fixed;left:var(--ws-main-left,48px);right:0;top:0;bottom:0;background:var(--bg-0);z-index:10}
+.ws-rail-bottom{margin-top:auto;flex:none}
+.ws-rail-top.short-rail{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.ws-sidebar-apps{display:flex;flex-direction:column;align-items:center;gap:var(--ws-rail-gap,6px);width:calc(100% + 6px);flex:none;overflow:clip;scroll-snap-type:y proximity}
+.ws-sidebar-apps:empty,.ws-rec-more[hidden]{display:none}
+.ws-rail-top:has(.ws-sidebar-apps:not(:empty))>.ws-rail-button:has(+.ws-sidebar-apps){margin-bottom:15px}
+.ws-rail-top>.ws-rail-button:has(+.ws-sidebar-apps:not(:empty))::before{content:"";position:absolute;bottom:-12px;left:20%;width:60%;height:1px;background:color-mix(in srgb,var(--ink-3) 32%,transparent)}
+.ws-sidebar-apps.can-scroll{overflow:hidden auto;overscroll-behavior:contain;padding-left:3px;box-sizing:border-box}
+.ws-sidebar-apps::-webkit-scrollbar{width:3px}
+.ws-sidebar-apps::-webkit-scrollbar-button{display:none}
+.ws-sidebar-apps::-webkit-scrollbar-thumb{border-radius:6px;background:color-mix(in srgb,var(--ink-3) 32%,transparent)}
+.ws-sidebar-apps.is-scrolling::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--ink-3) 58%,transparent)}
+.ws-sidebar-apps .ws-sidebar-app{scroll-snap-align:start}
+.ws-sidebar-apps .ws-sidebar-app:focus-visible{outline-offset:-2px}
+.ws-sidebar-app img{width:20px;height:20px;object-fit:contain;border-radius:5px}
+.ws-sidebar-app:not(:is(:hover,:focus-visible,.active)) img{filter:saturate(.78)}
+.ws-rail .ws-rec-more{display:grid;place-items:center;width:36px;height:36px;flex:none;border:0;background:none;box-shadow:none;padding:0;color:var(--ink-3);cursor:pointer}
+.ws-rail .ws-rec-more[hidden]{display:none}
+.ws-rec-more svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;fill:none}
+.ws-rail .ws-rec-more:hover{color:var(--accent)}
+.workspace-app-panel{display:none;position:fixed;left:var(--ws-main-left,48px);right:var(--ws-frame-right,0px);top:var(--ws-panel-top,var(--window-menu-height,0px));bottom:var(--ws-frame-bottom,0px);background:var(--bg-0);z-index:10}
 .workspace-app-panel.show{display:block}
 .workspace-app-status{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--ink-3);padding:24px;text-align:center}
 .workspace-app-status b{font-size:var(--ui-font-18, 18px);font-weight:600;color:var(--ink)}
 .workspace-app-status p{margin:0;font-size:var(--ui-font-14, 14px)}
 .workspace-app-mark{width:64px;height:64px;display:grid;place-items:center;border-radius:16px;background:var(--bg-1);font-size:var(--ui-font-24, 24px)}
 .workspace-app-mark img{width:56px;height:56px;object-fit:contain;border-radius:12px}
-.ws-rail-more-wrap{position:relative;width:100%;display:flex;justify-content:center}
 
 .ws-rail-account,.ws-rail-button{position:relative;appearance:none;box-sizing:border-box;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid transparent;border-radius:50%;background:transparent;cursor:pointer}
 .ws-rail-button{border-color:var(--ws-rail-edge);background:linear-gradient(160deg,var(--ws-rail-face-hi),var(--ws-rail-face-lo));color:var(--ink-3);
@@ -66,11 +80,11 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 /* Keep the original optical size of the apps glyph (20px) alongside the
    22px rail drawings. Only the current destination shows the color artwork. */
 .ws-rail-button .ws-rail-line-art{width:22px;height:22px}
-.ws-rail-top > .ws-rail-button:not(:is(:hover,:focus-visible,.active)){
+.ws-rail-top .ws-rail-button:not(:is(:hover,:focus-visible,.active)){
   background:transparent;border-color:transparent;box-shadow:none;
 }
 /* Let the sidebar show through the center. Keep the tint at the edges. */
-.ws-rail-top .ws-rail-line-art,.ws-nav-item .ws-settings-icon{
+.ws-rail-top .ws-rail-line-art,.ws-nav-item .ws-settings-icon,.library-create-menu .library-create-art{
   --nav-tone:color-mix(in oklab,var(--box-c2) 72%,var(--box-c3-hi));
   --nav-detail:color-mix(in oklab,var(--box-c2) 58%,var(--accent));
   --nav-light:var(--glass-hi);
@@ -125,12 +139,12 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-rail-bottom .ws-rail-button:is(:hover,:focus-visible,.active) svg{
   color:var(--accent);background:var(--action-subtle,var(--accent-soft));
 }
-.ws-rail-avatar{overflow:hidden;display:grid;place-items:center;background:#af4035;color:#fff;font:500 var(--ui-font-12, 12px)/1 var(--font-ui)}
+.ws-rail-avatar{--avatar-logo-rim:var(--ink-3);box-sizing:border-box;overflow:hidden;display:grid;place-items:center;background:var(--action-subtle,var(--accent-soft));color:var(--avatar-logo-rim);border:1px solid var(--avatar-logo-rim);font:650 var(--ui-font-12, 12px)/1 var(--font-ui);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--bg-0) 72%,transparent),inset 0 -3px 5px color-mix(in srgb,var(--accent) 14%,transparent);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease}
 .ws-rail-avatar > .ac-account-avatar-image{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
-.ws-rail-account:hover .ws-rail-avatar{background:#96352d}
+.ws-rail-account:hover .ws-rail-avatar,.ws-rail-account:focus-visible .ws-rail-avatar{background:var(--accent-soft-2,var(--accent-soft));border-color:var(--avatar-logo-rim);box-shadow:inset 0 1px 0 color-mix(in srgb,var(--bg-0) 72%,transparent),inset 0 -3px 6px color-mix(in srgb,var(--accent) 20%,transparent)}
 .ws-rail-account.active .ws-rail-avatar{
   box-sizing:border-box;border:2px solid var(--ws-side);
-  outline:1px solid var(--accent);outline-offset:-1px;
+  outline:1px solid var(--avatar-logo-rim);outline-offset:-1px;
 }
 .ws-rail-update[hidden]{display:none}
 .ws-rail-notices .ui-count-badge{
@@ -141,17 +155,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   padding:0 3px;min-width:calc(1em + 3px);height:calc(1em + 3px);
 }
 .ws-rail-notices .ui-count-badge:not(.show){display:none}
-.ws-rail-popover{position:fixed;left:0;top:0;width:168px;padding:8px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:12px;background:var(--bg-0);
-  box-shadow:0 16px 38px -18px rgba(24,39,64,.38);color:var(--ink);z-index:1200}
-.ws-rail-popover[hidden]{display:none}
-.ws-rail-popover-title{padding:5px 9px 7px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:650;letter-spacing:.08em}
-.ws-rail-popover>button{appearance:none;width:100%;height:36px;display:flex;align-items:center;gap:9px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font:400 var(--ui-font-14-5, 14.5px)/1 var(--font-ui);text-align:left;cursor:pointer}
-.ws-rail-popover>button:hover{background:var(--accent-soft);color:var(--accent)}
-.ws-rail-popover>button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 58%,transparent);outline-offset:-2px}
-.ws-rail-popover-icon{display:grid;place-items:center;width:22px;height:22px;color:color-mix(in srgb,var(--ink-3) 50%,var(--ink-4))}
-.ws-rail-popover>button:hover .ws-rail-popover-icon{color:var(--accent)}
-.ws-rail-popover-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:10;shape-rendering:geometricPrecision;overflow:visible}
-@media(prefers-reduced-motion:reduce){.ws-rail-button{transition:none}}
+@media(prefers-reduced-motion:reduce){.ws-rail-button,.ws-rail-avatar{transition:none}}
 .ws-side{position:relative;z-index:90;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--ws-side);
   padding:18px 10px 10px;overflow:hidden}
 .ws-brand{height:43px;flex-shrink:0;display:flex;align-items:center;gap:9px;padding:0 9px 11px}
@@ -221,7 +225,7 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-history-actions button:hover{background:var(--ws-active);color:var(--ink-2)}
 .ws-history-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ws-history-actions button:disabled{opacity:.6;cursor:default}
-/* 最近聊天 / 最近任务是高频侧栏，滚动条只做位置提示：6px 胶囊滑块，不显示系统箭头和轨道。
+/* 最近任务 / 最近需求是高频侧栏，滚动条只做位置提示：6px 胶囊滑块，不显示系统箭头和轨道。
    不写 scrollbar-width，避免 Electron 回退成 Windows 原生粗条。 */
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar{width:6px;height:6px}
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-button{display:none;width:0;height:0}
@@ -241,8 +245,8 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 @keyframes ws-chat-pulse-amber{0%,45%{box-shadow:0 0 0 3px rgba(214,138,0,.16)}100%{box-shadow:0 0 0 7px transparent}}
 @media(prefers-reduced-motion:reduce){:is(.ws-task,.app-chat-history-row) i:is(.st-chat-starting,.st-chat-running,.st-chat-waiting){animation:none}}
 .ws-chat{position:relative;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
-.ws-chat-row .ws-chat{color:var(--ws-list-ink)}
-.ws-chat-row{position:relative;height:var(--chat-row-height,34px);flex:none}
+.ws-chat-row .ws-chat{color:var(--ws-list-ink);cursor:default}
+.ws-chat-row{position:relative;height:var(--chat-row-height,32px);flex:none}
 .ws-chat-row .ws-chat{height:100%;min-height:0;max-height:none;padding:0 10px;
   display:flex;align-items:center;gap:8px}
 :is(.ws-chat,.app-chat-history-row) .st-chat{display:none}
@@ -259,21 +263,13 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-chat:is(.is-waiting,.is-failed) .st-chat{width:6px;height:6px}
 .app-chat-history-row:is(.is-starting,.is-running) .st-chat{display:block;width:10px;height:10px;border:1.5px solid color-mix(in srgb,var(--accent) 32%,transparent);border-top-color:var(--accent);animation:ws-chat-spin .82s linear infinite}
 @keyframes ws-chat-spin{to{transform:rotate(360deg)}}
-.ws-chat .ws-chat-title{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px))}
+.ws-chat .ws-chat-title{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
 .ws-chat-title{min-width:0;flex:1;line-height:1.35;white-space:nowrap}
 .ws-task span.ws-chat-title{overflow:clip;text-overflow:clip;white-space:nowrap}
 .ws-task .ws-chat-title-text{display:inline-block;width:max-content;max-width:none;overflow:visible;text-overflow:clip;vertical-align:top}
-.ws-chat-runtime{display:inline-flex;align-items:center;flex:none;max-width:90px;overflow:visible;
-  padding:0;border:0;background:transparent;line-height:1}
-.ws-chat-runtime[hidden]{display:none}
 .ws-chat[data-history-content="missing"]::after,.ws-chat[data-history-content="first-send"]::after{content:attr(data-history-label);flex:none;font-size:12px;color:var(--ink-3);padding-left:4px}
 [data-first-send-record] [data-send-files]{overflow-wrap:anywhere;color:var(--ink-3)}
 .ws-chat-pin[hidden],.ws-chat-more[hidden],[data-first-send-record] [hidden]{display:none}
-.ws-chat-runtime .agent-brand{--agent-brand-size:20px;width:20px;height:20px;flex:0 0 20px;position:relative;
-  border:1px solid var(--line-3);border-radius:50%;background:var(--ws-side,var(--bg-0));box-shadow:none}
-.ws-chat-runtime .agent-brand+.agent-brand{margin-left:-10px}
-.ws-chat-runtime .agent-brand>img{width:14px;height:14px;max-width:none;opacity:1;object-fit:contain}
-.ws-chat-runtime .agent-brand>svg{width:13px!important;height:13px!important}
 .ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat:not(.is-active){background:var(--ws-row-hover)}
 .ws-chat-actions{--chat-actions-bg:var(--ws-row-hover);
   position:absolute;z-index:2;right:5px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;
@@ -281,7 +277,6 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
   opacity:0;pointer-events:none;transition:opacity .12s ease}
 .ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:var(--ws-active)}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-actions{opacity:1;pointer-events:auto}
-.ws-chat-row:is(:hover,:focus-within) .ws-chat-runtime{opacity:0}
 .ws-chat-pin,.ws-chat-more,.ws-chat-archive,.ws-chat-delete{appearance:none;width:26px;height:26px;padding:0;border:0;
   border-radius:7px;background:transparent;color:var(--ink-4);display:grid;place-items:center;cursor:pointer;
   transition:background-color .12s ease,color .12s ease}
@@ -381,7 +376,7 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 }
 .ws-section-toggle{appearance:none;width:100%;min-height:34px;padding:0 10px;border:0;border-radius:9px;
   display:flex;align-items:center;gap:8px;background:transparent;color:var(--ink-4);font:inherit;
-  font-size:var(--ui-font-14-5, 14.5px);font-weight:400;letter-spacing:.02em;text-align:left;
+  font-size:var(--ui-font-14, 14px);font-weight:400;letter-spacing:.02em;text-align:left;
   transition:background-color .14s ease,color .14s ease}
 .ws-section-toggle:hover{background:color-mix(in srgb,var(--bg-3) 62%,transparent);color:var(--ink-3)}
 .ws-section-toggle:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 52%,transparent);outline-offset:1px}
@@ -391,15 +386,15 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-chat-group:not([hidden]) + .ws-chat-group{margin-top:14px}
 .ws-chat-group:has(.ws-section-toggle[aria-expanded="false"]) + .ws-chat-group{margin-top:4px}
 .ws-chat-group .ws-section-toggle{
-  min-height:30px;margin-bottom:3px;gap:7px;font-size:var(--ui-font-14-5,14.5px);line-height:1.3;
-  color:var(--ink-2);font-weight:600;letter-spacing:0;cursor:pointer
+  min-height:30px;margin-bottom:3px;gap:7px;font-size:var(--ui-font-14,14px);line-height:1.3;
+  color:var(--ink-2);font-weight:400;letter-spacing:0;cursor:pointer
 }
-.ws-chat-group .ws-section-toggle span{font-size:var(--ui-font-14-5,14.5px);font-weight:600;letter-spacing:.02em;color:var(--ink-2)}
+.ws-chat-group .ws-section-toggle span{font-size:var(--ui-font-14,14px);font-weight:400;letter-spacing:.01em;color:var(--ink-2)}
 .ws-chat-group .ws-section-toggle::before{content:"";width:.32em;height:1.25em;flex:none;border-radius:4px;background:var(--section-marker,var(--accent))}
 .ws-chat-group .ws-section-toggle svg{margin-left:0}
 .ws-chat-group .ws-section-toggle:hover{background:var(--ws-row-hover);color:var(--ink)}
 .ws-chat-group .ws-section-toggle:focus-visible{outline-offset:-2px}
-.ws-chat-group .ws-section-toggle[aria-expanded="false"]{margin-bottom:0;font-weight:480}
+.ws-chat-group .ws-section-toggle[aria-expanded="false"]{margin-bottom:0;font-weight:400}
 .ws-chat-group .ws-list-body[hidden]{display:none}
 .ws-chat-group .ws-section-toggle[aria-expanded="false"] svg{transform:rotate(-90deg)}
 .ws-recent.is-collapsed{flex:0 0 auto;padding:4px 0}
@@ -432,7 +427,7 @@ html.ws-resizing,html.ws-resizing *{cursor:col-resize!important;user-select:none
 .workspace-shell.ws-resizing{user-select:none}
 .workspace-shell.ws-resizing *{cursor:col-resize !important}
 .ws-canvas{position:absolute;inset:var(--ws-frame-top) var(--ws-frame-right) var(--ws-frame-bottom) 0;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
-  border-radius:var(--ws-frame-radius);background:var(--ws-main-bg);box-shadow:0 8px 28px -24px rgba(30,45,70,.28)}
+  border-width:1px 0 0 1px;border-radius:var(--ws-frame-radius);background:var(--ws-main-bg);box-shadow:0 8px 28px -24px rgba(30,45,70,.28)}
 
 /* The blank home surface shares its lower breathing space with the history
    column.  A quiet shelf behind the two columns makes the composer feel like
@@ -440,7 +435,7 @@ html.ws-resizing,html.ws-resizing *{cursor:col-resize!important;user-select:none
 html[data-desk-panel="workspace"][data-workspace-view="create"] .workspace-shell::after{
   content:"";position:absolute;z-index:1;left:var(--ws-rail-w,48px);right:var(--ws-frame-right);bottom:var(--ws-frame-bottom);height:154px;
   box-sizing:border-box;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
-  border-radius:var(--ws-frame-radius);background:var(--ws-main-bg);
+  border-width:1px 0 0 1px;border-radius:var(--ws-frame-radius);background:var(--ws-main-bg);
   box-shadow:0 8px 28px -24px rgba(30,45,70,.28);pointer-events:none
 }
 html[data-desk-panel="workspace"][data-workspace-view="create"] .ws-side{
@@ -458,7 +453,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] {
 html[data-desk-panel="workspace"]:is([data-workspace-layout="conversation"],[data-workspace-layout="settings"]) .workspace-shell::before{
   content:"";position:absolute;z-index:1;left:var(--ws-rail-w,48px);right:var(--ws-frame-right);top:var(--ws-frame-top);bottom:var(--ws-frame-bottom);
   box-sizing:border-box;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
-  border-radius:var(--ws-frame-radius);background:var(--ws-joined-bg,#fdfdfd);
+  border-width:1px 0 0 1px;border-radius:var(--ws-frame-radius);background:var(--ws-joined-bg,#fdfdfd);
   box-shadow:0 8px 28px -24px rgba(30,45,70,.28);pointer-events:none
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell::after{
@@ -467,15 +462,26 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspa
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side{
   --ws-row-hover:color-mix(in srgb,var(--accent) 5%,var(--bg-0));
   --ws-active:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
-  padding:16px 12px 12px;
+  --ws-side-inset:12px;
+  padding:16px var(--ws-side-inset) 12px;
   margin-block:var(--ws-frame-top) var(--ws-frame-bottom);
-  border-radius:var(--ws-frame-radius) 0 0 var(--ws-frame-radius);
+  border-radius:var(--ws-frame-radius);
 }
+/* Extend only the scrollport to the divider, keeping the rows aligned with the header. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side-scroll{
+  margin-right:calc(-1 * var(--ws-side-inset));
+  padding-right:var(--ws-side-inset)
+}
+/* Keep the resize hit area on the chat side so the scrollbar accepts drags. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer{margin-left:0;width:6px}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer::before{left:0}
 /* Paint the tint once across the joined frame. In particular, the box gradient
    must not start over at the sidebar divider, title or composer. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #cpChat,
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
   --ws-joined-bg:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
 }
+html[data-workspace-layout="conversation"][data-compose-stage="compose"] #cpChat,
 html[data-workspace-layout="conversation"][data-compose-stage="compose"] .workspace-shell{
   --ws-joined-bg:var(--conversation-surface,var(--bg-0))
 }
@@ -495,7 +501,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"]:not([dat
 html[data-desk-panel="workspace"][data-workspace-layout="settings"]:not([data-window-sidebar-hidden]) :is(
   #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,#companionsPanel
 ){
-  border-radius:0 var(--ws-frame-radius) var(--ws-frame-radius) 0!important;
+  border-radius:0!important;
   border-left:.5px solid color-mix(in srgb,var(--line) 72%,transparent)!important
 }
 
@@ -547,13 +553,13 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   outline:2px solid var(--accent);
   outline-offset:-2px;
 }
-html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel,#personalAccountPanel,#briefPanel:where(.workspace-hosted),#addMask:where(.workspace-hosted)){
+html[data-desk-panel="workspace"] :is(#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#inboxPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel,#personalAccountPanel,#addMask:where(.workspace-hosted)){
   top:var(--ws-panel-top)!important;bottom:var(--ws-frame-bottom)!important;border-radius:var(--ws-frame-radius)!important}
-html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel){
+html[data-desk-panel="workspace"] :is(#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#inboxPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel){
   --window-main:1;position:fixed!important;left:var(--ws-main-left,220px)!important;right:var(--ws-frame-right)!important;
   width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;
   background:var(--ws-main-bg)!important;
-  border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;
+  border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;border-width:1px 0 0 1px!important;
   box-shadow:0 8px 28px -24px color-mix(in srgb,var(--ink) 28%,transparent)!important;z-index:20!important;transition:none!important;overflow:hidden!important}
 /*
  * The library owns its vertical scrollport while remaining hosted beside workspace
@@ -568,22 +574,17 @@ html[data-desk-panel="workspace"][data-workspace-layout][data-flow-visible] {
   & .workspace-shell{position:absolute;z-index:auto}
   & .ws-side{z-index:10}
   & .ws-rail{z-index:11;background:transparent}
-  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#aiDeskPanel,#teamPanel,#briefPanel,
+  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#inboxPanel,
       #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,#companionsPanel){
     &, & .ws-page-head{background:transparent!important}
   }
   & #capPanel > .ws-page-head > .cap-toolbar{background:transparent}
-  /* Once scrolled, the sticky heading must hide rows passing behind it. */
-  & #settingsPanel{container-type:scroll-state}
-  @container scroll-state(scrollable: top){
-    & #settingsPanel > .set-page-head{background:var(--bg-0)!important}
-  }
 }
 html[data-desk-panel="workspace"] #addMask.workspace-hosted{position:fixed!important;left:var(--ws-main-left,220px)!important;right:var(--ws-frame-right)!important;
   width:auto!important;height:auto!important;background:var(--ws-main-bg)!important;z-index:20!important;display:block!important;
-  border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;overflow:hidden!important}
+  border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;border-width:1px 0 0 1px!important;overflow:hidden!important}
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal{--window-main:1;position:absolute!important;inset:0!important;width:auto!important;height:auto!important;
   max-width:none!important;max-height:none!important;transform:none!important;border:0!important;border-radius:0!important;box-shadow:none!important;
   overflow-y:auto!important;padding:26px 28px!important;background:var(--ws-main-bg)!important}
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal>*{max-width:960px;margin-left:auto;margin-right:auto}
-html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.dk-close,.mc-x,.sm-close,.tp-close,.tp-max){display:none!important}
+html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.sm-close,.tp-close,.tp-max){display:none!important}

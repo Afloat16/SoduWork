@@ -142,8 +142,9 @@ async function _saveSkills() {
   const btn = document.getElementById('skSave');
   if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
   try {
-    await SoduWorkAPI.setMySkills([..._skEnabled]);
+    await SoduWorkAPI.setMySkills([..._skEnabled], _skRows);
     _skSaved = new Set(_skEnabled);
+    for (const row of _skRows || []) row.enabled = _skSaved.has(row.name);
     _skSyncHead();
     if (typeof petSay === 'function') {
       petSay(_skEnabled.size ? '记住了，下次派活会带上这 ' + _skEnabled.size + ' 个技能~' : '好，这台 SoduWork 暂时不带技能');

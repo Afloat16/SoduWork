@@ -9,7 +9,7 @@ fs.mkdirSync(output, { recursive: true });
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-render-stability-')));
 app.commandLine.appendSwitch('disable-lcd-text');
 let win;
-const report = { ok: false, observe, layouts: [], screenshots: [], checks: [] };
+const report = { ok: false, observe, checks: [] };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const js = async code => {
   const result = await win.webContents.executeJavaScript(`(() => { try { return eval(${JSON.stringify(code)}); }
@@ -17,84 +17,11 @@ const js = async code => {
   if (result?.__fixtureError) throw new Error(result.__fixtureError);
   return result;
 };
-async function shot(name) {
-  const file = path.join(output, name + '.png');
-  fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG());
-  report.screenshots.push(file);
-}
 app.whenReady().then(async () => {
-  win = new BrowserWindow({ show: false, width: 1366, height: 768, webPreferences: {
+  win = new BrowserWindow({ show: false, useContentSize: true, width: 600, height: 500, webPreferences: {
     offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
   } });
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_r, cb) => cb({ cancel: true }));
-  await win.loadFile(path.join(__dirname, 'fixtures/ai-team-empty.html'));
-  await js(`(() => {
-    for (const href of ['components/panels/panels-base.css','components/workspace/workspace-shell.css','theme/workspace-page-heads.css']) {
-      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; document.head.append(link);
-    }
-    document.documentElement.dataset.deskPanel = 'workspace';
-    document.documentElement.dataset.workspaceView = 'aidesk';
-    document.documentElement.style.setProperty('--ws-side-w', '240px');
-    document.querySelector('.dk-head').insertAdjacentHTML('beforeend', '<div class="dk-acts"><button class="dk-agent-manage">Agent 管理</button><button class="dk-refresh">刷新</button></div>');
-    setFixture('active');
-    const base = _deskData.tasks[0];
-    _deskData.tasks = Array.from({length:12}, (_, i) => ({...base, id:'work-'+i,
-      title:'研发自动化任务 '+(i+1),lastAction:'正在核验需求、实现代码和测试结果',artifacts:2}));
-    _deskData.tasks.push(...Array.from({length:8}, (_, i) => ({...base,id:'done-'+i,phase:'done',title:'交付成果 '+(i+1),artifacts:3})));
-    _deskData.summary = {running:12,done:8}; _renderDesks();
-  })()`);
-  await wait(250);
-  report.refresh = await js(`(() => {
-    const root = document.querySelector('.aio-office'), card = document.querySelector('.aio-work-item');
-    const icon = card.querySelector('svg, img'); card.focus({preventScroll:true});
-    const list = document.querySelector('.aio-work-list'); list.scrollTop = 80;
-    for (let i=0;i<40;i++) { _deskData.tasks[0].usage={tokens:i}; _deskData.tasks[0].updatedAt=i; _renderDesks(); }
-    const unchanged = {root:root===document.querySelector('.aio-office'),card:card===document.querySelector('.aio-work-item'),focus:document.activeElement===card};
-    for(let i=0;i<30;i++) { _deskData.tasks[0].lastAction='执行步骤 '+i; _renderDesks(); }
-    const changed = {root:root===document.querySelector('.aio-office'),card:card===document.querySelector('.aio-work-item'),
-      icon:icon===document.querySelector('.aio-work-item').querySelector('svg, img'),focus:document.activeElement===card,
-      text:document.querySelector('.aio-work-item .aio-work-action').textContent};
-    document.querySelector('.aio-work-item').click();
-    return {unchanged,changed,navigations:navigations.length};
-  })()`);
-  if (!observe) {
-    assert.deepEqual(report.refresh.unchanged, {root:true,card:true,focus:true});
-    assert.deepEqual(report.refresh.changed, {root:true,card:true,icon:true,focus:true,text:'执行步骤 29'});
-    assert.equal(report.refresh.navigations, 1);
-  }
-  await js(`document.querySelector('[data-office-deliveries-toggle]').click()`);
-  for (const [width, height, sidebar] of [[1920,1080,240],[1366,768,240],[1280,720,240],[1024,600,220],[912,512,188],[800,600,188],[600,500,188]]) {
-    win.setContentSize(width, height);
-    await js('document.documentElement.style.setProperty("--ws-side-w",'+JSON.stringify(sidebar+'px')+')');
-    await wait(110);
-    const result = await js(`(() => {
-      const panel=document.querySelector('#aiDeskPanel'),main=panel.querySelector('.dk-main'),list=panel.querySelector('.aio-work-list');
-      main.scrollTop=0;
-      const card=list.firstElementChild, head=panel.querySelector('.aio-workboard-head');
-      const r=e=>e.getBoundingClientRect();
-      return {width:innerWidth,height:innerHeight,available:main.clientWidth,columns:getComputedStyle(list).gridTemplateColumns,
-        rows:getComputedStyle(main).gridTemplateRows, regions:[...panel.querySelectorAll('.aio-teamline,.aio-agent-line,.aio-workboard,.aio-workboard-head')].map(e=>({name:e.className,height:r(e).height,top:r(e).top,bottom:r(e).bottom})),
-        mainHeight:main.clientHeight,listHeight:list.clientHeight,firstCardHeight:r(card).height,
-        agentHeight:r(panel.querySelector('.aio-agent')).height,
-        overflow:panel.scrollWidth-panel.clientWidth,headOverflow:head.scrollWidth-head.clientWidth,
-        nested:[list,panel.querySelector('.aio-delivery-row')].filter(e=>e.scrollHeight>e.clientHeight+1&&/auto|scroll/.test(getComputedStyle(e).overflowY)).map(e=>e.className)};
-    })()`);
-    if (!observe) {
-      assert.ok(result.overflow<=1,JSON.stringify(result)); assert.ok(result.headOverflow<=1); assert.deepEqual(result.nested,[]);
-      assert.ok(result.regions[1].bottom<=result.regions[2].top,JSON.stringify(result));
-      assert.ok(result.agentHeight>=44 && result.regions[0].height>=result.agentHeight,JSON.stringify(result));
-    }
-    report.layouts.push(result);
-    if ([1366,1024,912,600].includes(width)) await shot('workbench-'+width+'x'+height);
-    const end = await js(`(() => {
-      const main=document.querySelector('.dk-main'); const last=document.querySelector('.aio-delivery-row').lastElementChild;
-      last.scrollIntoView({block:'end'});const r=last.getBoundingClientRect(),m=main.getBoundingClientRect();
-      return {visible:r.top>=m.top-1&&r.bottom<=m.bottom+1,scroll:main.scrollTop};
-    })()`);
-    if (!observe) assert.ok(end.visible,JSON.stringify({width,end}));
-  }
-  assert.deepEqual(await js('errors'), []);
-  if (!observe) report.checks.push('70 updates retain card/icon/focus; one click opens exactly one task', 'Seven workspace sizes, all task and delivery entries reachable');
   await win.loadFile(path.join(__dirname, 'fixtures/long-conversation.html'));
   await js(`(() => {
     document.querySelector('#root').insertAdjacentHTML('beforeend','<button id="nchatMeta" class="nmeta show-detail"></button><button id="nchatSend"></button>');

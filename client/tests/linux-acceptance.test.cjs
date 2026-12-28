@@ -1,6 +1,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
+const os = require('node:os');
 const source = fs.readFileSync(path.resolve(__dirname, '../../tools/github/accept-linux.cjs'), 'utf8');
 test('Linux packages install the libsecret client required by Electron safeStorage', () => {
   const { build } = require('../package.json');
@@ -45,6 +47,41 @@ async function exercise(firstRelease, overrides = {}) {
   return { calls, reads, errors, state, checks };
 }
 
+test('the Linux smoke command can load candidate inputs with only the Docker mounts', async t => {
+  const { calls, errors } = await exercise(true);
+  assert.deepEqual(errors, []);
+  const [, args] = calls.find(([, args]) => args[0] === 'create');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-linux-mounts-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = {};
+  for (const [index, flag] of args.entries()) {
+    const value = args[index + 1];
+    if (flag === '-e' && value.startsWith('SODUWORK_DEFAULT_HUB_URL='))
+      env.SODUWORK_DEFAULT_HUB_URL = value.slice(value.indexOf('=') + 1);
+    if (flag !== '-v') continue;
+    const [host, target, mode] = value.split(':');
+    if (target !== '/checks' && !target.startsWith('/client/')) continue;
+    assert.equal(mode, 'ro');
+    assert.ok(host.startsWith('/fixture/') && !host.includes('..') && !target.includes('..'));
+    // Copy instead of linking so Node resolves relative imports inside the simulated container.
+    fs.cpSync(path.resolve(__dirname, '../..', host.slice('/fixture/'.length)), path.join(root, target), {
+      recursive: true, filter: file => !['node_modules', '.venv', '__pycache__'].includes(path.basename(file)),
+    });
+  }
+  const check = () => spawnSync(process.execPath, ['--no-global-search-paths', 'checks/ci/installed-client-smoke.cjs', '--check-inputs'],
+    { cwd: root, env, encoding: 'utf8', timeout: 10000 });
+  const loaded = check();
+  assert.equal(loaded.status, 0, loaded.error?.message || loaded.stderr);
+  assert.deepEqual(JSON.parse(loaded.stdout), {
+    version: require('../package.json').version, defaultHubUrl: 'https://hub.example.test',
+  });
+  // Reproduce the missing version-helper mount even if a previous check loaded the module.
+  fs.unlinkSync(path.join(root, 'client/scripts/client-build-version.cjs'));
+  const missing = check();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Cannot find module .*client-build-version\.cjs/);
+});
+
 for (const firstRelease of [true, false]) test(`Linux acceptance preserves ${firstRelease ? 'first release reinstall' : 'upgrade'} evidence`, async () => {
   const { calls, reads, errors, state, checks } = await exercise(firstRelease);
   assert.deepEqual(errors, []);
@@ -66,6 +103,7 @@ for (const firstRelease of [true, false]) test(`Linux acceptance preserves ${fir
     assert.equal(args.includes('--privileged'), false);
     assert.ok(args.includes('/fixture/client/package.json:/client/package.json:ro'));
     assert.ok(args.includes('/fixture/client/main/default-hub.cjs:/client/main/default-hub.cjs:ro'));
+    assert.ok(args.includes('/fixture/client/scripts/client-build-version.cjs:/client/scripts/client-build-version.cjs:ro'));
     assert.ok(args.includes('SODUWORK_DEFAULT_HUB_URL=https://hub.example.test'));
   }
   const verifies = calls.filter(([, args]) => args[0] === 'exec' && args[4] === 'verify');

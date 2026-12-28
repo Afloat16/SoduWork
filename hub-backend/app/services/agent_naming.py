@@ -41,24 +41,6 @@ def machine_key(*, host: str = "", runner_id: str = "") -> str:
     return LOCAL
 
 
-#: Legacy local providers without a hostname run on the backend host.
-#: Group those providers under the backend host rather than an unknown machine.
-_LOCAL_PROVIDERS = ("", "local", "runner")
-
-
-def machine_key_for(*, provider: str = "", host: str = "", runner_id: str = "",
-                    local_host: str = "") -> str:
-    """Behavior and constraints for this operation."""
-    mk = machine_key(host=host, runner_id=runner_id)
-    if mk != LOCAL:
-        return mk
-    kind = str(provider or "").strip().lower()
-    if kind not in _LOCAL_PROVIDERS:
-        return "hosted:" + kind
-    text = str(local_host or "").strip()
-    return machine_key(host=text) if text else LOCAL
-
-
 def auto_machine_label(*, host: str = "", runner_id: str = "", os_name: str = "",
                        fallback: str = "") -> str:
     """Default machine label: hostname, short Runner ID, then fallback. Owner names are unsuitable

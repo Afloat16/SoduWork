@@ -24,7 +24,7 @@ async def run(root, executable=None):
     settings = app_config.Settings(_env_file=None,
         database_url="sqlite+aiosqlite:///" + (root / "test.db").as_posix(),
         auth_secret="isolated-pi-dispatch-fixture-signing-key", cluster_redis_url="",
-        report_auto=False, repository_sync_interval_seconds=0)
+        repository_sync_interval_seconds=0)
     app_config.get_settings = lambda: settings
     from fastapi import FastAPI, Request
     from fastapi.responses import StreamingResponse

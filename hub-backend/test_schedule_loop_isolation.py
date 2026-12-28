@@ -3,6 +3,7 @@ import asyncio
 import importlib
 import os
 import tempfile
+import threading
 import unittest
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models, config, db, models
-from app.services import artifacts_sweep, code_delivery, schedules
+from app.services import ai_exec, artifacts_sweep, code_delivery, schedules
 
 
 class Context:
@@ -102,6 +103,57 @@ class ScheduleLoopTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await job
         self.assertEqual(exits, [asyncio.CancelledError])
+
+
+class DeliverySweepTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            for table in (models.Task.__table__, models.TaskEvent.__table__):
+                await connection.run_sync(table.create)
+        self.session = async_sessionmaker(engine, expire_on_commit=False)()
+        self.addAsyncCleanup(self.session.close)
+        self.session.add_all([models.Task(id="manual"), models.Task(id="active", status="doing"),
+                              models.Task(id="closed", status="done")])
+        self.session.add(models.TaskEvent(task_id="closed", kind="ai.dispatched",
+                                          detail={"ref": "closed"}))
+        await self.session.commit()
+
+    async def test_no_cli_or_provider_lookup_for_tasks_without_live_dispatch(self):
+        with patch.object(ai_exec, "load", AsyncMock(return_value={})) as load, \
+             patch.object(ai_exec, "configured", return_value=False):
+            for service in (code_delivery, artifacts_sweep):
+                self.assertEqual((await service.sweep(self.session))["checked"], 0)
+            load.assert_not_awaited()
+
+    async def test_cli_probe_does_not_block_timer_and_only_latest_dispatch_is_polled(self):
+        now = datetime.now(timezone.utc)
+        self.session.add_all([
+            models.TaskEvent(task_id="active", kind="ai.dispatched", detail={"ref": "old"},
+                             at=now - timedelta(seconds=1)),
+            models.TaskEvent(task_id="active", kind="multica.dispatched", detail={"issueId": "latest"},
+                             at=now),
+            models.TaskEvent(task_id="active", kind="comment", at=now + timedelta(seconds=1))])
+        await self.session.commit()
+        loop = asyncio.get_running_loop()
+
+        def check_runtime(ctx):
+            tick = threading.Event()
+            loop.call_soon_threadsafe(tick.set)
+            self.assertTrue(tick.wait(1), "runtime check blocked the Hub event loop")
+            return True
+
+        with patch.object(ai_exec, "load", AsyncMock(return_value={"name": "local"})), \
+             patch.object(ai_exec, "configured", side_effect=check_runtime), \
+             patch.object(ai_exec, "runner_info_sync", return_value={"done": False}) as poll, \
+             patch.object(code_delivery, "repo_for", AsyncMock(return_value=object())), \
+             patch.object(code_delivery, "managed_by_active_workflow", AsyncMock(return_value=False)), \
+             patch.object(code_delivery, "read_state", AsyncMock(return_value={"stage": "", "conflict": False})):
+            for service in (code_delivery, artifacts_sweep):
+                await service.sweep(self.session)
+                poll.assert_called_once_with({"name": "local"}, "latest")
+                poll.reset_mock()
 
 
 class ScheduleTickIsolationTests(unittest.IsolatedAsyncioTestCase):

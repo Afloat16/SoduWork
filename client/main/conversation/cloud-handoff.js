@@ -107,7 +107,7 @@ function assertPortable(handle) {
 
 function create({ app, identityOf, request = http, workspace = portable, notify = () => {}, validateHandle = () => {},
   wait = sleep, stopTimeout = 45000, interval = 1800, remoteDirectory = false,
-  discovery = require('../native-discovery.cjs'), syncOptions = {} }) {
+  discovery = require('../native-discovery.cjs'), syncOptions = {}, onHistoryHidden }) {
   const root = path.join(app.getPath('userData'), 'conversation-handoffs');
   const previews = new Map(), records = new Map(), remoteRecords = new Map(), watches = new WeakMap(), operations = new Map(), writes = new Map();
   const taskViews = new Map();
@@ -271,7 +271,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const numericAt = Number(row.at);
     const owner = scope(current), previous = remoteRecords.get(sessionId);
     return { sessionId, transferId: 'remote:' + taskId, owner, entryKind: 'cloud',
-      remoteProjection: true, phase: 'committed',
+      remoteProjection: true, phase: 'committed', supportsHistoryHide: row.supportsHistoryHide === true,
+      historyHandoffId: row.handoffId || '',
       ...directoryTitle(row, previous?.owner === owner && previous.taskId === taskId ? previous : null),
       at: Number.isFinite(numericAt) ? numericAt : Date.parse(row.at) || 0,
       taskId, ref: String(row.ref || '').trim(), adapterId, remoteState: reported || 'queued',
@@ -294,7 +295,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     for (let page = 0; page < remoteDirectoryMaxPages; page += 1) {
       const query = '?limit=' + remoteDirectoryPageSize + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
       const reply = await request(current, '/cloud-conversations' + query);
-      if (Array.isArray(reply?.chats)) rows.push(...reply.chats);
+      if (Array.isArray(reply?.chats)) for (const row of reply.chats) {
+        if (row && !row.hidden) rows.push({ ...row, supportsHistoryHide: reply.supportsHistoryHide === true });
+      }
       const next = String(reply?.nextCursor || '');
       if (!reply?.hasMore || !next || next === cursor) break;
       cursor = next;
@@ -317,6 +320,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (!force && currentScope === remoteDirectoryScope && Date.now() - remoteDirectoryAt < remoteDirectoryTtl) {
       return [...remoteRecords.values()];
     }
+    const hiddenDuringLoad = new Set();
     const load = (async () => {
       // Old Hubs have only the ordinary directory. Either listing may remain usable
       // while the other is unavailable; never reuse an earlier account's results.
@@ -335,12 +339,15 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       }
       await identity({ owner: currentScope });
       remoteRecords.clear();
-      for (const [id, record] of nextRecords) remoteRecords.set(id, record);
+      for (const [id, record] of nextRecords) {
+        if (!record.issueExecution && hiddenDuringLoad.has(record.taskId)) continue;
+        remoteRecords.set(id, record);
+      }
       remoteDirectoryAt = Date.now();
       remoteDirectoryScope = currentScope;
-      return [...nextRecords.values()];
+      return [...remoteRecords.values()];
     })();
-    remoteDirectoryPromise = { owner: currentScope, load };
+    remoteDirectoryPromise = { owner: currentScope, load, hiddenDuringLoad };
     try { return await load; }
     finally { if (remoteDirectoryPromise?.load === load) remoteDirectoryPromise = null; }
   }
@@ -1051,7 +1058,43 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   // Directory aliases can reopen remote views, but only durable receipts can own a sync checkpoint.
   const projection = executionProjection.create({ app, root, read: readReceipt, save,
     materialize: materializeOutputs, directory: outputCache.directory });
+  function removeDirectoryRows(owner, taskId) {
+    if (remoteDirectoryPromise?.owner === owner) remoteDirectoryPromise.hiddenDuringLoad.add(taskId);
+    const removed = [];
+    for (const [id, row] of remoteRecords) {
+      if (row.owner !== owner || row.taskId !== taskId || row.issueExecution) continue;
+      remoteRecords.delete(id);
+      removed.push(id);
+    }
+    return removed;
+  }
+  async function reconcileHidden(row, current, check) {
+    const taskId = row.receipt?.taskId, sourceId = row.receipt?.source?.sessionId;
+    const syncOwner = require('./cloud-execution-sync').scope(current);
+    if (!row.id || !taskId || !syncOwner) throw Error('云端会话记录不完整');
+    const canonical = 'cloud-sync-' + digest(syncOwner + '\0' + row.id).slice(0, 40);
+    const sources = [...new Set([canonical, sourceId, 'cloud-task:' + taskId].filter(Boolean))];
+    await check();
+    const removed = removeDirectoryRows(scope(current), taskId);
+    for (const id of sources) {
+      const record = readReceipt(id);
+      if (!record || record.entryKind !== 'cloud' || record.taskId !== taskId || record.hidden ||
+          (record.syncId && record.syncId !== row.id) ||
+          (record.syncOwner !== syncOwner && record.owner !== scope(current))) continue;
+      await save({ ...record, hidden: true });
+      await check();
+      removed.push(id);
+    }
+    // Retire only automatic copies with proven matching account and task.
+    const copies = await onHistoryHidden?.(sources, taskId, current) || [];
+    await check();
+    const ids = [...new Set([...removed, ...copies])];
+    if (!ids.length) return;
+    const presence = { id: ids[0], taskId, cloud: true, deleted: true, historyAliasIds: ids.slice(1) };
+    syncListeners.forEach(listener => { try { listener(presence); } catch (_) {} });
+  }
   const synchronization = require('./cloud-execution-sync').create({ ...syncOptions, app, identityOf, request, open: projection.open, discovery,
+    hide: reconcileHidden,
     changed: presence => {
       for (const handle of pendingViews) {
         if (handle.sessionId !== presence.id) continue;
@@ -1064,24 +1107,40 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     } });
   const syncListeners = new Set();
   async function resolveDeleteAlias(id) {
+    // Never probe an authenticated cloud receipt as a missing native archive.
+    const direct = readReceipt(id);
+    if (direct) {
+      if (direct.entryKind !== 'cloud' || direct.phase === 'aborted') return null;
+      await identity(direct);
+      return direct.sessionId;
+    }
     const alias = remoteRecords.get(id);
-    if (!alias?.taskId || !alias.ref || alias.issueExecution || readReceipt(id)) return null;
+    if (!alias?.taskId || alias.issueExecution || taskViews.has(id)) return null;
     await identity(alias);
     const { chats } = await cloudStart.history();
     const matches = chats.filter(row => row.taskId === alias.taskId);
-    if (matches.length !== 1) return null;
+    if (!matches.length) {
+      if (!alias.supportsHistoryHide) throw Error('请升级服务端后再删除这条云端会话');
+      await identity(alias);
+      return alias.sessionId;
+    }
+    if (matches.length !== 1) throw Error('云端会话归属不明确，请刷新后重试');
     const receipt = readReceipt(matches[0].id);
-    if (!receipt?.syncId || receipt.taskId !== alias.taskId) return null;
+    if (receipt?.entryKind !== 'cloud' || receipt.taskId !== alias.taskId)
+      throw Error('云端会话归属不明确，请刷新后重试');
     await identity(alias);
     await identity(receipt);
     return receipt.sessionId;
   }
-  async function forget(id) {
+  async function forget(id, options) {
     const record = read(String(id || ''));
-    if (record?.remoteProjection) {
+    if (record?.remoteProjection && (!options?.accountWide || !record.supportsHistoryHide ||
+        record.issueExecution || record.taskExecutionView)) {
       return { ok: false, reason: 'remote conversation must be managed by its source task' };
     }
-    return cloudStart.forget(id);
+    const result = await cloudStart.forget(id, options);
+    if (result.ok && record) removeDirectoryRows(record.owner, record.taskId);
+    return result;
   }
   return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote, isRemoteKnown,
     replayTaskCopy: (id, actor, verify) => taskExecution.replay(id, actor, request, verify),

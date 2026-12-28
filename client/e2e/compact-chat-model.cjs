@@ -12,7 +12,7 @@ async function click(selector){const p=await js('(()=>{const r=document.querySel
 async function hover(selector){const p=await js('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');win.webContents.sendInputEvent({type:'mouseMove',...p});await delay(160)}
 function key(keyCode){win.webContents.sendInputEvent({type:'keyDown',keyCode});win.webContents.sendInputEvent({type:'keyUp',keyCode})}
 async function shot(name){await delay(160);fs.writeFileSync(path.join(root,name+'.png'),(await win.webContents.capturePage()).toPNG())}
-async function geometry(){return js(`(()=>{const r=s=>{const a=document.querySelector(s).getBoundingClientRect();return{x:a.x,right:a.right,width:a.width,top:a.top,bottom:a.bottom,height:a.height}};const label=document.querySelector('.nmodel-button>span');return{model:r('#nchatModel'),button:r('.nmodel-button'),ring:r('#nchatMeta'),voice:r('#nchatMic'),send:r('#nchatSend'),box:r('.nbox'),labelTruncated:label.scrollWidth>label.clientWidth,font:parseFloat(getComputedStyle(label).fontSize),overflow:document.documentElement.scrollWidth>innerWidth}})()`)}
+async function geometry(){return js(`(()=>{const r=s=>{const a=document.querySelector(s).getBoundingClientRect();return{x:a.x,right:a.right,width:a.width,top:a.top,bottom:a.bottom,height:a.height}};const label=document.querySelector('.nmodel-button>span');return{model:r('#nchatModel'),button:r('.nmodel-button'),ring:r('#nchatMeta'),hasMic:!!document.querySelector('#nchatMic'),send:r('#nchatSend'),box:r('.nbox'),labelTruncated:label.scrollWidth>label.clientWidth,font:parseFloat(getComputedStyle(label).fontSize),overflow:document.documentElement.scrollWidth>innerWidth}})()`)}
 app.whenReady().then(async()=>{
   win=new BrowserWindow({show:false,width:1160,height:720,webPreferences:{offscreen:true,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
   await win.loadFile(path.join(__dirname,'fixtures/compact-chat-model.html'));await until('window.fixtureReady');
@@ -24,7 +24,7 @@ app.whenReady().then(async()=>{
     assert.ok(g.button.width<=max&&g.model.width<=max,JSON.stringify(g));assert.equal(g.button.height,width<=390?30:32);assert.equal(g.font,13);
     if(width<=390)assert.equal(await js('getComputedStyle(document.querySelector(".nmodel-button>span")).display'),'none');
     else assert.ok(g.labelTruncated);
-    assert.ok(!g.overflow);assert.equal(g.ring.width,0);assert.equal(g.voice.width,0);
+    assert.ok(!g.overflow);assert.equal(g.ring.width,0);assert.equal(g.hasMic,false);
     assert.ok(g.model.width>0&&g.model.right<=g.send.x);
     assert.ok(g.send.right<=g.box.right);assert.equal(await js('document.querySelector(".nmodel-button>span").textContent'),'fixture-coding-large-model');
     assert.match(await js('document.querySelector(".nmodel-button").title'),/fixture-coding-large-model/);

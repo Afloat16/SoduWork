@@ -9,8 +9,7 @@ function harness() {
   const sandbox = { console, ChatDomPatch: { ...require('../components/panels/chat-dom-patch'), patchHtml: (node, html) => { node.innerHTML = html; } },
     ExecutionToolArgs: require('../components/shared/execution-tool-args'),
     hljs: { getLanguage: () => true, highlight(text) { count.highlight++; return { value: text }; } },
-    Diff: { createTwoFilesPatch(a, b, before, after) { count.diff++; return before + after; } },
-    Diff2Html: { html: patch => patch } };
+    ChatDiff: { html(before, after) { count.diff++; return before + after; } } };
   sandbox.window = sandbox;
   for (const name of ['panels-chat-tools', 'chat-tool-details', 'chat-context-meter', 'chat-scroll-follow',
     'chat-markdown', 'chat-acceptance-results', 'chat-message-renderer', 'task-execution-stream']) vm.runInNewContext(source(name), sandbox);

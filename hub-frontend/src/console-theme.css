@@ -110,7 +110,7 @@
 .app .avatar, :is(.app, .modal) .cli .ava, :is(.app, .modal) .bp .av,
 .app .en-device .en-avatar { color: var(--on-accent); }
 .app .topbar { min-height: 66px; background: var(--surface); backdrop-filter: none; }
-.app .topbar-inner { min-height: 66px; padding-inline: 28px; max-width: 1760px; }
+.app .topbar-inner { min-height: 66px; padding-inline: 28px; }
 .app .page-title { display: flex; align-items: center; gap: 14px; }
 .app .page-title h1 { font-size: 20px; font-weight: 600; letter-spacing: 0; }
 .app .page-route { flex: none; gap: 14px; color: var(--ink-3); font-weight: 450; }
@@ -118,7 +118,7 @@
   content: ''; width: 6px; height: 6px; border: solid var(--ink-4);
   border-width: 1px 1px 0 0; transform: rotate(45deg);
 }
-.app .content { max-width: 1760px; padding: 20px 28px 28px; }
+.app .content { padding: 20px 28px 28px; }
 .app .env, .app .top-home { border-radius: 8px; box-shadow: none; border-color: transparent; }
 .app .env { background: var(--surface); border-color: var(--line); border-radius: 18px; }
 .app .env .dot { box-shadow: 0 0 0 3px var(--ok-soft); }
@@ -139,7 +139,7 @@
   .model-provider, .cap-panel,
   .at-card, .plugin-card, .plugin-catalog-policy,
   .binding-row, .publisher-row, .idp-row, .typecard, .og-workbench,
-  .og-scope-card, .cr-head, .cr-list, .cr-attempts, .pg-readiness, .pg-work-panel,
+  .cr-head, .cr-list, .cr-attempts, .pg-readiness, .pg-work-panel,
   .pg-owner-panel, .pg-task-summary, .pg-integration, .pg-repo-editor, .pg-flow-panel,
   .plugin-card-shell) { border-color: var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: none; }
 .app .content :is(.card-head, .gov-section > header, .en-panel > header, .rb-card > header) {

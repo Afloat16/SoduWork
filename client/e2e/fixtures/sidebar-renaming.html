@@ -12,7 +12,7 @@ body{margin:0;font:14px/1.5 var(--font-ui,"Segoe UI",sans-serif)}
 <script>window.errors=[];addEventListener('error',event=>errors.push(event.message));
 window.opens=[];window.petSay=message=>window.lastNotice=message;
 window.WorkspaceHost={open:(key,options)=>{opens.push({key,options});WorkspaceShell.setActive(key)}};
-window.SoduWorkAPI={hubBase:()=> 'isolated-sidebar-test'};</script>
+window.SoduWorkAPI={hubBase:()=> 'isolated-sidebar-test',taskStorageKey:()=> 'isolated-sidebar-owner'};</script>
 <script src="../../components/panels/panels-chat-chrome.js"></script>
 <script src="../../components/workspace/workspace-chat-history.js"></script>
 <script src="../../components/workspace/workspace-chat-list.js"></script>

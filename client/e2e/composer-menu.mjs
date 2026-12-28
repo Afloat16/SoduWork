@@ -22,7 +22,9 @@ const server=http.createServer((request,response)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-composer-menu-'));
-const child=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',[
+const chrome=process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const child=spawn(chrome,[
  '--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
  '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,
  '--window-size=1440,1000','about:blank'],{windowsHide:true,stdio:'ignore'});
@@ -75,7 +77,7 @@ try{
     const a=controls[i],b=controls[j];if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)overlaps.push([a.selector,b.selector]);}
    return{controls,overlaps,box:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width},width:innerWidth,
     overflow:document.documentElement.scrollWidth>innerWidth+1,goalInMenu:!!document.querySelector('#cpMorePop #cpIntentMenu'),
-    micWidth:document.querySelector('#cpMic').getBoundingClientRect().width,
+    hasMic:!!document.querySelector('#cpMic'),
     label:label.innerText,clipped:!label.checkVisibility()||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1,
     draft:document.querySelector('#cpInput').value,acceptance:document.querySelector('#cpIntentAcceptance').value};
   });
@@ -89,7 +91,7 @@ try{
   assert.ok(runtime.right<=send.left+1&&Math.abs(runtime.top-send.top)<3,name+' Agent before send');
   if(result.box.width<=620)assert.ok(model.bottom<=runtime.top,name+' model above Agent');
   else assert.ok(model.right<=runtime.left+1&&Math.abs(model.top-runtime.top)<3,name+' model before Agent');
-  assert.equal(result.micWidth,0,name+' hidden voice control reserves no space');
+  assert.equal(result.hasMic,false,name+' microphone control is absent');
   assert.equal(result.label,'企业默认模型 · 超长名称验证工具栏收缩');
   assert.equal(result.clipped,false,name+' full model name');
  }
@@ -196,8 +198,9 @@ try{
  }
  const chatRow=await page.run(()=>{const r=document.querySelector('.ws-chat-row').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}});
  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...chatRow});await delay(180);
- assert.equal(await page.run(()=>document.querySelector('.ws-chat-row .ws-chat-delete').hidden),false);
+ // Recent chat actions are created lazily on the first menu open.
  await click('.ws-chat-row .ws-chat-more');
+ assert.equal(await page.run(()=>document.querySelector('.ws-chat-row .ws-chat-delete').hidden),false);
  await click('.ws-chat-row .ws-chat-delete');
  assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='delete'&&c[1]==='fixture-a')));
  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...chatRow});await delay(180);

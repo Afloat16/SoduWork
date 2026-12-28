@@ -78,7 +78,7 @@ function variants(node) {
   if (node.type === 'StringLiteral') return [node.value];
   if (node.type === 'NumericLiteral') return [String(node.value)];
   const expression = activeSource.slice(node.start, node.end);
-  if (/^(?:ICON|ICONS|IC|ICO|SVG|icons)\./.test(expression) || /^(?:_svg|_icon|ico|icon|_capSvg|_dkOfficeIcon)\(/.test(expression) || expression === 'icon') return ['<i></i>'];
+  if (/^(?:ICON|ICONS|IC|ICO|SVG|icons)\./.test(expression) || /^(?:_svg|_icon|ico|icon|_capSvg)\(/.test(expression) || expression === 'icon') return ['<i></i>'];
   if (node.type === 'TemplateLiteral') {
     let rows = [node.quasis[0].value.cooked ?? node.quasis[0].value.raw];
     node.expressions.forEach((expr, index) => { rows = combine(rows, variants(expr)); rows = rows.map(x => x + (node.quasis[index + 1].value.cooked ?? node.quasis[index + 1].value.raw)); });

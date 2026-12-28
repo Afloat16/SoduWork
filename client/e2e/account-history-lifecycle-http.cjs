@@ -63,7 +63,7 @@ function client(name, profile = name) {
   const app = { getPath: () => dir };
   const store = createWorker(path.join(dir, 'account-sync.json'));
   const sync = create({ app, store, identityOf: async () => identity, localIdentityOf: () => identity,
-    fetch: http, realtime: false, retryMs: 60000 });
+    fetch: http, realtime: false });
   syncs.add(sync);
   const scope = JSON.stringify([hub, accountScopeKey(identity), identity.clientId]);
   return { sync, store, identity, scope, async close() { await sync.close(); syncs.delete(sync); } };
@@ -110,7 +110,7 @@ async function main() {
     }
   }
   record('Neither a second device nor a different account can list, read or mutate the source entry');
-  assert.equal((await source.store.jobs()).length, 0);
+  assert.equal(requests.filter(r => r.path.endsWith('/sync')).length, 1, 'Only the explicit rejection probe may upload');
   record('Local upload is retired and the source device retains its pre-upgrade entry');
 
   const archived = await source.sync.setLifecycle(id, 'archive');
@@ -155,6 +155,8 @@ async function main() {
   assert.equal((await restarted.sync.history()).chats.length, 0);
   record('A fresh profile on the source device and a reopened SQLite store retain the tombstone');
 
+  assert.deepEqual(requests.filter(r => r.path.endsWith('/sync')).map(r => r.status), [410, 410, 410],
+    'Only the three explicit rejection probes may reach the old endpoint');
   const directoryRequests = requests.filter(row => row.path === '/api/v1/account-conversations' && row.query.limit !== '200');
   assert.ok(directoryRequests.length >= 5);
   assert.ok(directoryRequests.every(row => row.query.limit === '100' && row.status === 200));

@@ -18,7 +18,7 @@ from sqlalchemy import and_, func, or_, select
 from ..automation_models import ExecutionSession, WorkflowRun
 from ..conversation_handoff_models import ConversationHandoff
 from ..db import get_session
-from ..deps import current_ai_client
+from ..deps import current_ai_client, current_client
 from ..models import Task, TaskEvent
 from ..repository_issue_models import RepositoryIssueLink
 from ..schemas import _ms
@@ -62,11 +62,15 @@ async def directory(
     if not isinstance(cursor, str):
         cursor = ""
     if not client.user_ref:
-        return {"ok": True, "chats": [], "hasMore": False, "nextCursor": ""}
+        return {"ok": True, "supportsHistoryHide": True, "chats": [], "hasMore": False, "nextCursor": ""}
     sort_at = func.coalesce(Task.updated_at, Task.created_at)
     condition = and_(
         Task.origin == "cloud-conversation",
         Task.owner_user_id == client.user_ref,
+        ~select(ConversationHandoff.id).where(
+            ConversationHandoff.task_id == Task.id,
+            ConversationHandoff.owner_user_id == client.user_ref,
+            ConversationHandoff.history_hidden.is_(True)).exists(),
     )
     if cursor:
         import base64
@@ -124,7 +128,8 @@ async def directory(
     rows = []
     for task in cloud_tasks:
         handoff = handoffs.get(str(task["id"]))
-        if handoff is None or str(handoff.owner_user_id or "") != str(client.user_ref or ""):
+        if (handoff is None or str(handoff.owner_user_id or "") != str(client.user_ref or "")
+                or getattr(handoff, "history_hidden", False)):
             continue
         receipt = dict(handoff.receipt or {})
         source = dict(handoff.source or {})
@@ -145,6 +150,7 @@ async def directory(
             "id": session_id,
             "sessionId": session_id,
             "taskId": str(task["id"]),
+            "handoffId": str(getattr(handoff, "id", "") or ""),
             "transferId": str(handoff.transfer_id or ""),
             "ref": ref,
             "title": task["title"] if task.get("conversationReview") else conversation_content.CLOUD_TITLE,
@@ -180,7 +186,18 @@ async def directory(
         stamp = getattr(cloud_rows[-1], "updated_at", None) or getattr(cloud_rows[-1], "created_at", None)
         payload = json.dumps({"at": stamp.isoformat(), "id": str(cloud_rows[-1].id)}, separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip("=")
-    return {"ok": True, "chats": rows, "hasMore": has_more, "nextCursor": next_cursor}
+    return {"ok": True, "supportsHistoryHide": True, "chats": rows,
+            "hasMore": has_more, "nextCursor": next_cursor}
+
+
+@router.post("/{task_id}/hide")
+async def hide_history(
+    task_id: str, ref: str = Body(..., embed=True, min_length=1, max_length=180, strict=True),
+    client=Depends(current_client), session=Depends(get_session),
+):
+    """Remove a completed direct cloud conversation from this account's history."""
+    from ..services import cloud_execution_sync
+    return await cloud_execution_sync.hide_history(session, client, task_id, ref)
 
 
 @router.get("/issue-executions")

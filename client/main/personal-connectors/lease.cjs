@@ -17,8 +17,6 @@ function tools(servers) {
 // Both conversation and plugin leases bind exact targets before dispatch.
 // Only a single-target conversation can carry a host-approved write.
 function capability(service, identity, targets) {
-  const owner = connectionScope(identity);
-  const expiresAt = Date.now() + 15 * 60 * 1000;
   const byName = new Map();
   if (!targets.length) throw Error(changed);
   for (const target of targets) {
@@ -29,6 +27,12 @@ function capability(service, identity, targets) {
           choice.writeTool && row.writeTool === choice.writeTool && operationId)) throw Error(changed);
     byName.set(row.name, { choice: { ...choice }, operationId, writeTool: row.writeTool });
   }
+  return transport(service, identity, byName);
+}
+
+function transport(service, identity, byName) {
+  const owner = connectionScope(identity);
+  const expiresAt = Date.now() + 15 * 60 * 1000;
   const servers = [...byName.keys()];
   let used = false;
   async function dispatch(actor, body, signal, approved = false) {
@@ -74,8 +78,19 @@ async function plugin(service, identity, rows, authorize) {
   const local = capability(service, identity, rows.map(row => ({ row, choice: {
     kind: 'personal', mode: 'read', server: row.name, id: row.id, revision: row.readRevision,
   } })));
+  return listen(local, rows.map(row => row.readRevision).join(':'), authorize);
+}
+
+// Builtins own their authorization. Interactive providers must additionally
+// obtain native confirmation for each extension call. No connector vault access.
+function builtin(service, identity, server, authorize, { interactive = false } = {}) {
+  const choice = { kind: 'builtin', mode: interactive ? 'confirm' : 'read', server };
+  return listen(transport(service, identity, new Map([[server, { choice }]])), '1', authorize);
+}
+
+function listen(local, revision, authorize) {
   const connection = {
-    url: 'http://127.0.0.1/mcp', token: local.ticket, revision: rows.map(row => row.readRevision).join(':'),
+    url: 'http://127.0.0.1/mcp', token: local.ticket, revision,
     readCurrent: () => connection,
     async invoke(body, signal) {
       const value = await local.dispatch(await authorize(signal), body, signal);
@@ -86,4 +101,4 @@ async function plugin(service, identity, rows, authorize) {
   return require('../pi-session/app-mcp-proxy.cjs').create(connection);
 }
 
-module.exports = { grant, plugin };
+module.exports = { grant, plugin, builtin };

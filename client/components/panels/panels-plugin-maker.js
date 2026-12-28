@@ -146,6 +146,8 @@
     const preservedResources = clone(draft.resources || []);
     const preservedUi = clone(draft.ui || { contributions: [] });
     const versions = Array.isArray(existingVersions) ? existingVersions : [];
+    // A new local edit has no fresh Hub snapshot. Resolve its base at review time.
+    if (versions.length) delete draft.baseVersionId;
     const editing = Boolean(draft.key && draft.version);
     const originalVersion = String(draft.version || '');
     const pluginKey = String(draft.key || '');
@@ -417,6 +419,7 @@
       return {
         template, entrypoints: { ...entrypoints }, ...(pluginKey ? { key: pluginKey } : {}), ...raw,
         ...(draft.sourcePluginId ? { sourcePluginId: draft.sourcePluginId } : {}),
+        ...(draft.sourcePluginId && draft.baseVersionId ? { baseVersionId: draft.baseVersionId } : {}),
         inputs: fieldEditor.inputs(),
         setup: fieldEditor.setup(),
         ui: clone(preservedUi),

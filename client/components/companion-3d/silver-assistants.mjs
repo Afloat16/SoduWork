@@ -5,15 +5,20 @@ import { createFace } from './tianqing/Face.mjs'
 import { createHair } from './tianqing/Hair.mjs'
 import { silverHair } from './yaochuan-hair.mjs'
 
-const white = 0xf5f9ff, blue = 0x70a9ed, basalt = 0x384762
+const white = 0xf1f7ff, blue = 0x508ad6, basalt = 0x384762
 const palette = {
-  [0xfffcfa]: white, [0x62cacc]: 0xa5cffb, [0x444b5a]: 0x3f475c,
+  [0xfffcfa]: white, [0x62cacc]: 0x87baf4, [0x444b5a]: 0x344467,
   [0xf3f669]: blue, [0x2c878e]: 0x688ec1, [0x535867]: 0x474f64,
   [0xffe0ca]: 0xffe8da, [0xa5992c]: basalt,
 }
 
 function trainers(foot, side) {
-  loft(foot, white, [[-90, 0, 0, 40], [-90, 66, 117, 40, 0.61], [-87, 73, 125, 40, 0.82],
+  loft(foot, basalt, [[-90, 0, 0, 40], [-90, 66, 117, 40], [-87, 73, 125, 40], [-78, 74, 126, 40]])
+  for (const z of [12, 50, 88]) {
+    box(foot, blue, [86, 5, 12], 2, [0, -90, z], 0, 0)
+  }
+  box(foot, 0x6ce2fc, [52, 5, 15], 2, [0, -90, -32], 0, 0)
+  loft(foot, white, [[-80, 74, 126, 40, 0.85],
     [-72, 74, 126, 40], [-51, 74, 127, 40], [-46, 70, 126, 40]])
   loft(foot, blue, [
     [-50, 72, 126, 40], [-39, 73, 127, 40], [-18, 68, 121, 39], [-1, 65, 110, 33],
@@ -83,10 +88,10 @@ class SilverAssistant extends TianqingCharacter {
       kind: boy ? 'silver-boy' : 'silver-girl',
       note: boy ? '银蓝助手 · 男' : '银蓝助手 · 女',
       body: quality => createBody({ ...quality, palette, shorts: boy, shoes: trainers }),
-      hair: boy ? silverHair : head => createHair(head, 0xe0e8ff),
+      hair: boy ? silverHair : head => createHair(head, 0xcedcf7),
       face: head => createFace(head, boy, {
         skin: '#fff0e7', ear: 0xffdfd2, cheek: boy ? '#ff695542' : '#ff695564', brow: boy ? '#465979' : '#7787a4',
-        eyeHeight: boy ? 0.86 : 1, browTilt: boy ? 0.29 : 0,
+        eyeHeight: boy ? 0.91 : 1, browTilt: boy ? 0.18 : 0,
         iris: boy
           ? [[0, '#0f1b35'], [0.42, '#214e80'], [0.73, '#228fca'], [1, '#6ce2fc']]
           : [[0, '#102438'], [0.38, '#175762'], [0.69, '#21b0ae'], [1, '#7ee4dc']],

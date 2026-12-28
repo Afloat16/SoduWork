@@ -74,7 +74,7 @@ function descriptor(raw, history = raw.historyRow?.()) {
     ...(nativeDispatchId ? { nativeDispatchId } : {}),
     path: raw.resumeLocation?.() || (raw.adapterId !== 'pi' ? raw.sessionId : '') };
 }
-function resumeOptions(options) {
+function resumeOptions({ ownerModelReplacement, ...options }) {
   let row = segments.read(options.app, options.runtimeConversationId);
   if (!row) return { options, row: null };
   if (options.deviceContinuationGrant) {
@@ -95,20 +95,25 @@ function resumeOptions(options) {
   }
   const runner = row.active.adapterId !== 'pi';
   const canResume = runner ? row.active.path : row.active.path && fs.existsSync(row.active.path);
-  return { row, options: { ...options, adapterId: row.active.adapterId, cwd: row.cwd,
-    resumeCwd: row.cwd, resumePath: canResume ? row.active.path : '',
-    ...(runner ? { nativeDispatchId: row.active.nativeDispatchId || '',
-      nativeSessionStarted: row.active.nativeDispatchId ? row.active.started !== false : undefined,
-      verifyLegacySegment: !row.active.nativeDispatchId } : {}),
-    // A switched conversation still has historical context even when its active
-    // native archive was removed or moved. Mark it as resumed so session-open can
-    // recover an unavailable saved model from the current default instead of
-    // treating the stale selection as a new-chat explicit choice.
-    resumedConversation: true, sessionTitle: segments.title(row),
+  // Only the main process can confirm a new picker choice from a private
+  // owner preview. Ordinary opens may still carry the previous chat's picker.
+  const replaceModel = ownerModelReplacement === true && !row.deviceShared && !options.deviceContinuationGrant &&
+    typeof options.modelName === 'string' && Boolean(options.modelName.trim());
+  const choice = replaceModel ? {
+    modelName: options.modelName.trim(), modelProviderId: String(options.modelProviderId || '').trim(),
+    reasoningEffort: '', thinkingLevel: '',
+  } : {
     modelName: row.active.adapterId === 'codex' ? row.active.modelName : row.active.modelName || undefined,
     modelProviderId: row.active.modelProviderId,
     reasoningEffort: row.active.reasoningEffort ?? options.reasoningEffort,
     ...(row.active.adapterId === 'pi' && row.active.reasoningEffort ? { thinkingLevel: row.active.reasoningEffort } : {}),
+  };
+  return { row, replaceModel, options: { ...options, adapterId: row.active.adapterId, cwd: row.cwd,
+    resumeCwd: row.cwd, resumePath: canResume ? row.active.path : '',
+    ...(runner ? { nativeDispatchId: row.active.nativeDispatchId || '',
+      nativeSessionStarted: row.active.nativeDispatchId ? row.active.started !== false : undefined,
+      verifyLegacySegment: !row.active.nativeDispatchId } : {}),
+    resumedConversation: true, sessionTitle: segments.title(row), ...choice,
     accessPolicy: row.accessPolicy, readOnly: row.readOnly, activePluginIds: row.activePluginIds,
     contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
       ? require('../conversation/device-history-handover.cjs').brief(row.prefix, { row: row.deviceHistoryContext || row,
@@ -493,6 +498,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   const own = {
     selectAgent: beginSwitch, snapshot,
+    // Generation receipts are keyed by the native handle, not this facade.
+    pluginValidationRecords: () => require('../pi-session/plugin-generation-gate.cjs').records(raw),
     toolDetail(id) {
       const old = prefix.tools.find(tool => String(tool.id) === String(id));
       if (old) return old;

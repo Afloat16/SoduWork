@@ -9,7 +9,10 @@ function setup() {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
     },
-    SoduWorkAPI: { taskStorageKey: () => scope, pluginCatalog: () => { calls++; return new Promise((resolve, reject) => pending.push({ resolve, reject })); } },
+    SoduWorkAPI: { taskStorageKey: () => scope, pluginCatalog: options => {
+      calls++;
+      return new Promise((resolve, reject) => pending.push({ resolve, reject, options }));
+    } },
   };
   const document = { querySelectorAll: () => [] };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/work-composer.js'), 'utf8'), {
@@ -30,6 +33,7 @@ test('menu warmup coalesces concurrent requests and exposes a synchronous snapsh
   const first = s.api.loadMenuPlugins(), second = s.api.loadMenuPlugins();
   await flush();
   assert.equal(s.calls, 1);
+  assert.equal(s.pending[0].options.conversation, true);
   s.pending[0].resolve(catalog('one')); await Promise.all([first, second]);
   assert.equal(s.api.peekMenuPlugins().items[0].pluginId, 'one');
   await s.api.loadMenuPlugins(); assert.equal(s.calls, 1);
@@ -151,6 +155,20 @@ test('local plugin discovery and Hub catalog start concurrently, then merge both
   assert.equal(s.remoteCalls, 1, 'Hub lookup must not wait for filesystem discovery');
   s.pending[0].resolve(catalog('local'));
   assert.deepEqual(Array.from((await load).items, item => item.pluginId), ['local', 'remote']);
+});
+test('temporary desktop DSH choices appear only in chat even when the library shares the request', async () => {
+  for (const chatFirst of [true, false]) {
+    const s = apiHarness(() => new Response(JSON.stringify({ ...catalog('remote'), dshSelections: catalog('ignored').items })));
+    const lookups = [chatFirst, !chatFirst].map(conversation => s.api.pluginCatalog({ conversation }));
+    await flush();
+    assert.equal(s.remoteCalls, 1);
+    assert.equal(s.pending.length, 1);
+    s.pending[0].resolve({ ...catalog('local'), dshSelections: catalog('bundle').items });
+    const [chat, library] = await Promise.all(chatFirst ? lookups : lookups.reverse());
+    assert.deepEqual(Array.from(chat.items, item => item.pluginId), ['local', 'remote', 'bundle']);
+    assert.deepEqual(Array.from(library.items, item => item.pluginId), ['local', 'remote']);
+    assert.equal(library.dshSelections, undefined);
+  }
 });
 test('parallel catalog retains personal plugins during a Hub outage and reports the partial failure', async () => {
   const s = apiHarness(() => { throw Error('offline'); });

@@ -80,6 +80,17 @@ assert.equal(batch.errors, 1);
 assert.equal(batch.state, 'running');
 assert.equal(batch.title, '正在运行命令');
 assert.equal(batch.detail, '正在运行命令');
+const fileBatch = tools.batchSummary([
+  { id: 'write-1', name: 'write', args: { path: 'C:/work/index.html' }, state: 'done' },
+  { id: 'write-2', name: 'write', args: { path: 'C:/work/app.js' }, state: 'done' },
+]);
+assert.equal(fileBatch.title, '已写入文件');
+assert.equal(fileBatch.detail, 'index.html、app.js');
+const liveFileBatch = tools.batchSummary([
+  { id: 'write-live', name: 'write', args: { path: 'C:/work/index.html' }, state: 'running' },
+]);
+assert.equal(liveFileBatch.title, '正在写入文件');
+assert.equal(liveFileBatch.detail, '写入 index.html');
 const batchMarkup = tools.batchHtml(batchItems, 'round-1', true,
   () => { throw Error('Command summaries must not render child rows'); });
 assert.match(batchMarkup, /data-tool-node="batch:commands:round-1"/);

@@ -248,9 +248,12 @@ const { createArchiveHistory } = require('./archive-history');
 const archiveState = require('./archive-state');
 const _historyIndexes = new Map();
 // Keep execution choices off sidebar rows shared with other local accounts.
-const _archiveModels = new WeakMap(), _archivePolicies = new WeakMap();
+const _archiveModels = new WeakMap(), _archivePolicies = new WeakMap(), _legacyAccess = new WeakSet();
 async function archivedAccessPolicy(app, id, cwd, binding) {
   const { entry } = await historyEntry(app, id, { strict: true });
+  return entryAccessPolicy(entry, cwd, binding);
+}
+function entryAccessPolicy(entry, cwd, binding) {
   const state = _archivePolicies.get(entry);
   if (!state || !cwd) return null;
   const rules = require('../access-control/policy');
@@ -263,12 +266,23 @@ async function archivedAccessPolicy(app, id, cwd, binding) {
   const modes = ['readonly', 'standard', 'full'];
   return modes.indexOf(last.mode) < modes.indexOf(branch.mode) ? last : branch;
 }
-async function archivedModelSelection(app, id, { preview = false } = {}) {
+// A missing or unverifiable archive is distinct from a verified Pi session
+// created without a unified policy. Neither case supplies an execution grant.
+async function archivedAccessLabel(app, id, cwd, binding) {
+  const { entry } = await historyEntry(app, id, { strict: true });
+  if (!entry || entry.id !== id || !cwd || entry.cwd !== cwd) return {};
+  if (_legacyAccess.has(entry)) return { legacyAccess: true };
+  const policy = entryAccessPolicy(entry, cwd, binding);
+  return policy ? { accessMode: policy.mode } : {};
+}
+async function archivedModelSelection(app, id, { preview = false, includeProvider = false } = {}) {
   const { entry } = await historyEntry(app, id, { strict: true });
   const saved = _archiveModels.get(entry);
   if (!saved) return;
-  // Preserve the existing name-only preview contract outside native forks.
-  if (preview && !saved.inherited) return { name: saved.name };
+  // Only an authenticated owner preview needs the route to disambiguate
+  // same-name models. Generic previews keep their name-only contract.
+  if (preview && !saved.inherited) return { name: saved.name,
+    ...(includeProvider && saved.providerId ? { providerId: saved.providerId } : {}) };
   return { name: saved.name, ...(saved.forkAdapterId ? { adapterId: saved.forkAdapterId } : {}),
     ...(saved.providerId ? { providerId: saved.providerId } : {}),
     ...(saved.thinkingLevel ? { thinkingLevel: saved.thinkingLevel } : {}) };
@@ -300,6 +314,8 @@ function _historyIndex(app) {
       };
       if (s.accessPolicy) _archivePolicies.set(row, { current: s.accessPolicy, pending: s.pendingAccessPolicy,
         last: s.lastAccessPolicy, lastPending: s.lastPendingAccessPolicy });
+      else if (s.accessPolicy === undefined && s.pendingAccessPolicy === undefined &&
+          s.lastAccessPolicy === undefined && s.lastPendingAccessPolicy === undefined) _legacyAccess.add(row);
       if (s.modelName || s.forkAdapterId) _archiveModels.set(row, { name: s.modelName, forkAdapterId: s.forkAdapterId,
         providerId: s.modelProviderId, thinkingLevel: s.thinkingLevel, inherited: s.inherited });
       return row;
@@ -517,7 +533,7 @@ async function probe(app) {
 
 module.exports = {
   open, get, list, findBySessionId, closeAll, probe, loadSdk, prewarm, prewarmResources,
-  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedModelSelection, archivedAccessPolicy, archiveHistory, restoreHistory,
+  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedModelSelection, archivedAccessPolicy, archivedAccessLabel, archiveHistory, restoreHistory,
   permanentlyDeleteHistory, archiveRoot, isArchived, setArchived, archiveState,
   SCOPE_ENTRY_TYPE, TASK_BINDING_ENTRY_TYPE,
   _taskBindingFromEntries,

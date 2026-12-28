@@ -76,6 +76,39 @@ function boot(initial = {}, options = {}) {
   return { sandbox, dock, calls, frames, documentListeners, windowListeners, fire, frame, snapshot, start };
 }
 
+test('a panel drag without desktop metadata preserves the saved desktop position', () => {
+  const h = boot({ dockX: 840, dockY: 520 });
+  h.sandbox.hasOverlayDisplayInfo = () => false;
+  h.sandbox.innerWidth = 360;
+  h.sandbox.innerHeight = 440;
+  h.sandbox._syncSidebar();
+  const point = h.start();
+  h.fire('pointermove', point.x - 150, point.y - 65);
+  h.frame();
+  const moved = h.snapshot();
+  assert.equal(moved.left, '174px');
+  assert.equal(moved.top, '80px');
+  h.fire('pointerup', point.x - 150, point.y - 65);
+  assert.deepEqual(h.snapshot(), moved);
+  h.sandbox._syncSidebar();
+  for (const cb of h.windowListeners.get('overlay-displays-changed')) cb();
+  assert.deepEqual(h.snapshot(), moved);
+  assert.equal(h.calls.save, 0);
+  assert.equal(h.calls.depth, 0);
+  assert.equal(h.sandbox.cfg.dockX, 840);
+  assert.equal(h.sandbox.cfg.dockY, 520);
+  h.sandbox.hasOverlayDisplayInfo = () => true;
+  h.sandbox.innerWidth = 1000;
+  h.sandbox.innerHeight = 800;
+  h.sandbox._syncSidebar();
+  assert.equal(h.snapshot().left, '840px');
+  assert.equal(h.snapshot().top, '520px');
+  h.start();
+  h.fire('pointermove', point.x - 200, point.y - 160);
+  h.fire('pointerup', point.x - 200, point.y - 160);
+  assert.equal(h.calls.save, 1);
+});
+
 test('blur releases a pending or moving dock capture and keeps the gesture reusable', () => {
   const h = boot({ dockVisible: true }); let released = 0;
   h.sandbox.captureOverlayPointer = () => () => released++;

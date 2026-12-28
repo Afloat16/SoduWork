@@ -30,6 +30,9 @@ NODE_MINIMUMS = {
     "kimi": (22, 19, 0),
 }
 _INSTALL_LOCK = threading.RLock()
+# Reuse successful Node/npm metadata across the default two-minute sweeps.
+# The probe key still tracks executables, CLI scripts, environment and npmrc.
+_RUNTIME_PROBE_TTL = 300
 _NODE_IDENTITY = """(() => {
   const identity = {node:process.versions.node, electron:!!process.versions.electron,
                     platform:process.platform, arch:process.arch, libc:''};
@@ -180,7 +183,7 @@ def _run_probe(executable: str, args: list[str], timeout: int = 8) -> str:
 
 
 def _probe(argv: tuple[str, ...], _stamps: tuple) -> str:
-    return cached_probe(argv[0], list(argv[1:]), run=_run_probe, timeout=8)
+    return cached_probe(argv[0], list(argv[1:]), run=_run_probe, timeout=8, ttl=_RUNTIME_PROBE_TTL)
 
 
 def _npm_cli(node: str, path_value: str) -> str:
@@ -285,7 +288,7 @@ def configured_global_root() -> str:
         if key.lower() in ("npm_config_userconfig", "npm_config_globalconfig") and value:
             config_files.append(value)
     root = cached_probe(node, [npm, "root", "--global"], run=_run_probe,
-                        files=config_files, timeout=8)
+                        files=config_files, timeout=8, ttl=_RUNTIME_PROBE_TTL)
     if not root or "\n" in root or "\r" in root or not os.path.isabs(root):
         return ""
     return os.path.normpath(root)

@@ -4,6 +4,7 @@
 // Only Hub-issued choices establish a fingerprint; a filename or a bare hash never does.
 const KINDS = new Set(['file', 'url', 'commit', 'text', 'check', 'image']);
 const FIELDS = new Set(['kind', 'ref', 'fingerprint', 'note']);
+const ATTACHMENT_ARTIFACT_ALIAS = /^artifact:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):files$/;
 
 function invalid(checkIndex, refIndex, reason) {
   const position = '验收报告第 ' + (checkIndex + 1) + ' 项的' +
@@ -31,6 +32,19 @@ function reference(value, checkIndex, refIndex) {
   return value;
 }
 
+function bindChoice(value, options, checkIndex, refIndex) {
+  const choices = options.filter(item => item?.kind === value.kind &&
+    typeof item.ref === 'string' && item.ref.trim() === value.ref.trim());
+  if (choices.length === 1 && choices[0].fingerprint === value.fingerprint) return value;
+  // Some model reports copy the artifact namespace onto a fixed attachment ID.
+  // Accept only the exact current file/image choice with the same fingerprint.
+  const alias = ['file', 'image'].includes(value.kind) && ATTACHMENT_ARTIFACT_ALIAS.exec(value.ref.trim());
+  const aliases = alias ? options.filter(item => item?.kind === value.kind &&
+    typeof item.ref === 'string' && item.ref.trim() === alias[1] && item.fingerprint === value.fingerprint) : [];
+  if (aliases.length === 1) return { ...value, ref: aliases[0].ref };
+  invalid(checkIndex, refIndex, 'unbound_ref');
+}
+
 function normalizeReport(report, { options, attachmentIds, deliveryIds = attachmentIds }) {
   let count = 0;
   const checks = report.checks.map((check, checkIndex) => {
@@ -54,10 +68,7 @@ function normalizeReport(report, { options, attachmentIds, deliveryIds = attachm
         normalized = reference({ kind, ref, fingerprint }, checkIndex, refIndex);
       } else {
         normalized = reference(value, checkIndex, refIndex);
-        const choices = options.filter(item => item?.kind === normalized.kind &&
-          typeof item.ref === 'string' && item.ref.trim() === normalized.ref.trim());
-        if (choices.length !== 1 || choices[0].fingerprint !== normalized.fingerprint)
-          invalid(checkIndex, refIndex, 'unbound_ref');
+        normalized = bindChoice(normalized, options, checkIndex, refIndex);
       }
       const key = JSON.stringify([normalized.kind, normalized.ref.trim()]);
       if (seen.has(key)) invalid(checkIndex, refIndex, 'duplicate_ref');

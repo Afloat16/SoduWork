@@ -27,9 +27,11 @@ function visor(p, s, x, y) {
   panel(p, x - 11, y, 24, 13, k.d);
   panel(p, x - 10, y, 22, 12, edge);
   panel(p, x - 10, y + 1, 22, 11, k.s);
-  p.line(x - 8, y + 1, x + 8, y + 1, '#284467');
+  // Three bands of reflected light keep the glass distinct from its bezel.
+  p.rect(x - 9, y + 2, 20, 3, '#1c355a');
+  p.line(x - 8, y + 1, x + 8, y + 1, '#315079');
   p.line(x - 9, y + 3, x - 7, y + 1, '#45738f');
-  p.dot(x - 6, y + 2, '#407399');
+  p.line(x - 6, y + 3, x - 5, y + 2, '#407399');
   p.line(x - 7, y + 11, x + 8, y + 11, '#20405d');
   const cy = y + 6 + s.dy, cx = x + s.dx;
   for (const side of [-1, 1]) {
@@ -38,9 +40,7 @@ function visor(p, s, x, y) {
       p.rect(a - 1, cy + 1, 4, 1, s.asleep ? k.m : k.t);
       if (s.asleep) p.rect(a, cy + 2, 2, 1, k.n);
     } else if (s.smile) {
-      p.rect(a - 1, cy, 4, 2, k.t);
-      p.rect(a, cy - 1, 2, 1, k.w);
-      p.rect(a, cy + 1, 2, 1, k.s);
+      p.sprite(a - 2, cy - 2, ['..ww..', '.tttt.', 'tm..mt'], k);
     } else {
       panel(p, a - 2, cy - 3, 6, 7, k.n);
       p.rect(a - 1, cy - 1, 4, 4, k.m);
@@ -51,15 +51,14 @@ function visor(p, s, x, y) {
       p.dot(a + 2, cy + 2, k.n);
       p.dot(a - 1, cy + 2, k.n);
     }
-    if (s.pose !== 'working') p.rect(a - 1 + side, cy + 3, 3, 1, '#ff92ac');
+    if (s.pose !== 'working' && !s.asleep) p.rect(a - 1 + side * 2, cy + 3, 3, 1, '#ff92ac');
   }
   if (s.pose === 'working') {
     p.rect(x - 7, y + 10, 16, 1, k.n);
     p.rect(x - 7, y + 10, 2 + Math.floor(14 * s.f / 11), 1, k.t);
     p.dot(x + 9, y + 9, k.y);
   } else if (s.mouth || s.smile) {
-    p.rect(cx - 1, cy + 1, 4, 2, k.t);
-    p.rect(cx, cy + 3, 2, 1, k.m);
+    p.sprite(cx - 1, cy + 2, ['tttt', '.mm.'], k);
   } else {
     p.sprite(cx - 1, cy + 1, s.asleep ? ['.mm.'] : ['t..t', '.tt.'], k);
   }
@@ -90,6 +89,7 @@ function helmet(p, s, x, y) {
   p.rect(x - 13, y + 4, 1, 9, k.w);
   p.rect(x + 14, y + 5, 1, 9, k.v);
   p.rect(x + 6, y + 2, 4, 1, k.v);
+  p.line(x - 9, y + 17, x + 8, y + 17, k.l);
   p.dot(x + 11, y + 2, k.a);
   visor(p, s, x, y + 3);
   p.rect(x - 9, y + 16, 17, 1, k.c);
@@ -131,20 +131,28 @@ function bot(p, s) {
   p.rect(x - 4, base + 2, 10, 2, k.l);
   p.sprite(x - 3, base + 4, ['.xxxxxx.', 'xssssssx', 'xsttttsx', 'xssssssx', '.xxxxxx.'], k);
   if (s.seated) p.rect(x - 1, base + 6, 1 + Math.floor(s.f / 3), 1, k.g);
-  helmet(p, s, x + s.dx, top);
-  if (working) controller(p, s, x, y - 10);
+  // Draw the links behind the helmet, then the two mittens in front.
+  const wrists = [];
   for (const side of [-1, 1]) {
     const up = pulled ? 3 : side < 0 || s.pose === 'cheer' ? s.wave : 0;
     const typing = working && (s.f % 4 < 2) === (side < 0);
     const handX = x + (side < 0 ? 0 : 1) + side * (working ? 9 : 11 + Math.round(up * 1.75));
-    const handY = working ? y - 11 - (typing ? 0 : 2) : base + 7 - up * 3;
+    const handY = working ? y - 9 - (typing ? 0 : 2) : base + 7 - up * 2;
     if (!working) {
+      const elbow = x + (side > 0 ? 1 : 0) + side * (9 + up);
       for (let n = -2; n <= 2; n++) {
-        p.line(x + side * 7, base + 4 + n, handX, handY + n, Math.abs(n) === 2 ? edge : k.d);
+        const color = Math.abs(n) === 2 ? edge : n < 0 ? k.v : k.d;
+        p.line(x + side * 7, base + 5 + n, elbow, base + 5 + n, color);
+        p.line(elbow, base + 5 + n, handX, handY + n, color);
       }
     }
+    wrists.push({ handX, handY, side });
+  }
+  helmet(p, s, x + s.dx, top);
+  if (working) controller(p, s, x, y - 10);
+  for (const { handX, handY, side } of wrists) {
     tile(p, handX - 3, handY - 3, [
-      '..xxx..', '.xwivx.', 'xwwiivx', 'xiiilvx', 'xcilvvx', '.xvlvx.', '..xxx..'
+      '..xxx..', '.xwwix.', 'xwwiilx', 'xiiiilx', 'xciclvx', '.xlvvx.', '..xxx..'
     ], k, side > 0);
   }
   if (s.seated) {
@@ -167,13 +175,13 @@ function brush(p, s, x, y) {
   const rows = [
     '........xx.........', '.......xwix........', '.......xwiix.......',
     '......xwwiix.xx....', '......xwwwiixix....', '.....xwwwwwiiicx...',
-    '.....xwiwwwiiiicx..', '....xiwcwwwiiiicx..', '....xiwciwwiiiiccx.',
-    '....xiblliwicciicx.', '....xclbbcilccclcx.', '....xlbbbliccclllx.',
-    '...xpbbblbllclbllx.', '...xpbbbbbbblbbllx.', '..xpbbbbbbbbbblllx.',
-    '.xpbbbbbbbbbbllclx.', 'xppbbbbbbbbbbllclx.', 'xppbbbbbbbbbbllblx.',
-    'xppbbbbbbbbbbllbbx.', 'xpppbbbbbbbbbbbppx.', 'xpppbbbbbbbbbbppx..',
-    'xdpppbbbbbbbbpppx..', 'xdpppppbbbbpppdx...', 'xxdppppppppppdx....',
-    '.xxdpppppppddx.....', '...xxddddddxx......', '.....xxxxxx........'
+    '.....xwiwwwiiiicx..', '....xiwwwwwwiiiix..', '....xiwwwwiiiicccx.',
+    '....xicwwiiccicccx.', '....xlciiccclccllx.', '....xlccclclllcllx.',
+    '...xplclllbllblclx.', '...xpblbbbbbbblclx.', '..xpbbbbbbbbblcllx.',
+    '.xpbbbbbbbbbllclbx.', 'xppbbbbbbbbllclbbx.', 'xppbbbbbbbllclbbpx.',
+    'xppbbbbbbblclbbbpx.', 'xpppbbbbblbbbbpppx.', 'xppppbbbbbbbbpppx..',
+    'xdppppbbbbbppppdx..', 'xddppppppppppddx...', 'xxddpppppppdddx....',
+    '.xxxdddddddddxx....', '...xxddddddxx......', '.....xxxxxx........'
   ];
   const drop = s.seated ? 3 : 0;
   for (let i = 0; i < rows.length - drop; i++) {
@@ -219,17 +227,17 @@ function foxHead(p, s, x, y) {
   for (const side of [-1, 1]) {
     const eyeX = x + side * 6 + s.dx;
     if (s.asleep || s.blink) {
-      tile(p, eyeX - 3, eyeY, ['x...x', '.xxx.'], k, side > 0);
+      tile(p, eyeX - 2, eyeY, ['x...x', '.xxx.'], k, side > 0);
     } else if (s.smile) {
       p.sprite(eyeX - 2, eyeY - 1, ['.xxx.', 'xxxxx', 'x...x'], k);
     } else {
-      tile(p, eyeX - 2, eyeY - 2, [
-        '.xxx.', 'xxdxx', 'xwwdx', 'xwwpx', 'xpbbx', '.xdx.'
-      ], k, side > 0);
+      p.sprite(eyeX - 2, eyeY - 2, [
+        '.xxx.', 'xwwxx', 'xwwdx', 'xdppx', 'xpbld', '.dbd.'
+      ], k);
       p.rect(eyeX - 1, eyeY - 3, 3, 1, k.c);
     }
-    p.rect(eyeX - 2 + side * 2, eyeY + 3, 4, 1, k.h);
-    p.rect(eyeX - 1 + side * 2, eyeY + 4, 2, 1, k.u);
+    p.rect(eyeX - 1 + side * 3, eyeY + 3, 3, 1, k.h);
+    p.dot(eyeX + side * 3, eyeY + 4, k.u);
   }
   p.sprite(x - 2 + s.dx, eyeY + 1, [
     '.dsx.', '..x..', 'x.x.x', '.x.x.'
@@ -287,10 +295,11 @@ function spellbook(p, s, x, y) {
 
 function fox(p, s) {
   const x = s.asleep ? 22 : 20;
-  const y = 44 - s.hop;
+  const y = 44 - Math.min(4, s.hop);
   const working = s.pose === 'working', pulled = s.pose === 'drag';
   const bodyY = y - (s.asleep ? 11 : s.seated ? 15 : 17);
-  const headY = Math.max(s.seated ? 7 : 10, bodyY - (s.asleep ? 13 : 15) + s.bob);
+  // Let the head clear the scarf even at the top of a leap.
+  const headY = Math.max(10, bodyY - (s.asleep ? 13 : 16) + s.bob);
   const k = frost;
   if (!s.asleep) brush(p, s, x + 6, y);
   const width = s.seated ? 13 : 10;
@@ -299,13 +308,16 @@ function fox(p, s) {
   p.oval(x, belly, width - 1, 7, k.b);
   p.oval(x, belly - 1, width - 2, 7, k.c);
   p.oval(x, belly - 1, 7, 7, k.i);
+  p.oval(x, belly - 1, 5, 6, k.w);
+  p.sprite(x - 4, belly + 5, ['lciiiiicl', '.lcccccl.'], k);
+  p.sprite(x - 3, belly, ['...w...', '.ciwic.', '..cic..', '...c...'], k);
   if (!s.asleep) {
     for (const side of [-1, 1]) {
       tile(p, x + (side < 0 ? -10 : 3), y - 6 - (pulled && side < 0 ? 2 : 0), [
         '..xxxxx.', '..xlcix.', '.xliwix.', 'xciwwwix', 'xiwwwwwx', 'xbclclbx', '.xxxxxx.'
       ], k, side > 0);
     }
-    scarf(p, s, x, bodyY + 1 + s.bob);
+    scarf(p, s, x, Math.max(headY + 16, bodyY + 2 + s.bob));
   }
   foxHead(p, s, x + s.dx, headY);
   if (s.asleep) {
@@ -322,17 +334,17 @@ function fox(p, s) {
   for (const side of [-1, 1]) {
     const wave = side < 0 || s.pose === 'cheer' ? s.wave : 0;
     const lift = pulled ? 2 : wave;
-    const pawX = x + side * (working ? 12 : lift ? 11 + lift : 5);
-    const pawY = working ? y - 8 + (side < 0 ? drift[s.f] : 0) : y - 6 - lift * 2;
+    const pawX = x + side * (working ? 12 : lift ? 11 + lift : s.seated ? 5 : 6);
+    const pawY = working ? y - 8 + (side < 0 ? drift[s.f] : 0) : y - (s.seated ? 6 : 7) - lift * 2;
     if (lift) {
       for (let i = -2; i <= 2; i++) {
-        p.line(x + side * 8, bodyY + 10 + i, pawX, pawY + i, Math.abs(i) === 2 ? edge : k.c);
+        p.line(x + side * 7, bodyY + 9 + i, pawX, pawY + i, Math.abs(i) === 2 ? edge : k.c);
       }
     }
     tile(p, pawX - 3, pawY - 2, lift ? [
       '..xxx..', '.xwihx.', 'xihrhix', 'xwrrrix', 'xiihicx', '.xlccx.', '..xxx..'
     ] : [
-      '..xccix', '.xiwwix', 'xwwwwix', 'xwwwwix', 'xiclclx', '.xblbx.', '..xxx..'
+      '...xx..', '..xwix.', '.xiwwix', '.xwwiix', '.xcllx.', '..xxx..'
     ], k, side > 0);
   }
 }

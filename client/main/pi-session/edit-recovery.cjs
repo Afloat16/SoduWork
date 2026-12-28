@@ -182,10 +182,16 @@ function resume(context, session) {
   if (triedStart || draft) return context;
   const turn = { ...context, messages: messages.slice(0, latest + 1) };
   const focused = forReadFile(turn, original, active);
-  if (focused === turn) return context;
+  // A plain "continue" after tool use also needs the lower effort, even when
+  // the original task was not a file edit. Keep the original request and
+  // every tool result. Drop only this failed pair and its exact control from
+  // the outgoing context, never from the archive.
   const projected = latest === messages.length - 1 ? focused.messages : messages;
-  return { ...context, messages: projected.filter(row => !reasoningCutoff(row) ||
-    row.timestamp !== first.timestamp && row.timestamp !== second.timestamp) };
+  return { ...context, messages: projected.filter((row, index) => {
+    if (index <= original || index >= latest) return true;
+    if (exactControl(row, expected) && row.timestamp === retry.timestamp) return false;
+    return !reasoningCutoff(row) || row.timestamp !== first.timestamp && row.timestamp !== second.timestamp;
+  }) };
 }
 
 module.exports = { creationKind, newFileRequest, exactControl, forNewFile, forReadFile, resume };

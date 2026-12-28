@@ -152,6 +152,35 @@ async function attach(app, handle, rawOptions = {}, identity) {
   return expose(handle, next);
 }
 function get(handle) { return attached.get(handle)?.selected || null; }
+// A renderer detaches after enqueue. Keep the latest accepted turn with its
+// existing, account-bound ticket so failure is observable after a restart.
+function trackReview(app, handle, identity, submissionId, completion) {
+  const record = attached.get(handle)?.record;
+  if (!record?.acceptanceArtifactId || !submissionId || !identity?.clientId) return;
+  const turn = { submissionId, clientId: identity.clientId };
+  try {
+    save(app, { ...record, reviewTurn: turn });
+    record.reviewTurn = turn;
+  } catch { return; } // Missing receipts never authorize a retry.
+  Promise.resolve(completion).then(result => {
+    if (!result || result.uncertain || result.cancelled ||
+        require('../pi-session/task-turn').resultState(result) !== 'failed') return;
+    const latest = read(app, record.sessionId);
+    if (latest?.owner !== record.owner || latest.hub !== record.hub ||
+        latest.reviewTurn?.clientId !== turn.clientId || latest.reviewTurn.submissionId !== submissionId) return;
+    turn.failed = true;
+    save(app, { ...latest, reviewTurn: turn });
+  }).catch(() => {}); // Uncertain completion must not replay a report.
+}
+function reviewFailed(app, identity, attempt) {
+  const record = read(app, attempt.sessionId);
+  return !!(record?.acceptanceArtifactId && record.owner === scope(identity) && record.hub === hubOf(identity) &&
+    record.taskRef === attempt.taskId && record.approvalId === attempt.approvalId &&
+    record.acceptanceArtifactId === attempt.artifactId && record.acceptanceRequirementVersion === attempt.version &&
+    record.acceptanceTimelineRevision === attempt.timelineRevision &&
+    record.reviewTurn?.failed === true && record.reviewTurn.clientId === identity.clientId &&
+    record.reviewTurn.submissionId === attempt.submissionId);
+}
 function assertTask(handle, taskRef) {
   const selected = get(handle);
   if (selected) {
@@ -171,4 +200,4 @@ function projectHistory(app, row) {
   return { ...row, reviewBaseTitle: title, acceptanceReview: review,
     title: (review.acceptanceMode === 'auto' ? '自动验收' : '验收分析') + ' · ' + title + stamp };
 }
-module.exports = { attach, get, assertTask, projectHistory };
+module.exports = { attach, get, assertTask, projectHistory, trackReview, reviewFailed };

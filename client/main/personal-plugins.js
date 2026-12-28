@@ -7,6 +7,7 @@ const path = require('path');
 const pluginWorkflow = require('./personal-plugin-workflow');
 const pluginResources = require('./plugin-resources');
 const sourceAccess = require('./plugin-source-access');
+const { accountId, grantLifetime } = require('./device-auth-request');
 const { readPersonalArchive } = require('./plugin-package-reader.cjs');
 const pluginPlatforms = require('../core/plugin-platforms');
 const schema = require('./personal-plugin-schema.cjs');
@@ -18,12 +19,12 @@ const { normalizeBody, normalizeInstallSetup, slug } = schema.create({
 const SCHEMA = 1;
 const MAX_PLUGINS = 200;
 const MAX_VERSIONS = 30;
-const { BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID } = require('./pi-session/creation-turn.cjs');
-const APP_DEVELOPER_ID = 'local:app-developer';
+const { BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID } = require('./pi-session/creation-turn.cjs');
 const skillStudio = require('./skill-studio-plugin');
 const mcpStudio = require('./mcp-studio-plugin');
 const PRODUCT_INCUBATOR_ID = 'local:product-incubator';
 const productIncubator = require('./product-incubator-plugin');
+const dshPlugins = require('./desktop-plugins/dsh-plugins.cjs');
 // These services are implemented by SoduWork itself. They are declared in a
 // plugin so the runtime can grant the capability, but are not user-managed
 // connections and must not put a local plugin into a misleading "needs
@@ -43,7 +44,19 @@ function hasInteractiveUi(value) {
   return Boolean(value && Array.isArray(value.contributions) && value.contributions.length);
 }
 function file(app) { return path.join(app.getPath('userData'), 'personal-plugins.json'); }
-function publisherFile(app) { return path.join(app.getPath('userData'), 'plugin-publisher-identity.json'); }
+// Session tokens rotate. Use only the trusted Hub, installation and account
+// identifiers, and never assign the pre-account key to the first user to log in.
+function publisherScope(identity) {
+  const user = accountId(identity);
+  if (!identity?.hub || !identity.clientId || !user || grantLifetime(identity)?.aborted)
+    throw Error('请登录 SoduWork 后再使用插件发布身份');
+  return crypto.createHash('sha256').update(JSON.stringify([identity.hub, identity.clientId, user])).digest('hex');
+}
+
+function publisherFile(app, scope) {
+  return scope ? path.join(app.getPath('userData'), 'plugin-publisher-identities', scope + '.json')
+    : path.join(app.getPath('userData'), 'plugin-publisher-identity.json');
+}
 
 function secureStoreAvailable() {
   if (!_safeStorage || !_safeStorage.isEncryptionAvailable()) return false;
@@ -54,8 +67,8 @@ function secureStoreAvailable() {
 }
 
 function writePublisher(app, row) {
-  const target = publisherFile(app), temp = target + '.tmp-' + process.pid;
-  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const target = publisherFile(app, row.scope), temp = target + '.tmp-' + process.pid;
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   fs.writeFileSync(temp, JSON.stringify(row, null, 2), { encoding: 'utf8', mode: 0o600 });
   try { fs.renameSync(temp, target); }
   catch (error) {
@@ -64,20 +77,25 @@ function writePublisher(app, row) {
   try { fs.chmodSync(target, 0o600); } catch (_) { /* Windows follows the user profile ACL. */ }
 }
 
-function validPublisher(row) {
-  if (!row || row.schemaVersion !== PUBLISHER_SCHEMA || !row.privateKeyCipher) return null;
-  const publicRaw = Buffer.from(String(row.publicKey || ''), 'base64');
+function publisherFields(publicRaw) {
   const fingerprint = crypto.createHash('sha256').update(publicRaw).digest('hex');
-  if (publicRaw.length !== 32 || fingerprint !== row.fingerprint ||
-      !/^soduwork\.[a-f0-9]{24}$/.test(String(row.keyId || ''))) return null;
+  return { keyId: 'soduwork.' + fingerprint.slice(0, 24), publicKey: publicRaw.toString('base64'), fingerprint };
+}
+
+function validPublisher(row, scope) {
+  if (!row || row.schemaVersion !== PUBLISHER_SCHEMA || !row.privateKeyCipher || row.scope !== scope) return null;
+  const publicRaw = Buffer.from(String(row.publicKey || ''), 'base64');
+  if (publicRaw.length !== 32) return null;
+  const fields = publisherFields(publicRaw);
+  if (row.publicKey !== fields.publicKey || row.fingerprint !== fields.fingerprint || row.keyId !== fields.keyId) return null;
   return row;
 }
 
-function readPublisher(app) {
-  const target = publisherFile(app);
+function readPublisher(app, scope) {
+  const target = publisherFile(app, scope);
   if (!fs.existsSync(target)) return null;
   try {
-    const row = validPublisher(JSON.parse(fs.readFileSync(target, 'utf8')));
+    const row = validPublisher(JSON.parse(fs.readFileSync(target, 'utf8')), scope);
     if (row) return row;
   } catch (_) { /* report one actionable error below */ }
   throw new Error('本机插件发布身份已损坏，请联系管理员备份后重置');
@@ -90,25 +108,31 @@ function publicPublisher(row) {
   };
 }
 
-function publisherIdentity(app) {
-  let row = readPublisher(app);
+function publisherRecord(app, identity) {
+  const scope = identity === undefined ? undefined : publisherScope(identity);
+  let row = readPublisher(app, scope);
   if (!row) {
     if (!secureStoreAvailable()) throw new Error('系统安全存储不可用，不能创建插件发布私钥');
     const pair = crypto.generateKeyPairSync('ed25519');
     const jwk = pair.publicKey.export({ format: 'jwk' });
     const publicRaw = Buffer.from(jwk.x, 'base64url');
-    const fingerprint = crypto.createHash('sha256').update(publicRaw).digest('hex');
     const privatePem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' });
+    // Protect ownership inside the ciphertext too, so moving or renaming a
+    // key record cannot authorize another login to sign with that key.
+    const secret = scope ? JSON.stringify({ scope, privatePem }) : privatePem;
     row = {
-      schemaVersion: PUBLISHER_SCHEMA,
-      keyId: 'soduwork.' + fingerprint.slice(0, 24),
-      publicKey: publicRaw.toString('base64'), fingerprint,
-      privateKeyCipher: _safeStorage.encryptString(String(privatePem)).toString('base64'),
+      schemaVersion: PUBLISHER_SCHEMA, scope,
+      ...publisherFields(publicRaw),
+      privateKeyCipher: _safeStorage.encryptString(secret).toString('base64'),
       createdAt: now(),
     };
     writePublisher(app, row);
   }
-  return { ok: true, identity: publicPublisher(row) };
+  return row;
+}
+
+function publisherIdentity(app, identity) {
+  return { ok: true, identity: publicPublisher(publisherRecord(app, identity)) };
 }
 
 function canonicalValue(value) {
@@ -125,30 +149,45 @@ function canonicalBytes(value) {
   return Buffer.from(JSON.stringify(canonicalValue(value)), 'utf8');
 }
 
-function signPayload(app, raw) {
-  const identity = publisherIdentity(app).identity;
+function signPayload(app, raw, identity) {
+  const row = publisherRecord(app, identity);
   const payload = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   if (Object.keys(payload).sort().join('|') !== SIGNING_FIELDS.join('|') ||
       payload.schema !== SIGNATURE_SCHEMA || payload.algorithm !== SIGNATURE_ALGORITHM ||
-      payload.keyId !== identity.keyId || !/^[a-f0-9]{64}$/.test(String(payload.contentChecksum || '')) ||
+      !/^[a-f0-9]{64}$/.test(String(payload.contentChecksum || '')) ||
       !KEY.test(String(payload.pluginKey || '')) || !VERSION.test(String(payload.version || ''))) {
-    throw new Error('插件签名载荷不完整或与本机发布身份不一致');
+    throw new Error('插件签名载荷不完整或格式错误');
   }
+  if (payload.keyId !== row.keyId) throw new Error('插件签名与本机发布身份不一致，请重新打开审核窗口');
   const signedAt = Date.parse(String(payload.signedAt || ''));
   if (!Number.isFinite(signedAt) || Math.abs(Date.now() - signedAt) > 15 * 60 * 1000) {
     throw new Error('插件签名请求已经过期，请重新提交');
   }
   if (!secureStoreAvailable()) throw new Error('系统安全存储不可用，不能读取插件发布私钥');
-  const row = readPublisher(app);
-  let privatePem = '';
+  let privatePem;
   try { privatePem = _safeStorage.decryptString(Buffer.from(row.privateKeyCipher, 'base64')); }
   catch (_) { throw new Error('本机插件发布私钥无法解密'); }
-  if (!/BEGIN PRIVATE KEY/.test(privatePem)) throw new Error('本机插件发布私钥无法读取');
-  const signature = crypto.sign(null, canonicalBytes(payload), privatePem);
+  let privateKey;
+  try {
+    if (row.scope) {
+      const protectedKey = JSON.parse(privatePem);
+      if (protectedKey.scope !== row.scope) throw Error('发布身份不匹配');
+      privatePem = protectedKey.privatePem;
+    }
+    privateKey = crypto.createPrivateKey(privatePem);
+  }
+  catch (_) { throw new Error('本机插件发布私钥无法读取'); }
+  const publicJwk = crypto.createPublicKey(privateKey).export({ format: 'jwk' });
+  if (publicJwk.crv !== 'Ed25519' || Buffer.from(publicJwk.x, 'base64url').toString('base64') !== row.publicKey) {
+    throw new Error('本机插件发布公钥与私钥不匹配，请联系管理员核对发布身份');
+  }
+  const signature = crypto.sign(null, canonicalBytes(payload), privateKey);
   if (signature.length !== 64) throw new Error('插件签名生成失败');
-  return { ok: true, signature: {
+  // The Hub derives the fingerprint from this key and verifies the signature before registration.
+  const publisher = { keyId: row.keyId, publicKey: row.publicKey };
+  return { ok: true, publisher, signature: {
     schema: SIGNATURE_SCHEMA, algorithm: SIGNATURE_ALGORITHM,
-    keyId: identity.keyId, signedAt: payload.signedAt,
+    keyId: row.keyId, signedAt: payload.signedAt,
     signature: signature.toString('base64'),
   } };
 }
@@ -177,6 +216,7 @@ function buildPluginArchive(body) {
       sha256: item.sha256, size: item.size,
       archivePath: 'skills/' + body.key + '/' + item.path })) };
   delete manifest.format; delete manifest.formatVersion;
+  delete manifest.baseVersionId;
   const entries = [{ name: 'plugin.json', bytes: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') }];
   const skill = '---\nname: ' + body.key + '\ndescription: ' + JSON.stringify(body.description) +
     '\n---\n\n# ' + body.name + '\n\n' + body.instructions + '\n';
@@ -207,7 +247,7 @@ function read(app) {
 function pruneUnavailableInherited(app, rawIds) {
   const ids = Array.isArray(rawIds) ? rawIds.slice() : [];
   const builtins = new Set([BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID]);
-  const personalIds = ids.filter(id => id.startsWith('local:') && !builtins.has(id));
+  const personalIds = ids.filter(id => id.startsWith('local:') && !builtins.has(id) && !dshPlugins.isSelection(id));
   if (!personalIds.length) return ids;
   let state;
   try {
@@ -416,8 +456,10 @@ function publicPlugin(plugin, detail) {
   const ui = (version.manifest || {}).ui || { contributions: [] };
   const interactive = hasInteractiveUi(ui);
   const externalMcp = externalMcpServers(version.body.mcpServers || [], version.body);
+  const sourcePluginId = sourceAccess.sourceOf(plugin);
   const out = {
     pluginId: plugin.id, key: plugin.key, name: plugin.name, description: plugin.description,
+    ...(sourcePluginId ? { sourcePluginId } : {}),
     ...((version.manifest || {}).locales ? { locales: version.manifest.locales } : {}),
     ...(version.body.template === 'app' ? { template: 'app' } : {}),
     ...((version.manifest || {}).extensions != null ? {extensions:version.manifest.extensions} : {}),
@@ -517,8 +559,25 @@ function normalizeBuiltinBody(body) {
   return normalizeBody(require('./builtin-plugin-locales.cjs').withLocales(body));
 }
 
+function dshBuiltinPlugins(app, ids) {
+  if (ids && !ids.some(dshPlugins.isSelection)) return [];
+  const adapter = dshPlugins.current(app);
+  if (!adapter?.available()) return [];
+  const choices = [{ pluginId: dshPlugins.ID }, ...adapter.selections()];
+  return choices.filter(row => !ids || ids.includes(row.pluginId)).map(row => {
+    const body = normalizeBuiltinBody(dshPlugins.body(row));
+    const version = build(body);
+    return { id: row.pluginId, key: body.key, name: body.name, description: body.description,
+      enabled: true, builtIn: true, currentVersion: body.version, versions: [{ ...version, version: body.version }],
+      createdAt: '2026-12-26T00:00:00.000Z', updatedAt: '2026-12-26T00:00:00.000Z' };
+  });
+}
+
 function builtinPlugins(app, ids) {
   const items = !ids || ids.includes(BUILDER_ID) ? [builderPlugin()] : [];
+  // Full library reads (including hosted apps and schedules) get only the
+  // shared adapter. Explicit turn selections resolve their own opaque ids.
+  items.push(...dshBuiltinPlugins(app, ids || [dshPlugins.ID]));
   if (!ids || ids.includes(APP_DEVELOPER_ID)) {
     try {
       const body = normalizeBuiltinBody(require('./app-developer-plugin.cjs').body(app)), version = build(body);
@@ -562,8 +621,11 @@ function builtinPlugins(app, ids) {
   return items;
 }
 
-function catalog(app, includeDisabled) {
+function catalog(app, includeDisabled, versionChecksumsOnly = false) {
   const personal = read(app).plugins.filter((item) => includeDisabled || item.enabled !== false);
+  // Chat needs all installed versions, without loading built-ins or returning draft bodies.
+  if (versionChecksumsOnly) return personal.flatMap(plugin =>
+    (plugin.versions || []).map(({ checksum }) => ({ checksum })));
   return [...builtinPlugins(app), ...personal].map((item) => publicPlugin(item, false)).filter(Boolean);
 }
 
@@ -595,10 +657,11 @@ function exportDraft(app, pluginId) {
   if (!plugin) throw new Error('个人插件不存在');
   const version = current(plugin);
   if (!version || !version.body) throw new Error('个人插件当前版本不完整');
+  const { baseVersionId, ...draft } = sourceAccess.inheritBody([plugin], version.body);
   return {
     format: 'soduwork-personal-plugin-draft',
     formatVersion: 1,
-    ...sourceAccess.inheritBody([plugin], version.body),
+    ...draft,
   };
 }
 
@@ -653,7 +716,7 @@ async function exportToFile(app, dialog, pluginId) {
 
 function preflight(raw) {
   const version = build(raw);
-  if (version.body.template === 'app') return {ok:true,sourceKind:'personal',manifest:version.manifest,workflow:version.workflow,
+  if (version.body.template === 'app') return {ok:true,sourceKind:'personal',checksum:version.checksum,manifest:version.manifest,workflow:version.workflow,
     capabilities:version.capabilities,simulation:version.capabilities.simulation,checks:[
       {key:'schema',label:'即用声明与页面入口有效',ok:true},
       {key:'resources',label:'随包资源已收集并通过完整性校验',ok:true},
@@ -661,7 +724,7 @@ function preflight(raw) {
         {key:'storage-location',label:version.body.jiyong.storage?.location==='cloud'?'云端数据声明有效；数据库按包名及账号自动开通':'数据本地化：使用宿主 SQLite',ok:true}]:[]),
       {key:'secret',label:'包内配置未发现禁止内置的凭据',ok:true},
     ]};
-  return { ok: true, sourceKind: 'personal', manifest: version.manifest, workflow: version.workflow,
+  return { ok: true, sourceKind: 'personal', checksum: version.checksum, manifest: version.manifest, workflow: version.workflow,
     capabilities: version.capabilities, simulation: version.capabilities.simulation, checks: [
       { key: 'schema', label: '个人插件结构完整', ok: true },
       { key: 'inputs', label: '公开参数可生成任务表单且不收集凭据', ok: true },
@@ -892,8 +955,16 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   });
   ipcMain.handle('personal-plugin-choose-package', event => require('./plugin-package-picker').choose(
     dialog, app, require('electron').BrowserWindow.fromWebContents(event.sender)));
-  ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
-    items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options && options.includeDisabled)) }));
+  ipcMain.handle('personal-plugin-list', async (_event, options) => {
+    const checksumsOnly = options?.versionChecksumsOnly === true;
+    const items = await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options?.includeDisabled), checksumsOnly);
+    // Only the desktop owns the live Cordis providers. Keep the catalog
+    // worker independent, and never mutate its shared in-flight result.
+    // The shared DSH tool entry is a built-in. Session-specific choices
+    // belong only to the conversation picker, never the Agent Plugin library.
+    const [shared, ...dshSelections] = checksumsOnly ? [] : dshBuiltinPlugins(app).map(item => publicPlugin(item, false));
+    return { ok: true, items: shared ? [...items, shared] : items, ...(dshSelections.length ? { dshSelections } : {}) };
+  });
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));
   ipcMain.handle('personal-plugin-connection-draft', async (event, pluginId, checksum, name) => {
     try {
@@ -930,13 +1001,19 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   });
   ipcMain.handle('personal-plugin-publish-archive', (_event, pluginId, options) =>
     require('./personal-plugin-publication.cjs').submit({ app, identityOf, fetchImpl, access,
-      signArchive: (draft, publisher, contentChecksum) => signPayload(app, {
+      signArchive: (draft, publisher, contentChecksum, identity) => signPayload(app, {
         schema: SIGNATURE_SCHEMA, algorithm: SIGNATURE_ALGORITHM, keyId: publisher.keyId,
         signedAt: new Date().toISOString(), pluginKey: draft.key, version: draft.version, contentChecksum,
-      }).signature }, pluginId, options));
-  ipcMain.handle('personal-plugin-publisher-identity', () => publisherIdentity(app));
+      }, identity) }, pluginId, options));
+  async function signingIdentity() {
+    const identity = await identityOf?.(app);
+    if (!identity) throw Error('请登录 SoduWork 后再使用插件发布身份');
+    return identity;
+  }
+  ipcMain.handle('personal-plugin-publisher-identity', async () => publisherIdentity(app, await signingIdentity()));
   ipcMain.handle('personal-plugin-sign', async (_event, payload) => {
-    await access.key(payload?.pluginKey); return signPayload(app, payload);
+    await access.key(payload?.pluginKey);
+    return signPayload(app, payload, await signingIdentity());
   });
 }
 

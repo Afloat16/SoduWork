@@ -136,6 +136,12 @@ test('a previous desktop must leave an unambiguous final batch of Pi calls witho
   }
   const valid = [user, interrupted];
   assert.equal(await check(valid), true);
+  const cutoff = { role: 'assistant', stopReason: 'length', content: [{ type: 'thinking', thinking: 'fixture' }] };
+  const retry = { role: 'user', content: [{ type: 'text',
+    text: require('../main/pi-session/output-continuation').continuationPrompt(1, 'reasoning-limit') }] };
+  assert.equal(await check([user, cutoff, retry, interrupted]), true);
+  assert.equal(await check([user, cutoff, retry, cutoff, user, interrupted]), true);
+  assert.equal(await check([user, { ...cutoff, content: [{ type: 'text', text: 'partial' }] }, retry, interrupted]), true);
   assert.equal(await check(valid, rows => { rows[0].version = 2; }), false);
   assert.equal(await check(valid, rows => { rows.at(-1).parentId = null; }), false);
   assert.equal(await check(valid, rows => { rows.at(-1).id = 'm0'; }), false);
@@ -144,6 +150,10 @@ test('a previous desktop must leave an unambiguous final batch of Pi calls witho
   const previous = { ...call, content: [{ ...tool, id: 'before' }] };
   const receipt = { role: 'toolResult', toolCallId: 'before', toolName: 'bash', content: [] };
   for (const messages of [
+    [user, cutoff, interrupted], [user, cutoff, { ...retry, content: '' }, interrupted],
+    [user, { ...cutoff, content: [{ ...tool, id: 'cut' }] }, retry, interrupted],
+    [user, { ...cutoff, errorMessage: 'error' }, retry, interrupted],
+    [user, previous, cutoff, retry, interrupted], [user, interrupted, cutoff, retry, answer],
     [interrupted], [...valid, user], [user, call], [user, { ...interrupted, taskId: 'task' }],
     [user, { ...interrupted, model: 'task-executor' }], [user, { ...interrupted, stopReason: 'aborted' }],
     [user, { ...call, content: [tool, { ...tool, id: 'parallel' }] }],

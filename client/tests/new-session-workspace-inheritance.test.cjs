@@ -185,7 +185,7 @@ test('archived conversations ignore removed workspace overrides and retain remot
   assert.doesNotMatch(ipc, /resumeWorkspace|resumeOverride|workspaceMoved/);
   assert.match(ipc, /workspaces\.resolve\(app, opts\.chatId, resume\.cwd,/);
   assert.match(ipc, /fallback: opts\.nativeRelay \? null/);
-  assert.match(ipc, /choose: desktopContinuation \?/);
+  assert.match(ipc, /choose: desktopContinuation && !viewingHistory \?/);
   assert.match(ipc, /resumeCwd: resume && !startDeviceSegment \? cwd : '',/,
     'Only an existing native session receives its archived working directory as a resume override');
   const sessionOpen = read('main/pi-session/session-open.js');
@@ -209,17 +209,16 @@ test('retained workspace wins over stale renderer paths and a missing explicit w
   await assert.rejects(workspaces.resolve(app, 'chat', picked, options), {code:'WORKSPACE_RELOCATION_REQUIRED'});
 });
 
-test('conversation composer omits the removed workspace-switch action and its private handler', () => {
+test('only the new-draft composer shows a workspace picker and the chat header retains folder access', () => {
   const composer = read('components/panels/work-composer.js');
-  assert.doesNotMatch(composer, /nchatWdPick|wc-wd-pick/);
+  assert.doesNotMatch(composer, /nchatWd|wc-wd-pick/);
   const bindings = read('components/panels/chat-composer-bindings.js');
-  assert.doesNotMatch(bindings, /nchatWdPick|_changeConversationWorkspace/);
+  assert.doesNotMatch(bindings, /nchatWd|_changeConversationWorkspace/);
   const chat = read('components/panels/panels-chat.js');
-  assert.doesNotMatch(chat, /_changeConversationWorkspace/);
+  assert.doesNotMatch(chat, /nchatWd|_changeConversationWorkspace/);
   const css = read('components/panels/work-composer.css');
-  assert.doesNotMatch(css, /\.wc-wd-pick/);
-  assert.doesNotMatch(bindings, /querySelector\('#nchatWd'\)\.addEventListener/);
-  assert.match(composer, /id: 'nchatWd',[\s\S]{0,160}readOnly: true/);
+  assert.doesNotMatch(css, /nchatWd|\.wc-wd-pick/);
+  assert.match(read('components/panels/compose-surface.js'), /id: 'cpWorkspace',[\s\S]{0,160}popup: true/);
   assert.match(read('components/panels/panels-chat-chrome.js'), /data-chat-open-location/,
     'the independent header action still opens the existing directory');
 });

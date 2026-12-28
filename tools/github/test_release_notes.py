@@ -164,10 +164,13 @@ class NotesTests(unittest.TestCase):
         self.assertIn({'commit': 'd' * 40, 'reason': 'maintenance'}, result['omitted'])
         (self.root / notes.NAME).unlink()
         changes[-1]['files'].append('client/main.js')
+        changes.append({'commit': 'e' * 40, 'message': 'Private fixture', 'files': ['tools/example.py']})
         with patch.object(notes, 'git', return_value=self.ctx['commit']), \
                 patch.object(notes, 'previous', return_value=('v1.2.2', 'b' * 40)), \
                 patch.object(notes, 'evidence', return_value=changes), self.assertRaisesRegex(ValueError, 'omit code'):
             notes.generate(self.ctx, self.root / notes.NAME, self.root)
+        self.assertIn('d' * 40 + ' ' + 'e' * 40, self.logged.getvalue())
+        self.assertNotIn('Private fixture', self.logged.getvalue())
 
     def test_previous_uses_published_desktop_ancestor_not_source_hub_or_draft(self):
         def row(version, assets, **extra):
@@ -189,6 +192,14 @@ class NotesTests(unittest.TestCase):
         with patch.object(notes, 'api', return_value=releases), patch.object(notes, 'git', side_effect=rev_parse), \
                 patch.object(notes.subprocess, 'run', side_effect=ancestry):
             self.assertEqual(notes.previous({**self.ctx, 'version': '1.2.9'}, self.root), ('v1.2.2', 'b' * 40))
+
+    def test_reviewed_history_reads_only_uncovered_diffs_and_keeps_all_commit_ids(self):
+        known, extra = "a" * 40, "b" * 40
+        with patch.object(notes, "git", side_effect=[known + "\n" + extra, "client/main.js"]) as git:
+            rows = notes.evidence("base", "head", self.root, covered={known})
+        self.assertEqual(rows, [{"commit": known}, {"commit": extra, "files": ["client/main.js"]}])
+        self.assertEqual([call.args[0] for call in git.call_args_list], ["rev-list", "diff-tree"])
+        self.assertEqual(git.call_args.args[-1], extra)
 
     def test_merge_resolution_files_are_present_in_git_evidence(self):
         def git(*args):

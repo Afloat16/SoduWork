@@ -4,8 +4,20 @@
 <link rel="stylesheet" href="components/panels/work-composer.css">
 <link rel="stylesheet" href="components/panels/chat-session-controls.css">
 <link rel="stylesheet" href="components/panels/panels-chat.css">
-<style>*{box-sizing:border-box}body{margin:0;font:14px var(--font-ui);background:var(--bg-1);color:var(--ink)}main{height:100vh;max-width:850px;margin:auto;padding:24px;display:flex;flex-direction:column}.history{flex:1;line-height:1.8;padding:36px 12px}#old{margin:0}</style>
-</head><body><main><div class="history">请继续完善这个项目。<p>原有对话和文件会保留，可以在输入框右下角切换 Agent。</p></div><div id="nchatQueue"></div><div id="old"></div></main>
+<link rel="stylesheet" href="components/panels/chat-collaboration.css">
+<style>*{box-sizing:border-box}body{margin:0;font:14px var(--font-ui);background:var(--bg-1);color:var(--ink)}main{width:100%;max-width:850px;margin:auto}.history{line-height:1.8;padding:36px 12px}</style>
+</head><body class="nchat"><main class="nchat-main">
+  <div class="nchat-content-area">
+    <div class="nchat-scroll" id="nchatScroll">
+      <div class="history" id="nchatList">请继续完善这个项目。<p>原有对话和文件会保留，可以在输入框右下角切换 Agent。</p></div>
+    </div>
+    <div class="nchat-collab-slot"></div>
+  </div>
+  <div class="nchat-foot"><div class="nchat-footin"><div class="nchat-entry-dock">
+    <div id="nchatQueue"></div><div id="old"></div>
+  </div></div></div>
+</main>
+<script src="components/panels/chat-scroll-follow.js"></script>
 <script src="components/panels/agent-brand.js"></script>
 <script src="core/requirement-session-context.js"></script>
 <script src="core/locales/en-US.js"></script>
@@ -28,7 +40,6 @@ window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,runtimes,av
   selectAgent:async(ref,agentId)=>{calls.push({ref,agentId});if(switchGate)await switchGate;return fail?{ok:false,reason:'此 Agent 暂不可用'}:{ok:true,adapterId:agentId,displayName:runtimes.find(r=>r.id===agentId).displayName}},
   selectModel:async(ref,name)=>{calls.push({ref,name});return{ok:true,selection:{name,model:{id:name,label:'模型 '+name.toUpperCase()}}}}}};
 WorkComposer.upgradeChat(document.querySelector('#old'));
-document.querySelector('#nchatWdName').textContent='项目工作区';
 window.controls=ChatComposerControls.create(document.querySelector('main'),{state:()=>({...state,
   ...(window.boundTask ? {taskRuntime:RequirementSessionContext.executionRuntime(boundTask,'same-conversation',window.taskExecutions||[])} : {})}),say:text=>notices.push(text),
   runtimeSelected:r=>{state.adapterId=r.adapterId;state.displayName=r.displayName;controls.render()},

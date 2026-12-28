@@ -273,7 +273,11 @@ try {
   // The move dialog has no drop row either.
   const dialogMoved = await projectMember();
   await page.run(() => { document.querySelector('#wsSideScroll').scrollTop = document.querySelector('#wsSideScroll').scrollHeight; });
-  await page.run(id => { row(id).querySelector('.ws-chat-move').click(); document.querySelector('[data-move-to="recent"]').click(); }, dialogMoved);
+  await page.run(id => {
+    row(id).querySelector('.ws-chat-more').click();
+    row(id).querySelector('.ws-chat-move').click();
+    document.querySelector('[data-move-to="recent"]').click();
+  }, dialogMoved);
   await delay(400);
   assert.equal((await recentIds())[0], dialogMoved, 'the move dialog also places the conversation first');
   assert.equal(await inView(dialogMoved), true, 'a move from far down scrolls back to the conversation');
@@ -292,6 +296,13 @@ try {
   assert.equal(await inView(pinnedId), true, 'the restored conversation is scrolled into view');
   assert.equal(await page.run(() => window.toasts), 0, 'moves show no toast');
   report.cases.push('recent heading and move-dialog place conversations first; unpin restores relative order; all reveal the row; the heading drop marks the first slot; no toast');
+  await page.run(id => WorkspaceShell.captureChatSend(id)(), pinnedId);
+  assert.equal((await recentIds())[0], pinnedId, 'the next send supersedes the drop and menu positions');
+  await drag(dialogMoved, 'recent');
+  assert.equal((await recentIds())[0], dialogMoved);
+  await page.run(id => WorkspaceShell.captureChatSend(id)(), moved);
+  assert.deepEqual((await recentIds()).slice(0, 2), [moved, pinnedId]);
+  report.cases.push('Each new native drop takes effect once and the next turn restores send order');
   assert.deepEqual(page.takeRuntimeErrors(), []);
   report.ok = true;
 } catch (error) { report.error = error.stack; report.cause = String(error.cause || ''); report.browserLog = browserLog; report.runtimeErrors = page?.takeRuntimeErrors(); process.exitCode = 1; }

@@ -151,7 +151,7 @@
   }
 
   function create(ctx, {
-    _viewGuard, _sessionContext, _collabEntryStatus, _persistTaskBinding,
+    _viewGuard, _activateTaskPreview, _sessionContext, _collabEntryStatus, _persistTaskBinding,
     _bindCollaborationTask, _setCollabEntryStatus, _openTaskPicker, _openTask,
   }) {
     let dispatchUi = null;
@@ -314,10 +314,10 @@
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
         const ready = ctx._snap?.execution?.canContinueOnDevice
-          ? await ctx._ensure(ctx._sessionId, ctx._ref) : await ctx._ensure();
+          ? await _activateTaskPreview(guard => { current = guard; }) : await ctx._ensure();
         if (!current()) return false;
         current = _viewGuard();
-        if (!ready) throw new Error('当前会话还没有准备好');
+        if (!ready) throw new Error(ctx._snap?.historyRecovery?.reason || '当前会话还没有准备好');
         const verifyChoice = () => {
           if (bindingId || selection.controlled) return;
           if (selection.adapterId && selection.adapterId !== String(ctx._sessionOptions.adapterId || 'pi'))
@@ -332,7 +332,16 @@
             ctx._snap?.modelSelection) {
           config.modelProviderId = global.RequirementSessionContext.confirmedProvider(config.model, ctx._snap.modelSelection);
         }
-        if (!(await _persistTaskBinding(id, item.title)) || !current()) return false;
+        const bound = await _persistTaskBinding(id, item.title);
+        if (!current()) return false;
+        if (!bound) {
+          // The picker already linked this task on open. Release only its unsent
+          // queue entry for retry, preserving earlier tasks and newer turns.
+          const pending = opts.pickerEntry;
+          if (pending?.pendingSend && !pending.nativeTurn && ctx._collabTasks.get(id) === pending)
+            _setCollabEntryStatus(pending, 'failed', 'failed');
+          return false;
+        }
         verifyChoice();
         _bindCollaborationTask(id, item.title, { persist: false, taskMeta: item,
           projectId: item.projectId || '', repoId: item.repoId || '', queueMode: 'serial' });

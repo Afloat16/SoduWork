@@ -174,7 +174,7 @@ var _shapeRO=typeof ResizeObserver==='function'?new ResizeObserver(function(){_q
 var _observedInteractive=new Set();
 function _observeInteractive(){
   var next=new Set();
-  var sels=['#pet','#petUnreadBadge','.img-viewer','.ring-btn','.panel',
+  var sels=['#pet','#petUnreadBadge','#petActionBadge','.img-viewer','.ring-btn','.panel',
             '.dock-more','.edge-dock','.edge-dock .ed-grip','.edge-dock .ed-view',
             '.ctx-menu','.pet-bubble','.desk-toast'];
   for(var i=0;i<sels.length;i++){
@@ -206,12 +206,11 @@ _initMO();
 const interactiveEls=()=>{
   if(!_interactiveCacheDirty&&_interactiveCache)return _interactiveCache;
   const pet=document.getElementById('pet');
-  // The badge can sit outside the silhouette. During a drag the pet's
-  // painting tile already includes it and must not follow each pixel.
-  const badge=pet && !_dragMode ? document.getElementById('petUnreadBadge') : null;
+  // Badges can sit outside the silhouette. The drag tile already paints them.
+  const badges=pet && !_dragMode ? _petBadges() : [];
   _interactiveCache=[
     pet,
-    badge?.hidden ? null : badge,
+    ...badges,
     document.querySelector('.img-viewer.show'),   /* The image overlay needs a full-screen interactive region for close and open actions. */
     /* Register the overflow menu separately because it extends outside the dock. */
     document.querySelector('.dock-more.show'),
@@ -328,6 +327,10 @@ function _shapeEnvelope(el,r,settled){
   _shapeEnvelopes.set(el,next);
   return next;
 }
+function _petBadges(){
+  return [document.getElementById('petUnreadBadge'),document.getElementById('petActionBadge')]
+    .filter(badge=>badge&&!badge.hidden);
+}
 /* Exact visible pet and rail controls may win over a work window. Keep the
    legacy helper/IPC name; painting envelopes, rail gaps and feedback are not targets. */
 function _petPriorityRects(){
@@ -347,9 +350,10 @@ function _petPriorityRects(){
   const body=pet&&exact(pet);
   const bodyRects=body && globalThis.CompanionHost?.hitRects(body);
   const targets=body?[...(bodyRects||[body]),...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)]:[];
-  const badge=body && document.getElementById('petUnreadBadge');
-  const notice=badge && !badge.hidden && exact(badge);
-  if(notice)targets.unshift(notice);
+  if(body)targets.unshift(..._petBadges().map(exact).filter(Boolean));
+  const menu=document.querySelector('.ctx-menu.show.companion-context');
+  const menuRect=menu && exact(menu);
+  if(menuRect)targets.unshift(menuRect);
   targets.push(...Array.from(document.querySelectorAll('.edge-dock.show .ed-grip,.edge-dock.show .ed-view'),exact).filter(Boolean));
   return targets;
 }
@@ -358,7 +362,7 @@ function _petPriorityRects(){
 function _companionInputRects(el,rect){
   // The main process intersects priority targets with these input regions.
   // Retain the button itself, never its padded painting envelope.
-  if(el.id==='petUnreadBadge'){
+  if(el.id==='petUnreadBadge'||el.id==='petActionBadge'){
     if(el.hidden)return [];
     const {left:x,top:y,width,height}=rect || el.getBoundingClientRect();
     return [{x,y,width,height}];
@@ -371,10 +375,13 @@ function _companionInputRects(el,rect){
 function _syncOverlayShape(settled){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
   syncCompanionLayer();
-  const els=interactiveEls(),rects=[],visualRects=[];
+  const els=interactiveEls(),rects=[],visualRects=[],keyboardRects=[];
   for(let i=0;i<els.length;i++){
     const r=_shapeRect(els[i]);
     if(!r)continue;
+    // Only transient panels and menus need a key window on macOS. Never
+    // expand their keyboard area to the painting tile used during a drag.
+    if(els[i].matches?.('.img-viewer,.dock-more,.panel,.ctx-menu'))keyboardRects.push(r);
     const visual=_dragMode?_dragTile(els[i],r):_shapeEnvelope(els[i],r,settled);
     visualRects.push(visual);
     const bands=_companionInputRects(els[i]);
@@ -392,14 +399,14 @@ function _syncOverlayShape(settled){
   // While native capture owns input, only a changed tile or another visible
   // surface needs a report. Otherwise even a one-pixel move changes every band.
   const captured=_capturedOverlayDrag();
-  const regions=shapeKey(rects)+';'+shapeKey(visualRects);
+  const regions=shapeKey(rects)+';'+shapeKey(visualRects)+';'+shapeKey(keyboardRects);
   if(captured && regions===_lastShapeKey)return;
   const petPriorityRects=_petPriorityRects();
   const key=captured?regions:regions+';'+shapeKey(petPriorityRects);
   if(key===_lastShapeKey)return;
   _lastShapeKey=key;
   _lastShapeRects=rects;
-  soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects);
+  soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects,keyboardRects);
 }
 // Let the dock yield to the workspace without changing its saved visibility.
 if(IS_ELECTRON && window.soduWorkAPI?.onDockSuppression){

@@ -52,6 +52,18 @@ function metadata(file, bytes, digest, archive) {
           body = Object.fromEntries(['name', 'key', 'version', 'template', 'description', 'instructions']
             .map(key => [key, typeof parsed[key] === 'string' ? parsed[key].slice(0, 256) : '']));
           body.packageMembers = packageMembers(parsed.resources);
+          // Exclude display metadata from the page comparison. Store digests,
+          // never embedded bytes or application URLs, in discovery metadata.
+          if (parsed.template === 'app' && Array.isArray(parsed.ui?.contributions)) {
+            const sources = parsed.ui.contributions.flatMap(item => {
+              const source = item?.source;
+              return source ? [[source.type, source.entry, source.url]] : [];
+            });
+            body.pageDigest = revisionOf(sources);
+            body.embedded = Array.isArray(parsed.resources) ? parsed.resources.filter(item =>
+              typeof item?.content === 'string').map(item => [item.path,
+              hash(Buffer.from(item.content, item.encoding === 'base64' ? 'base64' : 'utf8'))]) : [];
+          }
           if (!archive && parsed.sharedMedia) {
             body.sharedMedia = require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia);
             body.packageMembers.push(...Object.keys(body.sharedMedia));
@@ -104,7 +116,12 @@ function revision(cwd, target, digest, body, at) {
       updatedAt = Math.max(updatedAt, Math.round(stat.mtimeMs), Math.round(stat.ctimeMs));
     } catch { signatures.push([name, 'unavailable']); }
   }
+  // Resource ordering and the choice of inline or loose storage are not
+  // content changes. Compare decoded bytes by path in both representations.
+  const content = body?.pageDigest && [...body.embedded, ...signatures.slice(1)]
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
   return { pluginRevision: revisionOf(signatures), pluginManifestDigest: digest,
+    ...(content ? { appContentRevision: revisionOf([body.pageDigest, ...content]) } : {}),
     pluginRevisionAt: updatedAt, looseResources: [...loose.values()] };
 }
 
@@ -159,6 +176,9 @@ function describe(cwd, file) {
 function withinSnapshot(file, snapshot) {
   const since = Number(snapshot && (snapshot.pluginSince ?? snapshot.since)) || 0;
   if (!since) return true;
+  // Editing a copied app can change only a declared resource. Only the
+  // original host-seeded manifest can use its resource time for discovery.
+  if (snapshot?.appEditDraft && file.path === snapshot.appEditDraft && file.pluginRevisionAt >= since) return true;
   // Match the output inventory's millisecond precision so an indexed boundary
   // draft cannot disappear before validation. Recheck the actual file time.
   try { return Math.round(fs.statSync(file.path).mtimeMs) >= since; } catch (_) { return false; }
@@ -206,13 +226,16 @@ function collect(cwd, snapshot) {
   if (cwd && typeof got.since === 'number' && Number.isFinite(got.since)) {
     for (const name of [...DRAFT_NAMES, 'plugin.json']) files.push({ path: path.join(cwd, name) });
   }
+  const edit = got.appEditDraft;
+  if (cwd && edit && path.dirname(path.dirname(edit)) === path.join(cwd, 'jiyong-development') &&
+      path.basename(edit) === DRAFT_NAME) files.push({ path: edit });
   const excluded = new Set(got.excludedDrafts);
   const found = new Map();
   if (cwd && got.truncated) collectOverflow(cwd, 0, files);
   for (const file of files) {
     const key = file && file.path ? path.resolve(file.path) : '';
     if (!key || excluded.has(key) || found.has(key)) continue;
-    const item = describe(cwd, file);
+    const item = describe(cwd, key === edit ? { path: key } : file);
     // Filesystem clocks can lag the conversation. Recheck the bytes against
     // the verified journal entry before admitting a backdated manifest.
     if (item && (withinSnapshot(item, got) ||
@@ -236,10 +259,11 @@ async function collectAsync(cwd, snapshot = {}) {
       indexed.set(path.resolve(file.path), file);
   }
   const files = [...indexed.values()].map(({ path, at, verifiedTurnHash }) => ({ path, at, verifiedTurnHash }));
-  if (!files.length && !snapshot.checkedRevisions?.size && !snapshot.truncated && snapshot.pluginSince === undefined &&
+  if (!files.length && !snapshot.appEditDraft && !snapshot.checkedRevisions?.size && !snapshot.truncated && snapshot.pluginSince === undefined &&
       Array.isArray(snapshot.files) && Number.isFinite(snapshot.since)) return [];
   const candidates = await require('../app-resource-cache.cjs').request({ action: 'draft-candidates', cwd,
-    snapshot: { files, since: snapshot.since, pluginSince: snapshot.pluginSince, truncated: snapshot.truncated,
+    snapshot: { files, since: snapshot.since, pluginSince: snapshot.pluginSince,
+      appEditDraft: snapshot.appEditDraft, truncated: snapshot.truncated,
       excludedDrafts: snapshot.excludedDrafts, checkedRevisions: snapshot.checkedRevisions } })
     .catch(error => { throw Object.assign(error, { retryable: true }); });
   return candidates.map(file => ({ ...indexed.get(file.path), ...file }));

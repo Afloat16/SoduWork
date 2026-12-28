@@ -3,7 +3,7 @@
 // Only prepare reusable inputs. Session creation, access checks, working directory
 // binding and model inference still belong to the user's actual request.
 function install({ app, auth, pi, session, resources, fetchModel = require('../pi-session/model-config').fetchModel }) {
-  let stopped = false, runnerReady = false, scheduled, retry;
+  let stopped = false, runnerReady = false, scheduled, retry, unsubscribe;
   let generation = 0, piOwner = '', runnerOwner = '';
 
   async function discover(identity, current, attempt = 0) {
@@ -13,6 +13,7 @@ function install({ app, auth, pi, session, resources, fetchModel = require('../p
     if (!result.ok || result.retryable) {
       if (attempt < 2) {
         retry = setTimeout(() => {
+          retry = null;
           if (current()) void discover(identity, current, attempt + 1).catch(() => {});
         }, [750, 3000][attempt]);
         retry.unref();
@@ -36,8 +37,9 @@ function install({ app, auth, pi, session, resources, fetchModel = require('../p
 
   function warm() {
     scheduled = null;
+    if (stopped) return;
     const owner = auth.localOwner(app);
-    if (!owner || stopped) return;
+    if (!owner) return;
     const id = auth.identity(app);
     const token = id && auth.session(app, id.hub, id.clientId);
     if (!token) return;
@@ -47,11 +49,13 @@ function install({ app, auth, pi, session, resources, fetchModel = require('../p
       piOwner = key;
       void pi.prewarm(app, identity, '').catch(() => {});
     }
-    if (!runnerReady || runnerOwner === key) return;
+    if (stopped || !runnerReady || runnerOwner === key) return;
+    clearTimeout(retry);
+    retry = null;
     runnerOwner = key;
     const epoch = ++generation;
     const signal = auth.lifetimeSignal(identity);
-    void discover(identity, () => epoch === generation && !signal.aborted).catch(() => {});
+    void discover(identity, () => !stopped && epoch === generation && !signal.aborted).catch(() => {});
   }
 
   // Session issuance can precede completion of login. Reread the active owner
@@ -62,6 +66,7 @@ function install({ app, auth, pi, session, resources, fetchModel = require('../p
   function cancel() {
     ++generation;
     clearTimeout(retry);
+    retry = null;
     clearImmediate(scheduled);
     scheduled = null;
     runnerOwner = '';
@@ -71,14 +76,27 @@ function install({ app, auth, pi, session, resources, fetchModel = require('../p
     piOwner = '';
     runnerReady = false;
   }
-  const unsubscribe = auth.onSessionIssued(schedule);
-  app.once('before-quit', () => { stopped = true; reset(); unsubscribe(); });
-  void pi.loadSdk(app).catch(() => {});
-  void resources().then(options => !stopped && pi.prewarmResources(app, options)).catch(() => {});
-  void auth.authenticatedIdentity(app).then(schedule).catch(() => {});
+  function dispose() {
+    if (stopped) return;
+    stopped = true;
+    reset();
+    app.removeListener('before-quit', dispose);
+    unsubscribe?.();
+    unsubscribe = null;
+  }
+  try {
+    unsubscribe = auth.onSessionIssued(schedule);
+    app.once('before-quit', dispose);
+    void pi.loadSdk(app).catch(() => {});
+    void resources().then(options => !stopped && pi.prewarmResources(app, options)).catch(() => {});
+    void auth.authenticatedIdentity(app).then(schedule).catch(() => {});
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 
   return {
-    reset,
+    reset, dispose,
     refresh() { cancel(); piOwner = ''; schedule(); },
     runnerStarted() {
       if (stopped) return;

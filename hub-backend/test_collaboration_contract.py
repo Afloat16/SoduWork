@@ -42,6 +42,7 @@ class DispatchChoiceTests(unittest.TestCase):
 
     def test_requirement_task_accepts_public_execution_configuration(self):
         value = TaskCreate.model_validate({
+            "title": "Verify the assigned execution configuration",
             "workRouting": {"executionContext": {"strategy": "direct", "agent": {"id": "local:pi"}, "apiKey": "redacted-test"}},
         })
         saved = public(value.workRouting["executionContext"])

@@ -8,7 +8,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
-async function create({ row, read, readWindow, initialLimit, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
+async function create({ row, read, readWindow, initialLimit, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, ownerHistoryPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, canForkOnDevice = false, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -19,12 +19,14 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     displayName: (adapterId === row.adapterId && row.displayName) ||
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
     modelSelection: choice?.name ? { name: choice.name, ...(choice.providerId ? { providerId: choice.providerId } : {}), model: { id: choice.name, label: choice.label,
-      ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
+      ...(choice.unavailable ? { unavailable: true } : {}), ...(choice.missing ? { missing: true } : {}) } } : {},
     ...(choice?.reasoningEffort ? { thinking: { level: choice.reasoningEffort } } : {}),
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true,
       ...(canForkOnDevice ? { canForkOnDevice: true } : {}), ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),
+      ...(ownerHistoryPreview ? { ownerHistoryPreview: true } : {}),
+      ...(choice?.legacyAccess ? { legacyAccess: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
   if (historyPreview && previewReasonCode) value.historyRecovery = {
@@ -34,7 +36,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     pendingUserDigest: pendingUserTail.marker.digest,
     reason: '发送未确认' };
   else if (value.execution.canContinueOnDevice && retiredTools) value.historyRecovery = {
-    mode: 'device-history', reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT', reason: '早先执行已结束，部分工具的结果未确认。可以发送新消息。' };
+    mode: 'device-history', reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT', reason: '部分工具的执行结果未确认。可以继续发送消息，重试前请先核对已有成果。' };
   else if (unconfirmedUserTail) value.historyRecovery = { mode: 'device-history', incomplete: true,
     reasonCode: 'HISTORY_UNCONFIRMED_USER_TAIL', reason: '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。' };
   else if (['missing', 'partial', 'unresolved-tools'].includes(row.historyContentState)) value.historyRecovery = {
@@ -57,7 +59,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
       const evicted = [];
       const old = messages.get(entry.index);
       if (old?.historyDisplayTruncated && item.delta === true) return evicted;
-      const input = { ...item, id: entry.id, done: true,
+      const input = { ...item, id: entry.id, done: !displayOptions.wholeNativeMessage || item.done !== false,
         text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' };
       if (deriveInputRefs && input.role === 'user' && Array.isArray(input.attachments)) {
         input.attachments = input.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
@@ -159,6 +161,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     const result = output.snapshot(page.end, page.pageRevision);
     if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
     if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
+    else delete result.turnMetrics;
     return result;
   }
   async function loadHistory(options = {}) {

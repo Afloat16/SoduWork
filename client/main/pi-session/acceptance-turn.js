@@ -165,6 +165,9 @@ function reportOf(file, criteria, choices = [], deliveryIds = [], fixedAttachmen
     if (report.verdict === 'approve' && report.checks.some(c => c.result !== 'pass')) throw Error();
     return evidenceRefs.normalizeReport(report, { options: choices, attachmentIds: fixedAttachmentIds, deliveryIds });
   } catch (error) {
+    if (error?.code === 'ENOENT')
+      throw Object.assign(Error('验收报告未写入指定路径，请按自动验收提示中的唯一报告路径重试。'),
+        { code: 'ACCEPTANCE_REPORT_MISSING' });
     if (error?.code === 'INVALID_ACCEPTANCE_EVIDENCE_REF') throw error;
     throw Error('没有取得完整有效的验收报告，需求仍待验收。请重试分析或使用手动验收。');
   }
@@ -323,12 +326,15 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       checks: criteria.map(c => ({ criterion: c.id, result: 'pass 或 fail', evidence: '文件名、位置、实际检查结果或缺失证据' })) };
     if (refOptions.length) {
       lines.push('可选 evidenceRefs（内部版本引用）：\n' + compactLines(refOptions.map(item => JSON.stringify(item)), 10000, 'evidence references'),
-        '实际核验后可在相应检查项的 evidenceRefs 数组复制上述完整 kind、ref、fingerprint 对象，并可加不超过 1000 字的 note；不要填附件 ID 字符串，不要猜测编号或指纹，也不要增加其他字段。每项最多 20 条，整份报告最多 200 条。下面仅示范对象格式，不表示每项标准都应引用这条证据；只引用实际核验且相关的证据，无需引用时可省略该字段或填 []。引用只用于定位固定版本，不能替代实际读取核验；evidence 文本仍必填。');
+        '实际核验后可在相应检查项的 evidenceRefs 数组复制上述完整 kind、ref、fingerprint 对象，并可加不超过 1000 字的 note；不要填附件 ID 字符串，不要猜测编号或指纹，不要给 ref 增加 artifact: 前缀或 :files 后缀，也不要增加其他字段。每项最多 20 条，整份报告最多 200 条。下面仅示范对象格式，不表示每项标准都应引用这条证据；只引用实际核验且相关的证据，无需引用时可省略该字段或填 []。引用只用于定位固定版本，不能替代实际读取核验；evidence 文本仍必填。');
       example.checks[0].evidenceRefs = [{ ...refOptions[0] }];
     }
     lines.push('本轮已授权自动验收。可使用已选插件协助分析；不得直接调用任务状态或审批接口。',
       '全部标准满足才选择 approve；任一不满足或无法证实选择 reject，并在 evidence 写明可复核依据。',
-      '完成后将下列结构的 UTF-8 JSON 写入 ' + JSON.stringify(reportPath) + '，每条标准恰好一项：\n' + render(example),
+      '唯一验收报告路径是 ' + JSON.stringify(reportPath) + '。必须逐字符使用这个完整绝对路径写入报告，禁止从附件路径、.soduwork-inputs 或其他 chat-* 目录推导路径，也禁止自行生成报告文件名。',
+      ...((runtime.handle.adapterId || 'pi') === 'pi' ? ['请用 write 工具写入报告、read 工具读回，不要用 Shell 命令或脚本改写报告。'] : []),
+      '完成后将下列结构的 UTF-8 JSON 写入上述唯一路径，每条标准恰好一项：\n' + render(example),
+      '写入后必须从上述唯一路径读回，确认文件存在且是可解析的 UTF-8 JSON，再结束本轮。',
       '会话完成后 SoduWork 将重新校验权限与版本，并依报告提交验收。当前回复只能说明核验建议，不得声称验收已提交或需求已完成；最终状态以随后返回的验收确认卡为准。');
     result.reportPath = reportPath;
     let submitted = false, pending, acknowledged;

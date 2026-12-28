@@ -3,7 +3,7 @@
 (function (global) {
   'use strict';
   const ATTRS = ['placeholder', 'title', 'aria-label', 'aria-description', 'aria-valuetext', 'alt', 'data-tooltip'];
-  const CONTENT = '[data-user-content],[data-message-content],[translate="no"],[contenteditable]:not([contenteditable="false"]),.nmd,.nline,.nuser-text,.nuser-full,.nuser-long>summary>span,.nuser-criteria ul,.nthink-body,.nmessage-plugin,.d2h-wrapper,.nd-l,.ntool-result,.dks-message,.chat-message,.user-message,.assistant-message,.tt-ctitle,.tt-csub,.ib-title,.task-title,.task-name,.project-name,.chat-title,.nchat-title,.ws-chat-title';
+  const CONTENT = '[data-user-content],[data-message-content],[translate="no"],[contenteditable]:not([contenteditable="false"]),.nmd,.nline,.nuser-text,.nuser-full,.nuser-long>summary>span,.nuser-criteria ul,.nthink-body,.nmessage-plugin,.ntool-result,.dks-message,.chat-message,.user-message,.assistant-message,.ib-title,.task-title,.task-name,.project-name,.chat-title,.nchat-title,.ws-chat-title';
   function createAdapter({ document: doc, translate, locale, onMissing, localizeKeyed }) {
     const texts = new WeakMap(), attributes = new WeakMap();
     let observer;

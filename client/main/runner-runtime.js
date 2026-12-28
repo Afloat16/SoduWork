@@ -142,28 +142,36 @@ function _configPath(app) {
   return path.join(_dir(app), 'config.json');
 }
 
-function _writeConfig(app, encoded) {
+function _persistConfig(app, encoded, encodedFile) {
   const dir = _dir(app);
   const file = _configPath(app);
-  const next = file + '.next';
+  // Compare the actual file, not _lastConfig: a heartbeat must still repair
+  // deleted files, legacy credentials and externally changed permissions.
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const singleFile = stat?.isFile() && stat.nlink === 1;
+  if (encodedFile === encoded && singleFile && (process.platform === 'win32' ||
+      (stat.uid === process.getuid() && (stat.mode & 0o777) === 0o600))) return;
+  const next = file + '.next-' + crypto.randomUUID();
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(next, encoded, { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(next, encoded, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   try { fs.renameSync(next, file); }
   catch (e) {
-    /* Use copying when managed filesystems reject same-directory rename with EXDEV. */
-    if (e && e.code === 'EXDEV') {
-      fs.copyFileSync(next, file);
-      fs.rmSync(next, { force: true });
-    } else {
-      try { fs.unlinkSync(next); } catch (_) {}
-      throw e;
-    }
+    try {
+      /* Use copying when managed filesystems reject same-directory rename with EXDEV. */
+      if (e && e.code === 'EXDEV') {
+        if (stat && !singleFile) fs.unlinkSync(file);
+        fs.copyFileSync(next, file, singleFile ? 0 : fs.constants.COPYFILE_EXCL);
+        if (process.platform !== 'win32') fs.chmodSync(file, 0o600);
+      } else throw e;
+    } finally { fs.rmSync(next, { force: true }); }
   }
 }
 
-function _rawConfig(app) {
-  try { return JSON.parse(fs.readFileSync(_configPath(app), 'utf8')) || {}; }
-  catch (e) { return {}; }
+function _configSnapshot(app) {
+  try {
+    const encoded = fs.readFileSync(_configPath(app), 'utf8');
+    return { raw: JSON.parse(encoded) || {}, encoded };
+  } catch (e) { return { raw: {} }; }
 }
 
 function _grants(value) {
@@ -173,7 +181,7 @@ function _grants(value) {
 }
 
 function capabilityGrants(app) {
-  return _grants(_migrateRaw(_rawConfig(app)).capabilityGrants);
+  return _grants(_migrateRaw(_configSnapshot(app).raw).capabilityGrants);
 }
 
 function _migrateRaw(value) {
@@ -330,9 +338,7 @@ function _readConfig(app) {
      * Persist configuration migrations before spawning Runner. Updating only memory can let it
      * register stale settings while later comparisons incorrectly suppress restart.
      */
-    if (JSON.stringify(raw) !== encoded) {
-      _writeConfig(app, encoded);
-    }
+    _persistConfig(app, encoded, encodedFile);
     return clean;
   }
   catch (e) { _lastError = String(e && e.message || e); return null; }
@@ -612,7 +618,7 @@ function pauseForHubChange() {
 
 function _applyConfig(app, raw) {
   try {
-    const saved = _rawConfig(app);
+    const { raw: saved, encoded: encodedFile } = _configSnapshot(app);
     const merged = _mergeRaw(_migrateRaw(saved), raw);
     const id = _identityOf
       ? _identityOf(app, merged && merged.hub, merged && merged.clientId) : null;
@@ -622,7 +628,7 @@ function _applyConfig(app, raw) {
     const cfg = _clean(merged, path.join(_dir(app), 'data'), id);
     _prepareWorkRoot(cfg.workRoot);
     const encoded = _encodeConfig(cfg);
-    _writeConfig(app, encoded);
+    _persistConfig(app, encoded, encodedFile);
     _wanted = true;
     if (encoded !== _lastConfig || (_proc && _processCredential !== _credentialFingerprint(cfg))) {
       _lastConfig = encoded;
@@ -677,7 +683,7 @@ function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf
         : await dialog.showMessageBox(require("./native-locale.cjs").dialogOptions(options));
       if (!choice || choice.response !== 1) return { ok: false, canceled: true };
     }
-    const raw = _rawConfig(app);
+    const { raw } = _configSnapshot(app);
     if (!raw.hub || !raw.clientId) {
       return { ok: false, error: '本机 Runner 还没有连接企业后台' };
     }

@@ -1,7 +1,4 @@
 .idp-page { color: var(--ink); }
-/* Keep the empty and configured states on the same readable measure as the
-   other admin directory pages when the shell grows beyond desktop width. */
-.app .content > .idp-page { width: 100%; max-width: 1180px; margin-inline: auto; }
 .idp-list { display: flex; min-width: 0; flex-direction: column; gap: 10px; }
 .idp-row {
   display: grid;

@@ -27,16 +27,12 @@ app.whenReady().then(async()=>{
     '<main style="padding:48px"><h2>需求执行位置回归</h2><p>隔离检查，不调用模型</p><div id="composer"></div></main>');
   win=new BrowserWindow({show:false,width:1200,height:600,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
   await win.loadFile(html);
-  for(const name of ['work-composer.js','chat-session-controls.js','chat-cloud-handoff.js'])
+  for(const name of ['work-composer.js','chat-session-controls.js','chat-cloud-handoff.js','panels-chat-chrome.js'])
     await js(fs.readFileSync(path.join(client,'components/panels',name),'utf8'));
   const source=fs.readFileSync(path.join(client,'components/panels/panels-chat.js'),'utf8'),start=source.indexOf('  function _paintBar()');
   await js(`window.global=window;window._snap={};window._wd={};window._mode='full';window._sessionCaps=[];
     window.SoduWorkAPI={taskStorageKey:()=> 'isolated-owner'};
-    document.querySelector('#composer').innerHTML=WorkComposer.html({className:'nbox',inputId:'nchatInput',sendId:'nchatSend',
-      tools:WorkComposer.executionMode('data-chat-execution'),context:'<div class="wc-context" id="nchatContext">'+
-      WorkComposer.contextButton({id:'nchatMode',valueId:'nchatModeName',icon:'shield',label:'权限',value:'兼容权限',popup:true,chevron:false})+
-      WorkComposer.contextButton({id:'nchatWd',valueId:'nchatWdName',icon:'folder',label:'工作位置',value:'工作区'})+'</div>'});
-    window.root=document.querySelector('.work-composer');
+    window.root=WorkComposer.upgradeChat(document.querySelector('#composer'));
     window._composerControls=ChatSessionControls.create(root,{state:()=>({..._snap,ref:'view',mode:_mode})});
     ${source.slice(start,source.indexOf('  function _thinkingStatusHtml',start))}
     window.paint=_paintBar;void 0;`);
@@ -59,12 +55,12 @@ app.whenReady().then(async()=>{
     await js(`window._snap=${JSON.stringify(reply.snapshot)};window._wd=${JSON.stringify({dir:reply.cwd,name:reply.workspaceName})};
       paint();ChatCloudHandoff.sync(root,_snap,{ref:'view'});void 0;`);
     const actual=await js(`({location:root.querySelector('[data-execution-menu]').dataset.location,
-      permission:document.querySelector('#nchatModeName').textContent,workspace:document.querySelector('#nchatWdName').textContent,
-      hint:document.querySelector('#nchatWd').title,disabled:document.querySelector('#nchatMode').disabled})`);
+      permission:document.querySelector('#nchatModeName').textContent,workspace:ChatChrome.workspace.name,
+      dir:ChatChrome.workspace.dir,hasFolder:!!root.querySelector('#nchatWd'),disabled:document.querySelector('#nchatMode').disabled})`);
     assert.equal(actual.location,personal?'local':'cloud');
     assert.equal(actual.permission,personal?'电脑权限':'云端权限');
     assert.equal(actual.workspace,personal?'电脑成果':'云端成果');
-    assert.equal(actual.disabled,true);assert.equal(actual.hint,reply.cwd || actual.workspace);assert.doesNotMatch(actual.hint,/点击打开/);
+    assert.equal(actual.disabled,true);assert.equal(actual.dir,reply.cwd);assert.equal(actual.hasFolder,false);
     await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
     fs.writeFileSync(path.join(out,personal?'personal-pc.png':'cloud.png'),(await win.webContents.capturePage()).toPNG());
     report.cases.push({name:personal?'personal PC retains its own classification':'cloud execution ignores requesting mobile owner',ok:true,...actual});
@@ -72,8 +68,7 @@ app.whenReady().then(async()=>{
   }
   await js(`window._snap={};window._wd={dir:'C:/original-work',name:'Original workspace'};paint();
     ChatCloudHandoff.sync(root,_snap,{ref:'view'});void 0;`);
-  assert.equal(await js("document.querySelector('#nchatWdName').textContent"),'Original workspace');
-  assert.equal(await js("document.querySelector('#nchatWd').title"),'C:/original-work');
+  assert.deepEqual(await js('ChatChrome.workspace'),{dir:'C:/original-work',name:'Original workspace'});
   report.cases.push({name:'ordinary local workspace remains unchanged',ok:true});report.ok=true;
 }).catch(error=>{report.error=error.stack;}).finally(async()=>{
   for(const view of views)await view.close();win?.destroy();

@@ -176,6 +176,35 @@ test('explicit device pairing copies only to the clipboard for the current deskt
   assert.equal(requests.length, beforeRetry);
 });
 
+test('a rejected login still allows pairing and explicit retry unless the user signed out', async t => {
+  const f = accountTransitionFixture(t, { copyText() {} });
+  const frame = {}, event = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href } };
+  let paired = false;
+  t.mock.method(global, 'fetch', async url => {
+    if (url.endsWith('/login/password')) return { ok: false, status: 401, text: async () => '{}' };
+    if (url.endsWith('/logout')) return f.response({ ok: true });
+    if (url.endsWith('?pairing=true')) return f.response({ pairingToken: 'fixture-pairing-code' });
+    return paired ? f.session('paired') : f.enrolled();
+  });
+  const { clientId } = await f.invoke('bootstrap');
+  const tryPairing = async () => {
+    paired = false;
+    const result = await f.handlers.get('device-account-action')({}, {
+      hub: f.hub, action: 'password', email: 'fixture@example.test', password: 'incorrect',
+    });
+    assert.equal(result.status, 401);
+    const copy = f.handlers.get('device-auth-copy-pairing');
+    assert.deepEqual(await copy(event, { hub: f.hub, clientId, userId: '' }), { ok: true });
+    paired = true;
+    assert.equal((await f.invoke('bootstrap')).activationRequired, true);
+    return f.invoke('bootstrap', { recheckAuth: true });
+  };
+  assert.equal((await tryPairing()).session, 'paired');
+  assert.equal((await f.invoke('logout')).ok, true);
+  assert.equal((await tryPairing()).activationRequired, true);
+});
+
 test('auto sign-in is scoped to a Hub and manual sign-in lasts for this desktop process', async t => {
   const f = accountTransitionFixture(t);
   const otherHub = 'https://auto-login.fixture.invalid';
@@ -218,6 +247,45 @@ test('auto sign-in is scoped to a Hub and manual sign-in lasts for this desktop 
   assert.equal(signedOut.identity(f.app), null);
 });
 
+test('default login replaces a manual-only preference and restores only the last signed-in account', async t => {
+  const f = accountTransitionFixture(t);
+  const restart = () => {
+    delete require.cache[require.resolve('../main/device-auth')];
+    require('../main/device-auth').install(f);
+    return f.invoke('bootstrap', { recheckAuth: true });
+  };
+  let owner = 'first', requests = 0;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    requests++;
+    const body = JSON.parse(options.body);
+    assert.equal(Object.hasOwn(body, 'autoLogin'), false);
+    if (url.endsWith('/client-auth/logout')) return f.response({ ok: true });
+    const restore = url.endsWith('/clients/enroll');
+    if (restore) assert.equal(Object.hasOwn(body, 'password'), false);
+    return f.response({ session: (restore ? 'renew-' : 'login-') + owner, user: { id: owner }, expiresIn: 300 });
+  });
+  await f.login({ autoLogin: false });
+  assert.equal((await restart()).activationRequired, true);
+  assert.equal((await f.login()).session, 'login-first');
+  assert.equal((await restart()).session, 'renew-first');
+  assert.equal((await f.invoke('logout')).ok, true);
+  const before = requests;
+  assert.equal((await restart()).activationRequired, true);
+  assert.equal(requests, before, 'sign-out must survive restart even if the Hub still knows the device');
+
+  owner = 'second';
+  const result = await f.handlers.get('device-account-action')({}, {
+    hub: f.hub, action: 'password', email: 'second@example.test', password: 'fixture-only',
+  });
+  assert.equal(result.session, 'login-second');
+  assert.equal((await restart()).session, 'renew-second');
+  const saved = fs.readFileSync(path.join(f.root, 'device-auth.json'), 'utf8');
+  assert.equal(Object.values(JSON.parse(saved).profiles)[0].autoLoginAccountId, 'second');
+  assert.doesNotMatch(saved, /fixture-only|login-second|renew-second/);
+  owner = 'first';
+  assert.equal((await restart()).activationRequired, true, 'a server-side rebind cannot switch accounts');
+});
+
 test('automatic restore rejects a device rebound to a different Hub account', async t => {
   const f = accountTransitionFixture(t);
   let owner = 'original-account', calls = 0;
@@ -257,7 +325,9 @@ test('a preference write failure after Hub login cannot enable automatic sign-in
   const failed = await f.login({ autoLogin: false });
   assert.equal(failed.ok, false);
   assert.equal(f.deviceAuth.session(f.app), '');
-  assert.equal(Object.values(JSON.parse(fs.readFileSync(accountFile)).profiles)[0].signedOut, true);
+  const profile = Object.values(JSON.parse(fs.readFileSync(accountFile)).profiles)[0];
+  assert.equal(profile.autoLoginAccountId, '', 'an interrupted login must remain manual-only');
+  assert.equal(f.deviceAuth.identity(f.app), null);
   const modulePath = require.resolve('../main/device-auth');
   delete require.cache[modulePath];
   const fresh = require(modulePath);

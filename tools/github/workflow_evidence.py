@@ -28,24 +28,52 @@ def green_jobs(run):
     return {name for name, result in latest.items() if result == "success"}
 
 
+class SourceChecksBlocked(Exception):
+    """The selected push owns these checks. Retry it instead of duplicating its matrix."""
+
+
+def read_push_result(load, url):
+    # Once a trusted push is running, a transient API failure should not start a second matrix.
+    for delay in (5, 10, None):
+        try:
+            return load()
+        except (OSError, RuntimeError) as error:
+            if delay is None:
+                raise SourceChecksBlocked(f"Cannot read source checks at {url}. Retry this job.") from error
+            print(f"Could not read {url}. Retrying in {delay} seconds.", flush=True)
+            time.sleep(delay)
+
+
 def reusable_source():
     query = urlencode({"event": "push", "branch": os.environ["GITHUB_REF_NAME"],
                        "head_sha": os.environ["GITHUB_SHA"], "per_page": 1})
     try:
         runs = api("/actions/workflows/ci.yml/runs?" + query)["workflow_runs"]
-        if not runs:
+        if not runs or not trusted(runs[0], "ci.yml", "push"):
             return False
         run = runs[0]
-        deadline = time.monotonic() + 30 * 60
-        while (trusted(run, "ci.yml", "push") and run["conclusion"] is None and
-               run.get("status") == "in_progress" and time.monotonic() < deadline):
-            print(f"Waiting for source checks in run {run['id']}", flush=True)
+        run_id = run["id"]
+        url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
+        deadline = time.monotonic() + 55 * 60
+        while run["conclusion"] is None and run.get("status") in {
+                "requested", "waiting", "pending", "queued", "in_progress"}:
+            if time.monotonic() >= deadline:
+                raise SourceChecksBlocked(f"Source checks still pending at {url}. Retry this job after they pass.")
+            print(f"Waiting for source checks at {url}", flush=True)
             time.sleep(30)
-            run = api(f"/actions/runs/{run['id']}")
-        return (trusted(run, "ci.yml", "push") and run["conclusion"] == "success"
-                and {"Full source checks", "Push checks verdict"} <= green_jobs(run))
+            run = read_push_result(lambda: api(f"/actions/runs/{run_id}"), url)
+            if run["id"] != run_id or not trusted(run, "ci.yml", "push"):
+                return False
+        if run["conclusion"] in {"failure", "timed_out", "action_required"}:
+            raise SourceChecksBlocked(f"Source checks failed at {url}. Resolve them before retrying this job.")
+        if (run["conclusion"] == "success"
+                and {"Full source checks", "Push checks verdict"} <= read_push_result(lambda: green_jobs(run), url)):
+            print(f"Reusing full source checks from {url}", flush=True)
+            return True
     except (RuntimeError, OSError, KeyError, TypeError, ValueError):
-        return False
+        # No trustworthy evidence. The caller must run the entire source suite.
+        print("Could not verify push evidence. Running full source checks.", flush=True)
+    return False
 
 
 def production_targets(run_id, label):

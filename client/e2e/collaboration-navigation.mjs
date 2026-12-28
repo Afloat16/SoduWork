@@ -58,12 +58,11 @@ try {
   assert.equal(await p.run(() => document.querySelectorAll('[data-rail-menu="more"], #wsMine').length), 0);
   await click('#wsRailMine');
   await p.waitFor(() => document.querySelector('#workspaceShell')?.dataset.mode === 'settings', null, 10000);
-  assert.equal((await navigation()).flatMap(group => group.entries).some(entry => entry.key === 'briefs'), false);
   assert.ok((await navigation()).every(group => group.entries.length > 0));
   await screenshot('mine');
   await click('#wsBack');
   await p.waitFor(() => document.querySelector('#workspaceShell')?.dataset.view === 'history', null, 10000);
-  report.checks.push('AI Team, Team and Briefs menus hidden; no empty groups; return home restores requirements');
+  report.checks.push('Only requirements in collaboration, no empty groups, return home restores requirements');
   await p.call('Page.reload', { ignoreCache: true });
   await p.waitFor(() => window.SoduWorkAPI?.online && document.querySelector('#wsNav [data-view="history"]'), null, 30000);
   assert.deepEqual((await navigation()).find(group => group.label === '协作').entries, expected);

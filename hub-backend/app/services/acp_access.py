@@ -1,10 +1,11 @@
 """Access-policy implementation in the trusted ACP subprocess bridge."""
 from __future__ import annotations
 
-import http.client
 import hashlib
+import http.client
 import json
 import os
+import re
 import uuid
 from urllib.parse import urlsplit
 
@@ -21,6 +22,30 @@ class AccessError(RuntimeError):
 
 
 _COPILOT_MODE = "https://agentclientprotocol.com/protocol/session-modes#"
+
+
+def _question_parts(call: dict) -> list[str]:
+    content = call.get("content")
+    if not isinstance(content, list):
+        return []
+    return [item["content"]["text"] for item in content
+            if isinstance(item, dict) and item.get("type") == "content"
+            and isinstance(item.get("content"), dict) and item["content"].get("type") == "text"
+            and isinstance(item["content"].get("text"), str)]
+
+
+# Some adapters encode approval scope in an ID or a localized label even
+# for allow_once. Match complete English actions so "Acceptance tests" is
+# still an answer. Japanese and Korean often attach the scope to the action.
+_APPROVAL_CHOICE = re.compile(
+    r"(?<![a-z])(?:always)?(?:allow|approve|accept|grant|reject|deny|permit)"
+    r"(?:once|always|all|(?:for)?(?:this)?session)?(?![a-z])"
+    r"|允许|批准|授权|拒绝|同意|許可|承認|拒否|허용|승인|거부|거절")
+
+
+def _approval_choice(value: str) -> bool:
+    key = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", value.strip()).casefold()
+    return key in {"once", "always", "session"} or _APPROVAL_CHOICE.search(key) is not None
 
 
 def _verified_option(bridge, session, key, value, *, expected_mode=None):
@@ -283,17 +308,51 @@ class BridgeAccess:
         # or safely support a reusable grant. grantRoot is a scope, not a file.
         return "native.tool", "", arguments, False
 
+    def has_question_choices(self, params: dict) -> bool:
+        """Recognize an answer envelope after validation of unique ACP option IDs."""
+        call = params.get("toolCall") or {}
+        if call.get("title") != "AskUserQuestion":
+            return False
+        options = params["options"]
+        if self.agent_name == "kimi":
+            # Kimi also sends a canonical gate for running the same-named tool.
+            return {item["optionId"]: item.get("kind") for item in options} != {
+                "approve_once": "allow_once", "approve_always": "allow_always", "reject": "reject_once"}
+
+        # Other ACP adapters have no dedicated question discriminator. Exclude
+        # execution context even when the request omits a live tool's kind.
+        call_id = call.get("toolCallId")
+        meta = params.get("_meta")
+        if (not isinstance(call_id, str) or not call_id.strip()
+                or isinstance(meta, dict) and meta.get("codex")):
+            return False
+        cached = self.native_calls.get(call_id, ({}, 0))[0]
+        for source in (call, cached):
+            tool_meta = source.get("_meta")
+            if (source.get("kind", "other") != "other" or source.get("locations")
+                    or source.get("rawInput") not in (None, {})
+                    or source.get("title", "AskUserQuestion") != "AskUserQuestion"
+                    or isinstance(tool_meta, dict) and any(tool_meta.get(key) not in (None, "AskUserQuestion")
+                        for key in ("toolName", "codebuddy.ai/toolName"))):
+                return False
+        parts = _question_parts(call)
+        if not parts or len(parts) != len(call["content"]) or not any(part.strip() for part in parts):
+            return False
+        labels = set()
+        for option in options:
+            name = option.get("name")
+            if (option.get("kind") != "allow_once" or not isinstance(name, str)
+                    or not name.strip() or len(name) > 4000
+                    or _approval_choice(option["optionId"]) or _approval_choice(name)):
+                return False
+            labels.add(name.strip().casefold())
+        return len(labels) == len(options)
+
     def native_question(self, params: dict) -> str | None:
         if not self.enabled:
             return None
         call = params.get("toolCall") or {}
-        # Kimi's ACP fallback carries the question in text content and encodes
-        # each answer as an allow_once option. Never reduce this to a boolean.
-        title = "\n".join(item["content"]["text"] for item in call.get("content", [])
-                          if isinstance(item, dict) and item.get("type") == "content"
-                          and isinstance(item.get("content"), dict)
-                          and item["content"].get("type") == "text"
-                          and isinstance(item["content"].get("text"), str))
+        title = "\n".join(_question_parts(call))
         options = params.get("options")
         response = self.call("/request", {
             "action": "native.question", "operationId": str(call.get("toolCallId") or ""),

@@ -32,12 +32,13 @@ function fixture(t) {
       return { accepted: true, completion: Promise.resolve({ ok: true }) };
     } };
   const modules = {
+    '../access-control/preferences': { isTrusted: event => event?.sender === handle.attachedWindow.webContents },
     '../conversation/device-local-continuation.cjs': require('../main/conversation/device-local-continuation.cjs'),
     '../requirement-diagnostics.cjs': require('../main/requirement-diagnostics.cjs'),
     '../device-auth-request': require('../main/device-auth-request'),
     './skill-turn': require('../main/pi-session/skill-turn'),
     './creation-turn.cjs': require('../main/pi-session/creation-turn.cjs'),
-    '../conversation/requirement-context': require('../main/conversation/requirement-context'),
+    '../conversation/requirement-context': { ...require('../main/conversation/requirement-context'), cachedIdentity: () => identity },
     '../conversation/acceptance-session': require('../main/conversation/acceptance-session'),
     './app-mcp-grant.cjs': { nativePluginId: () => '', guardSend() {} },
     '../app-conversation-connection.cjs': { association: () => '' },
@@ -51,7 +52,7 @@ function fixture(t) {
     firstTurnTitle: { prepare: () => null, accepted() {} },
     taskInput: { request: async () => task, prepare: async (owner, id, chat, submission, text, requested, runtime) => {
       calls.push('prepared');
-      return require('../main/pi-session/acceptance-turn').prepare({ identity: owner, taskId: id,
+      return require('../main/pi-session/acceptance-turn').prepare({ identity: owner, taskId: id, turnId: submission,
         instruction: text, requested, runtime, request: async () => context });
     } },
     attachments: { stage: async () => ({ files: [], warnings: [] }) },
@@ -76,12 +77,64 @@ function fixture(t) {
     handle.ref, input.value, [], {
     taskId, taskExecution: { acceptanceOnly: true, acceptanceExecutionSession: true, approvalId: 'approval', ...extra },
   });
-  return { task, context, calls, prompts, input, handle, ctx, send,
+  return { task, context, calls, prompts, input, handle, ctx, send, app, identity, handlers,
     createAcceptance: () => modules['../conversation/acceptance-session'].attach(app, handle,
       { acceptanceSession: true, taskRef: task.id, acceptanceMode: 'manual', approvalId: 'approval' }, identity),
     open: () => controller._openTask(task.id, task.title,
     { task, source: 'acceptance', acceptanceExecutionSession: true, approvalId: 'approval' }) };
 }
+
+test('bot IPC exposes only a confirmed failure of the exact latest accepted review turn', async t => {
+  for (const adapterId of ['pi','codex-harness']) {
+    const {task,context,handle,app,identity,handlers}=fixture(t);
+    const timelineRevision='b'.repeat(64);
+    Object.assign(context,{requirementTimelineRevision:timelineRevision,readiness:{canApprove:true}});
+    const accessControl=require('../main/agent-runtime/runtime-catalog').runtime(adapterId).accessControl;
+    handle.adapterId=adapterId;
+    handle.snapshot=()=>({accessControl,accessPolicy:{mode:'full'}});
+    await require('../main/conversation/acceptance-session').attach(app,handle,{
+      acceptanceSession:true,taskRef:task.id,acceptanceMode:'auto',approvalId:'approval',
+      acceptanceArtifactId:'v1',acceptanceRequirementVersion:1,acceptanceTimelineRevision:timelineRevision,adapterId,
+    },identity);
+    const event={sender:handle.attachedWindow.webContents};
+    const attempt={sessionId:handle.sessionId,submissionId:'turn-one',taskId:task.id,version:1,
+      timelineRevision,approvalId:'approval',artifactId:'v1'};
+    const failed=(changes={},sender=event)=>handlers.get('pi-session-review-failed')(sender,{...attempt,...changes});
+    const send=async(submissionId,completion)=>{
+      handle.submit=async(text,files,options)=>{
+        await options.beforeTurn();
+        assert.equal(options.submissionId,submissionId);
+        assert.equal(options.taskId, undefined);
+        assert.equal(path.dirname(options.acceptanceReportPath), handle.cwd);
+        assert.ok(options.promptText.includes(JSON.stringify(options.acceptanceReportPath)));
+        return {accepted:true,completion};
+      };
+      const result=await handlers.get('pi-session-send')(event,handle.ref,'Review',[],{taskId:task.id,submissionId});
+      assert.equal(result.accepted,true,result.reason);
+    };
+    let finish;
+    await send('turn-one',new Promise(resolve=>{finish=resolve;}));
+    assert.equal(failed(),false);
+    finish({ok:false,reason:'private provider text'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(failed(),true);
+    assert.equal(failed({},{}),false);
+    for(const mismatch of [{submissionId:'turn-two'},{artifactId:'v2'},{taskId:'other'},{approvalId:'different'},
+      {version:2},{timelineRevision:'c'.repeat(64)},{sessionId:'other-session'}]) assert.equal(failed(mismatch),false);
+    const original=identity.session;
+    identity.session=Buffer.from(JSON.stringify({typ:'device',uid:'another',cid:identity.clientId,
+      iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+1000})).toString('base64url')+'.'+'a'.repeat(64);
+    assert.equal(failed(),false);
+    identity.session=original;
+    await send('turn-two',Promise.resolve({ok:true}));
+    assert.equal(failed(),false);
+    assert.equal(failed({submissionId:'turn-two'}),false);
+    await send('unknown',Promise.resolve({ok:false,uncertain:true}));
+    assert.equal(failed({submissionId:'unknown'}),false);
+    await send('terminal',Promise.resolve({ok:true,snapshot:{status:'incomplete'}}));
+    assert.equal(failed({submissionId:'terminal'}),true);
+  }
+});
 
 test('reopening analysis repairs a renderer-only task association through native bind and send handlers', async t => {
   const f = fixture(t);

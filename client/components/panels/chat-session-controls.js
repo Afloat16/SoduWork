@@ -86,7 +86,8 @@
     function close(focus = false) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); if (focus) button.focus(); }
     function message(value = '') { capabilityNotice = false; status.hidden = !value; status.textContent = value; }
     function supported(state) {
-      if (state.cloudHandoff || state.accessControl?.supported !== true || state.accessControl.schema !== 'soduwork.access-policy/v1') return false;
+      if (state.cloudHandoff || state.readOnlyHistory || state.restoringHistory ||
+          state.accessControl?.supported !== true || state.accessControl.schema !== 'soduwork.access-policy/v1') return false;
       if (state.draftOnly) return !!options.draft;
       return !!(state.ref && typeof api()?.setAccessMode === 'function' && state.accessControl.canChangeDuringSession === true);
     }
@@ -103,13 +104,20 @@
         if (name && name.textContent !== title) name.textContent = title;
         if (brand && lastAgent !== id) { lastAgent = id; brand.innerHTML = global.AgentBrand?.html(taskRuntime && !global.AgentBrand?.LABELS[id] ? 'custom' : id, { className: 'runtime-brand' }) || ''; }
       }
-      const mode = state.accessPolicy?.mode || state.previewAccessMode;
+      const mode = state.accessPolicy?.mode || state.previewAccessMode || state.displayAccessMode;
+      button.classList.toggle('is-restoring-choice', !!state.restoringHistory);
       const selectedMode = state.nextAccessPolicy?.mode || mode;
       const canSelect = supported(state);
-      const info = !mode && global.WorkComposer.permissionInfo?.(state.accessControl,
-        !state.ref && !state.draftOnly ? 'checking' : '');
+      // Reserve the label's space until this conversation has a verdict.
+      // Never show a previous conversation's mode or a transient failure.
+      const pending = !mode && !state.cloudHandoff && Boolean(state.restoringHistory || state.accessPending);
+      const info = !mode && (state.legacyAccess
+        ? { label: '旧版权限', detail: '此会话尚未启用统一权限。' }
+        : global.WorkComposer.permissionInfo?.(state.accessControl, pending || !state.ref && !state.draftOnly ? 'checking' : ''));
       const titleText = info?.label || global.WorkComposer.permissionLabel(mode);
-      if (label.textContent !== titleText) label.textContent = titleText;
+      const visibleText = pending ? '' : titleText;
+      button.classList.toggle('is-loading-access', pending);
+      if (label.textContent !== visibleText) label.textContent = visibleText;
       button.title = '本次会话权限：' + titleText;
       button.setAttribute('aria-label', '本次会话权限：' + titleText);
       global.WorkComposer.permissionAppearance(button, { selectedMode, currentMode: mode, pending: !!state.nextAccessPolicy });
@@ -126,7 +134,7 @@
         button.title += ' · ' + notice + '：' + global.WorkComposer.permissionLabel(selectedMode);
         button.setAttribute('aria-label', button.title);
       }
-      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory)));
+      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory || state.displayAccessMode || pending)));
       button.disabled = Boolean(state.cloudHandoff || state.restoringHistory);
       if (state.restoringHistory && !pop.hidden) close();
       if (state.cloudHandoff) {
@@ -169,6 +177,10 @@
       saving = true; message('正在更新权限…'); render();
       request = Promise.resolve().then(async () => {
         try {
+          if (destroyed || token !== generation) return false;
+          const current = options.state();
+          if (state.ref !== current.ref || current.adapterId !== state.adapterId ||
+              !supported(current) || !current.accessControl.modes?.includes(row.dataset.accessMode)) return false;
           if (state.draftOnly) {
             const accepted = await options.draft.chooseAccess(row.dataset.accessMode, state.adapterId, anchor);
             if (accepted && !destroyed && token === generation) { message(); close(true); }

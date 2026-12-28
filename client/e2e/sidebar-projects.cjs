@@ -47,6 +47,23 @@ async function run() {
   } });
   await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
   await until('document.querySelectorAll(".ws-chat-row").length===50');
+  const edges = await js(`(() => {
+    const scroll = document.querySelector('#wsSideScroll');
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const {right} = rect('.ws-side'), y = rect('#wsSideScroll').top + 20;
+    const header = rect('.ws-new-chat'), gutter = scroll.offsetWidth - scroll.clientWidth;
+    return {
+      overflowing: scroll.scrollHeight > scroll.clientHeight,
+      gap: right - rect('#wsSideScroll').right,
+      aligned: ['.ws-projects-heading', '#wsChatsBox'].every(selector => {
+        const row = rect(selector);
+        return row.left === header.left && row.right + gutter === header.right;
+      }),
+      targets: [-3, 3].map(dx => document.elementFromPoint(right + dx, y)?.id)
+    };
+  })()`);
+  assert.deepEqual(edges, { overflowing:true, gap:0, aligned:true, targets:['wsSideScroll','wsResizer'] });
+  report.cases.push('The scrollbar touches the divider, preserves row insets and remains draggable separately from the resize handle.');
   assert.equal(await js('!!document.querySelector("#wsAccountChatsBox,#wsAccountChats")'), false,
     'All eligible history uses the existing project, pinned and recent organization');
   await js(`window.marqueeRow=row('chat-0');window.marqueeTitle=marqueeRow.querySelector('.ws-chat-title-text');window.originalTitle=marqueeTitle.textContent;
@@ -135,7 +152,7 @@ async function run() {
   assert.equal(await js('document.querySelectorAll("[data-chat-dragging],.is-drop-target,.is-drop-before").length'), 0);
   report.cases.push('real DOM drag handlers move/reorder between project, pinned and recent; no duplicates or accidental navigation');
   await delay(350);
-  await js('row("chat-3").querySelector(".ws-chat-move").click()');
+  await js('row("chat-3").querySelector(".ws-chat-more").click();row("chat-3").querySelector(".ws-chat-move").click()');
   await until('!!document.querySelector(".ws-project-move-dialog[open]")');
   await js('document.querySelector("[data-move-to=\\""+firstProject+"\\"]").click()');
   assert.equal(await js('row("chat-3").closest(".ws-project").dataset.projectId'), await js('firstProject'));
@@ -205,7 +222,7 @@ async function run() {
     iconState.recordAppChat('local:fallback','无图应用',{id:'chat-4',title:'无图对话'},'https://example.invalid/icon.png');
     window.iconGroups=iconState.get().projects;WorkspaceShell.setChats(${JSON.stringify(rows)});`);
   await delay(350); // Let the prior drag's deliberate click-suppression window expire.
-  await js('row("chat-3").querySelector(".ws-chat-move").click()');
+  await js('row("chat-3").querySelector(".ws-chat-more").click();row("chat-3").querySelector(".ws-chat-move").click()');
   await until('!!document.querySelector(".ws-project-move-dialog[open]")');
   await until('document.querySelector(".ws-move-option>img")?.naturalWidth>0');
   const icons = await js(`iconGroups.map(p=>{const option=[...document.querySelectorAll('[data-move-to]')].find(el=>el.dataset.moveTo===p.id),image=option.querySelector('img'),head=[...document.querySelectorAll('.ws-project')].find(el=>el.dataset.projectId===p.id).querySelector('.ws-project-toggle');
@@ -272,6 +289,66 @@ async function run() {
   const pinHistory = (id, offset) => ({ id, title: id, createdAt: pinTime + offset,
     at: pinTime + offset, adapterId: 'pi', state: 'completed', accountProjection: true });
   localRows = []; localRevision++;
+  rows.splice(0, rows.length, pinHistory('chat-A', 0), pinHistory('chat-B', 300000));
+  await js('localStorage.clear()'); await reload();
+  await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['chat-B','chat-A']);
+  const fastSend = await js(`(() => {
+    const original = row('chat-A'), observer = new MutationObserver(() => {});
+    observer.observe(document.querySelector('#wsProjectsToggle'), { attributes: true });
+    WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900000})();
+    const moved = document.querySelector('#wsChats').firstElementChild === original;
+    observer.observe(document.querySelector('#wsChats'), { childList: true });
+    WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900001})();
+    const mutations = observer.takeRecords().length;
+    observer.disconnect();
+    return { moved, mutations };
+  })()`);
+  assert.deepEqual(fastSend, { moved: true, mutations: 0 }, 'reuse the row without repainting unrelated groups or moving it twice');
+  assert.deepEqual(await js(recentIds), ['chat-A','chat-B']);
+  rows[1].at = pinTime + 1200000;
+  await reload(); await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['chat-A','chat-B'], 'a newer background update cannot win after reload');
+  await js('document.querySelector("#wsProjectAdd").click()');
+  await until('!!document.querySelector(".ws-project-dialog[open]")');
+  await js('document.querySelector("#wsProjectName").value="Activity";document.querySelector(".ws-project-save").click()');
+  await until('!!document.querySelector(".ws-project")');
+  await js('for (const chat of WorkspaceShell.searchChats()) WorkspaceShell.fileChatInProject(chat.id,projectId(),chat)');
+  const activityProject = '[...document.querySelectorAll(".ws-project .ws-chat")].map(el=>el.dataset.chatId)';
+  assert.deepEqual(await js(activityProject), ['chat-A','chat-B']);
+  await js(`WorkspaceShell.captureChatSend('chat-B', ${pinTime + 1500000})()`);
+  assert.deepEqual(await js(activityProject), ['chat-B','chat-A']);
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(activityProject), ['chat-B','chat-A']);
+  assert.deepEqual(await js(recentIds), []);
+  report.cases.push('User sends move existing chats within their own section and survive renderer reloads');
+
+  rows.splice(0, rows.length, ...Array.from('ABCDE', (id, i) => pinHistory(id, i * 1000)));
+  await js('localStorage.clear()'); await reload();
+  await until('document.querySelectorAll("#wsChats .ws-chat").length===5');
+  await js('document.querySelector("#wsProjectAdd").click()');
+  await until('!!document.querySelector("#wsProjectName")');
+  await js('document.querySelector("#wsProjectName").value="Moves";document.querySelector(".ws-project-save").click()');
+  await until('!!document.querySelector(".ws-project")');
+  const destinationId = await js('projectId()');
+  for (const [id, destination] of [['C', destinationId], ['D', destinationId], ['A', destinationId], ['A', 'recent']]) {
+    await js(`row("${id}").querySelector(".ws-chat-more").click();row("${id}").querySelector(".ws-chat-move").click()`);
+    await until('!!document.querySelector(".ws-project-move-dialog[open]")');
+    await js(`document.querySelector('[data-move-to="${destination}"]').click()`);
+  }
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['A', 'E', 'B']);
+  assert.deepEqual(await js(activityProject), ['C', 'D']);
+  await js(`WorkspaceShell.captureChatSend("B", ${pinTime + 5000})()`);
+  assert.deepEqual(await js(recentIds), ['B', 'E', 'A']);
+  assert.deepEqual(await js(activityProject), ['C', 'D']);
+  await js(`WorkspaceShell.captureChatSend("D", ${pinTime + 6000})()`);
+  assert.deepEqual(await js(activityProject), ['D', 'C']);
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['B', 'E', 'A']);
+  assert.deepEqual(await js(activityProject), ['D', 'C']);
+  report.cases.push('Menu positions last until the next send in each group, then time order survives reload');
+
   rows.splice(0, rows.length, pinHistory('pin-old-1', -10000), pinHistory('pin-old-2', -9000));
   await js('localStorage.clear();fixtureAccount="employee"'); await reload();
   await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
@@ -464,7 +541,7 @@ async function run() {
   await createProject('聊天中创建', true);
   assert.equal(await js('opens.length'), 0, 'creating a project during a conversation does not leave that conversation');
   await js('WorkspaceShell.activeChatId=""');
-  await js('row("chat-4").querySelector(".ws-chat-move").click()');
+  await js('row("chat-4").querySelector(".ws-chat-more").click();row("chat-4").querySelector(".ws-chat-move").click()');
   await until('!!document.querySelector(".ws-project-move-dialog[open]")');
   await js('[...document.querySelectorAll(".ws-move-option")].pop().click()');
   await until('!!document.querySelector(".ws-project-dialog[open]")');

@@ -5,7 +5,7 @@
 .legal-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .legal-heading h2 { margin: 0; font-size: 18px; }
 .legal-manager > .legal-heading { margin-bottom: 14px; }
-#legal-document-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#legal-document-title { margin: 0 0 14px; font-size: 18px; font-weight: 650; line-height: 1.45; }
 .legal-switch { display: flex; flex-wrap: wrap; padding: 3px; gap: 3px; border-radius: 10px; background: var(--surface-2); }
 .legal-document-card {
   padding: 7px 14px;

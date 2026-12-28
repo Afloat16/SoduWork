@@ -510,3 +510,65 @@ button.cap-card{cursor:pointer}
 .cap-skill-source:hover{background:var(--bg-2)}
 .cap-skill-source b{color:var(--accent)}
 .cap-skill-source span,.cap-skill-source small{color:var(--ink-3);overflow-wrap:anywhere}
+
+/* DSH bundles are managed independently of the Agent Plugin catalog. */
+#capDshExtensions{height:36px;font:500 var(--ui-font-14-5,14.5px)/1.3 var(--font-ui)}
+.cap-modal:has(.cap-dsh){width:min(820px,100%);height:min(724px,100%)}
+.cap-modal-head #capModalTitle:has(.cap-dsh-labs){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.cap-modal-head .cap-dsh-labs{margin:0;padding:2px 8px;border-radius:999px;white-space:nowrap;
+  font-size:var(--ui-font-12,12px);font-weight:600;line-height:1.4;
+  background:var(--action-subtle,var(--accent-soft));color:var(--accent)}
+.cap-modal-body:has(.cap-dsh){flex:1}
+.cap-dsh,.cap-dsh-runtime{font:var(--ui-font-14-5,14.5px)/1.5 var(--font-ui);color:var(--ink);overflow-wrap:anywhere}
+.cap-dsh{display:flex;flex-direction:column;min-height:0;flex:1;gap:12px}
+.cap-dsh [hidden]{display:none!important}
+.cap-dsh .sw-btn,.cap-dsh-runtime .sw-btn{font:inherit;line-height:1.3;min-height:34px;padding:6px 12px}
+.cap-dsh .dsh-bar,.cap-dsh form,.cap-dsh .dsh-pager,.cap-dsh .dsh-actions,.cap-dsh-runtime{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.cap-dsh .dsh-bar button{background:none;border-color:transparent;color:var(--ink-3)}
+.cap-dsh .dsh-bar button[aria-pressed="true"]{background:var(--action-subtle,var(--accent-soft));color:var(--accent);font-weight:600}
+.cap-dsh .dsh-bar .dsh-meta{margin-left:auto}
+.cap-dsh .dsh-controls,.cap-dsh .dsh-feedback,.cap-dsh .dsh-pager,.cap-dsh .dsh-bar{flex-shrink:0}
+.cap-dsh :is(.dsh-controls,.dsh-feedback,.dsh-pager):empty{display:none}
+.cap-dsh .dsh-controls{display:grid;gap:10px}
+.cap-dsh .dsh-meta,.cap-dsh label,.cap-dsh .dsh-feedback,.cap-dsh-runtime span{color:var(--ink-3)}
+.cap-dsh .dsh-meta{font-size:var(--ui-font-13,13px)}
+.cap-dsh input{min-width:100px;flex:1;background:var(--bg-1);color:var(--ink);font:inherit;
+  border:1px solid var(--line);border-radius:9px;padding:6px 10px}
+.cap-dsh input:focus-visible,.cap-dsh summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cap-dsh .dsh-scroll{flex:1;min-height:120px;overflow:auto;overscroll-behavior:contain;border-top:1px solid var(--line)}
+.cap-modal:has(.dsh-market-frame){width:min(1120px,100%);height:min(840px,100%)}
+.cap-dsh .dsh-market-frame{width:100%;height:100%;display:block;border:0;background:var(--bg-0)}
+.cap-dsh .dsh-scroll:has(.dsh-market-frame){overflow:hidden}
+.cap-dsh .dsh-empty{display:flex;min-height:100%;padding:24px;box-sizing:border-box;flex-direction:column;
+  align-items:center;justify-content:center;gap:10px;color:var(--ink-3);text-align:center}
+.cap-dsh b{font-weight:600;color:var(--ink)}
+.cap-dsh article,.cap-dsh details{padding:15px 4px;border-bottom:1px solid var(--line)}
+.cap-dsh article{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cap-dsh article>div:first-child{flex:1 1 200px;min-width:0}
+.cap-dsh article p{color:var(--ink-2);line-height:1.6;margin:5px 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.cap-dsh .dsh-pager .dsh-meta{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cap-dsh-runtime{width:100%}
+.cap-dsh-runtime span{flex:1 1 190px}
+.cap-modal-foot:has(.cap-dsh-runtime:empty){display:none}
+.cap-dsh[aria-busy="true"] :is(form,button),.cap-modal:has(.cap-dsh[aria-busy="true"]) .cap-dsh-runtime button{opacity:.6;cursor:progress}
+/* The same host-owned panel appears in the drawer and the chat workbench. */
+#capModalLayer.cap-hub-drawer .cap-modal:has(.cap-dsh){height:100%;width:min(474px,100%)}
+.cap-hub-drawer .cap-dsh .dsh-bar{justify-content:space-between}
+.cap-hub-drawer .cap-dsh .dsh-scroll{min-height:0;padding-right:4px}
+.cap-hub-drawer .cap-dsh-runtime .sw-btn-primary{flex:1 1 auto;min-height:40px}
+.sw-extension-view{color:var(--ink);font:var(--ui-font-14-5,14.5px)/1.55 var(--font-ui);overflow-wrap:anywhere;padding-block:16px}
+.sw-extension-view header,.sw-extension-view h4{display:flex;align-items:center;gap:10px}
+.sw-extension-view header{font-size:var(--ui-font-13,13px);color:var(--ink-3)}
+.sw-extension-view .sw-extension-state,.sw-extension-view h4 span+span{
+  border-radius:999px;background:var(--bg-2);color:var(--ink-2);padding:2px 9px;font-weight:500}
+.sw-extension-view .sw-extension-state.is-active{background:var(--action-subtle,var(--accent-soft));color:var(--accent)}
+.sw-extension-view .sw-extension-state.is-active::before{content:"";display:inline-block;width:6px;height:6px;
+  margin-right:6px;border-radius:50%;background:currentColor;vertical-align:middle}
+.sw-extension-view h3{font-size:var(--ui-font-18,18px);line-height:1.45;margin:12px 0 6px}
+.sw-extension-view h4{font-size:inherit;margin:24px 0 10px}
+.sw-extension-view p{color:var(--ink-2);margin:5px 0 0}
+.sw-extension-view ul{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--bg-0)}
+.sw-extension-view li{padding:12px 14px}
+.sw-extension-view li+li{border-top:1px solid var(--line)}
+.sw-extension-view code{white-space:normal;font-size:var(--ui-font-13,13px);color:var(--accent)}

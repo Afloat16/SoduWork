@@ -541,8 +541,10 @@
     if (publish) publish.addEventListener('click', async function () {
       const label = this.textContent;
       this.disabled = true; this.textContent = '正在准备…';
-      try { await openPersonalPublish(item, ctx); }
+      const canOpen = () => !layer.hidden && layer.querySelector('#capPersonalPublish') === publish;
+      try { await openPersonalPublish(item, ctx, canOpen); }
       catch (error) {
+        if (!canOpen()) return;
         ctx.say(ctx.errorText(error, '没有读取到企业成员或插件版本'));
         this.disabled = false; this.textContent = label;
       }
@@ -584,7 +586,9 @@
         const detail = result && result.plugin || {};
         if (!detail.localDraft) throw new Error('没有读取到当前插件版本');
         if (typeof ctx.createWithAgent !== 'function') throw new Error('插件开发助手暂不可用');
-        await ctx.createWithAgent(detail.localDraft, item.pluginId);
+        // A local revision may already have been approved since this draft was saved.
+        const { baseVersionId, ...localDraft } = detail.localDraft;
+        await ctx.createWithAgent(localDraft, item.pluginId);
       } catch (error) {
         ctx.say(ctx.errorText(error, '没有打开插件改进会话'));
         this.disabled = false;
@@ -679,9 +683,9 @@
       });
     });
   }
-  async function openPersonalPublish(item, ctx) {
+  async function openPersonalPublish(item, ctx, canOpen) {
     return global.SoduWorkPluginPublication.openPersonalPublish(item, ctx, {
-      api: SoduWorkAPI, copyText, load,
+      api: SoduWorkAPI, copyText, load, canOpen,
     });
   }
   function detailGroup(title, rows, empty) {
@@ -698,7 +702,7 @@
       error: error => ctx.say(ctx.errorText(error, '插件包预检没有通过')),
     });
   }
-  function openLocalImport(body, preview, ctx) {
+  function openLocalReview(preview, ctx, review) {
     if(preview.ok===false||preview.checks?.some(row=>row.ok===false))throw Error((preview.checks||[]).filter(row=>row.ok===false).map(row=>row.label).join('\n')||'预检仍有未通过项');
     const rawManifest = preview.manifest || {};
     const manifest = global.SoduWorkPluginLocales?.present(rawManifest, global.SoduWorkI18n?.getLocale?.() || global.navigator?.language) || rawManifest;
@@ -711,15 +715,17 @@
     const layer = ctx.openModal(application ? '安装即用' : '安装插件', '检查已完成，选择安装方式',
       '<div class="cap-plugin-preview"><span class="cap-plugin-brand ' + toneClass(manifest, hasWorkflow) + ' icon-' + iconKind(manifest, hasWorkflow) + '">' + brandIcon(manifest, hasWorkflow) + "</span><div><b data-user-content>" + h(manifest.name) +
       "</b><p" + (manifest.description ? ' data-user-content' : '') + '>' + h(manifest.description || '没有说明') + '</p><em>v' + h(manifest.version) +
-      ' · ' + (application ? '即用' : hasWorkflow ? flow.length + ' 个步骤' : '直接能力包') + '</em></div></div>' +
+      ' · ' + (application ? '即用' : hasWorkflow ? flow.length + ' 个步骤' : '直接能力包') +
+      (review ? ' · <span data-user-content>' + h(rawManifest.key) + '</span>' : '') + '</em></div></div>' +
       '<div class="cap-local-checks"><span>结构检查通过</span><span>仅保存到本机</span></div>' +
       (application ? '<div class="cap-local-verification" role="note"><b>' + systemCopy('验证范围') + '</b><p>' +
         systemCopy('安装检查仅验证包结构与声明，不代表真实 AI 或业务功能已验证。') + '</p><p>' +
         systemCopy('请查看交付总结中的未测项，在实际使用前确认关键功能。') + '</p></div>' : '') +
-      '<div class="cap-local-access"><b>使用时需要</b><span>' + [
+      (review?.warning ? '<p class="cap-local-note" role="alert">' + h(review.warning) + '</p>' : '') +
+      '<div class="cap-local-access"><b>使用时需要</b><span>' + (review ? h(review.access) : [
         cap.network ? '网络访问' : '无需网络访问',
         ...(cap.runtime || []).filter(x => x !== 'files').map(x => x === 'terminal' ? '运行命令' : x === 'browser' ? '浏览器' : x),
-      ].map(label => '<span>' + h(label) + '</span>').join(' · ') + '</span></div>' +
+      ].map(label => '<span>' + h(label) + '</span>').join(' · ')) + '</span></div>' +
       (global.SoduWorkPluginMakerUtils ? global.SoduWorkPluginMakerUtils.resourceMarkup(resources) : '') +
       '<p class="cap-local-note">' + (application ? '安装后可在「即用 → 我的」中找到，独立打开工作页面。' : '安装后可在插件中找到；需要的偏好和账号连接会在首次使用时引导设置。') + '</p>' +
       '<p class="cap-local-error" id="capLocalError" role="alert" hidden></p>',
@@ -730,6 +736,12 @@
     const resourceDetails = layer.querySelector('.cap-resource-pack');
     if (resourceDetails) resourceDetails.open = false;
     layer.querySelector('#capLocalCancel').addEventListener('click', ctx.closeModal);
+    if (review?.replace) layer.querySelector('#capLocalOnly').textContent = '替换并启用';
+    return layer;
+  }
+  function openLocalImport(body, preview, ctx) {
+    const layer = openLocalReview(preview, ctx);
+    const application = preview.manifest?.template === 'app';
     const installButton = layer.querySelector('#capLocalInstall');
     const errorEl = layer.querySelector('#capLocalError');
     function installed(item, message = '') {
@@ -842,5 +854,5 @@
       openLocalImport: openLocalImport, load: load,
     }, initial, versions);
   }
-  global.SoduWorkCapabilityPlugins = { load, hasCompleteCatalog: () => completeCatalog, count, managedCount, marketCount, marketItems, snapshot, hasPendingReview, revision, render, open: openById, choosePackage, openMaker, openLocalImport, brandIcon, iconKind, toneClass };
+  global.SoduWorkCapabilityPlugins = { load, hasCompleteCatalog: () => completeCatalog, count, managedCount, marketCount, marketItems, snapshot, hasPendingReview, revision, render, open: openById, choosePackage, openMaker, openLocalImport, openLocalReview, brandIcon, iconKind, toneClass };
 })(window);

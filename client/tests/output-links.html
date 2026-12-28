@@ -14,7 +14,7 @@ window.soduWorkAPI={openExternal:async url=>{opens.push(url);return{ok:true}},co
  open:async opts=>{current=opts.chatId;return{ok:true,ref:current,sessionId:current,model:{},snapshot:snapshots[current]||empty()}},
  outputs:async ref=>{calls.push(ref);if(delayed&&delayed.ref===ref){const d=delayed;delayed=null;return d.promise}
    return{ok:true,artifacts:local[ref]||[]}},
- artifactAction:async(ref,id,action)=>{opens.push({ref,id,action});return action==='image-full'
+ artifactAction:async(ref,id,action)=>{opens.push({ref,id,action});return action==='image'
    ? {ok:true,mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII='}
    : {ok:true}},
  release:async()=>({ok:true}),close:()=>{},cancel:()=>{},
@@ -114,7 +114,7 @@ local.screenshot=[{...file('shot','font-demo.png'),kind:'image',primary:false,pr
 await NativeChat.enter(null,'screenshot');
 check('本地媒体声明显示已授权的工作区截图',
   await until(()=>document.querySelector('#nchatList [data-output-image="shot"] .nmedia-item')?.dataset.mediaState==='ready') &&
-  opens.some(row=>row?.ref==='screenshot'&&row?.id==='shot'&&row?.action==='image-full'));
+  opens.some(row=>row?.ref==='screenshot'&&row?.id==='shot'&&row?.action==='image'));
 check('相对路径越界时不读取文件',document.querySelector('#nchatList pre')?.textContent.includes('../font-demo.png'));
 window.fixtureChecks={passed,failed,lines};window.fixtureReady=true;
 }catch(e){failed++;lines.push('FAIL '+e.stack);window.fixtureChecks={passed,failed,lines};window.fixtureReady=true}

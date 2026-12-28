@@ -3,6 +3,7 @@
 // the existing app item so an H5 retry cannot duplicate a successfully sent turn.
 const pending = new Map();
 const appOwner = require('./work-preview-app-owner.cjs');
+const workloads = require('./update-workloads');
 function send(item, params, attachmentOwner = item, options = {}) {
   try { appOwner.assertCurrent(item); appOwner.assertCurrent(attachmentOwner); options.assertCurrent?.(); }
   catch (error) { return Promise.resolve({ ok: false, code: error.code, reason: error.message }); }
@@ -12,6 +13,8 @@ function send(item, params, attachmentOwner = item, options = {}) {
   const fingerprint = JSON.stringify([options.mention === true,params.recipientUserId || '',params.query || '',params.text, params.attachmentIds || []]);
   const previous = receipts.get(params.requestId);
   if (previous) return previous.fingerprint === fingerprint && previous.owner === attachmentOwner ? previous.promise : Promise.resolve({ ok: false, reason: '请求编号已被其他内容使用' });
+  const gate = workloads.guard();
+  if (!gate.ok) return Promise.resolve(gate);
   if (receipts.size >= 100) return Promise.resolve({ ok: false, reason: '本窗口发送次数已达上限，请重新打开即用' });
   const id = require('node:crypto').randomUUID();
   let resolve;
@@ -26,6 +29,7 @@ function send(item, params, attachmentOwner = item, options = {}) {
   pending.set(id, { wc, item, params, resolve, timer, onDestroyed, attachmentOwner, options });
   wc.once('destroyed', onDestroyed);
   if (params.attachmentIds?.length) {
+    workloads.trackAttachment(promise);
     void (async () => {
       try {
         const lease = await require('./work-preview-app-attachments.cjs').checkout(attachmentOwner, params.attachmentIds);

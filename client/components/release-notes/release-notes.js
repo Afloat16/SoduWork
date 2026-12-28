@@ -5,6 +5,22 @@
   const locale = () => global.SoduWorkI18n?.getLocale() || 'zh-CN';
   const t = (key, params) => global.SoduWorkI18n.t('releaseNotes.' + key, undefined, params);
   let dialog, payload, history = false, busy = false, done = false, previousFocus, request = 0;
+  let timer = 0, closed = false;
+  function stopRetry() {
+    clearTimeout(timer); timer = 0;
+  }
+  function schedule(delay = 2000) {
+    stopRetry();
+    if (closed || done || dialog || !bridge() || global.__deskPanel !== 'workspace' ||
+        document.hidden || !document.hasFocus()) return;
+    // Another modal or a pending publication may still need a retry. Keep a
+    // single timer for the focused workspace and retire it once acknowledged.
+    timer = setTimeout(async () => {
+      timer = 0;
+      await attempt();
+      if (!timer) schedule();
+    }, delay);
+  }
   function node(tag, text, parent) {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -66,6 +82,7 @@
     body.scrollTop = scroll;
   }
   function show(value, manual) {
+    stopRetry();
     payload = value; history = manual;
     previousFocus = document.activeElement;
     dialog = node('dialog'); dialog.className = 'ws-project-dialog release-notes-dialog';
@@ -90,7 +107,7 @@
       if (global.petSay) global.petSay(t('error'));
       else { const notice = node('p', t('error'), document.body); notice.setAttribute('role', 'status'); }
     }
-    finally { busy = false; }
+    finally { busy = false; schedule(); }
   }
   function available() {
     return !document.hidden && document.hasFocus() &&
@@ -136,7 +153,9 @@
     } catch (_) { if (dialog) dialog.querySelector('.rn-error').textContent = t('error'); }
   });
   document.getElementById('releaseNotesHistory')?.addEventListener('click', openHistory);
-  global.addEventListener('focus', attempt);
+  global.addEventListener('focus', () => schedule(0));
+  global.addEventListener('blur', stopRetry);
+  document.addEventListener('visibilitychange', () => schedule(0));
   // Capture at window level before workspace/panel Escape handlers can close the window.
   global.addEventListener('keydown', event => {
     if (dialog?.open && event.key === 'Escape') {
@@ -147,13 +166,16 @@
     ++request;
     if (dialog) { bridge()?.release(); dialog.close(); dialog.remove(); dialog = null; }
     done = false;
+    schedule();
   }
   global.addEventListener('soduwork-data-scope-changed', resetContext);
   global.addEventListener('soduwork-device-auth', event => {
     if (event.detail?.state && event.detail.state !== 'active') resetContext();
-    else { done = false; setTimeout(attempt, 100); }
+    else { done = false; schedule(100); }
   });
-  const timer = setInterval(() => { if (!done) attempt(); }, 2000);
-  global.addEventListener('pagehide', () => { clearInterval(timer); bridge()?.release(); }, { once: true });
+  schedule();
+  global.addEventListener('pagehide', () => {
+    closed = true; ++request; stopRetry(); bridge()?.release();
+  }, { once: true });
   global.SoduWorkReleaseNotes = Object.freeze({ openHistory });
 })(window);

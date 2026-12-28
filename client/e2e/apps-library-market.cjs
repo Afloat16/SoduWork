@@ -32,6 +32,7 @@ if (typeof electron === 'string') {
       '<link rel="stylesheet" href="' + asset('components/panels/panels-schedules.css') + '">' +
       '<link rel="stylesheet" href="' + asset('components/panels/panels-capability-plugins.css') + '">' +
       '<style>*{box-sizing:border-box}body{margin:0;background:var(--bg-0);font:14px "Segoe UI",sans-serif}.sch-panel.appsx{display:none}.sch-panel.appsx.show{display:flex;flex-direction:column;width:100%;height:100vh;max-height:none}</style>' +
+      '<script src="' + asset('components/panels/plugin-access.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-plugin-builder-entry.js') + '"></script>' +
       '<script src="' + asset('core/plugin-icon.js') + '"></script>' +
       '<script src="' + asset('components/panels/plugin-install-setup.js') + '"></script>' +
@@ -39,6 +40,8 @@ if (typeof electron === 'string') {
       '<script src="' + asset('components/panels/plugin-publication-ux.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capability-plugins.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capabilities.js') + '"></script>' +
+      '<link rel="stylesheet" href="' + asset('components/panels/recommendation-rail.css') + '">' +
+      '<script src="' + asset('components/panels/recommendation-rail.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-apps.js') + '"></script></html>');
     win = new BrowserWindow({ show: false, width: 1180, height: 900, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     await win.loadFile(path.join(temp, 'index.html'));
@@ -98,7 +101,7 @@ if (typeof electron === 'string') {
     await js(`window.layoutOriginals=[...document.querySelectorAll('.appsx-section .appsx-grid')].map(grid=>({grid,html:grid.innerHTML}));
       for(const {grid} of layoutOriginals){while(grid.children.length<5)grid.append(grid.firstElementChild.cloneNode(true));
         for(const card of grid.children){card.querySelector('small').textContent='超长应用详情ABCDEFGHIJKLMNOPQRSTUVWXYZ'.repeat(30);card.querySelector('b').textContent='超长应用名称'.repeat(20)}}`);
-    for (const [width, columns] of [[320,1],[680,1],[800,2],[1180,3],[1600,3],[2400,3]]) {
+    for (const [width, columns] of [[320,1],[680,1],[800,2],[1180,3],[1600,3],[2400,5]]) {
       win.setContentSize(width, 900);
       await until(()=>js('innerWidth==='+width),'window resize to '+width); await delay(70);
       const layouts = await js(`layoutOriginals.map(({grid})=>{const cards=[...grid.children],r=grid.getBoundingClientRect();return {
@@ -110,14 +113,17 @@ if (typeof electron === 'string') {
       const header = await js(`({title:document.querySelector('.appsx-title-wrap').getBoundingClientRect().left,content:document.querySelector('.appsx-section').getBoundingClientRect().left,tools:document.querySelector('.appsx-tools').getBoundingClientRect().right})`);
       assert.ok(Math.abs(header.title-header.content)<=9,'title aligns with centered content');
       const centered = await js(`(()=>{const parent=document.querySelector('.appsx-scroll').getBoundingClientRect();return [...document.querySelectorAll('.appsx-section')].map(s=>{const r=s.getBoundingClientRect();return {width:r.width,center:Math.abs((r.left+r.right)/2-(parent.left+parent.right)/2)}})})()`);
-      for (const section of centered) { assert.ok(section.width<=1440.1,'content width is capped at 1440'); assert.ok(section.center<=9,'all groups share the horizontal center including scroll gutter'); }
+      for (const section of centered) {
+        assert.ok(section.width<=3480.1 && section.width>=width-120,'content fills the panel up to five capped cards');
+        assert.ok(section.center<=9,'all groups share the horizontal center including scroll gutter');
+      }
       fs.writeFileSync(path.join(out,'list-layout-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
     }
     await js(`appsPanel.style.width='620px'`); await delay(70);
     assert.equal(await js(`layoutOriginals.every(({grid})=>getComputedStyle(grid).gridTemplateColumns.split(' ').length===1)`),true,'a constrained panel follows its own width on a wide screen');
     await js(`appsPanel.style.width='';for(const {grid,html} of layoutOriginals)grid.innerHTML=html;delete window.layoutOriginals;SoduWorkApps.render()`);
     win.setContentSize(1180,900); await delay(70);
-    report.cases.push('Common/My list grids use one/two/three columns at 320–2400px and follow constrained panel width; cards stay at most 680px and long descriptions truncate without horizontal overflow.');
+    report.cases.push('Common/My list grids use one to five columns at 320–2400px and follow constrained panel width; cards stay at most 680px and long descriptions truncate without horizontal overflow.');
     await js('document.activeElement.blur()');win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});await delay(50);
     assert.equal(await js(`[...document.querySelectorAll('.appsx-card')].every(card=>{const star=card.querySelector('.appsx-fav');if(!star)return false;for(let el=star;el;el=el.parentElement){const style=getComputedStyle(el);if(style.display==='none'||style.visibility==='hidden'||Number(style.opacity)<.99)return false}return true})`),true,'all application stars are visible without hover or focus');
     const versionStyle = () => js(`(()=>{const tag=document.querySelector('.appsx-version-tag'),card=tag.closest('.appsx-card'),s=getComputedStyle(tag),r=card.getBoundingClientRect();return {visibility:s.visibility,border:s.borderTopWidth,fill:s.backgroundColor,background:getComputedStyle(card).backgroundColor,x:r.x,y:r.y,width:r.width,height:r.height}})()`);
@@ -129,14 +135,23 @@ if (typeof electron === 'string') {
     fs.writeFileSync(path.join(out,'version-resting.png'),(await win.webContents.capturePage()).toPNG());
     win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(resting.x+80),y:Math.round(resting.y+resting.height/2)});
     await until(async () => (await versionStyle()).visibility === 'visible', 'hover reveals plain version');
-    assert.deepEqual({...await versionStyle(),visibility:'hidden'}, resting, 'hover preserves background and card geometry');
+    const tint = await js(`(()=>{
+      const probe = document.createElement('div');
+      probe.style.backgroundColor = 'color-mix(in srgb,var(--accent) 4%,var(--bg-0))';
+      document.querySelector('#appsPanel').append(probe);
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    })()`);
+    await until(async () => (await versionStyle()).background === tint, 'hover reaches theme tint');
+    assert.deepEqual({...await versionStyle(),visibility:'hidden'}, {...resting,background:tint}, 'hover uses theme tint and preserves card geometry');
     fs.writeFileSync(path.join(out,'version-hover.png'),(await win.webContents.capturePage()).toPNG());
     win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});
     await until(async () => (await versionStyle()).visibility === 'hidden', 'pointer leave hides version');
     await js(`document.querySelector('.appsx-version-tag').closest('.appsx-card').focus()`);
     assert.equal((await versionStyle()).visibility, 'visible', 'keyboard focus reveals version');
     await js('document.activeElement.blur()');
-    report.cases.push('Versions are plain text without border or fill, hidden at rest, shown on hover or keyboard focus; card background and geometry remain unchanged on hover.');
+    report.cases.push('Versions are plain text without border or fill, hidden at rest, shown on hover or keyboard focus; hover applies the theme tint without changing geometry.');
     await js(`window.cacheCalls=[];window.cacheFailure=false;window.cacheGate=null;
       window.savedSettings=[];window.soduWorkAPI={workPreview:{appCache:async input=>{cacheCalls.push(input);if(cacheGate)await cacheGate;if(cacheFailure)return {ok:false,reason:'缓存操作失败，请重试'};return {ok:true,bytes:input.action==='clear'?0:2097152,shared:false}}},appSettings:{
       get:async()=>({ok:true,revision:2,values:{theme:'dark'},secretKeys:['ukey'],secretMasks:{ukey:'ak-26****'},configuredKeys:['ukey','theme']}),
@@ -167,7 +182,18 @@ if (typeof electron === 'string') {
     await js(`window.publishCalls=[];window.signCalls=[];window.failAudience=false;window.deferDetail=false;window.notices=[];window.petSay=text=>notices.push(text);
       SoduWorkAPI.personalPlugin=async id=>{if(deferDetail)await new Promise(r=>window.releaseDetail=r);return {plugin:{localDraft:{template:'app',author:'即用实验室',appCategory:'other',name:'示例云端资料库',version:'1.2.0',ui:{contributions:[{id:'main',slot:'workspace.navigation'}]}}}}};
       soduWorkAPI.personalPlugins={updateMetadata:async(id,options)=>{const plugin=fixtureItems.find(p=>p.pluginId===id);Object.assign(plugin,{authorName:options.author,appCategory:options.appCategory,version:'1.2.1',checksum:'library-category'});plugin.localDraft={template:'app',key:plugin.key,name:plugin.name,version:plugin.version,author:options.author,appCategory:options.appCategory,ui:plugin.ui};return {ok:true,plugin:{...plugin}}}};
-      SoduWorkAPI.pluginAudienceCandidates=async()=>{if(failAudience)throw Error('fixture audience unavailable');return {items:[{id:'person-1',name:'成员',username:'member'}],orgUnits:[]}};
+      SoduWorkAPI.pluginAudienceCandidates=async()=>{
+        if (failAudience) throw Error('fixture audience unavailable');
+        return {
+          items: Array.from({length: 520}, (_, number) => ({
+            id: 'person-' + (number + 1), name: '成员', username: 'member-' + (number + 1),
+            orgPath: number === 519 ? '公司 / 财务 <分部>' : '公司 / 研发'
+          })),
+          orgUnits: Array.from({length: 520}, (_, number) => ({
+            id: 'team-' + (number + 1), name: '团队', path: '公司 / 部门 ' + (number + 1) + ' / 团队'
+          })),
+        };
+      };
       SoduWorkAPI.personalPluginPublisherIdentity=async()=>({identity:{keyId:'fixture-key',fingerprint:'fixture-fingerprint'}});
       SoduWorkAPI.signPersonalPluginDraft=async draft=>{signCalls.push(draft);return {signature:'fixture-signature',identity:{keyId:'fixture-key'}}};
       SoduWorkAPI.publishPersonalPlugin=async(...args)=>{publishCalls.push(args);fixtureSubmissions=[{key:'library-fixture',version:args[0].version,trustState:'quarantined',enabled:false}];return {message:'插件已上传企业隔离区，管理员审核发布后按所选范围可用'}};
@@ -196,11 +222,30 @@ if (typeof electron === 'string') {
     await until(()=>js('!capModalLayer.hidden'),'publication retry');
     await js(`document.querySelector('input[name="capAudience"][value="users"]').click();capPublishDo.click()`);
     assert.equal(await js('publishCalls.length'),0,'empty audience blocks upload');
-    await js('document.querySelector("#capAudienceList input").click();capPublishAppCategory.value="game";capPublishDo.click()');
+    assert.ok(await js('capAudienceList.querySelectorAll("input").length < 520 && !capAudienceMore.hidden'));
+    await js(`window.searchAudience = (input, query) => {
+      input.value = query; input.dispatchEvent(new Event('input'));
+    };
+    capAudienceList.querySelector('input').click();
+    capAudienceMore.click();
+    searchAudience(capAudienceSearch, '财务')`);
+    assert.equal(await js('capAudienceList.querySelector("input").value'), 'person-520');
+    assert.equal(await js('capAudienceList.querySelector("em").textContent'), 'member-520 · 公司 / 财务 <分部>');
+    await js(`capAudienceList.querySelector('input').click();
+      searchAudience(capAudienceSearch, ' MEMBER-520 ');
+      document.querySelector('input[name="capAudience"][value="org_units"]').click();
+      searchAudience(capAudienceUnitSearch, '部门 520')`);
+    assert.equal(await js('capAudienceUnitList.querySelector("input").value'), 'team-520');
+    await js(`capAudienceUnitList.querySelector('input').click(); searchAudience(capAudienceUnitSearch, '');
+      searchAudience(capAudienceUnitSearch, '部门 520')`);
+    assert.equal(await js('capAudienceUnitList.querySelector("input").checked'), true);
+    await js(`document.querySelector('input[name="capAudience"][value="users"]').click()`);
+    assert.equal(await js('capAudienceList.querySelector("input").checked'), true);
+    await js('capPublishAppCategory.value="game";capPublishDo.click()');
     await until(()=>js('publishCalls.length===1 && capModalLayer.hidden'),'signed publication');
     assert.match(await js('notices.at(-1)'), /应用已提交审核/);
     assert.doesNotMatch(await js('notices.at(-1)'), /插件/);
-    assert.deepEqual(await js('publishCalls[0].slice(1,5)'),['users',['person-1'],[],'fixture-signature']);
+    assert.deepEqual(await js('publishCalls[0].slice(1,5)'),['users',['person-1','person-520'],[],'fixture-signature']);
     assert.equal(await js('publishCalls[0][0].author'),'即用实验室');
     assert.equal(await js('publishCalls[0][0].appCategory'),'game');
     assert.equal(await js('publishCalls[0][0].version'),'1.2.1','category selection creates a new immutable version before signing');
@@ -313,6 +358,17 @@ if (typeof electron === 'string') {
     })()`);
     assert.equal(await js('document.querySelector(".appsx-section").dataset.appsSection'),'recommended');
     assert.equal(await js('document.querySelectorAll(".appsx-cover-card").length'),3);
+    win.setContentSize(800,900);
+    await until(()=>js('innerWidth===800'),'narrow static recommendations');
+    assert.ok(await js('!document.querySelector(".sw-rec-bar") && document.querySelectorAll(".appsx-cover-card:not([inert])").length===3'));
+    await js(`(async()=>{fixtureItems.push(makeApp('recommended:fourth','Fourth',{marketPolicy:{featured:true}}));await SoduWorkApps.render(true)})()`);
+    await until(()=>js('!!document.querySelector(".sw-rec-next:not([disabled])") && innerWidth===800'),'carousel on a narrow panel');
+    await js('document.querySelector(".sw-rec-next").click()');
+    assert.equal(await js('document.querySelector(".sw-rec-dot:nth-child(2)").getAttribute("aria-current")'),'true');
+    await js('document.querySelector(".sw-rec-prev").click()');
+    win.setContentSize(2400,900);
+    await until(()=>js('document.querySelectorAll(".appsx-cover-card:not([inert])").length===3 && document.querySelectorAll(".sw-rec-dot").length===4'),'three visible cards and four destinations');
+    await js('(async()=>{fixtureItems.pop();await SoduWorkApps.render(true)})()');
     assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card .appsx-app-ico")).borderRadius'),'50%');
     const recommendationGroups = await js(`Object.fromEntries([...document.querySelectorAll('.appsx-section')].map(section=>[section.dataset.appsSection,[...section.querySelectorAll('.appsx-card-txt b')].map(node=>node.textContent)]))`);
     assert.ok(recommendationGroups.recommended.includes('示例资料库'));
@@ -398,9 +454,50 @@ if (typeof electron === 'string') {
     await until(()=>js('appsSettingsMask.classList.contains("show")'),'developer settings reopen');
     assert.equal(await js('appsSetDeveloper.value'),'即用实验室');
     assert.equal(await js('appsSetCategory.value'),'game');
-    await js(`window.editCalls=[];window.WorkspaceHost={open:(route,payload)=>editCalls.push({route,payload})};window.SoduWorkPluginAccess={assertEditable:async()=>{}};SoduWorkAPI.personalPlugin=async id=>({plugin:{...fixtureItems.find(p=>p.pluginId===id),template:'app',localDraft:{template:'app',name:'示例资料库'}}});appsSetEdit.click()`);
+    await js(`window.editCalls=[];window.WorkspaceHost={open:(route,payload)=>editCalls.push({route,payload})};SoduWorkAPI.personalPlugin=async id=>({plugin:{...fixtureItems.find(p=>p.pluginId===id),template:'app',localDraft:{template:'app',name:'示例资料库'}}});appsSetEdit.click()`);
     await until(()=>js('editCalls.length===1'),'edit starts development chat');
     const editEntry=await js('editCalls[0]');assert.equal(editEntry.route,'create');assert.equal(editEntry.payload.newSession,true);assert.equal(editEntry.payload.pluginId,'local:app-developer');assert.equal(editEntry.payload.pluginEditId,'local:library-fixture');assert.equal(editEntry.payload.sessionId,undefined);
+    await js(`(async () => {
+      window.editOnlyApp = makeApp('editor-app', 'Edit-only app', {
+        template:'app', listed:false, permissions:{canEdit:true,canUse:false}
+      });
+      fixtureItems.push(editOnlyApp);
+      window.beforePolicy = [installs.length, opened.length];
+      window.editAllowed = true;
+      SoduWorkAPI.enterprisePluginPermissions = async id => ({canEdit:id === editOnlyApp.pluginId && editAllowed});
+      await SoduWorkApps.render(true);
+    })()`);
+    assert.equal(await js('document.querySelectorAll(".appsx-edit").length'), 1);
+    assert.equal(await js('document.querySelector(".appsx-edit").closest("[data-apps-section]").dataset.appsSection'), 'mine');
+    assert.equal(await js('!!document.querySelector(".appsx-edit").closest(".appsx-card").querySelector(".appsx-set,.appsx-fav,.appsx-card-add,.appsx-card-open")'), false);
+    await js('document.querySelector(".appsx-edit").closest(".appsx-card").click()');
+    await until(()=>js('editCalls.length===2'), 'edit-only grant starts a development chat');
+    assert.equal(await js('editCalls[1].payload.pluginEditId'), 'editor-app');
+    await assert.rejects(js('SoduWorkApps.openAppFromItem(editOnlyApp)'), /权限/);
+    await js('editAllowed=false; document.querySelector(".appsx-edit").click()');
+    await until(()=>js('!document.querySelector(".appsx-edit").disabled'), 'fresh edit permission checked');
+    assert.equal(await js('editCalls.length'),2,'a revoked grant cannot launch from an old card');
+    await js(`window.setAppRights = (canUse, canEdit) => {
+      editAllowed = canEdit;
+      editOnlyApp.listed = canUse;
+      editOnlyApp.permissions = {canUse,canEdit};
+      window.dispatchEvent(new CustomEvent('soduwork-plugin-policy', {detail:{pluginId:'editor-app'}}));
+    }; setAppRights(true,false)`);
+    await until(()=>js('!document.querySelector(".appsx-edit") && document.querySelector("[data-apps-section=market]").textContent.includes("Edit-only app")'), 'use-only card has no editor');
+    await js('setAppRights(true,true)');
+    await until(()=>js('!!document.querySelector("[data-apps-section=market] .appsx-edit")'), 'editor available alongside use');
+    await js('document.querySelector(".appsx-edit").click()');
+    await until(()=>js('editCalls.length===3'), 'editing a market app does not install or launch it');
+    await js(`window.editorCheck = SoduWorkAPI.enterprisePluginPermissions;
+      SoduWorkAPI.enterprisePluginPermissions = () => new Promise(resolve => {window.releaseEdit = resolve;});
+      document.querySelector(".appsx-edit").click();
+      setAppRights(false,false)`);
+    await until(()=>js('!appsBody.textContent.includes("Edit-only app")'), 'both permissions revoked');
+    await js('releaseEdit({canEdit:true}); SoduWorkAPI.enterprisePluginPermissions = editorCheck; true');
+    assert.equal(await js('editCalls.length'), 3, 'a stale grant cannot reopen editing after revocation');
+    assert.deepEqual(await js('[installs.length,opened.length]'), await js('beforePolicy'));
+    await js('fixtureItems.pop()');
+    report.cases.push('Enterprise apps honor separate edit and use access, including revocation and edit-only grants before installation.');
     report.cases.push('Developer metadata saves/reopens and editing uses a fresh app-developer chat with an installed full-source reference.');
     await js(`document.querySelector('.appsx-cover-card .appsx-set').click()`);
     await until(()=>js('appsSettingsMask.classList.contains("show")'),'remove after editing');
@@ -486,6 +583,21 @@ if (typeof electron === 'string') {
     win.setContentSize(1180,900);
     await js(`window.developerCalls=[];window.WorkspaceHost={open:(route,payload)=>developerCalls.push({route,payload})};appsAdd.click()`);
     assert.equal(await js('appsCreateMask.classList.contains("show")'),true);
+    const dialogSizes = [];
+    for (const [width,height] of [[820,560],[1800,1060],[1180,900]]) {
+      win.setContentSize(width,height);
+      await until(()=>js('innerWidth===' + width),'resize open creation dialog');
+      const size = await js(`(()=>{
+        const box = document.querySelector('.appsx-create').getBoundingClientRect();
+        return { width:box.width, fits:box.top>=0 && box.bottom<=innerHeight && Math.abs(box.x*2+box.width-innerWidth)<2,
+          blur:getComputedStyle(appsCreateMask).backdropFilter };
+      })()`);
+      assert.ok(size.fits);
+      assert.match(size.blur,/blur/);
+      dialogSizes.push(size.width);
+    }
+    assert.ok(dialogSizes[0]<dialogSizes[2] && dialogSizes[2]<dialogSizes[1]);
+    report.dialogSizes = dialogSizes;
     assert.deepEqual(await js('[...document.querySelectorAll(".appsx-create-opt b")].map(o=>o.textContent)'), ['创建即用','WEB/H5接入']);
     assert.equal(await js('document.querySelector(".appsx-create-badge").textContent'),'轻量');
     assert.equal(await js(`!!document.querySelector('.appsx-create-opt[data-kind="desktop"]')`),false);

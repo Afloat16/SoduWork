@@ -47,7 +47,10 @@ function install(session, value, cwd, changed, { readScope = () => undefined, gr
     if (operation.commandTargets && !queries.admit(context, operation)) {
       operation = { ...operation, verdict: "ask", commandTargets: undefined };
     }
-    const allowed = await broker.authorize(operation, signal);
+    // Only the active, session-owned question tool displays a client dialog.
+    // An identically named extension still requires the normal authorization.
+    const allowed = require('../pi-session/ask-user-question.cjs').owns(session, context) ||
+      await broker.authorize(operation, signal);
     if (suspended) return blockForChange(context);
     if (!allowed || grantStore?.ownerCurrent?.() === false) return { block: true, reason: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
     // Resolve aliases and read fallbacks again after the human delay. Neither a

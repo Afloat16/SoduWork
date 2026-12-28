@@ -5,9 +5,9 @@
    Native sessions/history own messages and execution, never this UI record. */
 
 const WORKSPACE_VIEWS = new Set([
-  'create', 'history', 'aidesk', 'account', 'settings', 'shortcuts', 'archive', 'skin', 'companions', 'notices',
-  'team', 'inbox', 'daily', 'schedules', 'skills', 'library', 'models',
-  'model-editor', 'agents', 'cloud', 'codeacct', 'usage', 'memory', 'briefs',
+  'create', 'history', 'account', 'settings', 'shortcuts', 'archive', 'skin', 'companions', 'notices',
+  'inbox', 'schedules', 'skills', 'library', 'models',
+  'model-editor', 'agents', 'cloud', 'codeacct', 'usage', 'memory',
   'approvals', 'add', 'workitems',
 ]);
 

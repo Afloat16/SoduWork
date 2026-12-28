@@ -2,6 +2,45 @@
 .cap-state{display:flex;min-height:150px;align-items:center;justify-content:center;gap:12px;color:var(--ink-3)}
 .cap-state>div{display:grid;gap:3px}.cap-state b{font-size:max(var(--font-min-readable, 14.5px), 13px)}.cap-state span{font-size:max(var(--font-min-readable, 14.5px), 12px)}.cap-state.bad{color:var(--danger)}
 .cap-state>.btn{margin-left:12px}.cap-state>svg{width:20px;height:20px}
+.cap-login-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(110deg,
+    color-mix(in srgb, var(--accent-soft) 50%, var(--surface)),
+    var(--surface-1) 50%,
+    color-mix(in srgb, var(--ok-soft) 36%, var(--surface)));
+}
+.cap-login-summary article {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-inline: 5px 20px;
+  overflow-wrap: anywhere;
+}
+.cap-login-summary article + article {
+  border-inline-start: 1px solid var(--line-3);
+  padding-inline: 26px 0;
+}
+.cap-login-summary .cap-indicator {
+  flex: 0 0 9px;
+  height: 9px;
+  border-radius: 50%;
+  color: var(--ok);
+  background: currentColor;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 10%, transparent);
+}
+.cap-login-summary .cap-indicator.quiet { color: var(--ink-4); }
+.cap-login-summary small { display: block; color: var(--ink-3); font-size: max(var(--font-min-readable, 14px), 13px); }
+.cap-login-summary b { display: block; margin-top: 3px; font-size: 16px; line-height: 1.4; color: var(--ink); }
+@media (max-width: 720px) {
+  .cap-login-summary { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-block: 14px; }
+  .cap-login-summary article { padding-inline-end: 0; }
+  .cap-login-summary article + article { border-inline-start: 0; border-top: 1px solid var(--line); padding: 12px 0 0 5px; }
+  .cap-login-summary article > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; }
+  .cap-login-summary b { margin-top: 0; font-size: 15px; }
+}
 .cap-login { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 18px; padding: 18px; }
 .cap-login .cap-fields { grid-column: 1 / -1; }
 .cap-card-title{display:flex;align-items:center;gap:11px}.cap-card-title>span{display:grid;width:36px;height:36px;flex:0 0 auto;place-items:center;border-radius:10px;color:var(--accent);background:var(--accent-soft)}

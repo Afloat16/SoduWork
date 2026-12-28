@@ -40,6 +40,7 @@ test('source distribution retains unusual business labels and integration status
     '../ui.jsx': { Icon: 'svg', useAsync: read => ({ data: read(), loading: false }), AUTO: 5000 },
   } })
   t.after(() => { host.unmount(); setLocale('zh-CN') })
+  assert.equal(host.nodes(n => n.props.className === 'gov-attention-note').length, 0)
   const labels = host.nodes(n => n.props.className === 'gov-source-label')
   assert.equal(labels.length, 1)
   assert.equal(labels[0].props.children, '__proto__')
@@ -69,7 +70,9 @@ test('language changes never merge a system source with an identically named ext
     setLocale(locale); host.render({ locale })
     const rows = host.nodes(n => n.props.className === 'gov-source-list')[0].props.children[1]
     assert.equal(rows.length, 2, locale + ': source types stay separate')
-    assert.deepEqual(rows.map(row => row.props.children[2].props.children), [2, 1])
+    assert.deepEqual(rows.map(row => row.props.children.find(child => child.type === 'b').props.children), [2, 1])
+  const tracks = host.nodes(n => n.props.className === 'gov-source-track')
+  assert.deepEqual(tracks.map(track => track.props.children.props.style.width), ['100%', '50%'])
     const nextKeys = rows.map(row => row.key)
     if (keys) assert.deepEqual(nextKeys, keys, 'source identity survives locale change')
     keys = nextKeys
@@ -97,6 +100,7 @@ test('removed delivery gate never loads or contributes to governance risk', asyn
   } })
   t.after(() => { host.unmount(); setLocale('zh-CN') })
   const ledger = host.nodes(node => node.props.className === 'gov-ledger')[0]
+  assert.equal(host.nodes(n => n.props.className === 'gov-attention-note').length, 1)
   const risk = ledger.props.children.find(node => node.props.label === '需求风险')
   assert.equal(risk.props.value, 2, 'overlapping overdue and execution risks count once, gates do not count')
   const list = host.nodes(node => node.props.className === 'gov-attention-list')[0]

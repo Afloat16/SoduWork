@@ -10,13 +10,16 @@ function make(baseline) {
   sandbox.window = sandbox;
   const load = (file, old = false) => vm.runInNewContext(old ? execFileSync('git', ['show', 'HEAD:' + file],
     { cwd: root, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }) : fs.readFileSync(path.join(root, file), 'utf8'), sandbox);
-  for (const name of ['highlight', 'diff', 'diff2html']) load('client/vendor/markdown/' + name + '.min.js');
-  for (const name of ['panels-chat-tools', 'chat-context-meter', 'chat-scroll-follow', 'chat-markdown', 'chat-message-renderer']) {
+  for (const name of ['highlight', 'diff']) load('client/vendor/markdown/' + name + '.min.js');
+  for (const name of ['chat-diff', 'panels-chat-tools', 'chat-context-meter', 'chat-scroll-follow',
+    'chat-markdown', 'chat-acceptance-results', 'chat-message-renderer']) {
     load('client/components/panels/' + name + '.js', baseline && ['panels-chat-tools', 'chat-message-renderer'].includes(name));
   }
   const calls = { highlight: 0, diff: 0 }, highlight = sandbox.hljs.highlight, diff = sandbox.Diff.createTwoFilesPatch;
   sandbox.hljs.highlight = (...args) => { calls.highlight++; return highlight(...args); };
   sandbox.Diff.createTwoFilesPatch = (...args) => { calls.diff++; return diff(...args); };
+  const html = sandbox.ChatDiff.html;
+  sandbox.ChatDiff.html = (...args) => { calls.diff++; return html(...args); };
   const ctx = { esc: sandbox.ChatTools.esc, _openTool: new Set(), _hotToolBodies: new Set() };
   return { calls, renderer: sandbox.ChatMessageRenderer.create(ctx) };
 }

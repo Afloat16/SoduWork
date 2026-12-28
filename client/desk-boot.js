@@ -93,19 +93,9 @@
     } catch (e) { /* Fall back to factory colors if the skin registry is unavailable. */ }
   }
 
-  /* Open pages that do not depend on the task table immediately. Settings use configuration, skins use the registry, notices use local storage, and team views fetch their own data. The history board waits for tasks; requirement creation and AI desks render first and refresh data after boot. */
-  const EARLY = { memory: 1, account: 1, settings: 1, shortcuts: 1, skin: 1, companions: 1, notices: 1, team: 1, inbox: 1, daily: 1, briefs: 1, workitems: 1,
+  const EARLY = { memory: 1, account: 1, settings: 1, shortcuts: 1, skin: 1, companions: 1, notices: 1, inbox: 1, workitems: 1,
                   schedules: 1, skills: 1, library: 1, models: 1, 'model-editor': 1, agents: 1, cloud: 1, codeacct: 1, usage: 1, archive: 1, approvals: 1, apps: 1,
-
-
-
-                  add: 1,
-                  /* Show the shared composer immediately; task data is needed only when creating a task. */
-                  create: 1,
-
-
-
-                  aidesk: 1 };
+                  add: 1, create: 1 };
 
   async function boot() {
     try {
@@ -126,10 +116,6 @@
      */
     _loadTeamCapability();
     _watchClientUpdate();
-    /*
-     * initData owns the WebSocket connection. Execution-workspace polling remains independent;
-     * do not create another connection here.
-     */
   }
 
   /* Show the restart-to-update action beside the account entry once an update is ready. */
@@ -153,8 +139,6 @@
       /* Use __teamCap.meId for review permissions; User.id identifies the device. */
       window.__teamCap = cap;
       if (typeof setTeamCap === 'function') setTeamCap(cap);
-      /* Refresh team-navigation visibility when capabilities arrive. */
-      if (window.WorkspaceShell && WorkspaceShell.refreshNav) WorkspaceShell.refreshNav();
       if (PANEL === 'add' && typeof _requestPopulateAssign === 'function') _requestPopulateAssign();
     }).catch(() => {});
   }
@@ -162,12 +146,6 @@
   /* Open the requested page. */
   const OPENERS = {
     chatbar: () => { if (window.NativeChat) NativeChat.prepare(); },
-    aidesk: (p) => {
-      if (typeof openAIDesk !== 'function') return;
-      openAIDesk(p.taskId || '');
-      /* Open a task's console directly from its details. */
-      if (p.taskId && p.console && typeof openConsole === 'function') openConsole(p.taskId);
-    },
     account: (p) => window.AccountCenter?.openInPanel(p?.tab || 'security'),
     settings: () => { if (typeof openSettings === 'function') openSettings(); },
     companions: () => window.openCompanionSettings(),
@@ -185,7 +163,7 @@
       // Saved navigation from older clients opens the single Task-based pool.
       if (typeof openTaskCenter === 'function') openTaskCenter();
     },
-    team:     (p) => { if (typeof openTeamPanel === 'function') openTeamPanel({ entry: p.teamEntry || 'team' }); },
+    inbox:    () => { if (typeof openInboxPanel === 'function') openInboxPanel(); },
     /* 我的定时任务（个人的东西放桌宠里管）：自己去后端拉，不依赖任务表 */
     schedules: (p) => { if (typeof openSchedulePanel === 'function') return openSchedulePanel(p); },
     /* 我的技能：管理端管"开放哪些"，这一页管"我这台用哪几个" */
@@ -210,14 +188,10 @@
     memory: () => { if (window.openSessionMemoryPanel) openSessionMemoryPanel(); },
     /* Show only approvals the signed-in user may handle, with evidence beside decisions. */
     approvals: (p) => window.openApprovalsEntry(p || {}),
-    briefs: (p) => { if (typeof openBriefsPanel === 'function') openBriefsPanel(p || {}); },
     /* Open the unified creation view; chatId selects an existing conversation. */
     create: (p) => typeof openComposePanel === 'function' ? openComposePanel(p || {}) : false,
   };
-  /* Redirect legacy daily-report URLs to the shared work-brief page. */
   OPENERS.pichat = (p) => OPENERS.create(Object.assign({ tab: 'chat' }, p || {}));
-  OPENERS.inbox = (p) => OPENERS.team(Object.assign({}, p, { teamEntry: 'inbox' }));
-  OPENERS.daily = (p) => OPENERS.briefs(Object.assign({ period: 'daily', scope: 'mine' }, p || {}));
 
   // Legacy standalone creation windows use the shared card and close after save or cancel.
   function openRequirementDraft() {
@@ -226,7 +200,6 @@
       triageStage: 'intake', onClose: PANEL === 'add' ? closeWindow : undefined });
   }
   OPENERS.add = openRequirementDraft;
-  OPENERS.multi = () => { if (typeof openMultiConsole === 'function') openMultiConsole(); };
   /*
    * Include the task name in standalone console titles to distinguish concurrently open
    * consoles.
@@ -244,19 +217,14 @@
    * pages share business behavior.
    */
   const WORKSPACE_TARGET = {
-    aidesk: 'aiDeskPanel', history: 'historyBoard', workitems: 'historyBoard', add: 'addMask',
-    create: 'composePanel', briefs: 'briefPanel', memory: 'sessionMemoryPanel',
+    history: 'historyBoard', workitems: 'historyBoard', add: 'addMask',
+    create: 'composePanel', memory: 'sessionMemoryPanel',
     account: 'personalAccountPanel', settings: 'settingsPanel', shortcuts: 'shortcutsPanel', archive: 'archivePanel', skin: 'skinManager', companions: 'companionsPanel', notices: 'noticePanel',
-    team: 'teamPanel', inbox: 'teamPanel', daily: 'briefPanel', schedules: 'schPanel',
+    inbox: 'inboxPanel', schedules: 'schPanel',
     skills: 'capPanel', library: 'libraryPanel', models: 'mdPanel', agents: 'agPanel', cloud: 'cloudEnvironmentPanel', codeacct: 'caPanel', usage: 'usagePanel',
     apps: 'appsPanel', sidebarapp: 'workspaceAppPanel',
   };
   let _workspaceView = '';
-  function _workspacePayload(view, payload) {
-    const out = Object.assign({}, payload || {});
-    if (view === 'inbox' || view === 'team') out.teamEntry = view;
-    return out;
-  }
   function _workspaceCloseCurrent(next) {
     if (!_workspaceView || _workspaceView === next) return;
     if (_workspaceView === 'account') {
@@ -286,17 +254,21 @@
     if (view === 'history' && payload?.requirementId) {
       const id = payload.requirementId;
       openWorkspace('history', {});
-      return window.RequirementsDetail?.open(id);
+      if (payload.focusApproval !== true) return window.RequirementsDetail?.open(id);
+      const options = { focusApproval: true };
+      if (payload.reviewRequestId) options.reviewRequestId = payload.reviewRequestId;
+      if (payload.reviewArtifactId) options.reviewArtifactId = payload.reviewArtifactId;
+      return window.RequirementsDetail?.open(id, options);
     }
-    const key = WORKSPACE_TARGET[view] ? view : 'aidesk';
+    const key = WORKSPACE_TARGET[view] ? view : 'create';
     const open = () => {
       /* Declare the target page before its opener mounts or shows the panel, using the shared workspace mounting flow. */
       document.documentElement.setAttribute('data-workspace-view', key);
       if (typeof window.closeArchiveHistory === 'function') window.closeArchiveHistory();
       _workspaceCloseCurrent(key);
       document.querySelectorAll('.workspace-hosted').forEach((x) => x.classList.remove('workspace-hosted'));
-      const fn = key === 'sidebarapp' ? p => window.WorkspaceSidebarApps.open(p) : OPENERS[key] || OPENERS.aidesk;
-      const opened = fn(_workspacePayload(key, payload));
+      const fn = key === 'sidebarapp' ? p => window.WorkspaceSidebarApps.open(p) : OPENERS[key] || OPENERS.create;
+      const opened = fn(Object.assign({}, payload || {}));
       const target = document.getElementById(WORKSPACE_TARGET[key]);
       if (target) target.classList.add('workspace-hosted');
       _workspaceView = key;
@@ -343,15 +315,15 @@
    * dismissed.
    */
   const CLOSERS = {
-    aidesk: 'closeAIDesk', settings: 'closeSettings', shortcuts: 'closeShortcutSettings', archive: 'closeArchiveHistory', skin: 'closeSkinManager', companions: 'closeCompanionSettings',
+    settings: 'closeSettings', shortcuts: 'closeShortcutSettings', archive: 'closeArchiveHistory', skin: 'closeSkinManager', companions: 'closeCompanionSettings',
     notices: 'closeNoticePanel', history: 'closeHistoryBoard', workitems: 'closeHistoryBoard', add: 'closeAdd',
     schedules: 'closeSchedulePanel', skills: 'closeSkillPanel', library: 'closeLibraryPanel', models: 'closeModelsPanel',
     apps: 'closeAppsPanel',
     'model-editor': 'closeModelsPanel',
     agents: 'closeAgentsPanel', cloud: 'closeCloudEnvironmentsPanel', codeacct: 'closeCodeAcctPanel', usage: 'closeUsagePanel',
-    create: 'closeComposePanel', briefs: 'closeBriefsPanel', memory: 'closeSessionMemoryPanel',
-    team: 'closeTeamPanel', inbox: 'closeTeamPanel', daily: 'closeBriefsPanel',
-    detail: 'closeDetail', multi: 'closeMultiConsole', console: 'closeConsole',
+    create: 'closeComposePanel', memory: 'closeSessionMemoryPanel',
+    inbox: 'closeInboxPanel',
+    detail: 'closeDetail', console: 'closeConsole',
   };
 
   let _contentReadySent = false;
@@ -373,6 +345,7 @@
     const blank = document.getElementById('deskBlank');
     if (blank) blank.style.display = 'none';
     contentReady();
+    if (PANEL === 'workspace') window.soduWorkAPI?.workspacePageOpened?.();
   }
 
   function pageOpenFailed(error) {
@@ -388,7 +361,7 @@
   }
 
   function openPage(payload) {
-    const fn = OPENERS[PANEL] || OPENERS.aidesk;
+    const fn = OPENERS[PANEL] || OPENERS.create;
     _opening = null;
     try {
       const result = fn(payload || {});
@@ -427,7 +400,6 @@
     }
     const view = PANEL === 'workspace' ? _workspaceView : PANEL;
     if ((view === 'history' || view === 'workitems') && typeof _renderHistoryBoard === 'function') _renderHistoryBoard();
-    else if (view === 'aidesk' && typeof _loadDesks === 'function') _loadDesks('');
     else if (typeof renderSoon === 'function') renderSoon();
   }
   window.addEventListener('soduwork-store-hydrated', _paintHydratedDesk);
@@ -519,8 +491,6 @@
       else if (!_opened && !_opening) openPage(args); /* Open data-dependent pages unless a workspace page already opened or is opening. */
       /* Populate assignment choices after team capabilities arrive for an early-opened creation form. */
       else if (PANEL === 'add' && typeof _requestPopulateAssign === 'function') { try { _requestPopulateAssign(); } catch (e) {} }
-      /* Refresh the early-opened execution workspace after current-Hub tasks load. */
-      else if (PANEL === 'aidesk' && typeof _loadDesks === 'function') { try { _loadDesks(''); } catch (e) {} }
       _pending = null;
       if (PANEL === 'workspace') window.dispatchEvent(new Event('soduwork-workspace-ready'));
       if (PANEL === 'chatbar') {

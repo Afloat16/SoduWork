@@ -1,18 +1,22 @@
 """Inbox count uses a scalar query with the same visibility as the item list."""
 import os
 import unittest
+from datetime import datetime, timezone
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ.setdefault("ADMIN_PASS", "isolated-count-fixture")
 
-from fastapi import HTTPException
+import httpx
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import models
 # Inbox ACL queries reference these tables before any repository model is loaded lazily.
 from app import automation_models, repository_issue_models  # noqa: F401
-from app.db import Base
+from app.api import clients
+from app.db import Base, get_session
+from app.deps import current_client
 from app.permissions import ALL_KEYS
 from app.services import inbox
 
@@ -74,6 +78,9 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
                     await session.flush()
 
                     desktop = await inbox.list_inbox(session, client)
+                    manager = role in {"dispatcher", "manager", "super"}
+                    self.assertEqual([m["userId"] for m in desktop["members"]],
+                                     ["active"] if manager else [])
                     badge = await inbox.inbox_count(session, client)
                     # Administrative authentication attaches permissions; device requests load the role.
                     user._perms = set(permissions)
@@ -82,6 +89,59 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual({row["id"] for row in result["items"]}, expected)
                         self.assertEqual(result["count"], len(expected))
                     self.assertEqual(badge, len(expected))
+
+    async def test_assignee_directory_uses_subtree_and_active_devices(self):
+        async with self.sessions() as session:
+            user = await session.get(models.User, "active")
+            user.is_super = True
+            client = await session.get(models.Client, "active")
+            client.auth_state = "active"
+            for name, org in (("ancestor", "root"), ("outside", "sibling"),
+                              ("available", "child"), ("revoked", "child"), ("expired", "child")):
+                session.add(models.User(id=name, username=name, org_id=org, is_active=True))
+                session.add(models.Client(id=name, user_ref=name,
+                                          auth_state="revoked" if name == "revoked" else "active",
+                                          revoked_at=datetime.now(timezone.utc) if name == "expired" else None))
+            await session.flush()
+            data = await inbox.list_inbox(session, client)
+            self.assertEqual({m["userId"]: m["hasBox"] for m in data["members"]},
+                             {"active": True, "available": True, "revoked": False, "expired": False})
+
+    async def test_older_inbox_reads_only_return_scoped_assignment_metadata(self):
+        app = FastAPI()
+        app.include_router(clients.router)
+        for path in ("/api/v1/team", "/api/v1/team/tasks"):
+            self.assertTrue(app.openapi()["paths"][path]["get"]["deprecated"])
+        async with self.sessions() as session, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://isolated"
+        ) as api:
+            user = await session.get(models.User, "active")
+            device = await session.get(models.Client, "active")
+            device.auth_state = "active"
+            session.add_all([
+                models.User(id="outside", username="outside", org_id="sibling", is_active=True),
+                models.User(id="member", username="member", org_id="child", is_active=True),
+                models.Client(id="member", user_ref="member", auth_state="active"),
+            ])
+            await session.flush()
+
+            async def db():
+                yield session
+
+            app.dependency_overrides[get_session] = db
+            app.dependency_overrides[current_client] = lambda: device
+            for manager in (False, True):
+                user.is_super = manager
+                await session.flush()
+                self.statements.clear()
+                self.assertEqual((await api.get("/api/v1/team")).json(), {"canManage": manager})
+                data = (await api.get("/api/v1/team/tasks")).json()
+                self.assertEqual(set(data), {"members"})
+                self.assertEqual([row["userId"] for row in data["members"]],
+                                 ["active", "member"] if manager else [])
+                self.assertFalse(any("from task" in sql for sql in self.statements))
+                self.assertEqual((await api.get("/api/v1/team/inbox")).json()["members"], data["members"])
+            self.assertEqual((await api.post("/api/v1/team/tasks", json={})).status_code, 405)
 
     async def test_count_does_not_fetch_or_sort_task_payloads(self):
         async with self.sessions() as session:

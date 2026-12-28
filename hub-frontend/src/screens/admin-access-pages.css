@@ -158,7 +158,36 @@
 .admin-audit-filter { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .admin-audit-filter-label { flex: 0 0 auto; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .app .content .admin-audit-table { min-width: 840px; table-layout: fixed; }
-.audit-metadata { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+.audit-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.admin-audit-scope > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  list-style: none;
+}
+.admin-audit-scope > summary::-webkit-details-marker { display: none; }
+.admin-audit-scope > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.admin-audit-scope[open] > summary { color: var(--accent); }
+.admin-audit-scope[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.admin-audit-scope[open] p { max-width: 58em; margin: 8px 0 0; overflow-wrap: anywhere; }
 /* Keep all fields legible on narrow windows, including populated records. */
 @media (max-width: 900px) {
   .app .content .admin-audit-page .admin-audit-filter { width: 100%; }
@@ -198,7 +227,25 @@
 .admin-audit-action { display: inline-flex; align-items: baseline; gap: 7px; color: var(--ink); }
 .admin-audit-action > i { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; }
 .admin-audit-detail { color: var(--ink-3); line-height: 1.6; white-space: pre-wrap; }
-.admin-audit-environment { align-self: flex-start; padding: 4px 10px; border: 1px solid var(--warn); border-radius: 6px; color: var(--ink); }
+.admin-audit-environment {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 9px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  font-weight: 600;
+  line-height: 1.6;
+}
+.admin-audit-environment::before {
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .admin-audit-page .admin-filter-field input[type="date"] { width: 0; flex: 1; min-width: 0; height: 100%; padding: 0 6px; border: 0; background: transparent; color: var(--ink); font: inherit; }
 .admin-access-page .intgrid > .empty { grid-column: 1 / -1; }
 @media (min-width: 901px) {

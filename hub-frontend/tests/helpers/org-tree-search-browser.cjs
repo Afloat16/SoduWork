@@ -36,12 +36,36 @@ async function checkOrgTreeSearch({ win, js, waitFor, sleep, screenshot, changeL
   try {
     await win.loadURL(origin + '/?screen=orgs')
     await waitFor('document.querySelectorAll(".og-tree-name").length === 7', 'nested organization fixtures')
+    record('organization browsing uses department icons without checkboxes', await js(`
+      document.querySelectorAll('.og-tree-mark').length === 7 && !document.querySelector('.og-tree input[type=checkbox]')`))
+    const toggleManagement = async enabled => {
+      await js(`document.querySelector('.og-record-tools > button[aria-pressed]').click()`)
+      await waitFor(`!!document.querySelector('.og-tree input[type=checkbox]') === ${enabled}`, 'organization management mode')
+    }
+    await toggleManagement(true)
+    await js(`document.querySelector('.og-tree input[type=checkbox]:enabled').click()`)
+    await waitFor(`!!document.querySelector('.og-tree input:checked')`, 'department selected for bulk management')
+    await toggleManagement(false)
+    await toggleManagement(true)
+    record('leaving batch mode clears the previous selection', await js(`!document.querySelector('.og-tree input:checked')`))
+    await toggleManagement(false)
     record('only branches have disclosure buttons', await js(`[...document.querySelectorAll('.og-tree-row')].every(row => {
       const toggle = row.querySelector('.og-tree-toggle')
       return row.hasAttribute('aria-expanded')
         ? toggle.matches('button') && toggle.getAttribute('aria-expanded') === row.getAttribute('aria-expanded')
         : toggle.matches('span[aria-hidden="true"]')
     })`))
+    const original = await js('document.querySelector(".og-tree-node").getBoundingClientRect().height')
+    await js(`document.querySelector('button.og-tree-toggle').click()`)
+    await waitFor('document.querySelector("button.og-tree-toggle").ariaExpanded === "false"', 'collapse branch')
+    await js(`document.querySelector('button.og-tree-toggle').click()`)
+    await sleep(600)
+    const restored = await js(`(() => {
+      const branch = document.querySelector('.og-tree-node')
+      return branch.getBoundingClientRect().height
+    })()`)
+    record('reversing a branch restores its natural height and children',
+      (await names()).length === 7 && Math.abs(restored - original) <= 1, { original, restored })
     await changeLocale('zh-CN')
     for (const size of [[1366,768], [1920,1080], [1280,720], [760,900], [390,844], [320,640]]) {
       win.setSize(...size); await sleep(180)

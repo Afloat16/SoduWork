@@ -1124,12 +1124,8 @@
       invalidateLogin();
       restoreLoginAccount(false);
     });
-    var attempts = 0;
-    var identityTimer = setInterval(function () {
-      if (currentUser) updateIdentity(currentUser, currentQuota);
-      attempts += 1;
-      if (attempts >= 15) clearInterval(identityTimer);
-    }, 1000);
+    // WorkspaceShell paints the cached identity on mount and AccountCenter
+    // refreshes its summary on open. Profile and quota events own later changes.
     boot();
   }
 

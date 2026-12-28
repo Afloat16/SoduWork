@@ -1,5 +1,14 @@
 'use strict';
 
+const { randomBytes, createHmac } = require('node:crypto');
+const presenceSalt = randomBytes(32);
+
+// Match a passive device row to live presence without sharing its executable reference.
+function historyRunTag(ref) {
+  return typeof ref === 'string' && ref
+    ? createHmac('sha256', presenceSalt).update(ref).digest('base64url') : '';
+}
+
 // snapshot-emitter delivers every event kind against one immutable snapshot.
 // Transport that snapshot once per burst, retaining all ordered control events.
 // A different snapshot is a real state boundary and must not be coalesced away.
@@ -83,4 +92,4 @@ function createStreamScheduler(publish, { delay = STREAM_FLUSH_MS, setTimer = se
     clear() { for (const key of pending.keys()) cancel(key); },
   };
 }
-module.exports = { create, fields, pluginAuthorization, createStreamScheduler, STREAM_FLUSH_MS };
+module.exports = { create, fields, pluginAuthorization, createStreamScheduler, STREAM_FLUSH_MS, historyRunTag };

@@ -2,7 +2,7 @@
 
 /* Enterprise-derived personal drafts retain live source authorization. Pure
    personal plugins stay local and never acquire a network dependency. */
-const { fetchWithDeviceAuthRetry } = require('./device-auth-request');
+const { accountScopeKey, fetchWithDeviceAuthRetry, grantLifetime } = require('./device-auth-request');
 
 function sourceId(value) {
   const id = String(value || '').trim();
@@ -33,7 +33,7 @@ function sourcesForIds(plugins, ids) {
 
 function sameIdentity(before, after) {
   return Boolean(after && before.hub === after.hub && before.clientId === after.clientId &&
-    before.secret === after.secret && before.session === after.session);
+    before.secret === after.secret && accountScopeKey(before) === accountScopeKey(after));
 }
 
 async function check(options) {
@@ -46,6 +46,8 @@ async function check(options) {
   if (!identity?.hub || !identity.clientId || (!identity.session && !identity.secret)) {
     throw Error('企业插件需要连接后台校验当前权限，请登录后重试');
   }
+  // Renewing a device session preserves the login, but a logout invalidates even a same-account retry.
+  const lifetime = (require('./agent-runtime/process-context').current()?.grantLifetime || grantLifetime)(identity);
   const controller = new AbortController();
   const timeoutMs = Math.max(10, Math.min(10000, Number(opts.timeoutMs) || 10000));
   let timer;
@@ -73,7 +75,7 @@ async function check(options) {
       }
     })()]);
     const current = await opts.identityOf(opts.app);
-    if (!sameIdentity(identity, current)) throw Error('当前登录账号已变化，请重新操作');
+    if (lifetime?.aborted || !sameIdentity(identity, current)) throw Error('当前登录账号已变化，请重新操作');
   } finally {
     clearTimeout(timer);
     controller.abort();

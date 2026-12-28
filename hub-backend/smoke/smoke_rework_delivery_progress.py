@@ -241,6 +241,7 @@ async def check_progress() -> int:
               "src/app.js" in conflict and len(conflict) <= workflow_engine._REWORK_FEEDBACK_MAX,
               conflict)
 
+        session.add(am.Plugin(id="p-conflict-retry", key="conflict-retry", name="Conflict retry", enabled=True))
         retry_version = am.PluginVersion(
             id="pv-conflict-retry", plugin_id="p-conflict-retry", version="1.0.0",
             checksum="d" * 64, trust_state="approved", enabled=True,

@@ -5,7 +5,7 @@
   --ws-head-height:60px;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,#libraryPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,#libraryPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,
   #skinManager,#settingsPanel,#addMask,#archivePanel,#shortcutsPanel,#companionsPanel
 ) .ws-page-head{
@@ -18,47 +18,47 @@
 }
 /* Legacy category labels include both DOM nodes and generated content. */
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,#libraryPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,#libraryPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,
   #skinManager,#settingsPanel,#addMask
 ) .ws-page-head :is(
-  .sch-h-kicker,.br-kicker,.dk-title-kicker,.np-kicker,.cmem-kicker,
+  .sch-h-kicker,.np-kicker,.cmem-kicker,
   .set-page-kicker,.detail-page-kicker,.add-page-kicker,
-  .sch-h-ico,.br-title-mark,.set-page-icon,.sm-title .ico,.tp-title .ico
+  .sch-h-ico,.set-page-icon,.sm-title .ico,.tp-title .ico
 ){display:none!important}
-:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#teamPanel,#skinManager) > .ws-page-head > div:first-child::before,
+:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#inboxPanel,#skinManager) > .ws-page-head > div:first-child::before,
 html[data-desk-panel="workspace"] #libraryPanel .ws-page-head h1::before{
   content:none!important;display:none!important;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,
   #skinManager,#settingsPanel,#addMask,#shortcutsPanel,#companionsPanel
 ) .ws-page-head > :is(
-  .sch-h-txt,.hb-title,.br-page-title,.dk-title,.np-title,
+  .sch-h-txt,.hb-title,.np-title,
   .set-page-title,.detail-page-title,.add-page-title
 ),
-:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#teamPanel,#skinManager) > .ws-page-head > div:first-child{
+:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#inboxPanel,#skinManager) > .ws-page-head > div:first-child{
   display:flex!important;flex-direction:row!important;align-items:center!important;flex-wrap:nowrap!important;
   flex:1 1 240px!important;min-width:0!important;min-height:35px;margin:0!important;gap:12px!important;
   color:var(--ink)!important;font:650 var(--ui-font-18, 18px)/1.4 var(--font-display)!important;letter-spacing:-.02em!important;
   white-space:nowrap;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,#libraryPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,#libraryPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#skinManager,#settingsPanel,#shortcutsPanel,#companionsPanel
 ) .ws-page-head :is(
-  .sch-h-title,#hbTitleText,.br-page-title h1,.dk-title-name,.tp-title,.sm-title,.set-page-main-title,.library-head h1
+  .sch-h-title,#hbTitleText,.tp-title,.sm-title,.set-page-main-title,.library-head h1
 ){
   flex:0 0 auto!important;min-width:0!important;margin:0!important;color:var(--ink)!important;
   font:650 var(--ui-font-18, 18px)/1.4 var(--font-display)!important;letter-spacing:-.02em!important;white-space:nowrap;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,
   #skinManager,#settingsPanel,#addMask,#shortcutsPanel,#companionsPanel
 ) .ws-page-head :is(
-  .sch-h-sub,.hb-count,.br-page-title p,.dk-sub,.tp-sub,.sm-sub,.np-sub,
+  .sch-h-sub,.hb-count,.tp-sub,.sm-sub,.np-sub,
   .set-page-sub,.detail-page-sub,.add-page-sub,.sch-h-txt > .cmem-muted
 ){
   min-width:0!important;margin:0!important;color:var(--ink-3)!important;
@@ -66,39 +66,33 @@ html[data-desk-panel="workspace"] #libraryPanel .ws-page-head h1::before{
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap!important;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,#libraryPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,#libraryPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,#skinManager
 ) .ws-page-head > :is(
-  .sch-h-acts,.hb-head-actions,.br-head-actions,.dk-acts,.tp-acts,.np-acts,.cmem-head-actions,.library-toolbar
+  .sch-h-acts,.hb-head-actions,.tp-acts,.np-acts,.cmem-head-actions,.library-toolbar
 ){
   display:flex!important;align-items:center!important;flex:0 1 auto!important;flex-wrap:wrap;
   min-height:35px;min-width:0;max-width:100%;gap:8px!important;margin:0 0 0 auto!important;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(
-  #schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel,#teamPanel,#libraryPanel,
+  #schPanel,#historyBoard,#capPanel,#inboxPanel,#libraryPanel,
   #usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#skPanel,#sessionMemoryPanel,#noticePanel,#skinManager
 ) .ws-page-head :is(
-  .btn-mini,.br-quiet,.dk-agent-manage,.dk-refresh,.np-clear,.cmem-secondary
+  .btn-mini,.np-clear,.cmem-secondary
 ){
   box-sizing:border-box;min-height:32px!important;height:32px!important;padding:0 12px!important;border-radius:var(--r-md)!important;
   font:600 var(--ui-font-14-5, 14.5px)/1.2 var(--font-ui)!important;white-space:nowrap;
   transition:background-color .16s ease,border-color .16s ease,color .16s ease;
 }
-:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel,#aiDeskPanel) > .ws-page-head :is(.btn-mini.primary):not(:disabled){
+:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel) > .ws-page-head :is(.btn-mini.primary):not(:disabled){
   border:1px solid transparent;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);box-shadow:none;
 }
-:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel,#aiDeskPanel) > .ws-page-head :is(.btn-mini.primary):hover:not(:disabled){
+:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel) > .ws-page-head :is(.btn-mini.primary):hover:not(:disabled){
   border-color:transparent;background:var(--action-primary,var(--accent-hover));filter:brightness(.97);
 }
 html[data-desk-panel="workspace"] .ws-page-head .sk-count{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 html[data-desk-panel="workspace"] .ws-page-head button:focus-visible{
   outline:1px solid color-mix(in srgb,var(--ink) 42%,transparent);outline-offset:1px;
-}
-html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage{
-  border:1px solid var(--line);background:var(--bg-0);color:var(--ink-2);
-}
-html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage:hover{
-  border-color:var(--accent);background:var(--accent-soft);color:var(--accent);
 }
 :is(#personalAccountPanel, #settingsPanel) { --settings-form-width: 1040px; }
 

@@ -3,6 +3,34 @@
 const path = require('node:path');
 const vault = require('./linux-device-vault.cjs');
 
+// A local socket alone does not imply access or support for floating above
+// work windows. Minimal compositors such as Weston omit this EWMH capability.
+function canUseXWayland(env, run) {
+  if (!/^:\d+(?:\.\d+)?$/.test(env.DISPLAY || '')) return false;
+  const probe = run('/usr/bin/xprop', ['-root', '_NET_SUPPORTED'], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, timeout: 1500, killSignal: 'SIGKILL',
+  });
+  return !probe.error && probe.status === 0 && /\b_NET_WM_STATE_ABOVE\b/.test(probe.stdout);
+}
+
+// Electron chooses Ozone before loading main.js. A late appendSwitch would
+// advertise X11 to the input guard while leaving a full-screen Wayland surface.
+function preferXWayland({ app, platform = process.platform, env = process.env, argv = process.argv,
+  run = require('node:child_process').spawnSync }) {
+  if (platform !== 'linux' || !app.isPackaged || env.SODUWORK_SOURCE_SESSION === '1' ||
+      app.commandLine.getSwitchValue('ozone-platform') !== 'wayland' ||
+      argv.some(arg => /^--ozone-platform(?:=|$)/.test(arg))) return false;
+  try {
+    if (!canUseXWayland(env, run)) return false;
+    app.relaunch({ args: ['--ozone-platform=x11', ...argv.slice(1)] });
+  } catch {
+    // Keep the native session usable when no local X server can be selected.
+    return false;
+  }
+  app.exit(0);
+  return true;
+}
+
 const ACTION = 'soduwork-linux-storage:';
 const recoveryWindows = new WeakMap();
 // Match Chromium 152 GetDesktopEnvironment and Electron 44 SelectBackend so
@@ -219,4 +247,4 @@ function showRecovery({ app, BrowserWindow, safeStorage, platform = process.plat
   return true;
 }
 
-module.exports = { configure, recognizedDesktop, secureStorageReady, showRecovery, recoveryPage, focusRecovery };
+module.exports = { preferXWayland, configure, recognizedDesktop, secureStorageReady, showRecovery, recoveryPage, focusRecovery };

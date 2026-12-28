@@ -40,12 +40,21 @@
 /* Only the transcript scrolls; the footer remains anchored while reading history. */
 .nchat-main>.nchat-content-area{flex:1 1 0;min-height:0}
 .nchat-head{height:54px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:18px;
-  padding:0 14px 0 18px;border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent);background:var(--bg-0);flex:none}
-.nchat-head-title{position:relative;min-width:0;display:flex;align-items:center;gap:10px}.nchat-head-title>svg{width:18px;height:18px;flex:none;
-  fill:none;stroke:var(--ink-3);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.nchat-head-title>span{min-width:0;
+  padding:0 14px 0 18px;background:var(--bg-0);flex:none}
+.nchat-head-title{position:relative;min-width:0;display:flex;align-items:center;gap:10px}.nchat-head-title>span{min-width:0;
   display:flex;flex-direction:column;gap:1px}.nchat-head-title b{max-width:min(42vw,540px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));line-height:1.25;font-weight:560}.nchat-head-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 10.5px);line-height:1.25;font-weight:400}.nchat-head-actions{position:relative;display:flex;align-items:center;gap:4px;flex:none}
+.nchat-head-title>span:has(+.nchat-runtimes){max-width:320px}
+.nchat-head-title:has(>.nchat-runtimes) #nchatTitle{max-width:100%}
+/* Up to five 22px marks with 6px gaps. Narrow tracks absorb the gaps first,
+   then overlap the marks, keeping the last one fully visible. */
+.nchat-runtimes:not([hidden]){display:grid;align-items:center;min-width:22px;max-width:134px;height:22px}
+.nchat-runtimes:has(>:nth-child(2)){grid-template-columns:repeat(var(--runtime-steps),minmax(0,28px)) 22px}
+.nchat-runtimes .agent-brand{--agent-brand-size:22px;position:relative;border:1px solid var(--line-3);
+  border-radius:50%;background:var(--bg-0);box-shadow:none}
+.nchat-runtimes .agent-brand>img{width:16px;height:16px;max-width:none;object-fit:contain}
+.nchat-runtimes .agent-brand>svg{width:13px!important;height:13px!important}
 .nchat-head-icon{position:relative;appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;cursor:pointer;
   width:32px;height:32px;padding:0;border-radius:8px;display:flex;align-items:center;justify-content:center}
 .nchat-head-icon:hover:not(:disabled),.nchat-head-icon.active{background:var(--bg-2);color:var(--ink-2)}
@@ -119,7 +128,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nchat-history-page>[data-history-index]>.nmsg.user{margin-inline-start:auto}
 .nchat-history-gap{display:block;width:fit-content;max-width:100%;margin:8px auto;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;cursor:pointer}
 .nchat-device-text{max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
-.soduwork-auth-pending [data-device-details]{display:none}
 .nchat-history-gap:hover{background:var(--bg-2)}
 .nchat-history-gap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nchat-archive small,.nchat-archive details{display:block;color:var(--ink-3)}
@@ -128,6 +136,25 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nmd pre,.nmd table{max-width:100%}
 
 /* Message stream. */
+#cpChat #nchatScroll{scroll-padding-top:18px}
+@media (forced-colors:none) and (prefers-reduced-transparency:no-preference){
+  /* Fade the scrolling text through its top padding, leaving the shared theme
+     visible underneath. Keep the history loading status fully readable. */
+  #cpChat #nchatScroll:not(:has(>.nchat-history-status:not(:empty))){
+    mask-image:linear-gradient(to bottom,transparent,currentColor 18px)
+  }
+  /* On solid backgrounds a narrow overlay avoids compositing a mask the size
+     of the viewport. Artwork and custom surfaces still need the mask above. */
+  @container not style(--conversation-surface){
+    html[data-desk-panel="workspace"][data-workspace-layout="conversation"]:not([data-flow-skin]) #cpChat .nchat-content-area{
+      & > #nchatScroll{mask-image:none}
+      &:has(> #nchatScroll > .nchat-history-status:empty)::after{
+        content:"";position:absolute;inset:0 0 auto;height:18px;pointer-events:none;
+        background:linear-gradient(to bottom,var(--ws-joined-bg),transparent)
+      }
+    }
+  }
+}
 .nchat-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   /* Streaming patches already have an explicit bottom-follow policy. Disable
      the browser's competing scroll-anchor correction to prevent one-frame
@@ -450,9 +477,17 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nqueue-stack.is-empty .nqueue-toolbar{justify-content:center}
 .nqueue-stack.is-empty .nqueue-add-dock{right:auto;left:50%;margin-left:-44px}
 .compose-panel[data-stage='compose'] .cp-requirement-dock{z-index:1;flex:none;margin-bottom:-17px}
-.cp-requirement-picker{position:fixed;z-index:120;pointer-events:none}
-.cp-requirement-picker .ncollab-picker{bottom:0;min-height:0;max-height:100%;overflow-y:auto}
-.cp-requirement-picker .ncollab-picker-list{flex:none;max-height:240px}
+.cp-requirement-picker{position:fixed;z-index:120;pointer-events:none;container:starter-picker / size}
+.cp-requirement-picker .ncollab-picker{bottom:0;height:auto;min-height:250px;max-height:min(520px,calc(100% - 8px));overflow:hidden}
+.cp-requirement-picker .ncollab-picker-list{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+/* A tall draft can leave less than 250px plus the top gutter above the add button. */
+@container starter-picker (height < 258px){
+  .cp-requirement-picker .ncollab-picker{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  .cp-requirement-picker .ncollab-picker-head{position:sticky;top:0;z-index:1;background:var(--task-paper);padding-block:5px}
+  .cp-requirement-picker .ncollab-picker-search{margin-top:8px}
+  .cp-requirement-picker :is(.ncollab-picker-row,.ncollab-picker-search input){scroll-margin-top:44px}
+  .cp-requirement-picker .ncollab-picker-list{flex:none;overflow:visible;padding-block:4px 2px}
+}
 @media(pointer:coarse){.nqueue-stack.is-empty .nqueue-add-dock{margin-left:-54px}}
 .nqueue-items{margin:0 14px;padding-top:2px;border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;background:var(--bg-0);max-height:min(156px,22vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .nqueue-items:empty{display:none}
@@ -514,6 +549,7 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nqueue-receipt button{font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--accent);border:0;border-radius:6px;background:transparent;padding:5px 8px;cursor:pointer}
 .nqueue-receipt button.nqueue-rework-action{background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);font-weight:600}
 .nqueue-history{max-height:min(112px,18vh);overflow:auto;overscroll-behavior:contain;margin:0 14px;padding:0 12px;border-inline:1px solid var(--line);border-top:1px solid var(--line);background:var(--bg-0)}
+.nqueue-goal-slot:not(:has(> .wi-rail.show)) + .nqueue-items:empty + .nqueue-history{border-radius:16px 16px 0 0}
 .nqueue-items,.nqueue-paused,.nqueue-history,.nqueue-editor{pointer-events:auto}
 @media(max-width:720px){.nqueue-action-label{display:none}.nqueue-items,.nqueue-history{margin-inline:8px}.nqueue-receipt{flex-wrap:wrap;gap:4px 8px}.nqueue-receipt small{order:3;flex-basis:100%;padding-left:21px}.nqueue-add-dock{right:24px}}
 @media(prefers-reduced-motion:reduce){.nqueue-toolbar button[data-queue-action="add"],.nqueue-grip>span,.nqueue-row>.nqueue-send-now{transition:none}}
@@ -562,7 +598,7 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nctx-pop>span{display:block}
 .nctx-pop .nctx-total{color:var(--ink);overflow-wrap:anywhere}
 @keyframes nctx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-.nbox .wc-actions{gap:3px}.nbox .wc-voice{margin-right:8px}
+.nbox .wc-actions{gap:3px}
 .nmodel{position:relative;min-width:0;max-width:164px;flex:0 1 auto}
 .nmodel-button{appearance:none;box-sizing:border-box;min-width:0;max-width:100%;border:0;background:transparent;display:flex;align-items:center;gap:5px;height:32px;padding:5px 7px;border-radius:10px;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.35;cursor:pointer;transition:background-color .16s ease,color .16s ease,box-shadow .16s ease}
 .nmodel-button>span{flex:1;min-width:0;max-width:118px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -711,19 +747,10 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
   font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.65;
   max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 .ntool-pre.cmd{background:#20242c;color:#e6e9ee;border-radius:0}
-/* Monospace diff rows with semantic +/- backgrounds and horizontal scrolling for long lines. */
-.nd{max-height:420px;overflow:auto;font-family:var(--mono,ui-monospace,Consolas,monospace);
-  font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.6}
-.nd-l{display:flex;gap:8px;padding:0 12px;white-space:pre-wrap;word-break:break-all}
-.nd-l>i{flex:0 0 10px;font-style:normal;color:var(--ink-4,#a9adb5);user-select:none}
-.nd-l>span{flex:1;min-width:0}
-.nd-l.add{background:#e6ffec}.nd-l.add>i{color:#1a7f37}
-.nd-l.del{background:#ffebe9}.nd-l.del>i{color:#cf222e}
 /* Collapsed addition/deletion badges use green/red diff colors. */
 .ntool-diffstat{display:inline-flex;gap:5px;margin-left:2px;font-weight:560;font-variant-numeric:tabular-nums}
 .ntool-diffstat b{font-weight:560}.ntool-diffstat .add{color:#1a7f37}.ntool-diffstat .del{color:#cf222e}
 .nd-skip{padding:3px 12px;font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4,#a9adb5);background:var(--surface-2,#f7f8fa)}
-.nd-none{padding:10px 12px;font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-3,#8a8f98)}
 .nd-hunk{padding:4px 12px;font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:600;color:var(--ink-3,#8a8f98);
   background:var(--surface-2,#f7f8fa);border-top:1px solid var(--line,rgba(0,0,0,.06))}
 
@@ -758,29 +785,16 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nmd img{display:block;max-width:100%;max-height:min(560px,65vh);height:auto;object-fit:contain;
   margin:.55em 0;border-radius:10px;border:1px solid var(--line,#e3e6ea);background:var(--surface-2,#f7f8fa)}
 .nmd hr{border:0;border-top:1px solid var(--line,#e9ecf1);margin:.9em 0}
-/*
- * For diff2html, reset plain-text white-space and height limits on rich tool bodies.
- * Establish a positioned container for absolute line-number elements.
- */
 .ntool-body.rich{white-space:normal;word-break:normal;max-height:none;overflow:visible;
   font-family:inherit;font-size:inherit;line-height:inherit}
-.ntool-body .d2h-wrapper{margin:0;position:relative}
-.ntool-body .d2h-file-header{display:none}
-.ntool-body .d2h-file-wrapper{border:0;margin:0;border-radius:0 0 8px 8px;overflow:hidden}
-.ntool-body .d2h-file-diff{max-height:420px;overflow:auto}
-.ntool-body .d2h-diff-table{width:100%;font-size:max(var(--font-min-readable, 14.5px), 11.5px)}
 
 /*
- * Keep workspace and permission controls beside the composer.
+ * Keep the permission control beside the composer.
  */
-.nwd,.nmode{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line,rgba(0,0,0,.1));
+.nmode{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line,rgba(0,0,0,.1));
   background:transparent;border-radius:7px;padding:3px 9px;font-size:max(var(--font-min-readable, 14.5px), 11.5px);
   color:var(--ink-3,#8a8f98);cursor:pointer;max-width:190px}
-.nwd svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;flex:0 0 auto}
-.nwd span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nwd{cursor:default}
 .nmode:hover{background:var(--surface-2,rgba(0,0,0,.04));color:var(--ink-2,#4a5058)}
-.nwd.ghost{padding:3px 8px}
 .nmode.ro{background:var(--warn-soft,#fff4e5);border-color:transparent;color:var(--warn,#b25e09);font-weight:600}
 
 /*
@@ -907,6 +921,9 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 /* Active conversation composer: compact, elevated and visually detached from the transcript. */
 .nchat-foot{position:relative;z-index:5;flex:none;display:flex;min-height:0;max-height:75%;box-sizing:border-box;padding:10px var(--nchat-column-gutter) 20px;
   background:transparent;pointer-events:none;cursor:default}
+/* The runtime picker shares the footer's stacking context with the composer.
+   Raise it above .nchat-jump-latest (31) only while the picker is open. */
+.nchat-foot:has(.nchat-runtime-pop:not([hidden])){z-index:32}
 /* The execution switch adds another action; reclaim gutters on narrow splits. */
 @container chat-column (max-width:380px){.nchat-inner,.nchat-foot{--nchat-column-gutter:10px}}
 .nchat-footin{width:min(var(--nchat-column-max),100%);margin:0 auto;display:flex;flex-direction:column;min-height:0}

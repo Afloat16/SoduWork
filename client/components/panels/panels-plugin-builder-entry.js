@@ -61,12 +61,17 @@
   }
 
   global.PluginBuilderEntry = {
-    async editApp(pluginId, enterpriseDraft) {
-      const installed = enterpriseDraft?.sharedMedia && enterpriseDraft.sourcePluginId === pluginId
-        ? { template:enterpriseDraft.template, name:enterpriseDraft.name, localDraft:enterpriseDraft }
-        : (await global.SoduWorkAPI.personalPlugin(pluginId))?.plugin;
-      if (!installed?.localDraft || installed.template !== 'app') throw Error('即用开发源码不可用');
-      await global.SoduWorkPluginAccess.assertEditable(installed.localDraft);
+    async editApp(pluginId, source, isCurrent = () => true) {
+      const scope = global.SoduWorkAPI.taskStorageKey?.('plugins');
+      const enterprise = !pluginId.startsWith('local:');
+      const installed = enterprise ? source : (await global.SoduWorkAPI.personalPlugin(pluginId))?.plugin;
+      if (installed?.template !== 'app' || (enterprise
+        ? (installed.sourcePluginId || installed.pluginId) !== pluginId
+        : !installed.localDraft)) throw Error('即用开发源码不可用');
+      // Only the source ID enters the conversation. The main process fetches
+      // the authorized draft again when the first edit request is submitted.
+      await global.SoduWorkPluginAccess.assertEditable(enterprise ? { sourcePluginId: pluginId } : installed.localDraft);
+      if (!isCurrent() || scope !== global.SoduWorkAPI.taskStorageKey?.('plugins')) return;
       const payload = {newSession:true,pluginId:'local:app-developer',pluginEditId:pluginId,
         prefill:'修改即用「'+installed.name+'」：',
         contextPrompts:['修改已安装即用；宿主会将完整基线源码写入本开发会话并提升候选版本。保留稳定标识和用户数据，修改后检查并安装新版本。']};

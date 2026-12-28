@@ -34,6 +34,8 @@ async function desktop(base, tokens, width = 1440, height = 1000) {
     preload: path.resolve(__dirname, '../../preload.js'), contextIsolation: true, sandbox: true,
     nodeIntegration: false, backgroundThrottling: false, offscreen: true,
   } });
+  require('../../main/personal-skill-ipc.cjs').install({ app, ipcMain, identityOf: () => actor,
+    trusted: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame });
   const requests = [], failed = [];
   const { session } = win.webContents;
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {

@@ -19,7 +19,7 @@
 .appsx-title-gift { display: inline-flex; width: 27px; height: 27px; margin-right: 10px; flex: none; }
 .appsx-title-gift svg { width: 100%; height: 100%; }
 .appsx-sub { margin: 6px 0 0; font-size: var(--ui-font-13-5, 13.5px); color: var(--ink-3); }
-.appsx-title-wrap { min-width: 0; margin-inline-start: max(0px, calc((100% - 1440px) / 2)); }
+.appsx-title-wrap { min-width: 0; margin-inline-start: max(0px, calc((100% - 3480px) / 2)); }
 .appsx-tools { display: flex; align-items: center; gap: 10px; flex: none; padding-top: 2px; }
 .appsx-search {
   display: flex; align-items: center; gap: 8px;
@@ -88,7 +88,7 @@ html[data-desk-panel] .appsx-search input:focus-visible { outline: none; box-sha
 
 /* Scrollable content. */
 .appsx-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px 36px 30px; }
-.appsx-scroll > * { width: 100%; max-width: 1440px; margin-inline: auto; box-sizing: border-box; }
+.appsx-scroll > * { width: 100%; max-width: 3480px; margin-inline: auto; box-sizing: border-box; }
 
 /* List columns follow available section width and keep individual cards compact. */
 .appsx-section { --appsx-card-max: 680px; margin-top: 44px; min-width: 0; overflow: hidden; container: apps-list / inline-size; }
@@ -110,6 +110,12 @@ html[data-desk-panel] .appsx-search input:focus-visible { outline: none; box-sha
 }
 @container apps-list (min-width: 1040px) {
   .appsx-grid { grid-template-columns: repeat(3, minmax(0, var(--appsx-card-max))); }
+}
+@container apps-list (min-width: 1640px) {
+  .appsx-grid { grid-template-columns: repeat(4, minmax(0, var(--appsx-card-max))); }
+}
+@container apps-list (min-width: 2060px) {
+  .appsx-grid { grid-template-columns: repeat(5, minmax(0, var(--appsx-card-max))); }
 }
 .appsx-card {
   display: flex; align-items: center; gap: 14px;
@@ -222,14 +228,20 @@ html[data-desk-panel] .appsx-search input:focus-visible { outline: none; box-sha
 .appsx-settings-error { color: var(--s-critical, #c64151); font-size: var(--ui-font-12, 12px); line-height: 1.5; }
 .appsx-settings-error[hidden] { display: none; }
 
+#appsCreateMask { background:color-mix(in srgb,var(--ink) 15%,transparent); backdrop-filter:blur(5px); }
+@media(prefers-reduced-transparency:reduce) { #appsCreateMask { backdrop-filter:none; } }
+@media(max-height:680px) {
+  #appsCreateMask .appsx-create-content { padding-block:12px; }
+  #appsCreateMask .appsx-create-category { padding-block:12px 44px; }
+}
 /* Joined creation tabs with local categories and a separate web connection panel. */
-.appsx-create { display: flex; flex-direction: column; width: min(720px, calc(100vw - 32px)); max-height: 88vh; border: 0; border-radius: 28px; overflow: hidden; }
+.appsx-create { display: flex; flex-direction: column; width: min(376px + 24vw, 100vw - 32px); max-height: calc(100dvh - 32px); border: 0; border-radius: 28px; overflow: hidden; }
 .appsx-create-body { padding: 0; gap: 0; background: transparent; grid-template-rows: auto auto; }
-.appsx-create-options { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--bg-2); min-height: 92px; }
+.appsx-create-options { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: var(--bg-2); min-height: clamp(68px,10dvh,110px); }
 .appsx-create-tab-shape { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--bg-0); pointer-events: none; }
 .is-web .appsx-create-tab-shape { transform: scaleX(-1); }
 .appsx-create-opt {
-  position: relative; min-width: 0; padding: 30px 24px; border: 0; border-radius: 0; outline: none;
+  position: relative; min-width: 0; padding: clamp(18px,3dvh,36px) 24px; border: 0; border-radius: 0; outline: none;
   background: transparent; color: var(--ink-3); font: inherit; cursor: pointer; box-shadow: none;
 }
 .appsx-create-opt b { font-size: var(--ui-font-19, 19px); font-weight: 650; }
@@ -253,7 +265,7 @@ html[data-desk-panel] .appsx-search input:focus-visible { outline: none; box-sha
 .appsx-create-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .appsx-create-category {
   position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: center; align-content: start; gap: 10px;
-  min-width: 0; padding: 18px 16px 48px; border: 0; border-radius: 12px; background: var(--bg-1);
+  min-width: 0; min-height:clamp(126px,16dvh,220px); padding: 18px clamp(14px,1.2vw,28px) 48px; border: 0; border-radius: 12px; background: var(--bg-1);
   color: var(--ink); font: inherit; text-align: left; cursor: pointer;
 }
 .appsx-create-category:hover, .appsx-create-category:focus-visible { background: var(--bg-2); }

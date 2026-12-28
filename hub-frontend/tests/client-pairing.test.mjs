@@ -10,7 +10,7 @@ async function fixture(t, component, props, api) {
       '../api.js': { api, can: p => p === 'client.assign' },
       '../ui.jsx': { Icon: 'Icon', Modal: 'Modal', Confirm: 'Confirm', SelectMenu: 'SelectMenu', toast() {} },
       '../FilterControls.jsx': {}, '../ListPager.jsx': {}, './RunnerBoard.jsx': {}, './ClientAccessPolicy.jsx': {},
-      './MailSettings.jsx': {}, './client-updates.css': {}, './execution-network.css': {}, '../client-appearance.js': {},
+      './MailSettings.jsx': {}, './client-updates.css': {}, './execution-network.css': {},
     },
   })
   page.render()

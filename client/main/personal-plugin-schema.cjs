@@ -298,6 +298,10 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     const instructions = text(body.instructions, MAX_INSTRUCTION_LENGTH);
     const version = text(body.version, 40) || '0.1.0';
     const key = slug(body.key || name);
+    const sourcePluginId = text(body.sourcePluginId, 64);
+    const baseVersionId = sourcePluginId && body.baseVersionId;
+    if (baseVersionId && (typeof baseVersionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(baseVersionId)))
+      throw Error('企业插件版本已变化，请刷新后重试');
     const skills = names(body.skills).filter((item) => item !== key);
     const mcpServers = require('./plugin-capability-names.cjs').normalize(body.mcpServers, 'mcpServers');
     const runtime = require('./plugin-capability-names.cjs').normalize(body.runtimeCapabilities || body.runtime, body.runtimeCapabilities ? 'runtimeCapabilities' : 'runtime');
@@ -360,7 +364,8 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
       ...(body.appCategory != null ? {appCategory:require('../core/plugin-app-contract.cjs').category(body.appCategory)} : {}),
       ...(body.extensions != null ? {extensions:require('../core/plugin-extensions.cjs').normalize(body.extensions)} : {}),
       ...(body.locales != null ? { locales: require('../core/plugin-locales').normalize(body.locales) } : {}),
-      ...(text(body.sourcePluginId, 64) ? { sourcePluginId: text(body.sourcePluginId, 64) } : {}),
+      ...(sourcePluginId ? { sourcePluginId } : {}),
+      ...(baseVersionId ? { baseVersionId } : {}),
       ...(distribution ? { distribution } : {}),
       ...(platforms.length ? { platforms } : {}),
       evaluationInstruction, evaluationCriteria, sourceKind, importChecksum,

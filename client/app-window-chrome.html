@@ -23,6 +23,10 @@
   html[data-platform="darwin"] #bar { padding-left:88px; padding-right:10px; }
   html[data-embedded="true"] #bar { padding:0 10px; -webkit-app-region:no-drag; }
   html[data-embedded="true"] #tabs, html[data-embedded="true"] #drag-space { -webkit-app-region:no-drag; }
+  html[data-embedded="true"] #drag-space { display:none; }
+  html[data-embedded="true"] #logo { width:18px; height:18px; }
+  html[data-embedded="true"] #tabs { margin-left:4px; }
+  html[data-embedded="true"] .tab-close { width:24px; height:24px; margin-right:2px; font-size:16px; }
   #logo { display:grid; place-items:center; width:22px; height:22px; margin-right:3px; flex:none; border-radius:6px; color:var(--text); background:transparent; }
   #logo img { width:100%; height:100%; object-fit:contain; border-radius:6px; }
   svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
@@ -71,7 +75,12 @@
       for (const key of ['bg', 'text', 'hover', 'active', 'focus']) {
         style.setProperty('--' + key, state.colors?.[key] || '');
       }
-      document.documentElement.dataset.embedded = String(!!state.embedded);
+      const root = document.documentElement;
+      if (root.dataset.embedded !== String(!!state.embedded)) {
+        root.dataset.embedded = String(!!state.embedded);
+        // Keep keyboard traversal in visual order without moving detached controls.
+        if (state.embedded) tabs.before(document.getElementById('refresh'));
+      }
       const startup = document.getElementById('startup');
       startup.hidden = state.startup === 'ready';
       document.getElementById('startup-name').textContent = state.appLabel || '应用';

@@ -1057,15 +1057,18 @@
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
   const pluginIdentityOf = file => String(file && file.pluginIdentity || '') || key(file);
+  const installedDraft = file => file.pluginInstalled === true &&
+    file.pluginValidation?.state === 'ready' && file.pluginInstallable !== false;
   function supersededDraftCard(node, files) {
     if (!node.classList || !node.classList.contains('nplugin-draft')) return false;
     const identity = node.getAttribute('data-plugin-draft-identity') || '';
     if (!identity) return false;
-    // A pending or rejected card has no install button, but still has its file key.
+    // Installed and unverified cards retain their file key without an install action.
     const cardKey = node.getAttribute('data-install-plugin-draft') || node.querySelector('[data-install-plugin-draft]')?.dataset.installPluginDraft ||
       node.dataset?.chatNode?.slice('plugin-draft:'.length) || '';
     const candidates = asFiles(files).filter(file => isPluginDraft(file) && !file.pluginSuperseded && pluginIdentityOf(file) === identity);
-    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey);
+    const installed = node.dataset?.pluginInstalled === 'true';
+    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey && installedDraft(file) === installed);
   }
   function failedPluginDrafts(root, files, ref, snapshot) {
     const failure = snapshot.execution?.turnQueue?.failure;
@@ -1101,13 +1104,15 @@
       const old = root.querySelector('[data-plugin-draft-identity="' + escapeSelector(identity) + '"]');
       const revision = String(file.pluginRevision || file.at || 0);
       const validation = file.pluginValidation || { state: 'pending' };
-      const validationKey = JSON.stringify(validation);
+      const validationKey = JSON.stringify(file.skillPackage ? [validation, file.skillEnabled] : validation);
       const installable = validation.state === 'ready' && file.pluginInstallable !== false;
-      const sameRevision = old && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
+      const installed = installedDraft(file);
+      const reusable = old && (old.dataset.pluginInstalled === 'true') === installed;
+      const sameRevision = reusable && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
         old.dataset.pluginDraftValidation === validationKey;
       if (owned === false) continue;
       if (owned) owned.dataset.installOnly = 'true';
-      if (owned === null && old && (sameRevision || !file.pluginRevision)) {
+      if (owned === null && reusable && (sameRevision || !file.pluginRevision)) {
         const previousMessage = old.closest('.nmsg.ai');
         if (previousMessage && draftPlacement?.matchesOwner(old, previousMessage, snapshot) === false) {
           root.appendChild(old); old.dataset.pluginDraftHistorical = 'true';
@@ -1142,14 +1147,29 @@
       const copy = root.ownerDocument.createElement('div'); copy.className = 'nplugin-draft-copy';
       const label = root.ownerDocument.createElement('b'); label.textContent = file.pluginName || (file.skillPackage ? '技能已生成' : '插件已生成');
       if (file.pluginName) label.setAttribute('data-user-content', '');
-      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '将完整技能包提交至当前 Hub 预检，确认后安装并启用'
+      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '检查内容后，安装到我的技能库'
         : owned === null ? '会话中已生成的插件，可检查并安装' : '检查内容后，安装到我的 SoduWork';
       if (!installable) hint.textContent = validation.state === 'invalid' ? '\u63d2\u4ef6\u8349\u7a3f\u672a\u901a\u8fc7\u68c0\u67e5\uff0c\u8bf7\u4fee\u590d\u540e\u518d\u5b89\u88c5'
         : validation.state === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f';
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
-      install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      install.className = 'btn-mini primary';
+      if (installed) {
+        // Only actionable buttons participate in the creation dialogue's auto-open and hide logic.
+        card.dataset.pluginInstalled = 'true';
+        install.disabled = true;
+        let status = '插件已安装到本机。';
+        if (file.skillPackage) status = file.skillEnabled
+          ? '此技能包已安装并启用，可在「技能」页管理。' : '此技能包已安装，可在「技能」页启用。';
+        for (const [node, text] of [[install, '已安装'], [hint, status]]) {
+          node.setAttribute('data-i18n', text);
+          node.setAttribute('data-i18n-source', text);
+          node.textContent = global.SoduWorkI18n?.translateText?.(text) || text;
+        }
+      } else {
+        install.dataset.installPluginDraft = key(file);
+        install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      }
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;
@@ -1336,6 +1356,8 @@
                 caption.textContent = (global.SoduWorkI18n?.translateText?.('执行时预览') || '执行时预览') + ' · ' + file.name;
                 group.append(caption);
               }
+            } else if (historyImagesLoading && !video && global.ChatMedia?.placeholder) {
+              group.append(global.ChatMedia.placeholder(doc));
             } else {
               const missing = doc.createElement('span');
               missing.className = 'noutput-image-missing'; missing.setAttribute('role', 'status');
@@ -1488,19 +1510,55 @@
         if (target && owns(target, file) && claimInlineMedia(file, shown)) target.appendChild(videoCard(doc, file, ref));
       });
   }
-  async function taskAttachment(file, hub) {
-    const rows=await hub.listAttachments(file.taskId);
+  async function taskAttachment(file, hub, pending) {
+    // A visible gallery often contains several outputs from the same task.
+    // Share only a pending list call. A retry always obtains fresh tickets.
+    let request = pending?.get(file.taskId);
+    if (!request) {
+      request = Promise.resolve(hub.listAttachments(file.taskId)).finally(() => pending?.delete(file.taskId));
+      pending?.set(file.taskId, request);
+    }
+    const rows = await request;
     const row=(rows||[]).find(item=>item.id===file.attachmentId && isOutput(item));
     if(!row || !/^\/(?:api\/v1\/)?attachments\/[^/?#]+\?/.test(row.url||'')) throw Error('这份成果暂时不可用，请刷新后重试');
     return {...row,url:hub.attachmentUrl(row)};
   }
-  async function readPreview(file, api, ref, mode='read', current = () => true) {
+  const imageRetryDelays = [500, 1800];
+  async function readPreview(file, api, ref, mode='read', current = () => true, pending, enqueue) {
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const valid = () => current() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const inline = mode === 'image' && typeof enqueue === 'function';
+    const schedule = inline ? enqueue : read => read();
     if (file.cloudPending && !file.processEvidence) {
-      file = await materialize(file, api, ref, { previewOnly: true });
-      if (!current()) return { ok: false };
+      file = await schedule(() => materialize(file, api, ref, { previewOnly: true }));
+      if (!file || !valid()) return { ok: false };
     }
+    // A runtime switch may reauthorize one read. Count it against the same
+    // budget as transient failures, and release the queue slot during backoff.
+    let reauthorized = false;
+    for (let attempt = 0; ; attempt++) {
+      const reply = await schedule(() => readPreviewOnce(file, api, ref, mode, valid, pending));
+      if (reply?.ok !== false || !valid() || attempt >= imageRetryDelays.length) return reply;
+      if (reply.code === 'ARTIFACT_SOURCE_CHANGED' && !reauthorized && file.artifactId && api?.artifactAction &&
+          ['read', 'image', 'image-full', 'preview'].includes(mode)) {
+        reauthorized = true;
+        continue;
+      }
+      if (!inline || reply.code !== 'IMAGE_PREVIEW_TEMPORARY') return reply;
+      await new Promise(resolve => setTimeout(resolve, imageRetryDelays[attempt]));
+      if (!valid()) return { ok: false };
+    }
+  }
+  async function readPreviewOnce(file, api, ref, mode, current, pending) {
     if (file.taskId && file.attachmentId) {
-      const row = await taskAttachment(file,global.SoduWorkAPI);
+      let row;
+      try { row = await taskAttachment(file, global.SoduWorkAPI, pending); }
+      catch (error) {
+        if (mode === 'image' && error?.retryable !== false && [408, 502, 503, 504].includes(error?.status) &&
+            (error.status !== 502 || !error.detail || error.retryable === true))
+          return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
+        throw error;
+      }
       if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
@@ -1509,17 +1567,7 @@
       }
       return global.soduWorkAPI.previewAttachment({...row,inlineText:mode==='read',inlineImage:mode!=='read'});
     }
-    if (file.artifactId && api?.artifactAction) {
-      const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
-      const reply = await api.artifactAction(ref,file.artifactId,mode);
-      // A runtime switch can invalidate an in-flight scan. Reauthorize the
-      // same read once; never replay file actions or bypass an access failure.
-      if (reply?.ok === false && reply.code === 'ARTIFACT_SOURCE_CHANGED' &&
-          ['read', 'image', 'image-full', 'preview'].includes(mode) && current() &&
-          scope === global.SoduWorkAPI?.taskStorageKey?.('ops'))
-        return api.artifactAction(ref,file.artifactId,mode);
-      return reply;
-    }
+    if (file.artifactId && api?.artifactAction) return api.artifactAction(ref,file.artifactId,mode);
     if ((mode === 'image-full' || mode === 'image') && file.nativeReference && file.previewRef &&
         /\.svg$/i.test(file.name) && api?.attachmentImage)
       return api.attachmentImage(ref, file.previewRef, mode === 'image' ? 'thumbnail' : 'full');
@@ -1546,8 +1594,8 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
-  // History and evidence galleries share the same full-resolution preview
-  // bridge. Keep only nearby cards eligible, including while waiting for a slot.
+  // Inline galleries need only a thumbnail. The workbench and copy action
+  // request the original independently, after checking access again.
   let imageQueue;
   function hydrateImages(root, files, options = {}) {
     if (global.ChatMedia) {
@@ -1555,6 +1603,7 @@
       const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
       if (!cards.length) return;
       const queue = imageQueue ||= global.ChatMedia.createImageQueue(global), index = new Map();
+      const pendingLists = new Map();
       for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
       cards.forEach(node => {
         const owner = node.closest('[data-output-image]');
@@ -1564,11 +1613,12 @@
         const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
           owner.dataset.outputImage === id && owned();
         owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-        global.ChatMedia.load(node, () => current() ? queue.enqueue(node, async () => {
+        const enqueue = read => queue.enqueue(node, async () => current() ? read() : '');
+        global.ChatMedia.load(node, async () => {
           if (!current()) return '';
-          const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
+          const reply = await readPreview(file, options.api, options.ref, 'image', current, pendingLists, enqueue);
           return current() ? imageUrl(reply) : '';
-        }) : '');
+        });
       });
       return;
     }
@@ -1680,9 +1730,23 @@
   }
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
+    const historyFirst = Boolean(options.historyOnly && !index && !previous?.length && options.onHistoryFiles && options.onReplyFiles);
     let local;
-    try { local = options.onReplyFiles ? await api.outputs(ref, { replyFiles: true }) : await api.outputs(ref); }
-    catch (error) { if (!index) throw error; }
+    try {
+      local = options.onReplyFiles
+        ? await api.outputs(ref, historyFirst ? { replyFiles: true, historyFirst: true } : { replyFiles: true })
+        : await api.outputs(ref);
+      if (historyFirst && local?.ok !== false && local?.pendingPackages === true) {
+        // Only the complete index may reconcile task receipts and plugin packages.
+        const first = await withTaskOutputs(local, []);
+        if (options.isCurrent?.() === false) return [];
+        options.onReplyFiles(asFiles(local.replyFiles));
+        options.onHistoryFiles(first);
+        if (options.isCurrent?.() === false) return [];
+        local = await api.outputs(ref, { replyFiles: true });
+      }
+    } catch (error) { if (!index) throw error; }
+    if (historyFirst && options.isCurrent?.() === false) return [];
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
       // already read from the selected conversation's independent local index.
@@ -1710,7 +1774,7 @@
     return fetched.some(Boolean) && options.isCurrent?.() !== false
       ? withTaskOutputs(local, taskIds, previous, lookup, options) : initial;
   }
-  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false } = {}) {
+  async function withTaskOutputs(local, taskIds, previous, hub, { conversationId = '', currentTurnId = '', historyOnly = false, onHistoryFiles } = {}) {
     // `artifacts` is intentionally a compact primary list (for example an
     // HTML entry point and an archive).  Cloud tasks can also return the
     // supporting files that make that entry point usable.  Keep those files
@@ -1729,7 +1793,13 @@
         local.deliveryMode === 'git' || local.codeDelivery) {
       return files.map(file => ({ ...file, primary: false }));
     }
-    const tasks = await Promise.all([...new Set(taskIds)].filter(Boolean).map(async taskId => {
+    const ids = [...new Set(taskIds)].filter(Boolean);
+    // Local history has already been verified. Only display the compact
+    // inventory here, never cloud files that still need a matching receipt.
+    if (historyOnly && ids.length && !previous?.length && local.artifacts?.length &&
+        !Array.isArray(local.cloudOutputs) && typeof hub?.listAttachments === 'function')
+      onHistoryFiles?.(files);
+    const tasks = await Promise.all(ids.map(async taskId => {
       if (!hub || typeof hub.listAttachments !== 'function') return [];
       try {
         const rows=await hub.listAttachments(taskId);

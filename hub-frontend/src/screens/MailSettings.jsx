@@ -28,11 +28,22 @@ export default function MailSettings() {
   const deliveryRevision = useRef(0)
   const [privacyRequests, setPrivacyRequests] = useState(null)
   const [privacyError, setPrivacyError] = useState('')
+  const privacyRevision = useRef(0)
   useEffect(() => {
     let live = true
-    api.accountPrivacyRequests().then(result => { if (live) setPrivacyRequests(result.items || []) })
-      .catch(e => { if (live && e.status !== 403) setPrivacyError(e.message) })
-    return () => { live = false }
+    const stamp = ++privacyRevision.current
+    api.accountPrivacyRequests().then(result => {
+      if (live && stamp === privacyRevision.current) {
+        setPrivacyRequests(result.items || [])
+        setPrivacyError('')
+      }
+    }).catch(e => {
+      if (live && stamp === privacyRevision.current) {
+        setPrivacyRequests(null)
+        if (e.status !== 403) setPrivacyError(e.message)
+      }
+    })
+    return () => { live = false; privacyRevision.current++ }
   }, [])
   useEffect(() => {
     let live = true
@@ -112,11 +123,21 @@ export default function MailSettings() {
   }
   async function privacyRefresh(id = '') {
     setBusy(id ? 'retry' : 'privacy'); setPrivacyError('')
+    // Clear protected records before every explicit read so stale failures cannot be retried.
+    const stamp = ++privacyRevision.current
+    setPrivacyRequests(null)
     try {
       if (id) await api.retryAccountPrivacyRequest(id)
-      setPrivacyRequests((await api.accountPrivacyRequests()).items || [])
+      const result = await api.accountPrivacyRequests()
+      if (stamp !== privacyRevision.current) return
+      setPrivacyRequests(result.items || [])
       if (id) toast(tx('已重新排队，清理将在后台继续'))
-    } catch (e) { setPrivacyError(e.message) } finally { setBusy('') }
+    } catch (e) {
+      if (stamp === privacyRevision.current) {
+        setPrivacyRequests(null)
+        setPrivacyError(e.message)
+      }
+    } finally { if (stamp === privacyRevision.current) setBusy('') }
   }
   if (busy === 'loading') return <section className="mail-settings"><p className="muted">{tx('正在读取邮件服务…')}</p></section>
   return <section className="mail-settings" aria-label={tx('账号邮件服务')}>
@@ -172,8 +193,8 @@ export default function MailSettings() {
       </div>
     </div>
     <form id="mail-legal" className="mail-card mail-legal" onSubmit={event => { event.preventDefault(); saveLegal() }}><div><h4><Icon name="file" />{tx('协议与运营信息')}</h4><p>{tx('已发布的正文保持不变。运营信息变更后，请在协议管理中更新草稿并重新发布。')}</p></div><div className="mail-fields"><label><span>{tx('运营主体名称')} <b aria-hidden="true">*</b></span><input className="f-in" required aria-required="true" pattern={'.*\\S.*'} value={legal.operatorName} disabled={!!busy || legalLoading || !canEditLegal} maxLength="120" onChange={e => setLegal(old => ({ ...old, operatorName: e.target.value }))} /></label><label><span>{tx('隐私联系邮箱')} <b aria-hidden="true">*</b></span><input className="f-in" type="email" required aria-required="true" value={legal.contactEmail} disabled={!!busy || legalLoading || !canEditLegal} onChange={e => setLegal(old => ({ ...old, contactEmail: e.target.value }))} /></label></div><footer className="mail-card-actions"><button className="btn btn-primary" disabled={!!busy || legalLoading || !canEditLegal} type="submit">{tx('保存运营信息')}</button></footer></form>
-    {(privacyRequests !== null || privacyError) && <div className="mail-card mail-legal"><div className="mail-card-heading"><h4><Icon name="shield" />{tx('个人数据处理请求')}</h4><button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh()}>{tx('刷新处理状态')}</button></div>
+    {(privacyRequests !== null || privacyError) && <div className="mail-card mail-legal"><div className="mail-card-heading"><div><h4><Icon name="shield" />{tx('个人数据处理请求')}</h4><p>{tx('\u67e5\u770b\u4e2a\u4eba\u6570\u636e\u5bfc\u51fa\u548c\u8d26\u53f7\u6ce8\u9500\u8fdb\u5ea6\u3002\u6ce8\u9500\u6e05\u7406\u5931\u8d25\u65f6\uff0c\u53ef\u91cd\u65b0\u5904\u7406\u3002')}</p></div><button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh()}>{tx('刷新处理状态')}</button></div>
       {privacyError && <p className="mail-error" role="alert">{privacyError}</p>}
-      <div className="mail-history">{privacyRequests?.length ? privacyRequests.map(row => <article key={row.id}><div><b>{row.kind === 'deletion' ? tx('账号注销') : tx('数据导出')} · {row.id.slice(0, 8)}</b><span>{PRIVACY_STATES[row.status] || row.status}</span></div><small>{row.errorCode || (row.createdAt ? new Date(row.createdAt).toLocaleString(locale) : '')}</small>{row.kind === 'deletion' && row.status === 'failed' && <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh(row.id)}>{tx('重新处理')}</button>}</article>) : <p className="muted">{tx('暂无个人数据处理请求')}</p>}</div></div>}
+      {privacyRequests !== null && <div className="mail-history">{privacyRequests.length ? privacyRequests.map(row => <article key={row.id}><div><b>{row.kind === 'deletion' ? tx('账号注销') : tx('数据导出')} · {row.id.slice(0, 8)}</b><span>{PRIVACY_STATES[row.status] || row.status}</span></div><small>{row.errorCode || (row.createdAt ? new Date(row.createdAt).toLocaleString(locale) : '')}</small>{row.kind === 'deletion' && row.status === 'failed' && <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => privacyRefresh(row.id)}>{tx('重新处理')}</button>}</article>) : <p className="muted">{tx('暂无个人数据处理请求')}</p>}</div>}</div>}
   </section>
 }

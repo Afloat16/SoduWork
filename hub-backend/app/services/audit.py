@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from itertools import count
 
 from sqlalchemy import or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .. import models
 from ..csv_export import csv_chunks
@@ -91,7 +91,6 @@ async def list_audit(session: AsyncSession, user, action: str | None = None,
 
 async def export_csv(session, user, environment, *, limit=None, offset=0, **filters):
     query = await _audit_query(session, user, **filters)
-    rows = await session.stream_scalars(query.offset(offset).limit(limit).execution_options(yield_per=400))
     fields = ("id", "at", "actorId", "actorName", "action", "targetType", "targetId",
               "targetLabel", "detail", "hubEnvironment")
 
@@ -101,7 +100,22 @@ async def export_csv(session, user, environment, *, limit=None, offset=0, **filt
                     detail=json.dumps(item["detail"], ensure_ascii=False))
         return (item[key] for key in fields)
 
-    return csv_chunks(rows, fields, values)
+    # The response body is consumed after FastAPI has finished the request
+    # dependency cleanup.  Keep the streaming cursor on its own short-lived
+    # session so the request session cannot be closed before the first batch is
+    # read.  Holding a cursor from ``session`` here causes SQLAlchemy to raise
+    # when the generator starts iterating after the route has returned.
+    stream_sessions = async_sessionmaker(session.bind, expire_on_commit=False,
+                                         class_=AsyncSession)
+
+    async def chunks():
+        async with stream_sessions() as stream_session:
+            rows = await stream_session.stream_scalars(
+                query.offset(offset).limit(limit).execution_options(yield_per=400))
+            async for chunk in csv_chunks(rows, fields, values):
+                yield chunk
+
+    return chunks()
 
 
 async def list_plugin_activity(session: AsyncSession, user, binding_ids,

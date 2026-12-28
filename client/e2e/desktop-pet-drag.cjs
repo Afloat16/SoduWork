@@ -81,8 +81,19 @@ app.whenReady().then(async () => {
     await delay(25);
   }
   const rect = id => js(`document.getElementById(${JSON.stringify(id)}).getBoundingClientRect().toJSON()`);
+  async function hover(x, y) {
+    await mouse('mouseMove', x, y);
+    await delay(80);
+    if (process.platform !== 'darwin') overlay.focus();
+    await delay(150);
+    assert.equal(ignored, false, 'native hit testing must admit the press before injection');
+    if (process.platform === 'darwin') {
+      assert.equal(overlay.isFocusable(), false);
+      assert.equal(overlay.isFocused(), false);
+    }
+  }
   let r = await rect('pet');
-  await mouse('mouseMove', r.x + 50, r.y + 50); await delay(80); overlay.focus(); await delay(150);
+  await hover(r.x + 50, r.y + 50);
   await mouse('mouseDown', r.x + 50, r.y + 50, true);
   assert.equal(await js('pet.hasPointerCapture(petPointerId)'), true, 'capture must exist before first move');
   assert.equal(ignored, false);
@@ -96,12 +107,27 @@ app.whenReady().then(async () => {
   await mouse('mouseMove', 30, 30); await delay(100);
   assert.equal(ignored, true, 'release restores gap passthrough');
   report.checks.push('release restores native passthrough');
+  if (process.platform === 'darwin') {
+    const changes = [];
+    for (const name of ['hide', 'show', 'focus', 'blur']) overlay.on(name, () => changes.push(name));
+    const pet = await rect('pet'), dock = await rect('edgeDock');
+    const before = await js('soduWorkAPI.getOverlayShape()');
+    for (const target of [dock, pet, dock, pet]) {
+      await hover(target.x + 15, target.y + 15);
+      await mouse('mouseMove', 30, 30); await delay(100);
+      assert.equal(ignored, true);
+      assert.equal(overlay.isVisible(), true);
+    }
+    assert.deepEqual(changes, []);
+    assert.equal((await js('soduWorkAPI.getOverlayShape()')).revision, before.revision);
+    report.checks.push('post-drag movement between widgets and gaps keeps one visible, non-key macOS window');
+  }
   const displays = await js('soduWorkAPI.getOverlayShape().then(info=>info.displays)');
   if (displays.length > 1) {
     r = await rect('pet');
     const target = displays.reduce((a, b) => Math.abs(a.x + a.width / 2 - r.x) > Math.abs(b.x + b.width / 2 - r.x) ? a : b);
     const x = Math.round(target.x + target.width / 2), y = Math.round(target.y + target.height / 2);
-    await mouse('mouseMove', r.x + 50, r.y + 50); await delay(80); overlay.focus(); await delay(150);
+    await hover(r.x + 50, r.y + 50);
     await mouse('mouseDown', r.x + 50, r.y + 50, true);
     await mouse('mouseMove', x, y, true);
     assert.equal(ignored, false);
@@ -109,22 +135,25 @@ app.whenReady().then(async () => {
     const placed = await rect('pet');
     assert.ok(Math.abs(placed.x - (x - 50)) <= 2 && Math.abs(placed.y - (y - 50)) <= 2);
     report.checks.push('cross-monitor jump retains position with current display scales');
+    // The host now spans only the primary display. This fixture's raw setPetPos
+    // leaves the ring offscreen after the cross-monitor coordinate check.
+    await js('setPetPos(200,200);requestOverlayShapeSync(0,true)');
   }
   r = await rect('ring');
-  await mouse('mouseMove', r.x + 10, r.y + 10); await delay(80); overlay.focus(); await delay(150);
+  await hover(r.x + 10, r.y + 10);
   await mouse('mouseDown', r.x + 10, r.y + 10, true);
   await mouse('mouseUp', r.x + 10, r.y + 10);
   assert.equal(await js('clicks'), 1, 'capture must not redirect a ring click');
   report.checks.push('ring action receives one ordinary click');
   r = await rect('edgeDock');
-  await mouse('mouseMove', r.x + 15, r.y + 15); await delay(80); overlay.focus(); await delay(150);
+  await hover(r.x + 15, r.y + 15);
   await mouse('mouseDown', r.x + 15, r.y + 15, true);
   await mouse('mouseMove', r.x + 715, r.y + 115, true);
   assert.ok((await rect('edgeDock')).x > r.x + 600);
   await mouse('mouseUp', r.x + 715, r.y + 115);
   report.checks.push('dock shares capture and follows a 700px jump');
   const button = await js('document.querySelector("[data-act=notices]").getBoundingClientRect().toJSON()');
-  await mouse('mouseMove', button.x + 15, button.y + 15); await delay(80); overlay.focus(); await delay(150);
+  await hover(button.x + 15, button.y + 15);
   await mouse('mouseDown', button.x + 15, button.y + 15, true);
   await mouse('mouseUp', button.x + 15, button.y + 15);
   assert.equal(await js('opened'), 1);

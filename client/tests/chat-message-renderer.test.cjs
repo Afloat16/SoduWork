@@ -221,6 +221,33 @@ test('exhausted reasoning recovery closes its last disclosure and gives passive 
   assert.doesNotMatch(renderer._blockHtml(1, recovery, 1), /仍未生成答复/);
 });
 
+test('a pending follow-up hides the previous output limit, then shows only the confirmed turn failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const stopped = { role: 'assistant', done: true, stopReason: 'length',
+    blocks: [{ kind: 'thinking', text: 'Synthetic continuation', done: true, reasoningPhase: 'recovery' }] };
+  ctx._snap = { status: 'incomplete', statusText: 'Previous output limit', tools: [],
+    completion: { incompleteReason: 'reasoning-limit' }, execution: { running: false },
+    messages: [{ role: 'user', text: 'Synthetic question' }, stopped] };
+  const banner = () => {
+    renderer._render();
+    return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
+  };
+  assert.match(banner(), /Previous output limit/);
+  ctx._pendingBaseline = { messageCount: 2 };
+  ctx._pending = '继续';
+  assert.equal(banner(), '');
+  assert.match(list.innerHTML, /data-chat-node="message:pending"/);
+  ctx._pending = '';
+  assert.match(banner(), /Previous output limit/, 'a rejected send leaves the last failure visible');
+  ctx._pending = '继续';
+  ctx._snap.messages.push({ role: 'user', text: '继续' }, { ...stopped });
+  ctx._snap.statusText = 'Next output limit';
+  assert.match(banner(), /Next output limit/);
+  assert.doesNotMatch(list.innerHTML, /data-chat-node="message:pending"/);
+});
+
 test('unmerged recovery requires contiguous assistant messages of the same run at a known turn boundary', () => {
   const { renderer } = setup();
   const thought = { kind: 'thinking', text: 'Synthetic step', done: true };
@@ -502,6 +529,42 @@ test('a task completed elsewhere hides the stale source acceptance card before t
   assert.doesNotMatch(list.innerHTML, /data-acceptance-marker/);
 });
 
+test('device detail reads stay scoped to the visible session and stop silently on refusal', async () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  const frames = [], reads = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = fn => { frames.push(fn); };
+  const paint = async () => { while (frames.length) await frames.shift()(); };
+  ctx._pending = '';
+  ctx._outAt = '';
+  ctx._sessionId = 'active';
+  ctx._api = () => ({ outputs() {} });
+  ctx._ensure = async (id, ref) => { reads.push([id, ref]); return false; };
+  ctx._snap = { status: 'idle', devicePage: true, localReplica: true, hasDeviceDetails: true,
+    messages: [{ role: 'user', text: 'Make a page' }, { role: 'assistant', text: 'Ready' }],
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  list.querySelector = () => null;
+  renderer._render();
+  await paint();
+  assert.deepEqual(reads, []);
+  ctx._snap.execution.canContinueOnDevice = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  ctx._draftScopeEpoch = 1;
+  await paint();
+  assert.deepEqual(reads, [], 'discard work scheduled for a different owner');
+  ctx._ref = 'second-page';
+  renderer._render();
+  renderer._render();
+  assert.deepEqual(reads, [], 'do not block the first text paint');
+  await paint();
+  assert.deepEqual(reads, [['active', 'second-page']]);
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  renderer._render();
+  await paint();
+  assert.equal(reads.length, 1, 'failed reads must not cause an automatic retry loop');
+});
+
 function setupRender({ earlyTool = false } = {}) {
   const list = {
     innerHTML: '', children: [], dataset: {},
@@ -570,6 +633,60 @@ function setupRender({ earlyTool = false } = {}) {
   return { renderer, ctx, list, sandbox };
 }
 
+test('a permission can mask a Pi question without answering, duplicating or reviving it on another view', async () => {
+  const { sandbox, renderer, ctx } = setupRender();
+  const prompts = [], sent = [], closed = [];
+  sandbox.SoduWorkQuestions = { askUserQuestion(options) {
+    prompts.push(options);
+    return { close() { closed.push(options); options.onCancel('dismiss'); } };
+  } };
+  ctx._api = () => ({ answerUi: async (...args) => { sent.push(args); return { ok: true }; } });
+  const ask = { method: 'askUserQuestion', requestId: 'ask-user:first', questions: [] };
+  const permission = { method: 'permission', requestId: 'gate' };
+  function show(request) {
+    ctx._snap.pendingUi = request;
+    ctx._snap.pendingPermissions = request === permission ? [request] : [];
+    renderer._render();
+  }
+  show(ask);
+  show(permission);
+  await prompts[0].onAnswer({ note: 'hidden' });
+  show(ask);
+  assert.equal(prompts.length, 1);
+  assert.equal(closed.length, 0);
+  show(permission);
+  ctx._viewEpoch = 2;
+  show(ask);
+  assert.equal(closed.length, 1);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].initialValues, undefined);
+  await prompts[0].onAnswer({ note: 'stale' });
+  assert.deepEqual(sent, []);
+  await prompts[1].onAnswer({ note: 'current' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1].values.note, 'current');
+});
+
+test('Pi validates long or sensitive replies locally and retries only checked answers on the same request', async () => {
+  const { sandbox, renderer, ctx } = setupRender();
+  const prompts = [];
+  sandbox.SoduWorkQuestions = { askUserQuestion(options) { prompts.push(options); return { close() {} }; } };
+  sandbox.CreationCredentials = require('../core/creation-credentials');
+  ctx._scheduleRender = () => renderer._render();
+  ctx._api = () => ({ answerUi: async () => ({ ok: false }) });
+  ctx._snap.pendingUi = { method: 'askUserQuestion', requestId: 'ask-user:retry', questions: [] };
+  renderer._render();
+  const prompt = prompts[0];
+  assert.equal(prompt.validateReply('字'.repeat(5000)), undefined);
+  assert.match(prompt.validateReply('字'.repeat(5001)), /5000/);
+  assert.match(prompt.validateReply('密码：示例123'), /密码/);
+  await prompt.onAnswer({ city: '北京', count: 0, flag: false, privateText: '密码：示例123' });
+  assert.deepEqual({ ...prompts[1].initialValues }, { city: '北京', count: 0, flag: false });
+  ctx._snap.pendingUi.requestId = 'ask-user:other';
+  renderer._render();
+  assert.equal(prompts[2].initialValues, undefined);
+});
+
 function setupPickerRender(getTasksSnapshot) {
   const harness = setupRender();
   const { ctx, list, renderer, sandbox } = harness;
@@ -626,6 +743,40 @@ test('read-only history hides an empty composer and keeps an existing draft visi
   ctx._snap = { ...ctx._snap, localReplica: false, accessPolicy: { mode: 'readonly' } };
   renderer._render();
   assert.equal(input.disabled, false, 'A read-only tool permission still allows chatting');
+});
+
+test('a relocated archive retains an editable text draft and the original retry action without enabling send or fork', () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const controls = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), { window: controls });
+  sandbox.ChatTools.paintSendButton = controls.ChatTools.paintSendButton;
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const input = { value: '', disabled: true }, send = { classList: { toggle() {} }, setAttribute() {} };
+  el.dataset = {};
+  el.querySelector = selector => selector === '#nchatInput' ? input : selector === '#nchatSend' ? send : query(selector);
+  ctx._pending = '';
+  ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
+    historyRecovery: { reason: 'Folder moved', reasonCode: 'WORKSPACE_RELOCATION_REQUIRED' },
+    execution: { readOnly: true, canContinueOnDevice: false, canForkOnDevice: true } };
+  ctx._thinkingStatusHtml = sandbox.ChatStatus.createThinking(() => ({ snap: ctx._snap, ref: ctx._ref, sessionId: 'saved' })).statusHtml;
+  renderer._render();
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+  assert.equal(el.dataset.historyContinuation, 'true');
+  assert.equal(input.disabled, false);
+  assert.match(input.placeholder, /草稿.*重新定位/);
+  assert.match(list.innerHTML, /Folder moved.*data-session-retry>重新定位工作目录/);
+  assert.equal(sandbox.ChatStatus.canSendHistoryDraft(ctx._snap), false);
+  assert.equal(send.disabled, true);
+  input.value = 'Draft retained while picking the original workspace';
+  controls.ChatTools.paintSendButton(el, false, null);
+  assert.equal(send.disabled, true, 'typing must not re-enable send');
+  assert.match(send.title, /重新定位/);
+  ctx._snap = { status: 'idle', messages: [], tools: [], execution: {} };
+  renderer._render();
+  assert.equal(el.dataset.historyContinuation, 'false');
+  assert.equal(send.disabled, false);
+  assert.equal(input.value, 'Draft retained while picking the original workspace');
 });
 
 test('an owned requirement execution copy offers text send with an explicit new-chat hint', () => {
@@ -1210,6 +1361,240 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.ok(list.innerHTML.indexOf('data-output-agent="pi"')<list.innerHTML.indexOf('data-chat-node="turn-summary:'));
   assert.ok(list.innerHTML.indexOf('data-chat-node="turn-summary:')<list.innerHTML.indexOf('First paragraph'));
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
+});
+
+test('a title-only page requests the original in the background even without continuation access', async () => {
+  const { renderer, ctx, list, frames, timers, finished } = deviceDetailFixture();
+  const calls = [];
+  ctx._ensure = async (...args) => { calls.push(args); return false; };
+  ctx._snap.hasDeviceDetails = false;
+  renderer._render();
+  assert.equal(frames.length, 0, 'plain text has no details to load');
+  ctx._ref = 'missing-page';
+  ctx._snap.historyRecovery = { bodyMissing: true };
+  ctx._snap.deviceLive = true;
+  ctx._snap.messages = [];
+  ctx._snap.execution.canContinueOnDevice = false;
+  renderer._render();
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载原始记录/);
+  assert.match(list.innerHTML, /data-chat-node="history-loading"/);
+  assert.equal(calls.length, 0);
+  assert.equal(frames.length, 1);
+  await frames.shift()();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'saved');
+  assert.equal(calls[0][1], ctx._ref);
+  assert.equal(calls[0].at(-1).previewOnly, true);
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载原始记录|data-chat-node="history-loading"/);
+  assert.equal(frames.length + timers.size, 0);
+  assert.deepEqual(finished, ['render-test', 'missing-page']);
+  ctx._ref = 'another-page';
+  renderer._render();
+  ctx._viewEpoch = 2;
+  await frames.shift()();
+  assert.equal(calls.length, 1, 'navigation cancels a queued preview');
+});
+
+function deviceDetailFixture() {
+  const f = setupRender(), { ctx, sandbox } = f;
+  const frames = [], timers = new Set(), delays = [], finished = [];
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const scroll = { __soduworkScrollFollow: { follow: true } };
+  el.querySelector = selector => selector === '#nchatScroll' ? scroll : query(selector);
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  sandbox.setTimeout = (callback, delay) => { timers.add(callback); delays.push(delay); return callback; };
+  sandbox.clearTimeout = callback => timers.delete(callback);
+  sandbox.ChatComposerBindings = { finishDeviceAccess: (_, ref) => finished.push(ref) };
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { localReplica: true, devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  const expire = async () => {
+    const [callback] = timers;
+    assert.equal(timers.delete(callback), true);
+    await callback();
+  };
+  return { ...f, frames, timers, delays, finished, expire, scroll };
+}
+
+test('transient failures back off automatically without replacing the readable transcript with a button', async () => {
+  const { renderer, ctx, list, frames, timers, delays, finished, expire } = deviceDetailFixture();
+  let attempts = 0;
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    attempts++;
+    assert.equal(options.previewOnly, true);
+    options.onPreviewDeferred('retry');
+    return false;
+  };
+  renderer._render();
+  await frames.shift()();
+  renderer._render();
+  assert.equal(timers.size, 1);
+  assert.deepEqual(finished, []);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  for (let retry = 0; retry < 3; retry++) {
+    assert.equal(timers.size, 1);
+    assert.deepEqual(finished, []);
+    await expire();
+    renderer._render();
+    assert.match(list.innerHTML, /Saved/);
+    assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件|加载原始记录/);
+  }
+  assert.deepEqual(finished, [ctx._ref]);
+  assert.deepEqual(delays, [250, 1000, 3000]);
+  assert.equal(attempts, 4);
+  assert.equal(frames.length + timers.size, 0);
+  ctx._ref = 'another-ref';
+  renderer._render();
+  await frames.shift()();
+  renderer.reset();
+  assert.equal(timers.size, 0, 'navigation cancels the pending retry');
+});
+
+test('an interrupted preview recovers automatically and abandons stale retries after account changes', async () => {
+  for (const changeOwner of [true, false]) {
+    const { ctx, renderer, list, frames, timers, expire } = deviceDetailFixture();
+    let attempts = 0;
+    ctx._ensure = async (...args) => {
+      assert.equal(args.at(-1).previewOnly, true);
+      if (!attempts++) throw Error('IPC interrupted');
+      ctx._ref = 'restored';
+      ctx._snap.devicePage = false;
+      return true;
+    };
+    renderer._render();
+    await frames.shift()();
+    if (changeOwner) ctx._draftScopeEpoch = 3;
+    await expire();
+    renderer._render();
+    assert.equal(attempts, changeOwner ? 1 : 2);
+    assert.equal(ctx._ref, changeOwner ? 'render-test' : 'restored');
+    assert.equal(timers.size + frames.length, 0);
+    assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  }
+});
+
+test('a deferred detail read resumes after an editor closes and the reader returns to the latest turn', async () => {
+  const { renderer, ctx, list, sandbox, frames, scroll, finished, timers } = deviceDetailFixture();
+  let attempts = 0, observer;
+  const editor = { isConnected: false, parentElement: {} };
+  sandbox.document.querySelector = () => editor;
+  sandbox.WorkEntrySheet = { active: () => editor.isConnected };
+  sandbox.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observer = this; }
+    observe() {}
+    disconnect() { this.closed = true; }
+  };
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    attempts++;
+    if (attempts === 1) {
+      editor.isConnected = true;
+      options.onPreviewDeferred();
+      return false;
+    }
+    ctx._ref = 'verified'; ctx._snap.devicePage = false;
+    return true;
+  };
+  renderer._render();
+  await frames.shift()();
+  assert.equal(attempts, 1);
+  assert.deepEqual(finished, []);
+  scroll.__soduworkScrollFollow.follow = false;
+  editor.isConnected = false;
+  observer.callback();
+  renderer._render();
+  assert.equal(frames.length + timers.size, 0);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  scroll.__soduworkScrollFollow.follow = true;
+  observer.callback();
+  assert.equal(observer.closed, true);
+  await frames.shift()();
+  assert.equal(attempts, 2);
+  assert.equal(ctx._ref, 'verified');
+  assert.deepEqual(finished, [], 'a new handle owns its own permission state');
+});
+
+test('a picker change during the initial read restarts the preview with the new draft', async () => {
+  const { renderer, ctx, list, frames, timers, finished, expire } = deviceDetailFixture();
+  let reads = 0;
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    if (++reads > 1) return true;
+    ctx._sessionOptions.deviceModelSelected = true;
+    options.onPreviewDeferred();
+    return false;
+  };
+  ctx._snap.hasDeviceDetails = false;
+  renderer._render();
+  assert.deepEqual(finished, [ctx._ref]);
+  ctx._ref = 'selection';
+  ctx._snap.hasDeviceDetails = true;
+  renderer._render();
+  await frames.shift()();
+  renderer._render();
+  await expire();
+  assert.equal(reads, 2);
+  assert.deepEqual(finished, ['render-test', 'selection']);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.equal(frames.length + timers.size, 0);
+});
+
+test('a device page painted behind login requests details only under the newly signed-in owner', async () => {
+  const { renderer, ctx, sandbox } = setupRender();
+  const frames = [], calls = [];
+  let pending = true, login, owner = 'guest';
+  sandbox.document.documentElement = { classList: { contains: () => pending } };
+  sandbox.MutationObserver = class { constructor(callback) { login = callback; } observe() {} disconnect() {} };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  ctx._draftOwnerScope = () => owner;
+  ctx._ensure = async () => { calls.push(owner); return true; };
+  renderer._render();
+  await frames.shift()();
+  assert.deepEqual(calls, []);
+  owner = 'signed-in'; ctx._viewEpoch = 2; ctx._draftScopeEpoch = 2;
+  pending = false; login();
+  await frames.shift()();
+  assert.deepEqual(calls, ['signed-in']);
+});
+
+test('compact history keeps progress visible when a tool or page break follows the last text', () => {
+  for (const state of ['tool', 'cut', 'untimed']) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = ''; ctx._sessionOptions = {};
+    ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+      history: { messageEnd: 3, totalMessages: state === 'cut' ? 4 : 3 },
+      messages: [{ role: 'user', text: 'Draw', sentAt: 1000 },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Checking' }] },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }],
+          completedAt: state === 'untimed' ? undefined : 10000, stopReason: state === 'tool' ? 'toolUse' : undefined }] };
+    renderer._render();
+    assert.match(list.innerHTML, /Checking/);
+    assert.match(list.innerHTML, /Rendering/);
+    assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+    if (state !== 'untimed') assert.doesNotMatch(list.innerHTML, /data-delivery-final="true"/);
+  }
+});
+
+test('a retired tool receipt cannot manufacture a completed timer or suppress a real failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = ''; ctx._sessionOptions = {};
+  ctx._snap = { localReplica: true, status: 'idle', tools: [{ id: 'old', state: 'unknown', after: 1 }],
+    historyRecovery: { reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT' },
+    messages: [{ role: 'user', text: 'Draw' },
+      { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }], stopReason: 'toolUse' }] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|data-delivery-final="true"/);
+  ctx._snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Check the saved image' }] });
+  renderer._render();
+  assert.match(list.innerHTML, /Check the saved image/);
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+  ctx._snap.status = 'failed';
+  renderer._render();
+  assert.match(list.innerHTML, /turn-metrics/);
 });
 
 test('reopened latest completed turn uses persisted timing instead of a reset runtime clock', () => {

@@ -21,7 +21,7 @@
   // Mirrors the deco half of _messageChildKey in chat-dom-patch.js.
   function cardKeyOf(node) {
     const attr = name => (node.getAttribute ? node.getAttribute(name) : null);
-    return attr('data-delivery') || attr('data-cloud-artifact-url') || attr('data-output-image') ||
+    return attr('data-delivery') || attr('data-history-file') || attr('data-cloud-artifact-url') || attr('data-output-image') ||
       attr('data-output-video') || attr('data-install-plugin-draft') ||
       (node.dataset && node.dataset.chatNode && String(node.dataset.chatNode).startsWith('plugin-draft:')
         ? node.dataset.chatNode : '') || '';
@@ -61,13 +61,22 @@
       }
       const present = new Set([...message.children].map(cardKeyOf).filter(Boolean));
       cards.forEach(card => {
-        if (present.has(cardKeyOf(card))) return;
+        const keyOfCard = cardKeyOf(card);
+        if (present.has(keyOfCard)) return;
         if (canCarry && !canCarry(card)) return;
         if (superseded && superseded(card, files)) return;
         if (snapshot && card.classList.contains('nplugin-draft') && key !== 'plugin-history:root' &&
             placement?.matchesOwner(card, message, snapshot) === false) return;
         message.appendChild(key === 'plugin-history:root' ? card : card.cloneNode(true));
+        if (keyOfCard) present.add(keyOfCard);
       });
+      // The group may arrive after export-only cards for the same reply.
+      if (key === 'plugin-history:root' || !message.querySelectorAll) return;
+      const represented = new Set([...message.querySelectorAll('[data-delivery] [data-delivery-export-version]')]
+        .map(button => button.dataset.deliveryExportVersion));
+      for (const card of message.querySelectorAll('[data-history-file]')) {
+        if (represented.has(card.dataset.historyFile)) card.remove();
+      }
     });
   }
   const api = { capture, reconcile, cardKeyOf };

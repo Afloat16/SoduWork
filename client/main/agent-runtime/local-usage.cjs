@@ -13,6 +13,7 @@ const labels = Object.freeze({
 const metrics = ['tokens', 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'requests', 'durationMs', 'costMicrousd'];
 const dayMs = 86400000;
 const dayOf = time => new Date(time + 8 * 3600000).toISOString().slice(0, 10);
+const reportDays = days => Math.max(1, Math.min(365, Math.floor(Number(days)) || 30));
 const digest = parts => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 function usageModelKey(ref) {
   if (OPAQUE_REFERENCE.test(ref)) return 'usage-' + digest(['model', ref]);
@@ -82,7 +83,7 @@ function bucket(key, label, row = {}) {
 }
 
 function overview(db, scope, requestedDays) {
-  const days = Math.max(1, Math.min(365, Math.floor(Number(requestedDays)) || 30));
+  const days = reportDays(requestedDays);
   const now = Date.now();
   const first = dayOf(now - dayMs * (days - 1)), last = dayOf(now);
   const where = ' FROM receipts WHERE scope = ? AND day BETWEEN ? AND ?';
@@ -90,7 +91,14 @@ function overview(db, scope, requestedDays) {
   const totals = metrics.map(key => 'SUM(' + key + ') AS ' + key).concat('COUNT(DISTINCT session) AS sessions').join(', ');
   const group = (fields, order) => db.prepare('SELECT ' + fields + ', ' + totals + where +
     ' GROUP BY ' + fields + ' ORDER BY ' + order).all(...bounds);
-  const summary = bucket('all', '全部用量', db.prepare('SELECT ' + totals + where).get(...bounds));
+  const overall = db.prepare(`SELECT ${totals},
+    COUNT(*) AS records, COUNT(*) FILTER (WHERE known=0) AS unknownCost,
+    COUNT(*) FILTER (WHERE currency<>'USD') AS otherCurrency,
+    COUNT(*) FILTER (WHERE quality='reported') AS reported,
+    COUNT(*) FILTER (WHERE quality='reconciled') AS reconciled,
+    COUNT(*) FILTER (WHERE quality='estimated') AS estimated,
+    COUNT(*) FILTER (WHERE quality='unknown') AS unknown${where}`).get(...bounds);
+  const summary = bucket('all', '全部用量', overall);
   const bySource = group('source', 'tokens DESC, source').map(row => bucket(row.source, labels[row.source], row));
   const byAgent = group('agent, modelRef', 'tokens DESC, agent, modelRef').map(row => ({
     ...bucket(row.agent + '|' + row.modelRef, row.agent, row), agent: row.agent, modelRef: row.modelRef,
@@ -114,11 +122,9 @@ function overview(db, scope, requestedDays) {
       ['tokens', 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'].includes(key) ? null : row[key]])),
     currency: row.currency, quality: row.quality, occurredAt: new Date(row.at).toISOString(),
   }));
-  const quality = { reported: 0, reconciled: 0, estimated: 0, unknown: 0 };
-  for (const row of db.prepare('SELECT quality, COUNT(*) AS n' + where + ' GROUP BY quality').all(...bounds))
-    quality[row.quality] = row.n;
-  const costQuality = { ...db.prepare('SELECT COUNT(*) AS records, COUNT(*) FILTER (WHERE known=0) AS unknown,' +
-    " COUNT(*) FILTER (WHERE currency<>'USD') AS otherCurrency" + where).get(...bounds), currency: 'USD' };
+  const { reported, reconciled, estimated, unknown, records, unknownCost, otherCurrency } = overall;
+  const quality = { reported, reconciled, estimated, unknown };
+  const costQuality = { records, unknown: unknownCost, otherCurrency, currency: 'USD' };
   quality.coveragePct = Math.round(100 * (quality.reported + quality.reconciled) / Math.max(1, costQuality.records));
   const agentNames = Object.fromEntries(byAgent.map(({ agent }) => [
     agent, agent === 'app-ai' ? '应用直接调用模型' : catalog.runtime(agent)?.displayName,
@@ -126,10 +132,18 @@ function overview(db, scope, requestedDays) {
   return { days, summary, bySource, byAgent, agentNames, trend, recent, recentByWork: true, quality, costQuality };
 }
 
-function createLocalUsage(app) {
+function createLocalUsage(app, recoveredScopes = new Set()) {
   const file = path.join(app.getPath('userData'), 'device-model-usage', 'usage.sqlite');
   const previous = new WeakMap();
-  function observe(handle, snapshot) {
+  function save(rows) {
+    access(file, db => {
+      db.exec('BEGIN IMMEDIATE');
+      const insert = db.prepare('INSERT OR IGNORE INTO receipts VALUES (' + rows[0].map(() => '?').join(',') + ')');
+      for (const row of rows) insert.run(...row);
+      db.exec('COMMIT');
+    });
+  }
+  function observe(handle, snapshot, persist = save) {
     const receipts = snapshot?.usageReceipts;
     if (!handle?.sessionId || !Array.isArray(receipts) || !receipts.length ||
         handle.localReplica || snapshot.cloudHandoff?.phase === 'committed' || !handle.usageIdentity?.accountScope) return;
@@ -156,16 +170,10 @@ function createLocalUsage(app) {
         rows.push([id, scope, session, source, row.at, dayOf(row.at), row.agent, row.modelRef,
           row.currency, row.quality, row.known, ...row.counts]);
       }
-      if (rows.length) access(file, db => {
-        db.exec('BEGIN IMMEDIATE');
-        const insert = db.prepare('INSERT OR IGNORE INTO receipts VALUES (' + rows[0].map(() => '?').join(',') + ')');
-        for (const row of rows) insert.run(...row);
-        db.exec('COMMIT');
-      });
+      if (rows.length) persist(rows);
       previous.set(handle, { scope, session, receipts, ids });
     } catch (_) { console.warn('[usage] Device usage could not be saved'); }
   }
-  const recoveredScopes = new Set();
   function recoverRunnerReceipts(identity) {
     const root = app.getPath('userData');
     const folder = path.join(root, 'runner', 'data', 'local-runs');
@@ -181,6 +189,8 @@ function createLocalUsage(app) {
       if (error.code !== 'ENOENT') console.warn('[usage] Runner archives unavailable');
       return;
     }
+    // Amortize commits without holding a write lock during archive I/O.
+    const pending = [];
     for (const entry of entries) {
       const ref = entry.name;
       if (!entry.isDirectory() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(ref)) continue;
@@ -200,9 +210,11 @@ function createLocalUsage(app) {
             owners.some(record => record.owner !== identity.accountScope || (record.hub && record.hub !== hub))) continue;
         observe({ sessionId: ref, usageIdentity: identity }, {
           usageReceipts: archive.usageReceipts.filter(receipt => receipt?.agent === archive.cli),
-        });
+        }, rows => { for (const row of rows) pending.push(row); });
       } catch (_) { /* An incomplete or unverifiable archive cannot establish usage. */ }
+      if (pending.length >= 512) { save(pending); pending.length = 0; }
     }
+    if (pending.length) save(pending);
   }
   function read(identity, days) {
     const scope = scopeKey(identity);
@@ -220,4 +232,40 @@ function createLocalUsage(app) {
   return { observe, read };
 }
 
-module.exports = { createLocalUsage, usageModelKey };
+// The desktop keeps recording live receipts synchronously. Only opening the
+// report starts a worker. Preserve completed recovery across idle shutdowns,
+// but never cache a report across writes or copy credentials to the worker.
+function createDesktopUsage(app) {
+  const { observe } = createLocalUsage(app);
+  const recoveredScopes = new Set();
+  const root = app.getPath('userData');
+  let reader, idle, pending = 0;
+  function close() {
+    clearTimeout(idle);
+    const current = reader;
+    reader = null;
+    return current?.close().catch(() => {});
+  }
+  async function read({ hub, clientId, accountScope }, days) {
+    const identity = { hub, clientId, accountScope };
+    const scope = scopeKey(identity), span = reportDays(days);
+    clearTimeout(idle);
+    const current = reader ||= require('../conversation/sqlite-worker-client.cjs').create(
+      path.join(__dirname, 'local-usage-worker.cjs'), { root, recoveredScopes, resourcesPath: process.resourcesPath }, ['read']);
+    pending++;
+    try {
+      const report = await current.read(identity, span, catalog.RUNTIMES);
+      recoveredScopes.add(scope);
+      return report;
+    } catch (error) {
+      if (pending === 1 && reader === current) void close();
+      throw error;
+    } finally {
+      pending--;
+      if (!pending && reader) idle = setTimeout(close, 10000).unref();
+    }
+  }
+  return { observe, read, close };
+}
+
+module.exports = { createLocalUsage, createDesktopUsage, usageModelKey };

@@ -148,6 +148,19 @@ test('native body pages are reused only for a current archive revision and accou
   fixture.switchAccount(); await fixture.search.search('gamma'); assert.equal(calls, 3);
   fixture.search.dispose(); await fixture.search.search('gamma'); assert.equal(calls, 4);
 });
+test('uncached native bodies need no serialization and cached pages respect their byte limit', async () => {
+  let reads = 0;
+  const uncached = nativeFixture([{ id: 'no-path', title: '代码' }], async () => ({
+    format: 'messages', items: [{ text: 'Release Notes' }], toJSON() { throw Error('uncached page serialized'); },
+  }));
+  assert.equal((await uncached.search.search('码 leaSE')).chats[0].messageIndex, 0);
+  const small = nativeFixture([{ id: 'a', path: __filename, at: 1, count: 1 }], async () => {
+    reads++;
+    return { format: 'messages', items: [{ text: 'a'.repeat(1024) }] };
+  }, { maxCacheBytes: 32 });
+  await small.search.search('one'); await small.search.search('two');
+  assert.equal(reads, 2);
+});
 test('local search adapter reads actual archives without a Runner or agent process', async t => {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-fast-search-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -436,6 +449,112 @@ test('desktop search pages local task text and titles without account checks and
   assert.ok(!checked.includes('task'));
   store.lifecycle(task.id, 'delete');
   assert.ok(!(await handlers['conversation-search'](event, 'Research')).chats.some(row => row.id === task.id));
+});
+
+function desktopFixture(t, rows) {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sw-search-refine-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, handlers = {}, event = { sender: { id: 9, once() {} } };
+  const calls = [], copies = [];
+  const catalog = { workspace: 'fixture', revision: 1 };
+  const store = {
+    localHistoryPage: async () => ({ ok: true, chats: rows, localCatalog: catalog, accountRows: copies }),
+    catalogVersion: async () => catalog,
+    localHistoryWindow(id, options) {
+      calls.push({ id, ...options });
+      const row = rows.find(item => item.id === id);
+      const pageRevision = row.version || 'v1';
+      if (options.ifRevision === pageRevision) return { row, pageRevision, unchanged: true };
+      const start = (options.before ?? row.pages.length) - 1;
+      return { row, pageRevision, start, source: 'transcript', items: [{ text: row.pages[start] }], partial: row.partial };
+    },
+  };
+  const access = require('../main/conversation/history-access');
+  let actor = { owner: 'local', readScope: 'local' }, allowed = true;
+  t.mock.method(access, 'actor', () => actor);
+  t.mock.method(access, 'assertLocalCurrent', (_app, captured) => assert.equal(captured, actor));
+  t.mock.method(access, 'visibleOnDevice', (_app, input) => input);
+  t.mock.method(access, 'assertDeviceReadable', () => { if (!allowed) throw Error('revoked'); });
+  t.mock.method(require('../main/agent-runtime/pi-session-bridge'), 'desktopHistoryStore', () => store);
+  t.mock.method(require('../main/app-menu-info.cjs'), 'createTrustedWindow', () => () => true);
+  const handle = (name, fn) => { handlers[name] = fn; };
+  nativeSearch.install({ app, ipcMain: { handle, on: handle } });
+  return { calls, copies, store, changeOwner: () => { actor = { owner: 'new', readScope: 'new' }; },
+    revoke: () => { allowed = false; }, cancel: () => handlers['conversation-search-cancel'](event, true),
+    search: query => handlers['conversation-search'](event, query) };
+}
+
+test('narrowed searches validate the revision and skip only complete misses for all required body terms', async t => {
+  const row = { id: 'first', title: 'Release', pages: ['中文文档', '最新消息'] };
+  const f = desktopFixture(t, [row, { id: 'second', title: 'Release', pages: ['中文文档草案'] }]);
+  await f.search('LEASE 中文 草案');
+  assert.equal(f.calls.length, 3);
+  f.calls.length = 0;
+  const refined = await f.search('草案 ReLeAsE 中文文档');
+  assert.deepEqual(refined.chats.map(row => row.id), ['second']);
+  assert.deepEqual(f.calls.map(call => call.ifRevision), ['v1', undefined]);
+  row.title = 'Release 草案';
+  const renamed = await f.search('草案 中文文档');
+  assert.deepEqual(renamed.chats.map(row => [row.id, row.messageIndex]), [['first', 0], ['second', 0]]);
+  await f.search('缺失');
+  row.pages[1] = '缺失内容'; row.version = 'v2';
+  const changed = await f.search('缺失内容');
+  assert.deepEqual(changed.chats.map(row => [row.id, row.messageIndex, row.pageRevision]), [['first', 1, 'v2']]);
+  f.cancel(); f.calls.length = 0;
+  await f.search('缺失内容');
+  assert.ok(f.calls.every(call => !call.ifRevision));
+});
+
+test('incomplete scans, expired misses and account changes cannot suppress current search results', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = desktopFixture(t, [{ id: 'partial', pages: ['ok'], partial: true },
+    { id: 'large', pages: Array(9).fill('more') }, { id: 'normal', pages: ['ok'] }]);
+  f.copies.push({ id: 'external', cached: true, title: '消息详情', source: { id: 'origin' } });
+  const first = await f.search('消息');
+  assert.equal(first.partial, true);
+  assert.deepEqual(first.chats.map(row => row.id), ['external']);
+  f.revoke(); f.calls.length = 0;
+  assert.deepEqual((await f.search('消息详')).chats, []);
+  assert.deepEqual(f.calls.filter(call => call.ifRevision).map(call => call.id), ['normal']);
+  now += 5001; f.calls.length = 0;
+  await f.search('消息详情');
+  assert.ok(f.calls.every(call => !call.ifRevision));
+  f.changeOwner(); f.calls.length = 0;
+  await f.search('消息详情');
+  assert.ok(f.calls.every(call => !call.ifRevision));
+});
+
+test('a superseded desktop scan cannot overwrite a newer miss during catalog confirmation', async t => {
+  const f = desktopFixture(t, [{ id: 'one', pages: ['message'] }]);
+  const entered = deferred(), pending = deferred(), version = f.store.catalogVersion;
+  f.store.catalogVersion = () => { entered.resolve(); return pending.promise; };
+  const old = f.search('old');
+  await entered.promise;
+  f.store.catalogVersion = version;
+  await f.search('new');
+  pending.resolve(await version());
+  await assert.rejects(old, /SEARCH_CANCELLED/);
+  await f.search('newer');
+  assert.equal(f.calls.at(-1).ifRevision, 'v1');
+});
+
+test('a native archive fallback and a truncated expansion are never treated as complete indexed misses', async t => {
+  const f = desktopFixture(t, [{ id: 'archive', pages: [''] }, { id: 'truncated', pages: [''] }]);
+  let text = 'initial';
+  t.mock.method(require('../main/conversation/desktop-history-reader.cjs'), 'readDesktopArchive', async () => [{ text }]);
+  const read = f.store.localHistoryWindow;
+  f.store.localHistoryWindow = (id, options) => {
+    const page = read(id, options);
+    if (page.unchanged) return page;
+    if (id === 'archive') return { ...page, source: 'missing' };
+    return { ...page, items: [{ text, historyDisplayTruncated: !options.expand }] };
+  };
+  await f.search('new');
+  text = 'new content';
+  const result = await f.search('new content');
+  assert.deepEqual(result.chats.map(row => row.id), ['archive', 'truncated']);
+  assert.ok(f.calls.every(call => !call.ifRevision));
 });
 
 test('desktop search routes only explicit local hits to the passive viewer', async () => {

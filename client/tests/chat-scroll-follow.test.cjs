@@ -440,6 +440,27 @@ test('a full transcript patch retains the visible message offset even when its n
   view.state._releaseScrollFollow();
 });
 
+test('deep reading anchors skip hidden markers and bound layout reads on structural updates', () => {
+  const view = readingView();
+  let reads = 0;
+  view.list.children = Array.from({ length: 2000 }, (_, i) => {
+    const row = i % 25 === 0 ? view.node('hidden:' + i, 0, 0) : view.node('message:' + i, i * 40, 40);
+    const measure = row.getBoundingClientRect.bind(row);
+    row.getBoundingClientRect = () => { reads++; return measure(); };
+    return row;
+  });
+  view.scroll.scrollHeight = 80000;
+  const anchor = () => view.state._captureReadingAnchor(view.scroll, view.list);
+  view.scroll._top = 1800 * 40;
+  assert.equal(anchor().key, 'message:1801', 'skip an exactly clipped row and a hidden marker');
+  assert.ok(reads < 30, 'layout reads for the first visible row: ' + reads);
+  view.scroll._top = 1750 * 40 - 8;
+  assert.equal(anchor().key, 'message:1749', 'a hidden midpoint cannot discard the preceding visible row');
+  view.list.children = [view.node('hidden', 0, 0)];
+  assert.equal(anchor(), null);
+  view.state._releaseScrollFollow();
+});
+
 test('successive patches before a paint preserve the original reading offset with one correction', () => {
   const view = readingView();
   for (const offset of [460, 500]) {

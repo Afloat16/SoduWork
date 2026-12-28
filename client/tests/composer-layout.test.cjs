@@ -25,7 +25,8 @@ test('new composer groups add/access/workspace separately from compact model and
   assert.match(composer, /toolbarContext\.insertBefore\(permission, workspace\)/);
   assert.match(composer, /morePop\.appendChild\(intent\)/);
   assert.match(composer, /runtimeWrap\.appendChild\(runtime\)/);
-  assert.match(composer, /actions\.insertBefore\(model, voice \|\| actions\.firstChild\)/);
+  assert.match(composer, /actions\.insertBefore\(model, send\)/);
+  assert.match(composer, /actions\.insertBefore\(runtimeWrap, send\)/);
   assert.doesNotMatch(composer, /toolbarContext\.insertBefore\(model,/);
   assert.match(css, /\.wc-actions>\.cp-modelwrap\{[^}]*max-width:100%/);
   assert.match(css, /\.wc-actions>\.cp-modelwrap>\.cp-modelbtn>span\{[^}]*text-overflow:clip[^}]*white-space:normal/);
@@ -103,6 +104,10 @@ test('default and active chat composers retain their input and toolbar dimension
   assert.match(css, /cp-box>\.wc-input\{height:auto;min-height:98px/);
   assert.match(css, /cp-box>\.wc-toolbar\{min-height:43px/);
   assert.match(chatCss, /min-height:68px/);
+});
+
+test('new conversation starter keeps a compact responsive input height', () => {
+  assert.match(css, /#cpTask \.cp-box>\.wc-input\{min-height:clamp\(82px,10vh,100px\)/);
 });
 
 test('selected plugin capsules hide the scrolling placeholder rail', () => {

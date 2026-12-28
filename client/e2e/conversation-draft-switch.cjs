@@ -68,7 +68,8 @@ app.whenReady().then(async () => {
   await js(`window.fixtureErrors=[];window.notices=[];window.sent=[];window.failSend=false;
     addEventListener('error',e=>fixtureErrors.push(e.message));addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
     window.petSay=value=>notices.push(value);window.owner='one';
-    window.snapshot={adapterId:'pi',status:'idle',messages:[],tools:[],execution:{queue:[],turnQueue:{}}};
+    window.snapshot={adapterId:'pi',status:'idle',messages:[],tools:[],
+      modelSelection:{name:'fixture-model',model:{id:'fixture-model',label:'Fixture'}},execution:{queue:[],turnQueue:{}}};
     window.SoduWorkAPI={online:true,taskStorageKey:()=>owner,pluginCatalog:async()=>({items:[
       {pluginId:'method-a',name:'method-a',personal:true,installed:true,enabled:true},
       {pluginId:'method-b',name:'method-b',personal:true,installed:true,enabled:true}]}),

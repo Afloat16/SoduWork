@@ -119,6 +119,39 @@ test('token-only snapshots reuse raw aggregation and terminal changes invalidate
   assert.equal(stream.snapshot(state, { messageLimit: 20 }).turnMetrics[0].tokens, 13);
 });
 
+test('full and paged snapshots alternate without recounting completed turns on every token', () => {
+  let reads = 0;
+  const earlier = assistant(3, 2000);
+  Object.defineProperty(earlier.usage, 'output', { get() { reads++; return 3; } });
+  const tail = assistant(7, 0, { done: false });
+  const state = stateOf([user(1000), earlier, assistant(5, 3000), user(4000), tail]);
+  const full = stream.snapshot(state);
+  const firstReads = reads;
+  assert.ok(firstReads > 0);
+  const latest = () => stream.snapshot(state, { messageLimit: 1 }).turnMetrics;
+  const page = latest();
+  assert.deepEqual(page, [full.turnMetrics[1]]);
+  tail.blocks[0].text += ' streaming';
+  assert.deepEqual(stream.snapshot(state).turnMetrics, full.turnMetrics);
+  assert.equal(latest(), page, 'the same UI window reuses its metrics');
+  assert.deepEqual(stream.snapshot(state, { messageLimit: 1, messageEnd: 2 }).turnMetrics,
+    [{ fromMessage: 0, toMessage: 2, elapsedMs: 2000, tokens: 8 }]);
+  assert.deepEqual(stream.snapshot(state, { messageLimit: 1, messageEnd: 0 }).turnMetrics, []);
+  assert.deepEqual(latest(), page);
+  assert.equal(reads, firstReads, 'scrolling and live updates reuse the same aggregation');
+
+  tail.done = true; tail.completedAt = 7000;
+  assert.equal(latest()[0].tokens, 7);
+  assert.equal(stream.snapshot(state).turnMetrics[1].elapsedMs, 3000);
+  tail.usage.output = 11;
+  state.usageRevision = (state.usageRevision || 0) + 1;
+  assert.equal(latest()[0].tokens, 11);
+  assert.equal(stream.snapshot(state).turnMetrics[1].tokens, 11);
+  state.messages = [user(1000), assistant(29, 2000), assistant(2, 3000), user(5000), tail];
+  assert.equal(latest()[0].elapsedMs, 2000, 'same-length replacement with the same tail is a new history');
+  assert.equal(stream.snapshot(state).turnMetrics[0].tokens, 31);
+});
+
 test('an orphaned assistant window never fabricates a user-turn owner', () => {
   const state = stateOf([assistant(3, 2000), assistant(5, 3000)]);
   assert.deepEqual(stream.snapshot(state, { messageLimit: 1 }).turnMetrics, []);

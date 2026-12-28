@@ -442,19 +442,6 @@ async def refresh_memory(session, task, previous_org=None):
         await org_memory.refresh(session, oid)
 
 
-async def forget_previous_viewers(session, task, previous_org):
-    """A visibility change removes cached public cards from former viewers."""
-    if not previous_org or previous_org == task.shared_org_id:
-        return
-    from . import task_access
-    from ..realtime import hub
-    current = {row.id for row in await task_access.recipient_clients(session, task)}
-    previous = await task_access.recipient_clients(session, task, shared_org_id=previous_org)
-    for device in previous:
-        if device.id not in current:
-            await hub.publish(device.id, {"type": "task.deleted", "id": task.id}, user_id=device.user_ref or "")
-
-
 async def update_shared(session, client, task, data):
     if not await can_manage(session, client, task):
         raise HTTPException(403, "你只能查看这条需求")

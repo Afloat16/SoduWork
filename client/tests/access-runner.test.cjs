@@ -136,12 +136,15 @@ for (const mode of ['standard', 'full', 'readonly']) test(`Runner questions requ
  const request={requestId:'question-1',policyRevision:1,action:'native.question',title:'Which one?',
   options:[{optionId:'q0_opt_0',name:'First',kind:'allow_once'},{optionId:'q0_opt_1',name:'Second',kind:'allow_once'},
    {optionId:'q0_skip',name:'Skip',kind:'reject_once'}]};
- const answers=[];let answered=false;
+ const answers=[];let answered=false, failure;
  const adapter=createRunnerRuntimeAdapter({runnerRuntime:{async rpc(op,payload){
   if(op==='runtime.detect')return{ok:true,data:{accessControl:{schema:policy.SCHEMA,supported:true,modes:['standard','full','readonly']}}};
   if(op==='job.dispatch')return{ok:true,data:{ref}};
   if(op==='job.session')return{ok:true,data:{status:answered?'done':'waiting-permission',accessPolicy,pendingPermissions:answered?[]:[request],items:[]}};
-  if(op==='job.permission'){answers.push(payload);answered=true;return{ok:true,data:{ok:true}};}
+  if(op==='job.permission'){
+   if(failure)return failure;
+   answers.push(payload);answered=true;return{ok:true,data:{ok:true}};
+  }
   if(op==='job.stop')return{ok:true,data:{ok:true}};
   throw Error(op);
  }},modelConfig:{fetchModel:async()=>({ok:true,model:{id:'fixture',baseUrl:'http://fixture.invalid',key:'test'}})}});
@@ -156,6 +159,19 @@ for (const mode of ['standard', 'full', 'readonly']) test(`Runner questions requ
  }
  assert.deepEqual(answers,[]);
  const decision=mode==='readonly'?'deny':'answer',optionId=mode==='full'?'q0_skip':'q0_opt_1';
+ if (mode === 'standard') {
+  for (const [reply, reason] of [
+   [{ok:false,data:{ok:false,code:'PERMISSION_REQUEST_EXPIRED',error:'This permission request is no longer pending'}}, '这条问题已失效，请使用当前会话中的问题。'],
+   [{ok:false,code:'PERMISSION_POLICY_CHANGED',error:'The access policy has changed'}, '权限状态已变化，请重新选择'],
+   [{ok:false,error:'Custom adapter error'}, 'Custom adapter error'],
+   [{ok:false}, '提交回答失败，请重试'],
+  ]) {
+   failure = reply;
+   assert.deepEqual(await handle.answerUi({requestId:request.requestId,policyRevision:1,decision,optionId}), {ok:false,reason});
+   assert.equal(handle.snapshot().pendingUi.requestId,request.requestId);
+  }
+  failure = undefined;
+ }
  assert.equal((await handle.answerUi({requestId:request.requestId,policyRevision:1,decision,optionId})).ok,true);
  assert.deepEqual(answers,[{ref,requestId:request.requestId,policyRevision:1,decision,...(decision==='answer'?{optionId}:{})}]);
  assert.equal((await handle.answerUi({requestId:request.requestId,policyRevision:1,decision,optionId})).ok,false);

@@ -12,8 +12,13 @@
     return i18n.translateText(value);
   }
 
+  function needsWorkspaceRelocation(snapshot) {
+    return snapshot?.localReplica === true && !snapshot.cloudHandoff &&
+      snapshot.historyRecovery?.reasonCode === 'WORKSPACE_RELOCATION_REQUIRED';
+  }
+
   function canSendHistoryDraft(snapshot) {
-    if (!snapshot || snapshot.openBlocked) return false;
+    if (!snapshot || snapshot.openBlocked || needsWorkspaceRelocation(snapshot)) return false;
     if (snapshot.localReplica && !snapshot.cloudHandoff && snapshot.execution?.canForkOnDevice === true &&
         !snapshot.execution.canContinueOnDevice) return true;
     if (snapshot.historyRecovery?.bodyMissing) return false;
@@ -28,7 +33,7 @@
     return snapshot?.localReplica === true && !snapshot.openBlocked && !snapshot.cloudHandoff &&
       snapshot.execution?.readOnly === true && snapshot.execution.canContinueOnDevice === false &&
       (snapshot.historyRecovery?.bodyMissing ? snapshot.execution.canForkOnDevice === true
-        : snapshot.historyRecovery?.reasonCode === 'HISTORY_INCOMPLETE');
+        : ['HISTORY_INCOMPLETE', 'WORKSPACE_RELOCATION_REQUIRED'].includes(snapshot.historyRecovery?.reasonCode));
   }
 
   function modelDiagnostic(value, inline = false) {
@@ -567,7 +572,8 @@
         let action = '';
         const label = text => global.SoduWorkI18n?.html?.(text, text) || escape(tx(text));
         if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + label(newChatLabel) + '</button>';
-        else if (reopen) action = '<button type="button" data-session-retry>' + label('重新打开会话') + '</button>';
+        else if (reopen) action = '<button type="button" data-session-retry>' +
+          label(reasonCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>';
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
           (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
           notices.map(label).join('<br>') + '</span>' + action + '</div>';
@@ -691,7 +697,8 @@
     };
   }
 
-  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, canSendHistoryDraft, canReopenHistory, createThinking,
+  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, needsWorkspaceRelocation,
+    canSendHistoryDraft, canReopenHistory, createThinking,
     outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

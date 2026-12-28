@@ -61,6 +61,7 @@ if (typeof electron === 'string') {
     });
     offers[0].coverUrl = 'https://example.invalid/legacy.jpg';
     offers[1].marketPolicy = { featured: true, coverImage: cover.toDataURL('image/webp') };
+    offers[3].marketPolicy = { featured: true };
     offers[2].marketPolicy = { featured: true, coverImage: 'data:image/webp;base64,AAAA' };
     data.pluginCatalog = { items: [...plugins, ...offers] };
     const skills = [
@@ -199,16 +200,16 @@ if (typeof electron === 'string') {
           Math.abs(rect('#capPluginLayout').right - rect('.cap-library-toolbar').right) < 2;
       })()`), 'plugin filters should sit next to My requests on the right');
     };
-    const activeBar = '.cap-market-dot[aria-current=true]';
+    const activeBar = '.sw-rec-dot[aria-current=true]';
     const checkBars = async () => {
       assert.ok(await js(`(() => {
         const banner = document.querySelector('.cap-market-carousel').getBoundingClientRect();
-        const group = document.querySelector('.cap-market-controls');
+        const group = document.querySelector('.sw-rec-bar');
         const bars = group.getBoundingClientRect();
         return Math.abs((bars.left + bars.right - banner.left - banner.right) / 2) < 1 &&
           banner.bottom - bars.bottom >= 0 && banner.bottom - bars.bottom < 16 &&
-          group.children.length === 3 && [...group.children].every(button =>
-            button.matches('.cap-market-dot') && parseFloat(getComputedStyle(button, '::before').height) <= 4);
+          group.firstElementChild.children.length === 4 && [...group.firstElementChild.children].every(button =>
+            button.matches('.sw-rec-dot') && parseFloat(getComputedStyle(button.firstElementChild).height) <= 6);
       })()`), 'only small indicator bars at the bottom center of the banner');
     };
     const motion = value => win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',
@@ -216,6 +217,8 @@ if (typeof electron === 'string') {
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
     win.webContents.debugger.attach('1.3');
+    // Keep the offscreen document focused when another desktop window is active.
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await motion('reduce');
     // Suppress only the transient "Skin changed" toast in the offscreen fixture.
     await js('window.petSay = () => {}; void 0');
@@ -355,11 +358,13 @@ if (typeof electron === 'string') {
         await click('[data-market-available]');
         await skin('soduwork-logo');
         await checkRows('.cap-market-list');
-        const hero = 'document.querySelector(".cap-market-hero button").dataset.capMarketOpen';
+        const hero = 'document.querySelector(".cap-market-hero.sw-rec-current button").dataset.capMarketOpen';
         const progress = 'document.querySelector(".cap-market-carousel").getAnimations({ subtree: true })' +
-          '.find(a => a.animationName === "cap-market-advance")';
+          '.find(a => a.id === "recommendation-countdown")';
         assert.equal(await js(hero), 'example-0');
-        assert.ok(await js('!' + progress), 'reduced motion disables rotation');
+        await until(progress + '?.playState === "paused"');
+        assert.ok(await js('!document.querySelector("#capMyPlugins,#capCatalogRefresh,.cap-market-nav")'));
+        assert.equal(await js('document.querySelectorAll(".cap-market-hero:not([inert])").length'), 3);
         await checkBars();
         const arrow = key => js(`(() => {
           const bar = document.querySelector('${activeBar}');
@@ -368,23 +373,27 @@ if (typeof electron === 'string') {
           return document.activeElement.matches('${activeBar}');
         })()`);
         assert.ok(await arrow('ArrowLeft'));
-        assert.equal(await js(hero), 'example-2');
-        await until('!document.querySelector(".cap-market-art img") && document.querySelector(".cap-market-art svg")');
+        assert.equal(await js(hero), 'example-3');
+        await until('!document.querySelector(".sw-rec-current .cap-market-art img") && document.querySelector(".sw-rec-current .cap-market-art svg")');
         assert.ok(await arrow('ArrowRight'));
         assert.equal(await js(hero), 'example-0');
         await js('document.activeElement.blur()');
         await motion('no-preference');
         await until(progress);
-        await click(activeBar);
         await until(progress + '?.playState === "paused"');
-        await click(activeBar);
+        await click('.sw-rec-next');
+        assert.equal(await js(hero), 'example-1');
+        await click('.sw-rec-prev');
+        assert.equal(await js(hero), 'example-0');
+        await click('.sw-rec-play');
         await until(progress + '?.playState === "running"');
-        await js('document.querySelector(".cap-market-hero button").focus()');
+        await js('document.querySelector(".cap-market-hero.sw-rec-current button").focus()');
+        assert.ok(await js('document.activeElement.matches(".cap-market-hero.sw-rec-current button")'));
         await until(progress + '?.playState === "paused"');
         await js('document.activeElement.blur()');
         await until(hero + ' === "example-1"', 225);
-        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
-        await click(activeBar);
+        await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
+        await click('.sw-rec-play');
         await capture('market-carousel');
         const grid = 'Array.from(document.querySelectorAll(".cap-market-list [data-cap-market-open]"), ' +
           'button => button.dataset.capMarketOpen)';
@@ -399,10 +408,10 @@ if (typeof electron === 'string') {
           assert.equal(await js('document.activeElement.dataset.capCategory'), category);
           if (category === 'dev') await capture('market-category');
         }
-        await click('.cap-market-hero button');
+        await click('.sw-rec-current button');
         await until('document.querySelector("#capModalTitle").textContent.includes("数据分析")');
         await click('#capModalClose');
-        await click('.cap-market-dot:nth-child(3)');
+        await click('.sw-rec-dot:nth-child(3)');
         assert.equal(await js(hero), 'example-2');
         // Replacing only a cover must invalidate the catalog revision and restart the clock.
         await js(`(() => {
@@ -410,25 +419,26 @@ if (typeof electron === 'string') {
           offers.find(x => x.pluginId === 'example-0').marketPolicy.coverImage =
             offers.find(x => x.pluginId === 'example-1').marketPolicy.coverImage;
         })()`);
-        await click('#capCatalogRefresh');
+        await js("window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0");
         await until(hero + ' === "example-0"');
-        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
+        await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
         await until(progress + '?.playState === "paused"');
-        await click(activeBar);
+        await click('.sw-rec-play');
+        await until(progress + '?.playState === "running"');
         await until(hero + ' === "example-1"', 225);
         await click('[data-market-available]');
         assert.equal(await js(hero), 'example-1');
         assert.ok(!(await js(grid)).includes('example-2'));
-        await click('.cap-market-dot:nth-child(3)');
+        await click('.sw-rec-dot:nth-child(3)');
         assert.equal(await js(hero), 'example-2');
         await click('[data-market-available]');
         await js("SoduWorkI18n.setLocale('en-US'); void 0");
-        await until('document.querySelector(".cap-market-dot[aria-current=true]")?.title === "Pause slideshow"');
-        await click(activeBar);
-        await until('document.querySelector(".cap-market-dot[aria-current=true]")?.title === "Resume slideshow"');
+        await until('document.querySelector(".sw-rec-play")?.title === "Pause slideshow"');
+        await click('.sw-rec-play');
+        await until('document.querySelector(".sw-rec-play")?.title === "Resume slideshow"');
         await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
-        await click('#capMyPlugins');
-        await until('document.activeElement.dataset.capTab === "plugins"');
+        await click('[data-cap-tab="plugins"]');
+        await until('document.querySelector(".cap-tab.on").dataset.capTab === "plugins"');
       }
     }
     // Library shortcuts and the corresponding create buttons must select the same built-in.
@@ -448,13 +458,13 @@ if (typeof electron === 'string') {
       await click('[data-cap-tab="' + tab + '"]');
       if (tab === 'plugins') await checkFilters();
       if (tab === 'market') {
-        await click('.cap-market-dot:nth-child(2)');
+        await click('.sw-rec-dot:nth-child(2)');
         await checkBars();
-        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
-        assert.ok(await js('document.querySelector(".cap-market-controls").getBoundingClientRect().left > ' +
-          'document.querySelector(".cap-market-hero button").getBoundingClientRect().right || ' +
-          'document.querySelector(".cap-market-controls").getBoundingClientRect().top > ' +
-          'document.querySelector(".cap-market-hero button").getBoundingClientRect().bottom'));
+        await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
+        assert.ok(await js('document.querySelector(".sw-rec-bar").getBoundingClientRect().left > ' +
+          'document.querySelector(".cap-market-hero.sw-rec-current button").getBoundingClientRect().right || ' +
+          'document.querySelector(".sw-rec-bar").getBoundingClientRect().top > ' +
+          'document.querySelector(".cap-market-hero.sw-rec-current button").getBoundingClientRect().bottom'));
       }
       await capture(tab + '-narrow');
       assert.ok(await js('Array.from(document.querySelectorAll("#capContent,.cap-hub-heading,.cap-toolbar")).every(e => e.scrollWidth <= e.clientWidth + 1)'), tab);

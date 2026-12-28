@@ -170,7 +170,10 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
     // A SoduWork-owned context hook remains active when user extensions are
     // disabled. Historical tool calls must not advertise unavailable tools.
     extensionFactories: [{ name: 'soduwork-tool-context', hidden: true,
-      factory: pi => require('./tool-context').extension(pi, () => turnReminder) }],
+      factory: pi => {
+        require('./tool-context').extension(pi, () => turnReminder);
+        require('../conversation/turn-clock.cjs').extension(pi);
+      } }],
   };
   let resourceLoader = new sdk.DefaultResourceLoader(loaderOptions);
   let degraded = requestedNoExtensions;
@@ -213,8 +216,8 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   };
 }
 
-async function initializeExtensions(session, resources) {
-  await require('./extension-lifecycle').initialize(session, { timeoutMs: resources.extensionTimeoutMs });
+async function initializeExtensions(session, resources, currentReportPath) {
+  await require('./extension-lifecycle').initialize(session, { timeoutMs: resources.extensionTimeoutMs, currentReportPath });
   // The public bind operation also runs resources_discover. Keep SoduWork's read
   // scope and displayed skill names aligned with the SDK's resulting catalog.
   const skills = resources.resourceLoader.getSkills().skills || [];

@@ -166,48 +166,24 @@ test('unavailable encryption keeps pending evidence isolated and emits only a ge
   assert.doesNotMatch(fs.readFileSync(f.file, 'utf8'), /synthetic-private/);
 });
 
-test('local model conversations retain authenticated directory sync without model metadata or error details', async t => {
-  const session = Buffer.from(JSON.stringify({ typ: 'device', uid: 'synthetic-owner',
-    cid: identity.clientId, exp: 9999999999 })).toString('base64url') + '.' + 'a'.repeat(64);
-  const owner = { ...identity, session };
-  const saved = new Map(), queued = new Map(), requests = [];
-  const model = { localOnly: true, id: 'synthetic-private-id', modelRef: localRef,
-    label: 'synthetic-private-label', baseUrl: 'http://provider.example/private-sentinel',
-    key: 'synthetic-private-key', usage: { total: 987654 } };
-  const snapshot = { status: 'error', messages: [
-    { id: 'user-1', role: 'user', text: 'Ordinary synthetic request' },
-    { id: 'reply-1', role: 'assistant', text: 'Ordinary synthetic reply', done: true,
-      model: model.id, provider: 'synthetic-private-provider', usage: model.usage,
-      errorMessage: 'synthetic-private-error ' + model.baseUrl },
-  ], modelSelection: { name: localRef, activeName: localRef, model, activeModel: model },
-  usageReceipts: [{ ...receipt(localRef, 987654), localOnly: true }],
-  lastError: 'synthetic-private-error ' + model.key };
-  const sync = require('../main/conversation/account-sync').create({ app: {}, metadataOnly: true,
-    realtime: false, identityOf: async () => owner,
-    store: { session: key => saved.get(key), setSession: (key, value) => saved.set(key, value),
-      enqueue: job => queued.set(job.id, job), jobs: () => [...queued.values()],
-      ack: id => queued.delete(id), fail() {} },
-    fetch: async (current, url, request) => {
-      assert.equal(current.session, owner.session, 'normal authenticated directory behavior is retained');
-      const body = JSON.parse(request.body); requests.push({ url, body });
-      return { ok: true, status: 200, json: async () => ({ ok: true,
-        conversationId: 'synthetic-account-conversation', sourceRevision: body.sourceRevision }) };
+test('opening a local model conversation cannot publish its metadata or transcript', async t => {
+  const requests = [];
+  const owner = require('./helpers/platform-session-fixture.cjs').identity();
+  const sync = require('../main/conversation/account-sync').create({ app: {}, legacyOnly: true,
+    identityOf: () => owner,
+    fetch: async (_current, url, options) => {
+      requests.push({ url, method: options.method, body: options.body });
+      return new Response(JSON.stringify({ items: [], cursor: 0, hasMore: false }));
     } });
   t.after(() => sync.close());
-  assert.ok(sync.bind({ sessionId: 'synthetic-native-session', model, localOnly: true,
-    snapshot: () => snapshot, historyRow: () => ({ title: 'Ordinary conversation', model, usage: model.usage }) }, owner));
-  await sync.flush();
-  assert.equal(requests.length, 1, 'local model use must not suppress ordinary conversation directory sync');
-  const body = requests[0].body;
-  assert.equal(requests[0].url, identity.hub + '/api/v1/account-conversations/sync');
-  assert.equal(body.title, 'Ordinary conversation');
-  assert.equal(body.state, 'failed');
-  assert.equal(body.storageMode, 'endpoint');
-  assert.equal(body.messageCount, 2);
-  assert.deepEqual(body.messages, []);
-  assert.deepEqual(Object.keys(body).sort(), ['archived', 'deleted', 'messageCount', 'messages', 'snapshotComplete',
-    'sourceClientId', 'sourceEpoch', 'sourceRevision', 'sourceSessionId', 'state', 'storageMode', 'tailDigest',
-    'taskProjectionId', 'title'].sort());
-  assert.doesNotMatch(JSON.stringify(requests), /synthetic-private|987654|local:|Ordinary synthetic/);
-  assert.equal(queued.size, 0);
+  assert.equal(sync.bind, undefined);
+  const local = { ...handle('synthetic-native-session'), model: {id: localRef, localOnly: true} };
+  assert.equal(await sync.openProjection(local.sessionId), null);
+  assert.equal((await sync.setLifecycle(local.sessionId, 'archive')).localOnly, true);
+  assert.deepEqual(requests, []);
+  assert.equal((await sync.history()).ok, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'GET');
+  assert.equal(requests[0].body, undefined);
+  assert.doesNotMatch(JSON.stringify(requests), /synthetic-native-session|synthetic-private|local:/);
 });

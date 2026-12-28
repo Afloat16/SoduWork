@@ -6,12 +6,23 @@ readiness at the public facade without replacing any process-wide domain state.
 from __future__ import annotations
 
 import re
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
-from . import (plugin_audience, plugin_compat, plugin_packages,
-               plugin_route_readiness, plugin_runtime, plugin_ui_contracts, rbac)
+from .. import automation_models as am
+from .. import models
+from . import (
+    plugin_audience,
+    plugin_compat,
+    plugin_packages,
+    plugin_route_readiness,
+    plugin_runtime,
+    plugin_ui_contracts,
+    rbac,
+)
+from .plugin_access import PluginUseDenied
+from .plugin_access import task_user_id as _task_user_id
 from .plugin_readiness import binding_readiness
 
 _SECRET_WORD = re.compile(r"password|passwd|token|secret|private.?key|api.?key", re.I)
@@ -147,12 +158,6 @@ async def save_binding(session: AsyncSession, plugin: am.Plugin, body: dict,
     elif flush:
         await session.flush()
     return binding
-
-
-async def _task_user_id(session: AsyncSession, task) -> str:
-    client_id = str(getattr(task, "owner_client_id", "") or "")
-    client = await session.get(models.Client, client_id) if client_id else None
-    return str(getattr(client, "user_ref", "") or "")
 
 
 async def resolve_binding(session: AsyncSession, task, *, binding_id: str = "",
@@ -345,8 +350,11 @@ async def available_bindings(
     versions = {row.id: row for row in (await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.id.in_({x.version_id for x in rows})
     ))).scalars().all()}
-    allowed_versions = await plugin_audience.allowed_version_ids(
-        session, versions.keys(), await _task_user_id(session, task))
+    try:
+        user_id = await _task_user_id(session, task)
+    except PluginUseDenied:
+        return []
+    allowed_versions = await plugin_audience.allowed_version_ids(session, versions.keys(), user_id)
     wanted_globals = ({str(key).strip() for key in global_keys if str(key).strip()}
                       if global_keys is not None else None)
     route_ctx = await plugin_route_readiness.context_for_task(session, task)

@@ -60,7 +60,7 @@ if (typeof electron === 'string') {
     await win.loadFile(fixture);
     await js(`window.uploads=[];window.pending=[];window.toasts=[];window.petSay=m=>toasts.push(m);window.tasks=[];
       window.SoduWorkAPI={taskStorageKey:()=> 'isolated-attachments',listTeammates:async()=>({mates:[]}),
-        taskExecutionOptions:async()=>({substrates:[],workflows:[],repos:[]}),workCatalog:async()=>({scenarios:[]}),
+        taskExecutionOptions:async()=>({substrates:[],workflows:[],repos:[]}),
         uploadLibraryFile:async file=>{uploads.push(file.name);if(file.name.endsWith('.pdf'))return new Promise(resolve=>pending.push(resolve));
           if(file.name.endsWith('.csv')&&uploads.filter(x=>x===file.name).length===1)throw Error('isolated upload failure');return {ok:true,item:{id:file.name}};}};
       window.Requirements={dateTimestamp:()=>null};void 0;`);

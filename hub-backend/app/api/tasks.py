@@ -257,6 +257,17 @@ async def clear_done(client: Client = Depends(current_client), session: AsyncSes
     return await svc.clear_done(session, client.id)
 
 
+async def _reviewed_office_artifact(session: AsyncSession, task: Task, client: Client) -> str | None:
+    if (task.status != "doing" or not task.reviewed_at or task.archived_at
+            or not client.user_ref or not task_access.is_owner(task, client)):
+        return None
+    from ..services import delivery_truth
+    truth = await delivery_truth.evaluate(session, task)
+    if truth.get("reviewedOfficeDelivery") and truth.get("canComplete"):
+        return (truth.get("artifact") or {}).get("id")
+    return None
+
+
 @router.get("/tasks/{tid}")
 async def get_task(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
@@ -270,6 +281,11 @@ async def get_task(
         raise HTTPException(status_code=404, detail="需求不存在")
     if r.get("requirementStage") == "delivering" and r.get("status") == "doing":
         task = await session.get(Task, tid)
+        if task is None:
+            raise HTTPException(status_code=404, detail="需求不存在")
+        artifact_id = await _reviewed_office_artifact(session, task, client)
+        if artifact_id:
+            r.update(reviewedOfficeArtifactId=artifact_id, canSubmitReview=False)
         can_assign = _can_assign_review_recipient(task, await _actor_user(session, client))
         if can_assign or r.get("canViewExecution"):
             r["reviewSubmission"] = await _review_submission(session, task, can_assign)
@@ -385,61 +401,6 @@ async def list_repos_for_box(
     return {"repos": repos}
 
 
-@router.get("/daily-report")
-async def get_daily_report(
-    date: str = "", client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Read the user's report for the requested date, defaulting to today; return report=None and
-    source counts when absent.
-    """
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (date or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="日报只能查询今天或之前的日期")
-    from sqlalchemy import select as _sel
-    from ..models import DailyReport
-    rep = (await session.execute(
-        _sel(DailyReport).where(DailyReport.user_id == u.id, DailyReport.date == day,
-                                DailyReport.period_type == "daily")
-    )).scalars().first()
-    mat = await dr.collect(session, u.id, day)
-    return {"date": day, "report": (dr.to_api(rep) if rep else None),
-            "hasMaterial": bool(mat["items"] or mat.get("open")), "activeCount": len(mat["items"]),
-            "progressCount": mat["progressCount"], "doneCount": len(mat["done"])}
-
-
-@router.post("/daily-report/generate")
-async def gen_daily_report(
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Generate or regenerate the user's report immediately for the requested day."""
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (body.get("date") or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="不允许为未来日期生成日报")
-    rep = await dr.generate_for(session, u, day, notify=False)
-    if rep is None:
-        raise HTTPException(status_code=400, detail="今天还没有进展记录，先在需求里写一条再生成")
-    return {"ok": True, "report": dr.to_api(rep)}
-
-
 @router.get("/tasks/{tid}/events")
 async def task_events_timeline(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
@@ -450,63 +411,6 @@ async def task_events_timeline(
     from ..services import task_access, task_events as ev
     await task_access.view_task(session, client, tid)
     return {"events": await ev.timeline(session, tid)}
-
-
-@router.get("/ai-desks")
-async def ai_desks(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Aggregate direct AI assignments and plugin workflows for the workbench; load live details on
-    demand.
-    """
-    import asyncio as _aio
-    from ..services import ai_exec, aidesk_view, live_view_cache
-
-    async def _build():
-        ctx = await ai_exec.load(session)
-        ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-        roster = {"agents": [], "squads": []}
-        reason = ""
-        if ai_exec.available(ctx):
-            try:
-                roster = await _aio.to_thread(ai_exec.list_assignees_sync, ctx) or roster
-            except Exception:  # noqa: BLE001  Roster lookup failure must not prevent the workbench from loading.
-                reason = "智能体名单没拉到"
-        else:
-            reason = "AI 执行还没配好"
-        return await aidesk_view.build(session, client, ctx, roster, reason)
-
-    return await live_view_cache.get_or_build("ai-desks", client.id, "", _build, ttl=3.0, actor=client)
-
-
-@router.post("/ai-desks/cleanup-abnormal")
-async def cleanup_ai_desk_abnormal(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Clear failed AI-team cards without deleting their task evidence.
-
-    The view is rebuilt from the same durable execution tables used by GET
-    /ai-desks.  Only tasks projected as ``failed`` are eligible; active,
-    dispatching and human-review work is never cancelled by this bulk action.
-    """
-    from ..services import ai_exec, aidesk_cleanup, aidesk_view, live_view_cache
-
-    ctx = await ai_exec.load(session)
-    ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-    view = await aidesk_view.build(
-        session,
-        client,
-        ctx,
-        {"agents": [], "squads": []},
-        "",
-    )
-    result = await aidesk_cleanup.cleanup_abnormal(session, client, view)
-    # Even an idempotent/no-op cleanup must not leave a stale failed snapshot
-    # in this client's short-lived workbench cache.
-    live_view_cache.invalidate(client.id)
-    return result
 
 
 @router.get("/ai-consoles")
@@ -533,7 +437,7 @@ async def ai_consoles(
     remote = await execution_sessions.console_rows(
         session, client.id, exclude_refs={x.get("ref") for x in runs if x.get("ref")})
     if not runs and not remote:
-        return {"runs": [], "supported": ai_exec.available(ctx)}
+        return {"runs": [], "supported": await ai_exec.available_async(ctx)}
     mine = {t.id: t for t in (await session.execute(
         _sel(_T).where(_T.id.in_([x.get("taskId") for x in runs if x.get("taskId")] or ["-"]),
                        _task_access.owner_clause(client)))).scalars().all()}
@@ -588,7 +492,7 @@ async def list_ai_agents(
         await ai_exec.load(session, force=True), client.id)
     r = await _aio.to_thread(ai_exec.list_assignees_sync, ctx)
     r["provider"] = ai_exec.provider_name(ctx)
-    r["default"] = ai_exec.default_assignee(ctx)
+    r["default"] = ai_exec.default_assignee(ctx, roster=r)
     r["kinds"] = ai_exec.agent_kinds()
     # Expose model names for stage selection without gateway addresses or credentials.
     legacy_models = ai_exec.model_choices(ctx)
@@ -599,7 +503,7 @@ async def list_ai_agents(
     r["modelOptions"] = mc["items"]
     if not r["agents"] and not r["squads"]:
         r["reason"] = ("尚未配置托管底座，也没有检测到本机 CLI 或在线 Runner"
-                       if not ai_exec.available(ctx) else "当前没有可用的智能体或小队")
+                       if not await ai_exec.available_async(ctx) else "当前没有可用的智能体或小队")
     return r
 
 
@@ -1389,7 +1293,7 @@ async def run_milestone(
         raise HTTPException(status_code=409,
                             detail=f"「{running[0].title}」还在做。同一个工程里并行改必冲突，等它回来再开下一个")
     ctx = await ai_exec.load(session, force=True)
-    if not ai_exec.available(ctx):
+    if not await ai_exec.available_async(ctx):
         raise HTTPException(status_code=409, detail="AI 执行还没配好")
     idx = live.index(m) + 1
     # Include the task ID so milestone instructions can select the correct work branch.
@@ -1791,6 +1695,8 @@ async def ai_say_task(
     d = ev_row.detail or {}
     from ..services import conversation_handoffs, cloud_turn_selection
     handoff = await conversation_handoffs.dispatch_record(session, tid)
+    if handoff and t.origin == "cloud-conversation" and handoff.history_hidden:
+        raise HTTPException(409, "云端会话已从历史中删除，请重新同步")
     raw_selection = body.get("executionSelection")
     ctx = await cloud_turn_selection.prepare(session, client, ctx, handoff, raw_selection)
     ref = d.get("ref") or d.get("issueId", "")
@@ -1838,6 +1744,13 @@ async def ai_say_task(
         if not runner or "turnFiles1" not in getattr(runner, "caps", []):
             raise HTTPException(409, "原执行机离线或尚未支持追加文件，请更新并连接执行机后重试")
         ctx = {**ctx, "_turnFiles": turn_files}
+    # Recheck immediately before admission. A second device can hide history
+    # while this one prepares its model, attachments and selected skills.
+    if handoff and t.origin == "cloud-conversation":
+        from ..services.cloud_execution_sync import lock_history
+        handoff = await lock_history(session, client, handoff, ref)
+        if handoff.history_hidden:
+            raise HTTPException(409, "云端会话已从历史中删除，请重新同步")
     if body.get("messageId") is not None:
         from ..services import conversation_message_receipts
         r = await conversation_message_receipts.send(
@@ -2280,6 +2193,46 @@ async def get_review_submission(
     return {"found": True, "reviewStatus": approval.status if approval else "unavailable", **_review_receipt(event)}
 
 
+async def _lock_review_task(session: AsyncSession, client: Client, tid: str, action: str) -> Task:
+    # Keep a concurrent device login, task edit, or approval from changing the actor or target.
+    from ..services import artifact_version_guard
+    account, auth_version = client.user_ref, client.auth_version
+    if not account:
+        raise HTTPException(status_code=403, detail=f"请登录执行者账号后{action}")
+    sqlite = session.bind.dialect.name == "sqlite"
+    try:
+        # SQLite serializes writers at the task lock. PostgreSQL respects login's user/device lock order.
+        if sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+        user = await session.get(User, account, with_for_update=True, populate_existing=True)
+        device = await session.get(Client, client.id, with_for_update=True, populate_existing=True)
+        if not sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="需求不存在") from error
+    if (not user or not user.is_active or user.account_deleted_at or not device or device.user_ref != account
+            or device.auth_version != auth_version or device.auth_state != "active" or device.revoked_at):
+        raise HTTPException(status_code=403, detail=f"账号授权已变化，请重新登录后{action}")
+    await session.get(Task, tid, populate_existing=True)
+    return await _view_task(session, device, tid)
+
+
+@router.post("/tasks/{tid}/complete-reviewed")
+async def complete_reviewed_task(
+    tid: str,
+    artifact_version_id: str = Body(..., embed=True, alias="artifactVersionId", strict=True, min_length=1, max_length=36),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Retry completion of the exact approved file version shown to its owner."""
+    task = await _lock_review_task(session, client, tid, "办结需求")
+    if not task_access.is_owner(task, client):
+        raise HTTPException(status_code=403, detail="只有原执行设备可以办结需求")
+    if await _reviewed_office_artifact(session, task, client) != artifact_version_id:
+        raise HTTPException(status_code=409, detail="需求或验收成果已变化，请刷新后再操作")
+    return await svc.update_task(session, client.id, tid, {"status": "done"})
+
+
 @router.post("/tasks/{tid}/submit-review")
 async def submit_task_for_review(
     tid: str,
@@ -2295,34 +2248,14 @@ async def submit_task_for_review(
     review request.  Completion remains a separate decision through
     ``/review`` or the approval inbox.
     """
-    # Keep a concurrent device login, task edit, or approval from changing the actor or target.
     from ..services import (
-        artifact_version_guard,
         release_control,
         review_delivery,
         task_notifications,
         task_requirements,
     )
     from ..services import task_events as ev
-    account, auth_version = client.user_ref, client.auth_version
-    if not account:
-        raise HTTPException(status_code=403, detail="请登录执行者账号后提交验收")
-    sqlite = session.bind.dialect.name == "sqlite"
-    try:
-        # SQLite serializes writers at the task lock. PostgreSQL respects login's user/device lock order.
-        if sqlite:
-            await artifact_version_guard.lock_task(session, tid)
-        user = await session.get(User, account, with_for_update=True, populate_existing=True)
-        device = await session.get(Client, client.id, with_for_update=True, populate_existing=True)
-        if not sqlite:
-            await artifact_version_guard.lock_task(session, tid)
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="需求不存在") from error
-    if (not user or not user.is_active or user.account_deleted_at or not device or device.user_ref != account
-            or device.auth_version != auth_version or device.auth_state != "active" or device.revoked_at):
-        raise HTTPException(status_code=403, detail="账号授权已变化，请重新登录后提交验收")
-    await session.get(Task, tid, populate_existing=True)
-    task = await _view_task(session, client, tid)
+    task = await _lock_review_task(session, client, tid, "提交验收")
     if not task_requirements.is_review_submitter(task, client):
         raise HTTPException(status_code=403, detail="只有执行者可以提交验收")
     expected = body.get("requirementVersion")

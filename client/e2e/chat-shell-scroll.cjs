@@ -198,6 +198,49 @@ app.whenReady().then(async () => {
         overlap:Math.max(0,-parseFloat(getComputedStyle(document.querySelector('.nchat-content-area')).marginBottom)||0)}};
       window.shellFrames=[];window.captureShell=false;function paint(){if(captureShell)shellFrames.push(shellGeometry());requestAnimationFrame(paint)}requestAnimationFrame(paint);void 0;`);
     await wait(400);
+    assert.equal(await js("getComputedStyle(document.querySelector('.nchat-head')).borderBottomWidth"), '0px');
+    const fade = await js(`(()=>{
+      const box=document.querySelector('#nchatScroll'), area=box.parentElement;
+      const root=document.documentElement, status=box.querySelector('.nchat-history-status');
+      const edge=()=>getComputedStyle(area,'::after');
+      const masked=()=>getComputedStyle(box).maskImage.includes('linear-gradient');
+      const result={ reduced:matchMedia('(forced-colors: active), (prefers-reduced-transparency: reduce)').matches,
+        masked:masked(), edge:edge().backgroundImage, height:parseFloat(edge().height), hit:edge().pointerEvents,
+        tint:getComputedStyle(document.querySelector('.workspace-shell'),'::before').backgroundColor,
+        padding:parseFloat(getComputedStyle(box.querySelector('.nchat-inner')).paddingTop),
+        scrollPadding:parseFloat(getComputedStyle(box).scrollPaddingTop) };
+      const old=status.textContent;
+      status.textContent='Loading';
+      result.statusClear=edge().content==='none'&&!masked();
+      status.textContent=old;
+      root.setAttribute('data-flow-skin','jade-orb');
+      result.flowMask=masked()&&edge().content==='none';
+      root.removeAttribute('data-flow-skin');
+      root.dataset.theme='vivid';
+      root.dataset.character='box';
+      result.gradientMask=masked()&&edge().content==='none';
+      root.dataset.theme='azure';
+      delete root.dataset.character;
+      return result;
+    })()`);
+    assert.ok(fade.statusClear, 'The loading status is never faded');
+    assert.equal(fade.masked, false, 'Solid themes must not allocate a full transcript mask');
+    if (!fade.reduced) {
+      assert.ok(fade.edge.includes('linear-gradient') && fade.height>0 && fade.height<=fade.padding);
+      assert.ok(fade.edge.includes(fade.tint), 'The fade starts with the actual frame color');
+      assert.equal(fade.height, fade.scrollPadding);
+      assert.equal(fade.hit, 'none');
+      assert.ok(fade.flowMask && fade.gradientMask, 'Preserve the artwork behind the transcript');
+    }
+    for (const [name,value] of [['forced-colors','active'],['prefers-reduced-transparency','reduce']]) {
+      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {features:[{name,value}]});
+      assert.ok(await js(`(()=>{
+        const box=document.querySelector('#nchatScroll');
+        return getComputedStyle(box).maskImage==='none' && getComputedStyle(box.parentElement,'::after').content==='none';
+      })()`), name + ' disables both fades');
+    }
+    await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {features:[]});
+    report.cases.push('The top fade matches the frame, preserves artwork and respects accessibility settings.');
     await sample('initial'); await shot('initial');
     await keyboardHistory();
     await wheel(1, 'wide-up'); await wheel(-1, 'wide-down');

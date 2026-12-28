@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const manager = fs.readFileSync(path.join(root, 'components/skin-manager/skin-manager.js'), 'utf8');
+const skinCss = fs.readFileSync(path.join(root, 'components/skin-manager/skin-manager.css'), 'utf8');
+const desk = fs.readFileSync(path.join(root, 'desk.html'), 'utf8');
 const registry = fs.readFileSync(path.join(root, 'core/skin-registry.js'), 'utf8');
 const store = fs.readFileSync(path.join(root, 'core/store.js'), 'utf8');
 
@@ -37,6 +39,13 @@ test('applying a skin refreshes the picker without a desktop announcement', () =
   const model = fs.readFileSync(path.join(root, 'components/skin-manager/skin-model.js'), 'utf8');
   assert.match(model, /renderSkinGrid\(\)/);
   assert.doesNotMatch(model, /petSay\(|换上「/);
+});
+
+test('motion control uses a compact switch without a decorative color strip', () => {
+  assert.match(desk, /id="titlebarMotion"/);
+  assert.doesNotMatch(desk, /motion-sample/);
+  assert.match(skinCss, /#skinBody \.skin-display-motion\.pref-switch input/);
+  assert.doesNotMatch(skinCss, /motion-sample/);
 });
 
 test('non-Chinese locales load localized preview shots with the zh fallback wired', () => {

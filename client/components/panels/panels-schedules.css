@@ -283,9 +283,11 @@
 .sch-editor-layer{position:absolute;inset:0;z-index:19;visibility:hidden;pointer-events:none}
 .sch-editor-layer.show{visibility:visible;pointer-events:auto}
 .sch-editor-backdrop{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;border-radius:0;
-  background:rgba(20,28,40,.24);opacity:0;cursor:default;transition:opacity .2s var(--ease)}
+  background:color-mix(in srgb,var(--ink) 15%,transparent);backdrop-filter:blur(5px);opacity:0;cursor:default;transition:opacity .2s var(--ease)}
 .sch-editor-layer.show .sch-editor-backdrop{opacity:1}
-.sch-editor-drawer{position:absolute;top:0;right:0;bottom:0;width:min(660px,calc(100% - 22px));
+.sch-editor-drawer{position:absolute;top:0;right:0;bottom:0;
+  --editor-edge:clamp(10px,1.2vmin,20px);margin:var(--editor-edge);box-sizing:border-box;
+  width:min(316px + 17vw,100% - 2 * var(--editor-edge));border-radius:var(--r-xl);
   display:flex;flex-direction:column;overflow:hidden;outline:0;background:var(--bg-0,#fff);
   border-left:1px solid var(--line);box-shadow:-22px 0 54px rgba(24,35,52,.16);
   transform:translateX(24px);opacity:0;transition:transform .22s var(--ease),opacity .18s var(--ease)}
@@ -312,10 +314,12 @@
   border-top:1px solid var(--line-2);
   background:linear-gradient(to bottom,color-mix(in srgb,var(--bg-0,#fff) 88%,transparent),var(--bg-0,#fff) 28%)}
 .sch-editor-drawer .sch-f-acts .btn-mini{min-height:36px;padding-inline:16px}
+@media(prefers-reduced-transparency:reduce){.sch-editor-backdrop{backdrop-filter:none}}
+.sch-editor-scroll .sch-form>.sch-f-acts{margin-top:auto}
+.sch-editor-drawer #schNote{min-height:clamp(96px,18dvh - 44px,320px)}
 .sch-editor-drawer .sch-f-acts .primary{min-width:112px}
 .sch-in.invalid{border-color:var(--danger,#e0454b);box-shadow:0 0 0 3px color-mix(in srgb,var(--danger,#e0454b) 10%,transparent)}
 @media(max-width:720px){
-  .sch-editor-drawer{width:100%;border-left:0}
   .sch-editor-head{padding:17px 16px 14px}
   .sch-editor-scroll .sch-form{padding:15px 16px 0}
   .sch-editor-drawer .sch-f-acts{margin-inline:-16px;padding:13px 16px 16px}
@@ -475,6 +479,7 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 .sch-ready small{min-width:0;font-size:max(var(--font-min-readable, 14.5px), 10.5px);color:currentColor;opacity:.72;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sch-ready.checking span{animation:sch-ready-pulse 1s ease-in-out infinite}
+#schReady.ready{display:none}
 .sch-ready.ready{color:var(--ok,#159b78);background:color-mix(in srgb,var(--ok,#159b78) 7%,var(--bg-0,#fff))}
 .sch-ready.ready span{background:var(--ok,#159b78)}
 .sch-ready.waiting{color:var(--warn,#d9821a);background:color-mix(in srgb,var(--warn,#d9821a) 7%,var(--bg-0,#fff))}

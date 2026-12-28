@@ -375,7 +375,7 @@ def runtime_environment(state: Path, config: dict, password: str, host: str, por
         "SODUWORK_DATA_ROOT": str(state / "runtime"),
         "LIBRARY_STORAGE_DIR": str(state / "library"), "LIBRARY_STORAGE_BACKEND": "local",
         "CLIENT_UPDATE_DIR": str(state / "client-releases"),
-        "REPORT_AUTO": "false", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
+        "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
         "SODUWORK_DEPLOY_COMMIT": "source-local",
     })
     return env

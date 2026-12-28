@@ -17,9 +17,18 @@ if (typeof electron === 'string') {
   let win, revision = 1, workspace = 'pagination-fixture', discoveryUnavailable = true, unavailable = false;
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
   const account = Promise.withResolvers();
+  const accountRows = [], accountCursors = [];
   let accountRequests = 0;
   ipcMain.handle('pi-session-history', (_event, options) => {
-    if (options?.source === 'account') { accountRequests++; return account.promise; }
+    if (options?.source === 'account') {
+      accountRequests++;
+      if (!accountRows.length) return account.promise;
+      const start = options.after ? accountRows.findIndex(row => row.id === options.after.id) + 1 : 0;
+      if (options.after) accountCursors.push(options.after.id);
+      const chats = accountRows.slice(start, start + options.limit), last = chats.at(-1);
+      return { ok: true, chats, lifecycle: [{ id: 'archived-cloud', archived: true, lifecycleRevision: 1 }],
+        next: start + chats.length < accountRows.length ? { id: last.id, at: last.at } : null };
+    }
     assert.equal(options?.source, 'local'); calls.push(options);
     assert.equal(options.viewer.user, 'employee');
     if (unavailable) return { ok: false, reason: 'Local catalog unavailable', chats: [] };
@@ -147,6 +156,28 @@ if (typeof electron === 'string') {
       assert.equal(reopened.options.chatTitle, chatA.title);
       report.cases.push('A remains in history and sends its original ID to the chat host after navigating to ' + view);
     }
+    accountRows.push(...Array.from({ length: 63 }, (_, i) => ({
+      id: 'cloud-' + i, title: 'Cloud ' + i, at: 200 - i, accountConversation: true, state: 'idle',
+    })));
+    const signedIn = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.reload(); await signedIn;
+    await until('row("cloud-49") && !row("cloud-50")');
+    await until('!document.querySelector("#wsHistoryLoadSentinel").hidden');
+    await js('WorkspaceShell.upsertChat({ id: "cloud-0", title: "Updated", at: 201, accountConversation: true, state: "running" })');
+    await js('document.querySelector("#wsSideScroll").scrollTop = document.querySelector("#wsSideScroll").scrollHeight');
+    await until('row("cloud-62")');
+    assert.deepEqual(accountCursors, ['cloud-49']);
+    assert.equal(await js('WorkspaceShell.searchChats().find(item => item.id === "cloud-0").state'), 'running');
+    await js('WorkspaceShell.upsertChat({ id: "cloud-0", title: "Updated", at: 202, accountConversation: true, state: "completed" })');
+    await js('WorkspaceShell.upsertChat({ localId: "draft-test", title: "New draft", at: 203, pending: true })');
+    await js('WorkspaceShell.removeChat("draft-test")');
+    assert.equal(await js('WorkspaceShell.searchChats().filter(item => item.id.startsWith("cloud-")).length'), 63);
+    await js('document.querySelector("#wsSideScroll").scrollTop = 0; WorkspaceShell.refreshConversationHistory()');
+    assert.ok(await js('!!row("new-chat-a") && !!row("cloud-62")'));
+    report.cases.push('Loaded account pages survive live updates, draft removal and first-page refresh');
+    await js('window.dispatchEvent(new Event("soduwork-history-workspace-changed"))');
+    await until('row("cloud-49") && !row("cloud-50") && !document.querySelector("#wsHistoryLoadSentinel").hidden');
+    report.cases.push('Workspace recovery restarts account pagination even when the first page carries archive records');
     assert.deepEqual(await js('errors'), []);
     report.ok = true;
   }).catch(async error => {

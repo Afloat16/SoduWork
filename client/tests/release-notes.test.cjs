@@ -4,9 +4,52 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { createService, catalog } = require('../main/release-notes');
 const storage = require('../main/release-notes-state');
 const root = path.resolve(__dirname, 'fixtures/release-notes');
+test('automatic checks sleep in the background, resume on focus and retire after acknowledgement', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../components/release-notes/release-notes.js'), 'utf8');
+  const events = {}, timers = new Map();
+  let claims = 0, focused = true, next = 0;
+  const listen = (event, listener) => { events[event] = listener; };
+  const page = {
+    __deskPanel: 'workspace', addEventListener: listen,
+    document: { hidden: true, addEventListener: listen, getElementById() {}, hasFocus: () => focused,
+      documentElement: { matches: () => false }, querySelector: () => null },
+    setTimeout(fn, delay) { timers.set(++next, { fn, delay }); return next; },
+    clearTimeout(id) { timers.delete(id); },
+    soduWorkAPI: { releaseNotes: { claim: async () => ++claims === 1 ? null : { complete: true }, release() {} } },
+  };
+  page.window = page;
+  async function fire(delay) {
+    assert.equal(timers.size, 1);
+    const [[id, entry]] = timers;
+    assert.equal(entry.delay, delay);
+    timers.delete(id); await entry.fn();
+  }
+  vm.runInNewContext(source, page);
+  assert.equal(timers.size, 0);
+  page.document.hidden = false; events.visibilitychange(); events.focus();
+  await fire(0);
+  assert.equal([...timers.values()][0].delay, 2000, 'unpublished notes keep a retry');
+  focused = false; events.blur();
+  assert.equal(timers.size, 0);
+  focused = true; events.focus(); await fire(0);
+  events.focus();
+  assert.equal(claims, 2);
+  assert.equal(timers.size, 0, 'completed checks stay idle even on later focus');
+  events['soduwork-data-scope-changed']();
+  events['soduwork-device-auth']({ detail: { state: 'active' } });
+  await fire(100);
+  assert.equal(claims, 3);
+  events['soduwork-data-scope-changed']();
+  page.document.hidden = true; events.visibilitychange();
+  assert.equal(timers.size, 0);
+  page.document.hidden = false; events.visibilitychange(); events.pagehide();
+  assert.equal(timers.size, 0);
+});
+
 function fixture(t, initial = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-release-notes-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

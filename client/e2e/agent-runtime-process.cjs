@@ -22,6 +22,7 @@ const assert = require('node:assert/strict');
 // Windows TEMP can use an 8.3 alias; permission targets use canonical paths.
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-process-e2e-')));
 const profile = path.join(root, 'profile'), cwd = path.join(root, 'workspace');
+const reportTarget = path.join(cwd, '验收报告-observed.json');
 fs.mkdirSync(profile); fs.mkdirSync(cwd);
 const barriers = [];
 const grantDirectory = path.join(profile, 'pi-agent', 'mcp', 'grants');
@@ -181,11 +182,16 @@ async function createServer() {
           frame(response, {}, 'tool_calls', { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 });
           response.end('data: [DONE]\n\n'); return;
         }
-        if (mode === 'normal' && latest.role !== 'tool') {
+        if ((mode === 'normal' || mode === 'report') && latest.role !== 'tool') {
           assert.ok(body.tools.some(tool => tool.function.name === 'write'), 'real SDK write tool must be available');
-          frame(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'runtime_write_once', type: 'function',
-            function: { name: 'write', arguments: JSON.stringify({ path: 'final-report.txt', content: 'written by the isolated Pi runtime\n' }) } }] });
+          const args = mode === 'report' ? { path: reportTarget, content: '{}' }
+            : { path: 'final-report.txt', content: 'written by the isolated Pi runtime\n' };
+          frame(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'runtime_write_' + requests.length, type: 'function',
+            function: { name: 'write', arguments: JSON.stringify(args) } }] });
           frame(response, {}, 'tool_calls', { prompt_tokens: 20, completion_tokens: 12, total_tokens: 32 });
+        } else if (mode === 'report') {
+          frame(response, { role: 'assistant', content: 'Received the report tool result.' });
+          frame(response, {}, 'stop', { prompt_tokens: 35, completion_tokens: 10, total_tokens: 45 });
         } else {
           frame(response, { role: 'assistant', content: mode === 'approval'
             ? 'The requested write was denied; no file was created. ' : 'Created final-report.txt ' });
@@ -261,6 +267,7 @@ app.whenReady().then(async () => {
     activePluginIds: ['isolated-process-plugin'],
     async resolveConnectors(turn) {
       assert.equal(await turn.cancelled(), false, 'connector cancellation callback crosses back into the worker');
+      assert.deepEqual(turn.excludeServers, ['isolated-fixture']);
       grantCounts.connectors.issued++;
       return require('../main/agent-runtime/process-grants').attach({
         guide: 'This isolated connector fixture supplies no external tools.', servers: [],
@@ -269,8 +276,9 @@ app.whenReady().then(async () => {
     },
     async resolvePlugins(ids) {
       assert.deepEqual(ids, ['isolated-process-plugin']); grantCounts.plugins.issued++;
-      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
-        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: [],
+      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', capabilities: { mcpServers: ['isolated-fixture'] },
+          context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
+        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: ['isolated-fixture'],
           cleanup() { grantCounts.plugins.cleaned++; } }) };
     },
   };
@@ -613,6 +621,30 @@ app.whenReady().then(async () => {
   assert.equal(requests.length, nativeRequestsBefore + 6, 'one local model request for each fresh native turn');
   report.reverseCallbackLeases = { turns: 6, before: reverseBaseline, after: reverseAfter };
   report.cases.push('Six additional native SDK turns release reverse cancellation callbacks and plugin/connector grants without accumulating capability or authentication references.');
+
+  stage('Scope the acceptance report path to the active Pi worker turn');
+  mode = 'report';
+  for (const [submissionId, options] of [
+    ['wrong-report', { acceptanceReportPath: path.join(cwd, '验收报告-fixed.json') }],
+    ['ordinary-write', {}],
+    ['correct-report', { acceptanceReportPath: reportTarget }],
+  ]) {
+    const accepted = await handle.submit('Write the report fixture.', [], { submissionId, ...options });
+    assert.equal(accepted.accepted, true);
+    const result = await bounded(accepted.completion, submissionId);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    await until(() => !handle.inFlight(), submissionId + ' settles');
+    const reply = requests.at(-1).body.messages.at(-1);
+    assert.equal(reply.role, 'tool');
+    if (submissionId === 'wrong-report') {
+      assert.match(JSON.stringify(reply.content), /自动验收报告必须写入客户端指定路径/);
+      assert.equal(fs.existsSync(reportTarget), false);
+    } else {
+      assert.equal(fs.readFileSync(reportTarget, 'utf8'), '{}');
+      fs.unlinkSync(reportTarget);
+    }
+  }
+  report.cases.push('The Pi worker blocks a mismatched report, accepts the exact path and releases the guard for ordinary turns.');
 
   stage('Cancel active SSE and observe no automatic retry');
   mode = 'cancel';

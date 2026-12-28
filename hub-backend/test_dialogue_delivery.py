@@ -11,6 +11,7 @@ from app.services import dialogue_delivery as delivery
 
 
 class DialogueDeliveryTests(unittest.TestCase):
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC")
     claim = ("小狗已经画好了！这是一只棕色的卡通小狗，有大耳朵、圆眼睛、吐着粉红舌头，"
              "脖子上戴着红色项圈和金色铃铛，尾巴翘翘的。图片已生成，你可以点击打开查看。")
 
@@ -35,6 +36,44 @@ class DialogueDeliveryTests(unittest.TestCase):
                                ("创建交付文件 report.md", "md"), ("创建 Word（docx）文档", "docx"),
                                ("生成图片，保存为 SVG", "svg"), ("生成PDF和CSV文件", ""),
                                ("根据PDF生成一段故事", ""), ("Create a story from a PDF", "")]:
+            with self.subTest(text=text):
+                self.assertEqual(self.kind(text), expected)
+
+    def test_drawing_delivery_uses_the_requested_output_not_a_reference_or_an_embedded_image(self):
+        for text, expected in [
+            ("画一朵花，html格式", "html"), ("生成一张海报，HTML 格式", "html"),
+            ("画一朵花，HTML 内嵌 SVG", "html"), ("Draw a flower in HTML", "html"),
+            ("画一朵花，HTML+CSS", "html"), ("画一朵花，HTML 格式，使用 SVG 绘制", "html"),
+            ("画一朵花，HTML+CSS+SVG", "html"), ("画一朵花，不要 PNG 格式，用 SVG", "svg"),
+            ("画一朵花，HTML+SVG", "html"), ("画一朵花，网页格式，使用这张png作为背景", "html"),
+            ("画一朵花，做成一个网页", "html"), ("绘制一个户型平面图", "html"),
+            ("Draw a flower in HTML with inline SVG", "html"), ("Draw a flower using HTML", "html"),
+            ("画一朵花，保存为 花.html", "html"), ("画一朵花，HTML 和 PNG 各一份", "html+png"),
+            ("画一朵花，不要图片，只要html", "html"), ("画一朵花，不用PNG，只要HTML", "html"),
+            ("画一朵花 html", "html"), ("Draw a flower as a single HTML file", "html"),
+            ("Draw a flower in a standalone HTML file", "html"), ("Draw a flower using HTML, CSS and SVG.", "html"),
+            ("Could you draw a flower in HTML?", "html"), ("Draw a flower, HTML code only", ""),
+            ("分别输出 HTML 和 SVG 文件", "html+svg"), ("export both HTML and PNG", "html+png"),
+            ("画一朵花，分别输出 SVG 和 HTML", "html+svg"), ("画一朵花，HTML 格式，不要生成 PNG", "html"),
+            ("画一朵花，用 HTML 和 SVG 做成一个网页", "html"),
+            ("Draw a flower using HTML and SVG in a single HTML file.", "html"),
+            ("画一朵花，用 HTML 绘制，分别画红蓝两色，导出 PNG", "png"),
+            ("比较 HTML 和 PNG，分别有什么用途", ""), ("Tell me about both HTML and PNG", ""),
+            ("画一朵花，HTML 作为参考", "image"), ("画一朵花，参考 flower.png，输出 HTML", "html"),
+            ("画一朵花，参考上传的 PNG 文件生成一个 HTML 页面", "html"), ("画一朵花，HTML 格式，PNG 作为参考", "html"),
+            ("画一朵花，HTML 格式，使用内联 SVG", "html"), ("Draw a flower as a standalone HTML file with SVG.", "html"),
+            ("画一朵花，HTML 格式，SVG 绘制", "html"), ("画一朵花，用 HTML 画布，导出 SVG", "svg"),
+            ("Draw a flower in HTML and export SVG.", "svg"),
+            ("画一朵花，HTML 格式，不要 PNG", "html"), ("画一张关于 HTML 的海报", "image"),
+            ("画一朵花，保存为 flower.htm", "html"), ("画一朵花，参考 flower.html", "image"),
+            ("画一朵花，不要 HTML 格式", "image"), ("画一朵花，用 HTML 画布，导出 PNG", "png"),
+            ("Draw a flower as PNG from a reference HTML file", "png"),
+            ("画一朵花，导出 PDF", "pdf"), ("画一朵花，保存为 SVG", "svg"),
+            ("画一张户型图", "html"), ("Draw a house floor plan as SVG", "svg"),
+            ("画一张住宅平面图，导出 PDF", "pdf"), ("绘制办公室平面图", "image"),
+            ("画一朵花，只要 HTML 代码", ""), ("画一朵花，直接给HTML源码，不用保存文件", ""),
+            ("创建 HTML 网页", ""),
+        ]:
             with self.subTest(text=text):
                 self.assertEqual(self.kind(text), expected)
 
@@ -68,6 +107,72 @@ class DialogueDeliveryTests(unittest.TestCase):
                 patch.object(bridge.access, "path", side_effect=lambda _root, path, **_args: path), \
                 patch.object(acp_bridge, "_emit", side_effect=self.events.append):
             return bridge.run(text)
+
+    def test_html_drawing_accepts_the_page_without_retrying_or_accepting_an_image_instead(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        request = "画一朵花，html格式"
+
+        def write_page(bridge):
+            bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / "flower.html"),
+                                     "content": "<!doctype html><html><body><svg></svg></body></html>"})
+            return "已生成 [flower.html](flower.html)"
+
+        self.assertEqual(self.run_turn([write_page], text=request), 0)
+        self.assertEqual(self.prompts, [request])
+        before = delivery.inventory(self.root, self.key, self.kind(request))
+        image = draft / "flower.svg"
+        image.write_text('<svg xmlns="http://www.w3.org/2000/svg"><circle r="20"/></svg>')
+        self.assertEqual(delivery.assess(self.root, self.key, self.kind(request), before, "已生成 flower.svg", {image}),
+                         ([], delivery.CORRECTION))
+
+    def test_page_completion_with_a_local_link_requires_an_actual_file(self):
+        request = "画一朵花，HTML 格式"
+        answer = "已完成。[打开花朵](flower.html)"
+        with self.assertRaises(acp_bridge.DeliveryError):
+            self.run_turn([answer], text=request, allow=False)
+        for reply in ("是否参考 [文件](flower.html)？", "已完成。[参考](https://example.org/flower.html)", "已完成。"):
+            self.assertEqual(self.run_turn([reply], text=request, allow=False), 0)
+        self.assertEqual(self.run_turn([answer], text="你好", allow=False), 0)
+
+    def test_separate_page_and_image_each_require_a_valid_file(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        request = "画一朵花，分别输出 HTML 和 SVG 文件"
+
+        def save(bridge, *suffixes):
+            for ext in suffixes:
+                bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / ("flower." + ext)),
+                                         "content": "<html><body>Flower</body></html>" if ext == "html" else "<svg/>"})
+            return "已生成文件"
+
+        for suffix in ("svg", "html"):
+            with self.subTest(suffix=suffix), self.assertRaises(acp_bridge.DeliveryError):
+                self.run_turn([lambda bridge: save(bridge, suffix)], text=request, allow=False)
+        self.assertEqual(self.run_turn([lambda bridge: save(bridge, "svg", "html")], text=request), 0)
+        self.assertEqual(self.prompts, [request])
+
+    def test_published_scratch_image_only_fulfills_the_image_part_of_a_pair(self):
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        request = "画一朵花，HTML 和 PNG 各一份"
+
+        def publish(bridge, name, page=False):
+            source = scratch / name
+            bridge.scratch_images = delivery.OpenCodeScratchImages(scratch, bridge.expected_chat_file)
+            source.write_bytes(self.png)
+            bridge.scratch_images.observe({"sessionUpdate": "tool_call", "toolCallId": "read", "kind": "read",
+                                            "rawInput": {"filePath": str(source)}, "status": "completed"})
+            if page:
+                path = self.root / ".soduwork-drafts" / self.key / "flower.html"
+                bridge._write_text_file({"sessionId": "native-dsh", "path": str(path), "content": "<html>Flower</html>"})
+            return "已生成 " + name
+
+        with self.assertRaises(acp_bridge.DeliveryError):
+            self.run_turn([lambda bridge: publish(bridge, "flower.png")], text=request, allow=False)
+        self.assertTrue((self.root / ".soduwork-drafts" / self.key / "flower.png").is_file())
+        self.assertEqual(self.run_turn([lambda bridge: publish(bridge, "pair.png", True)], text=request), 0)
+        self.assertEqual(self.prompts, [request])
 
     def test_screenshot_claim_is_recovered_once_and_real_writes_receive_links(self):
         draft = self.root / ".soduwork-drafts" / self.key
@@ -146,7 +251,7 @@ class DialogueDeliveryTests(unittest.TestCase):
         self.assertEqual(issue, delivery.LINK_REQUEST)
 
     def test_completed_native_read_publishes_a_fresh_scoped_image_without_overwriting(self):
-        raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC")
+        raw = self.png
         scratch = self.root / "private" / "opencode"
         scratch.mkdir(parents=True)
         target = scratch / "地图 (2).png"

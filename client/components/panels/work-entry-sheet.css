@@ -8,25 +8,23 @@
 }
 .wes-layer.entered .wes-sheet{transform:none;opacity:1}
 .wes-layer.is-inline .wes-sheet,.wes-layer.is-dialog .wes-sheet{max-height:none}
-/* Right-aligned, full-height drawer with rounded left corners and a slide-in transition. */
+/* Right-aligned, full-height drawer with rounded corners and a slide-in transition. */
 .pui-layer.wes-plugin-surface{
   --wes-titlebar:max(var(--window-menu-height,0px),env(titlebar-area-height,0px));
-  inset:var(--wes-titlebar) 0 0;place-items:stretch end;padding:0;overflow:hidden
+  inset:var(--wes-titlebar) 0 0;place-items:stretch end;padding:clamp(10px,1.2vmin,20px);
+  grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden
 }
 .pui-layer.wes-plugin-surface .pui-dialog{
-  width:min(680px,100vw);height:100%;margin:0;border-width:0 0 0 1px;border-radius:18px 0 0 18px;
+  width:min(100%,316px + 17vw);height:100%;box-sizing:border-box;margin:0;border-radius:var(--r-xl);
   overflow:hidden;transform:translateX(18px)
 }
 .pui-layer.wes-plugin-surface.is-visible .pui-dialog{transform:none}
 /* Body-mounted material previews must appear above the requirement drawer. */
 .pui-layer.wes-plugin-surface~.catt-preview{z-index:2410}
 .pui-layer.wes-plugin-surface .pui-dialog-content,.wes-layer.is-dialog,.wes-layer.is-dialog .wes-sheet{height:100%;min-height:0}
-/*
- * Keep the backdrop below the shared titlebar, with an extra gap for the drawer
- * in overlay-titlebar windows. Without a shared titlebar the drawer uses the full height.
- */
-html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
-  padding-top:10px
+.wes-plugin-surface .pui-backdrop{backdrop-filter:blur(5px);background:color-mix(in srgb,var(--ink) 15%,transparent)}
+@media(prefers-reduced-transparency:reduce){
+  .wes-plugin-surface .pui-backdrop{backdrop-filter:none}
 }
 
 .wes-head{
@@ -142,8 +140,8 @@ html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
 .wes-layer.is-complete.is-inline .cp-done-title{grid-column:1;grid-row:1;font-size:var(--ui-font-17, 17px);font-weight:600;line-height:1.5}
 .wes-layer.is-complete.is-inline .cp-receipt-meta{grid-column:1 / -1;margin:0;gap:8px 24px}
 .wes-layer.is-complete.is-inline .cp-ok .cp-acts{grid-column:1 / -1;justify-content:flex-end;margin:0;padding:12px 0 0;border-top:1px solid var(--line);background:transparent}
-.wes-layer.is-complete.is-inline .cp-ok #cpOpen{padding:7px 14px;border-radius:8px;font-size:var(--ui-font-13, 13px);white-space:nowrap;background:var(--bg-0);color:var(--ink-2);border:1px solid var(--line);box-shadow:none}
-.wes-layer.is-complete.is-inline .cp-ok #cpOpen:hover{background:var(--bg-2);border-color:var(--ink-4)}
+.wes-layer.is-complete.is-inline .cp-ok :is(#cpOpen,[data-cp-history-open]){padding:7px 14px;border-radius:8px;font-size:var(--ui-font-13, 13px);white-space:nowrap;background:var(--bg-0);color:var(--ink-2);border:1px solid var(--line);box-shadow:none}
+.wes-layer.is-complete.is-inline .cp-ok :is(#cpOpen,[data-cp-history-open]):hover{background:var(--bg-2);border-color:var(--ink-4)}
 .wes-layer.is-complete.is-inline .cp-ok .cp-warn{grid-column:1 / -1;margin:0}
 /* Show creation results at the native top level above drawers and previews. */
 .wes-result-dialog{
@@ -174,7 +172,6 @@ html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
 @media(prefers-reduced-motion:reduce){.wes-result-dialog button{transition:none}}
 
 @media(max-width:680px){
-  .pui-layer.wes-plugin-surface .pui-dialog{width:100vw;border-left:0;border-radius:0}
   .wes-sheet{width:100%}.wes-body{padding:12px}
 }
 @media(prefers-reduced-motion:reduce){

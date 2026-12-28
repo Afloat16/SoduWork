@@ -33,7 +33,10 @@ async function fixture(t, settings = {}) {
     if (op === 'job.dispatch') return { ok: true, data: {
       ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId), state: 'running',
     } };
-    if (op === 'job.comment') return { ok: true, data: { ok: true, state: 'running' } };
+    if (op === 'job.comment') {
+      settings.onComment?.(root, input);
+      return { ok: true, data: { ok: true, state: 'running' } };
+    }
     if (op === 'job.stop') {
       if (settings.stop) return settings.stop(input);
       observed = { status: 'stopped', taskGoal: receipt(input.taskGoalControl === 'disable' ? 'disabled' : 'paused', { reason: '已暂停' }) };
@@ -144,6 +147,51 @@ test('reopening a saved paused goal retains its contract and resumes without cre
   assert.equal(comment.taskGoal, undefined);
   assert.equal(f.handle.snapshot().execution.budgetMs, 240 * 60000);
   assert.equal(f.handle.snapshot().execution.elapsedMs, 180000);
+});
+
+for (const [pluginId, output, valid] of [
+  ['local:app-developer', 'html', false],
+  ['local:app-developer', 'method', false],
+  ['local:app-developer', 'app', true],
+  ['local:plugin-builder', 'app', false],
+  ['local:plugin-builder', 'method', true],
+  ['local:app-developer-copy', 'html', true],
+  ['', 'html', true],
+  [null, 'html', true],
+]) test(`cold goal continuation validates ${output} for ${JSON.stringify(pluginId)} without replaying grants`, async t => {
+  let resolutions = 0;
+  const f = await fixture(t, { resume: true,
+    options: { activePluginIds: ['local:app-developer'], resolvePlugins: async () => { resolutions++; return { items: [] }; } },
+    observed: { status: 'stopped', taskGoal: receipt('paused'), items: [
+      { seq: 1, kind: 'user', text: 'Build a game with local:app-developer',
+        ...(pluginId === null ? {} : { plugins: pluginId ? [{ pluginId, name: 'App Developer' }] : [] }) },
+    ] },
+    onComment(root) {
+      const content = '<!doctype html><h1>Game</h1>';
+      if (output === 'html') return fs.writeFileSync(path.join(root, 'game.html'), content);
+      fs.writeFileSync(path.join(root, 'soduwork-plugin-draft.json'), JSON.stringify({
+        template: output, key: 'draft-check', name: 'Draft check', version: '1.0.1', description: 'Fixture', instructions: 'Summarize input',
+        ...(output === 'app' ? { ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
+          resources: [{ path: 'ui/index.html', kind: 'ui', encoding: 'utf8', content }] } : {}),
+      }));
+    },
+  });
+  await until(() => f.handle.snapshot().taskGoal?.status === 'paused');
+  f.setObserved({ status: 'done', taskGoal: receipt('completed'), items: [{ seq: 2, kind: 'say', text: 'Game saved' }] });
+  const result = await f.handle.continueGoal().completion;
+  assert.equal(result.ok, valid, result.reason);
+  if (!valid) {
+    assert.equal(result.failureKind, 'plugin-validation');
+    assert.match(result.reason, /发送新消息/);
+  }
+  assert.equal(resolutions, 0);
+  assert.equal(f.count('job.dispatch'), 0);
+  assert.equal(f.count('job.comment'), 1);
+  const comment = f.calls.find(row => row.op === 'job.comment').input;
+  assert.equal(comment.taskGoalControl, 'continue');
+  assert.equal(comment.recordUser, false);
+  assert.deepEqual(comment.plugins, []);
+  assert.deepEqual(comment.cfg.pluginResourceBundles, []);
 });
 
 test('paused receipts remain paused and explicit continue retains the original cumulative budget', async t => {

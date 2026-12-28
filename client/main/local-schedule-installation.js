@@ -33,6 +33,54 @@ function stamp(file) {
   return stat.ino + ':' + stat.birthtimeNs;
 }
 
+function macIdentity(bundle, executable) {
+  return stamp(bundle) + '/' + stamp(executable);
+}
+
+function macBundleIdentity(bundle, name) {
+  const contents = path.join(bundle, 'Contents');
+  const binaries = path.join(contents, 'MacOS');
+  const executable = path.join(binaries, name);
+  if (![bundle, contents, binaries].every(dir => fs.lstatSync(dir).isDirectory()) ||
+      !fs.lstatSync(executable).isFile()) return null;
+  return macIdentity(bundle, executable);
+}
+
+// A same-volume exchange preserves both the staged bundle's and its executable's
+// identities. The helper publishes this receipt only after that exchange.
+function macUpgradeIdentity(bundlePath, stagedBundle, version, targetVersion, userData) {
+  try {
+    if (!newer(targetVersion, version) || !bundlePath.endsWith('.app')) return null;
+    const previous = optionalJson(path.join(userData, STATE));
+    if (previous?.location !== bundlePath || previous.version !== version ||
+        !(previous.resetId === null || UUID.test(previous.resetId))) return null;
+    const name = path.basename(bundlePath, '.app');
+    const from = macBundleIdentity(bundlePath, name);
+    if (!from || from !== previous.identity) return null;
+    const to = macBundleIdentity(stagedBundle, name);
+    if (!to || to === from) return null;
+    return { schema: 1, from, to, location: bundlePath, version, targetVersion, resetId: previous.resetId };
+  } catch (error) {
+    // Proceeding without a receipt on a transient read failure would reset
+    // existing schedules. Let the updater retry before changing the bundle.
+    if (RETRYABLE.has(error.code)) throw error;
+    return null;
+  }
+}
+
+function macContinuity(directory) {
+  const root = path.join(directory, 'client-updates');
+  const file = path.join(root, 'macos-continuity.json');
+  if (!fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return null;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 4096) return null;
+  try { return { file, receipt: optionalJson(file) }; }
+  catch (error) {
+    if (error instanceof SyntaxError) return { file, receipt: null };
+    throw error;
+  }
+}
+
 function temporaryMacLocation(bundle) {
   const parts = bundle.split(path.sep);
   if (parts.some(part => ['.Trash', '.Trashes', 'AppTranslocation'].includes(part))) return true;
@@ -121,7 +169,7 @@ function installedFiles(platform, executable, env) {
   const location = mac ? path.resolve(executable, '../../..') : executable;
   if (mac && (!location.endsWith('.app') || temporaryMacLocation(location))) return null;
   const read = () => {
-    const identity = mac ? stamp(location) + '/' + stamp(executable) : stamp(executable);
+    const identity = mac ? macIdentity(location, executable) : stamp(executable);
     return { identity, live: identity };
   };
   return { location, read, installerManaged: false };
@@ -160,16 +208,23 @@ function createLocalScheduleInstallation(app, {
       createHash('sha256').update(id + ':' + reset).digest('hex').slice(0, 32));
     const previousTombstone = previous && tombstone(previous.identity, previous.resetId);
     const removed = previousTombstone && fs.statSync(previousTombstone, { throwIfNoEntry: false });
-    let reset = false;
+    let reset = false, continuity;
     if (!previous && (platform === 'darwin' || files.installerManaged)) {
       // Existing credentials identify a returning device. Never read their contents.
       const registered = fs.statSync(path.join(directory, 'device-auth.json'), { throwIfNoEntry: false })?.isFile();
       reset = registered && (!files.installerManaged || origin === 'fresh');
     } else if (previous && (previous.identity !== identity || removed)) {
-      // Opening a DMG records update intent even when the user cancels Finder.
-      // Only uninterrupted Linux package replacement implies an upgrade here.
-      const upgrade = platform === 'linux' && !removed && previous.location === files.location &&
-        newer(version, previous.version);
+      // A pending DMG alone cannot distinguish an abandoned update from a reinstall.
+      const sameInstall = !removed && previous.location === files.location && newer(version, previous.version);
+      let upgrade = platform === 'linux' && sameInstall;
+      if (platform === 'darwin') {
+        continuity = macContinuity(directory);
+        const receipt = continuity?.receipt;
+        upgrade = sameInstall && receipt?.schema === 1 && receipt.location === files.location &&
+          receipt.version === previous.version && receipt.targetVersion === version &&
+          receipt.resetId === previous.resetId && receipt.from === previous.identity && receipt.to === identity &&
+          macBundleIdentity(files.location, path.basename(executable)) === identity;
+      }
       reset = !upgrade;
     }
     const resetId = reset ? randomUUID() : previous?.resetId ?? null;
@@ -181,6 +236,11 @@ function createLocalScheduleInstallation(app, {
       persist(file, { identity, location: files.location, version, resetId, resetDetectedAt });
     }
     if (removed) fs.rmSync(previousTombstone, { force: true });
+    // Keep the receipt across retryable profile errors. Once persisted, the old
+    // identity no longer matches even if cleanup fails.
+    if (continuity) {
+      try { fs.unlinkSync(continuity.file); } catch { /* best effort */ }
+    }
 
     let retired = false;
     function isCurrent() {
@@ -225,4 +285,4 @@ function createLocalScheduleInstallation(app, {
   };
 }
 
-module.exports = { createLocalScheduleInstallation };
+module.exports = { createLocalScheduleInstallation, macUpgradeIdentity };

@@ -258,23 +258,37 @@
    text right), and the scene list runs full width beneath it — one row
    per scene, easy to scan, with the note closing the card. */
 @media (min-width: 1101px) {
-  .ugc-overview { align-items: stretch; }
-  .ugc-overview > .ugc-panel { height: 100%; }
+  .ugc-overview { align-items: start; }
+  .ugc-overview > .ugc-panel { height: auto; }
   .ugc-scenes { display: flex; min-height: 0; flex-direction: column; }
   .ugc-scenes > .ugc-panel-head { flex-shrink: 0; }
-  .ugc-scenes > .ugc-scene-body { display: flex; min-height: 0; flex: 1; flex-direction: column; padding-bottom: 0; }
-  /* 2×2 split: row 1 holds the donut (left half) and the lead text
-     (right half), each centered within its own cell; row 2 is the
-     scene list spanning both columns, centered. The closing note
-     stays centered below; a dense list still scrolls inside it. */
-  .ugc-scene-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; justify-items: center; gap: 14px 22px; min-height: 158px; margin-bottom: 14px; }
-  .ugc-donut { width: 132px; height: 132px; }
+  .ugc-scenes > .ugc-scene-body { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: auto auto; align-content: start; align-items: center; column-gap: clamp(16px, 2vw, 30px); row-gap: 0; width: 100%; height: auto; min-width: 0; min-height: 0; box-sizing: border-box; padding: clamp(14px, 1.4vw, 20px) clamp(18px, 2vw, 28px) clamp(10px, 1.1vw, 16px); }
+  /* Use both columns on wide cards. The overview stays compact on the left,
+     the scene ledger gets the wider reading column, and the note closes the
+     card across the full width. */
+  .ugc-scene-overview { grid-column: 1; display: flex; align-items: center; justify-content: center; gap: clamp(16px, 2vw, 28px); min-width: 0; min-height: 0; margin: 0; }
+  .ugc-donut { width: clamp(112px, 8vw, 132px); height: clamp(112px, 8vw, 132px); }
   .ugc-scene-lead { align-items: center; text-align: center; max-width: 100%; }
   .ugc-scene-lead > b { max-width: min(100%, 320px); }
   .ugc-scene-lead > span { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 2px 6px; }
   .ugc-scene-lead > span > small { margin-left: 0; }
-  .ugc-scenes .ugc-scene-list { flex: 1 1 auto; min-height: 37.75px; max-height: 190px; width: min(100%, 420px); margin-inline: auto; }
-  .ugc-scenes .ugc-chart-note { margin-top: auto; text-align: center; }
+  .ugc-scenes .ugc-scene-list { grid-column: 2; grid-row: 1; width: 100%; min-width: 0; min-height: 0; max-height: none; overflow: visible; }
+  .ugc-scenes .ugc-scene-list button { min-height: 32px; padding-block: 6px; }
+  .ugc-scenes .ugc-chart-note { grid-column: 1 / -1; grid-row: 2; margin: 8px 0 0; padding: 0; text-align: center; }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ugc-scenes .ugc-scene-overview,
+  .ugc-scenes .ugc-scene-list { animation: ugc-scene-switch 360ms cubic-bezier(.22, .8, .2, 1) both; }
+  .ugc-scenes .ugc-scene-list button { animation: ugc-scene-row-in 330ms cubic-bezier(.22, .8, .2, 1) both; }
+  .ugc-scenes .ugc-scene-list button:nth-child(2) { animation-delay: 28ms; }
+  .ugc-scenes .ugc-scene-list button:nth-child(3) { animation-delay: 56ms; }
+  .ugc-scenes .ugc-scene-list button:nth-child(4) { animation-delay: 84ms; }
+  .ugc-scenes .ugc-scene-list button:nth-child(5) { animation-delay: 112ms; }
+  .ugc-scenes .ugc-donut circle:not(.ugc-donut-track) { transform-origin: 60px 60px; animation: ugc-donut-segment-in 420ms cubic-bezier(.22, .8, .2, 1) both; }
+}
+@keyframes ugc-scene-switch { from { opacity: .45; translate: 0 8px; scale: .985; } 65% { opacity: 1; translate: 0 -1px; scale: 1.002; } to { opacity: 1; translate: 0 0; scale: 1; } }
+@keyframes ugc-scene-row-in { from { opacity: 0; translate: 12px 0; } to { opacity: 1; translate: 0 0; } }
+@keyframes ugc-donut-segment-in { from { opacity: .25; scale: .92; } to { opacity: 1; scale: 1; } }
 
 :lang(ko) .usage-governance { word-break: keep-all; overflow-wrap: break-word; }

@@ -5,13 +5,24 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { waitForRenderer } = require('./installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer, shouldCapturePage, inspectAppDeveloper } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function candidateInputs(expectedVersion) {
+  const version = require('../../client/scripts/client-build-version.cjs').candidateVersion();
+  if (expectedVersion !== undefined && expectedVersion !== version) return null;
+  return { version, defaultHubUrl: require('../../client/main/default-hub.cjs').buildDefaultHub() };
+}
+
 async function main() {
+  // Exercise the container's mounted inputs without starting the app or writing acceptance evidence.
+  if (process.argv.length === 3 && process.argv[2] === '--check-inputs') {
+    console.log(JSON.stringify(candidateInputs()));
+    return;
+  }
   const [entry, installRoot, profile, output, expectedVersion, markerMode = 'write'] = process.argv.slice(2);
   for (const value of [entry, installRoot, profile, output]) assert.ok(path.isAbsolute(value));
   assert.ok(path.basename(profile).startsWith('soduwork-acceptance-profile-'));
@@ -78,11 +89,11 @@ async function main() {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
         pages = (await response.json()).filter(row => row.type === 'page' && row.url.startsWith('file:'));
-        if (pages.length) break;
+        if (hasStartupPages(pages)) break;
       } catch (_) { /* Wait for the actual application to open its window. */ }
       await delay(500);
     }
-    assert.ok(pages.length, 'Installed application never opened a renderer');
+    assert.ok(hasStartupPages(pages), 'Installed application did not open both the workspace and desktop overlay');
     phase('main-inspector-discovery');
     const response = await fetch(`http://127.0.0.1:${inspectorPort}/json/list`, { signal: AbortSignal.timeout(timing.commandMs) });
     const targets = await response.json();
@@ -99,10 +110,11 @@ async function main() {
     assert.equal(report.runtimeStart.version, expectedVersion, 'Running application version differs');
     assert.equal(path.resolve(report.runtimeStart.profile).toLowerCase(), path.resolve(profile).toLowerCase(), 'Application ignored profile isolation');
     assert.equal(report.runtimeStart.packaged, true, 'Expected the actual installed application');
-    if (expectedVersion === require('../../client/package.json').version) {
+    const candidate = candidateInputs(expectedVersion);
+    if (candidate) {
       report.defaultHubUrl = await evaluateMain("(()=>{const {app}=process.mainModule.require('electron');" +
         "return process.mainModule.require(app.getAppPath()+'/main/distribution.cjs').current().hubOrigin})()");
-      assert.equal(report.defaultHubUrl, require('../../client/main/default-hub.cjs').buildDefaultHub(),
+      assert.equal(report.defaultHubUrl, candidate.defaultHubUrl,
         'Installed candidate default Hub differs from the build request');
     }
     phase('secure-storage');
@@ -115,18 +127,25 @@ async function main() {
       const call = socket.call;
       phase('renderer-ready-' + report.pages.length);
       const dom = await waitForRenderer(call, { timeoutMs: timing.rendererMs });
-      assert.equal(dom.ready, 'complete');
-      assert.ok(dom.scripts > 0 && dom.body.length > 0, 'Renderer is empty');
+      const url = new URL(dom.url);
+      if (candidate && url.pathname.endsWith('/desk.html') && url.searchParams.get('panel') === 'workspace') {
+        phase('app-developer');
+        report.appDeveloper = await inspectAppDeveloper(call);
+      }
       const key = 'soduwork-install-acceptance-marker';
       phase('renderer-data-' + report.pages.length);
       if (markerMode === 'write') await call('Runtime.evaluate', { expression: `localStorage.setItem('${key}','preserved')` });
       const stored = await call('Runtime.evaluate', { returnByValue: true, expression: `localStorage.getItem('${key}')` });
       assert.equal(stored.result.value, 'preserved', 'Renderer user data was not preserved');
       phase('renderer-screenshot-' + report.pages.length);
-      const shot = await call('Page.captureScreenshot', { format: 'png' });
-      const screenshot = output + '.page-' + report.pages.length + '.png';
-      fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
-      report.pages.push({ ...dom, screenshot, localStoragePreserved: true });
+      if (await shouldCapturePage(dom, evaluateMain)) {
+        const shot = await call('Page.captureScreenshot', { format: 'png' });
+        const screenshot = output + '.page-' + report.pages.length + '.png';
+        fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
+        report.pages.push({ ...dom, screenshot, localStoragePreserved: true });
+      } else {
+        report.pages.push({ ...dom, screenshot: null, nativeOverlayHidden: true, localStoragePreserved: true });
+      }
       if (page === pages.at(-1)) {
         phase('graceful-exit');
         // Ask Electron to exit normally through its local main-process inspector.
@@ -145,6 +164,7 @@ async function main() {
       }
       socket.close();
     }
+    assert.ok(hasStartupPages(report.pages), 'Expected both startup renderers to pass inspection');
     report.ok = true;
     phase('complete');
   } catch (error) { report.error = error.stack; throw error; }

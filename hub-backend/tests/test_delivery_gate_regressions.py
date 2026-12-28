@@ -12,8 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am, models
+from app import project_context_models  # noqa: F401 - Register the project memory tables used during closure.
 from app.db import Base
-from app.services import delivery_truth, task_rework, tasks as task_service
+from app.services import delivery_manifest, delivery_truth, task_rework, task_status, tasks as task_service
+from tests.sqlite_schema import create_fresh_sqlite_schema
 
 
 def _now():
@@ -136,6 +138,138 @@ class DeliveryGateDefenseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("managed_workflow_required", codes)
         finally:
             await engine.dispose()
+
+
+async def seed_reviewed_office_delivery(session):
+    """Persist a reviewed article with one verified, turn-bound output and no repository."""
+    project = models.Project(id="office")
+    turn = {"executor": "native", "conversationId": "chat", "turnId": "turn", "state": "completed"}
+    routing = {"outputContract": {"kind": "office-artifact"}, "defaultPluginKey": "ai-errand",
+               "conversationTurn": turn}
+    task = models.Task(id="article", status="doing", project_id=project.id,
+                       reviewed_at=_now(), work_scenario_key="general-office", work_routing=routing)
+    output = models.Attachment(
+        id="article-md", task_id=task.id, role="output", filename="article.md", size=128,
+        source_ref="conversation:chat", evidence_meta={"identifier": "turn", "sha256": "a" * 64,
+        "category": "primary", "verification": {"state": "passed"}})
+    version = am.ArtifactVersion(id="version", task_id=task.id, kind="files", state="reviewed",
+        checksum="b" * 64, source_ref=output.source_ref, manifest=delivery_manifest.build([output]))
+    review = am.ApprovalRequest(id="review", task_id=task.id, artifact_version_id=version.id,
+                                action="review", status="approved", resolved_at=task.reviewed_at)
+    session.add_all([project, task, output, version, review])
+    await session.flush()
+    return task
+
+
+class ProjectOfficeDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    """Native office deliveries can finish in a grouping project after review."""
+
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await create_fresh_sqlite_schema(connection, Base.metadata)
+        self.session = async_sessionmaker(engine, expire_on_commit=False)()
+        self.addAsyncCleanup(self.session.close)
+        self.task = await seed_reviewed_office_delivery(self.session)
+        self.routing = self.task.work_routing
+        self.turn = self.routing["conversationTurn"]
+        self.project = await self.session.get(models.Project, self.task.project_id)
+        self.file = await self.session.get(models.Attachment, "article-md")
+        self.version = await self.session.get(am.ArtifactVersion, "version")
+        self.review = await self.session.get(am.ApprovalRequest, "review")
+
+    async def test_reviewed_native_file_closes_without_merge(self):
+        truth = await delivery_truth.evaluate(self.session, self.task)
+        self.assertTrue(truth["reviewedOfficeDelivery"])
+        self.assertEqual(truth["artifact"]["id"], self.version.id)
+        self.assertTrue(await task_status.mark(self.session, self.task, "done", refresh_memory=False))
+        truth = await delivery_truth.evaluate(self.session, self.task)
+        self.assertTrue(truth["complete"])
+        self.assertEqual(truth["blockers"], [])
+
+    async def test_auto_approval_also_closes_the_task_without_autoflush(self):
+        from unittest.mock import patch
+        from app.api import tasks as api
+
+        reviewer = models.User(id="reviewer", username="reviewer")
+        client = models.Client(id="review-device", user_ref=reviewer.id)
+        self.task.created_by, self.task.owner_client_id = reviewer.id, client.id
+        self.task.reviewed_at = self.review.resolved_at = None
+        self.task.acceptance_criteria = ["Discuss the season"]
+        self.version.state, self.review.status = "candidate", "pending"
+        self.review.policy_snapshot = {"separationOfDuties": False}
+        self.session.add_all([client, reviewer,
+            am.ApprovalAssignment(request_id=self.review.id, user_id=reviewer.id)])
+        await self.session.commit()
+        body = {"approvalId": self.review.id, "artifactVersionId": self.version.id,
+                "requirementVersion": self.task.requirement_version,
+                "report": {"verdict": "approve", "summary": "Article verified", "checks": [
+                    {"criterion": "criterion-1", "result": "pass", "evidence": "Winter scenery in paragraph one"}]}}
+        with self.session.no_autoflush, patch("app.services.task_access.publish_task"), \
+                patch("app.services.receipts.notify_on_close") as notify:
+            result = await api.auto_review_task_artifact(self.task.id, body, client, self.session)
+        self.assertTrue(result["closed"])
+        self.assertIsNone(result["taskBlocked"])
+        self.assertEqual(self.task.status, "done")
+        notify.assert_awaited_once()
+
+    async def test_reopened_requirement_cannot_reuse_previous_approval(self):
+        for status in ("done", "todo", "doing"):
+            self.assertTrue(await task_status.mark(self.session, self.task, status, refresh_memory=False))
+        await self.session.flush()
+        truth = await delivery_truth.evaluate(self.session, self.task)
+        self.assertFalse(truth["reviewedOfficeDelivery"])
+        self.assertFalse(truth["canComplete"])
+        self.task.actual_end_at = None
+        self.assertFalse(await task_status.mark(self.session, self.task, "done", refresh_memory=False))
+
+    async def test_project_and_task_policy_still_apply(self):
+        partial = SimpleNamespace(id=self.task.id, status="doing", project_id=self.project.id)
+        self.assertFalse((await delivery_truth.evaluate(self.session, partial))["canComplete"])
+        for row in (models.Repo(project_id=self.project.id),
+                    am.PluginBinding(project_id=self.project.id, plugin_id="plugin", version_id="v1"),
+                    am.ProjectAutomationProfile(project_id=self.project.id, binding_id="org-binding"),
+                    am.ExecutionSession(task_id=self.task.id, ref="run", state="done"),
+                    am.ExecutionSession(task_id=self.task.id, ref="child", workflow_run_id="missing", state="done"),
+                    am.WorkflowRun(task_id=self.task.id, plugin_id="plugin", plugin_version_id="v1", state="running")):
+            with self.subTest(row=type(row).__name__):
+                self.session.add(row)
+                await self.session.flush()
+                self.assertFalse((await delivery_truth.evaluate(self.session, self.task))["canComplete"])
+                await self.session.delete(row)
+                await self.session.flush()
+        for fields in ({"outputContract": {"kind": "repository-change"}}, {"workflowBindingId": "binding"},
+                       {"selectedWorkflowBindingId": "binding"}, {"executionContext": {"strategy": "workflow"}},
+                       {"outputContract": "office-artifact"}, {"conversationTurn": {**self.turn, "turnId": []}},
+                       {"conversationTurn": {**self.turn, "conversationId": ["chat"]}},
+                       {"conversationTurn": {**self.turn, "state": "running"}},
+                       {"conversationTurn": {**self.turn, "turnId": "new-turn"}}):
+            with self.subTest(fields=fields):
+                self.task.work_routing = {**self.routing, **fields}
+                self.assertFalse((await delivery_truth.evaluate(self.session, self.task))["canComplete"])
+
+    async def test_requires_current_verified_file_and_approval(self):
+        malformed = [{**self.version.manifest["files"][0], "id": ["invalid"]}]
+        for row, field, value in (
+            (self.task, "repo_id", "repo"), (self.task, "ext_repo", "org/repo"),
+            (self.task, "actual_end_at", _now()), (self.task, "project_id", "missing"),
+            (self.project, "repo_url", "https://example.org/repo.git"),
+            (self.task, "reviewed_at", None), (self.review, "artifact_version_id", "previous"),
+            (self.review, "status", "pending"), (self.review, "status", "revoked"),
+            (self.version, "kind", "code"), (self.version, "state", "superseded"),
+            (self.version, "source_ref", "conversation:other"),
+            (self.version, "manifest", {**self.version.manifest, "files": malformed, "primary": malformed}),
+            (self.version, "manifest", {**self.version.manifest, "complete": False}),
+            (self.file, "evidence_meta", {**self.file.evidence_meta, "sha256": "c" * 64}),
+        ):
+            with self.subTest(field=field, value=value):
+                previous = getattr(row, field)
+                setattr(row, field, value)
+                await self.session.flush()
+                self.assertFalse((await delivery_truth.evaluate(self.session, self.task))["canComplete"])
+                setattr(row, field, previous)
+        self.assertTrue((await delivery_truth.evaluate(self.session, self.task))["canComplete"])
 
 
 class ReworkFallbackTests(unittest.IsolatedAsyncioTestCase):

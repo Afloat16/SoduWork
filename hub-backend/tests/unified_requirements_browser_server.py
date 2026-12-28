@@ -176,11 +176,6 @@ async def config():
     return {}
 
 
-@app.get("/api/v1/work-catalog")
-async def catalog():
-    return {"scenarios": []}
-
-
 @app.get("/e2e/stored")
 async def stored():
     async with fixture.sessions() as session:

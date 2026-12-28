@@ -4,7 +4,7 @@
 // coalesced wake-up. Push is an optimization; bounded polling remains a fallback.
 function create({ tick, baseMs = 5000, idleMs = () => 20000, errorMs = 60000,
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout,
-  random = Math.random, now = Date.now, maxStartGapMs = () => Infinity }) {
+  random = Math.random, now = Date.now }) {
   let stopped = false, started = false, timer = null, running = null, wakePending = false;
   let timerDue = 0;
   let idleCount = 0, errorCount = 0, scope = null;
@@ -19,7 +19,6 @@ function create({ tick, baseMs = 5000, idleMs = () => 20000, errorMs = 60000,
   function run() {
     if (stopped) return Promise.resolve();
     if (running) return running;
-    const beganAt = now();
     running = Promise.resolve().then(tick).catch(error => ({ state: 'error', error }))
       .then(result => {
         result ||= {};
@@ -38,7 +37,6 @@ function create({ tick, baseMs = 5000, idleMs = () => 20000, errorMs = 60000,
         }
         // A push during failure cannot defeat outage/authentication backoff.
         if (wakePending && !errorCount) delay = 1000;
-        if (!errorCount) delay = Math.min(delay, maxStartGapMs() - (now() - beganAt));
         wakePending = false;
         arm(delay * (0.8 + 0.2 * random()));
         return result;

@@ -82,7 +82,9 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   const maker = read('components/panels/panels-plugin-maker.js');
   const routes = read('components/panels/plugin-route-directory.js');
   assert.match(source, /SoduWorkPluginMakerUtils\.choosePackage\(SoduWorkAPI/);
-  assert.match(read('components/panels/panels-plugin-maker-utils.js'), /api\.preflightPlugin\(file\)/);
+  const picker = read('components/panels/panels-plugin-maker-utils.js');
+  assert.match(picker, /api\.preflightPluginArchive\(file\)/);
+  assert.doesNotMatch(picker, /api\.preflightPlugin\(file\)/);
   assert.match(source, /preview\.personalDraft/);
   assert.match(source, /SoduWorkAPI\.createPluginDraft\(personalDraft\)/);
   assert.match(source, /安装并试用只保存在本机/);
@@ -95,7 +97,8 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(maker, /templateButton\('workflow'/);
   assert.match(maker, /capMakerStandalone/);
   assert.match(maker, /standaloneNodes/);
-  assert.match(api, /uploadFile\('\/plugins\/preflight'/);
+  assert.doesNotMatch(api, /\/plugins\/(?:preflight|import)\b/);
+  assert.match(api, /uploadFile\('\/plugins\/submissions'/);
   assert.match(api, /publishPersonalPlugin/);
   assert.match(maker, /SoduWorkAPI\.preflightPluginDraft/);
   assert.match(maker, /生成预检/);
@@ -103,6 +106,7 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(maker, /安装并试用/);
   assert.match(source, /仅自己可用/);
   assert.match(source, /编辑新版本/);
+  assert.match(source, /const \{ baseVersionId, \.\.\.localDraft \} = detail\.localDraft;\s*await ctx\.createWithAgent\(localDraft, item\.pluginId\)/);
   assert.match(maker, /需求公开参数/);
   assert.match(maker, /旧版本和既有需求记录保持不变/);
   assert.match(maker, /保存新版本/);
@@ -117,7 +121,7 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(publication, /指定人员/);
   assert.match(publication, /signed\.identity/);
   assert.match(publication, /一键登记发布身份/);
-  assert.match(api, /publisher: publisher \|\| \{\}/);
+  assert.match(api, /publisher: \{ keyId: publisher\.keyId, publicKey: publisher\.publicKey \}/);
   assert.match(source, /openPersonalDelete/);
   assert.match(source, /已经上传到企业、正在运行的需求与历史记录不会受影响/);
   assert.doesNotMatch(source, /window\.confirm/);

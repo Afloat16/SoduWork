@@ -39,6 +39,9 @@ if (typeof electron === 'string') {
       ipcMain.handle('pi-session-open', () => ({ ok: true, ref: 'picker-stream', sessionId: 'picker-stream', adapterId: 'pi', snapshot }));
       ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot }));
       for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] },
+        'pi-session-open-application': { ok: true, handled: false }, 'access-preferences-get': { ok: true, mode: 'standard' },
+        'pi-session-runtimes': { ok: true, runtimes: [{id:'pi', name:'Pi'}] },
+        'work-preview-reset-embedded': { ok: true },
         'pi-session-outputs': { ok: true, items: [] }, 'pi-session-release': { ok: true },
         'pi-session-runtime-models': { ok: true, items: [] }, 'work-preview-hide': { ok: true },
         'work-preview-destroy': { ok: true } })) ipcMain.handle(channel, () => value);
@@ -72,15 +75,23 @@ if (typeof electron === 'string') {
       await click('[data-queue-action="add"]');
       await until(() => js('!!document.querySelector(".ncollab-picker")'), 'picker opens during streaming');
       assert.equal(await js('document.querySelector(".ncollab-picker").textContent.includes("正在读取待办需求")'), true);
-      // Repeated entry events must not restart the request while it is loading.
-      await js('document.querySelector("[data-queue-action=add]").click();document.querySelector("[data-queue-action=add]").click()');
+      // The plus is a toggle. Streaming updates must not duplicate a load,
+      // and a response from the closed picker must not populate its successor.
+      await js('window.firstLoad=releaseTasks;document.querySelector("[data-queue-action=add]").click()');
+      await until(() => js('!document.querySelector(".ncollab-picker")'), 'plus closes the loading picker');
       assert.equal(await js('taskCalls'), 1);
+      await click('[data-queue-action="add"]');
+      await until(() => js('taskCalls===2 && !!document.querySelector(".ncollab-picker")'), 'plus reopens the picker');
+      await js('firstLoad({online:true,items:[{id:"stale",title:"过期需求",status:"todo"}]})');
+      await delay(180);
+      assert.equal(await js('document.querySelector(".ncollab-picker").textContent.includes("正在读取待办需求")'), true);
+      assert.equal(await js('taskCalls'), 2);
       await click('[data-collab-picker-close]', 250);
       await until(() => js('!document.querySelector(".ncollab-picker")'), 'loading close');
       await js('releaseTasks({online:true,items:[{id:"late",title:"迟到需求",status:"todo"}]})');
       await delay(180);
       assert.equal(await js('!!document.querySelector(".ncollab-picker")'), false);
-      report.cases.push('Streaming opens the loading panel immediately; repeated entry shares one request; close ignores the late response.');
+      report.cases.push('Streaming keeps one request per opening; plus toggles the picker and close ignores late responses.');
 
       await click('[data-queue-action="add"]');
       await until(() => js('!!document.querySelector(".ncollab-picker")'), 'loading race open');

@@ -18,6 +18,7 @@ from ..models import Project, Task, User
 from ..services import (
     audit,
     file_io,
+    plugin_access,
     plugin_audience,
     plugin_cover_images,
     plugin_evaluations,
@@ -379,6 +380,8 @@ async def update_catalog_policy(
          "afterSidebarRecommended": after_sidebar,
          "taskBindingsUnaffected": True})
     await session.commit()
+    if before_compose != after_compose or before_sidebar != after_sidebar:
+        await plugin_access.notify(session, plugin, None, recommendations=True)
     await plugin_lifecycle_notifications.publish(session, notices)
     return {**plugin_marketplace.public_policy(row, include_cover=True),
             "composeRecommended": after_compose, "sidebarRecommended": after_sidebar}

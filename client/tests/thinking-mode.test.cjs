@@ -26,6 +26,30 @@ test('thinking capability profiles keep provider-specific request metadata consi
   assert.equal(provider.compat.supportsReasoningEffort, true);
 });
 
+test('MiniMax adaptive thinking uses the wire identity and keeps gateway overrides', () => {
+  const expected = { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
+  for (const id of ['minimax-m4', 'MiniMax/MiniMax-M4-Highspeed', 'MiniMax-M3.1-Flash']) {
+    const inferred = profile({ id, thinkingMode: 'auto' });
+    assert.equal(inferred.reasoning, true);
+    assert.equal(inferred.format, 'openai');
+    assert.equal(inferred.supportsReasoningEffort, true);
+    assert.deepEqual(inferred.thinkingLevelMap, expected);
+    assert.deepEqual(profile({ id, ...inferred }), inferred);
+    const request = require('../main/model-capability-request.cjs');
+    assert.deepEqual(request.thinkingParams(request.policy({ name: id })), { reasoning_effort: 'low' });
+  }
+  const local = { id: 'local:model-' + '2'.repeat(32), wireModelId: 'MiniMax-M4' };
+  assert.deepEqual(profile({ ...local, thinkingMode: 'always', thinkingLevelMap: { max: null } }).thinkingLevelMap,
+    { ...expected, max: null });
+  for (const id of ['MiniMax-M3', 'MiniMax-M4-preview', 'other-minimax-m4', 'local:opaque']) {
+    assert.equal(profile({ id, label: 'MiniMax-M4', providerName: 'MiniMax-M4' }).reasoning, false);
+  }
+  assert.equal(profile({ ...local, thinkingMode: 'none' }).reasoning, false);
+  assert.equal(profile({ ...local, reasoning: false }).reasoning, false);
+  assert.equal(profile({ ...local, supportsReasoningEffort: false }).supportsReasoningEffort, false);
+  assert.equal(profile({ ...local, thinkingFormat: 'qwen' }).thinkingLevelMap, undefined);
+});
+
 test('Pi applies only effort levels reported by the active session', () => {
   const sdk = { thinkingLevel: 'low', supportsThinking: () => true,
     getAvailableThinkingLevels: () => ['low', 'high'], setThinkingLevel(level) { this.thinkingLevel = level; } };

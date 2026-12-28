@@ -6,11 +6,27 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 The desktop uses Electron and native HTML/CSS/JavaScript. The React management UI is a separate application.
 
+## Current facts in Pi chat
+
+Desktop Pi supplies the device date, time and time zone for each prompt. The clock stays out of the transcript. Stable questions and date arithmetic need no web lookup. Asking which chat models your account can use refreshes the authorized catalog. The answer can include shared display names and a local count. Private model names stay out of the transcript.
+
+In ordinary full-access chats, a narrow set of public questions, including “What are the latest AI models?”, triggers a source check. The host first tries an explicitly [enabled provider search](../hub-backend/README.md#optional-native-web-search-for-pi). If that yields insufficient sources, the host can use the enabled, bundled Browser Use skill with Chrome or Edge and Node.js 22+. It reads known public release pages directly. Other recognized topics use fixed public search terms on Bing. The browser parses the returned HTML in an isolated temporary session. Search services receive no free-form prompt, attachments or chat history. The configured model receives the question and bounded source passages for extraction without tools. Only matching excerpts and host-verified source links are displayed. Coverage can be partial.
+
+This check supports managed streaming text models without function calling. An offline instruction, a local-only model or restricted access prevents automatic public lookup. If verification fails, the reply states the limitation. Unrecognized topics, explicit plugin tasks and conversations with attachments retain their usual workflow. Run `node --test tests/pi-fresh-answers.test.cjs tests/freshness.test.cjs` from `client/` for the isolated checks.
+
 ## Create in chat
 
-Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use the × on the plugin chip to leave creation mode.
+Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use × to remove a chip before sending. Sending clears plugin and skill creation chips and pasted text attachments from the composer. Connection setup stays active until you finish or close it.
 
-When a plugin, app or skill is ready, its card stays in the conversation. Choose **Check and install** to start the review. After installing a plugin, you can configure its preferences now or later. For a skill, the client asks permission to send the full archive to the current Hub for validation. Installation and replacement require separate confirmation.
+When a plugin, app or skill is ready, its card stays in the conversation. Choose **Check and install** to start the review. For plugins and apps, choose **Install only** to stay in the chat. **Install and try** selects the plugin in a new chat, and **Install and open** opens the app in its own window. You can configure plugin preferences after installation or later. When you return to the original chat, the card for the installed version shows a disabled **Installed** button.
+
+The desktop checks, previews and installs personal skills and plugins on this device. It never sends the package to the Hub for these steps, even when a local check fails. For skills, **Check and install** opens **Install skill** directly. Review the checks and script warnings, then select a file on the left to preview it on the right. Confirm to install or replace the skill.
+
+New personal skills belong to the current account on this device. Existing Hub skills remain available. Local chats still respect company policy. Publishing a plugin for company review requires a separate submission.
+
+After a clean reinstall or a move to another computer, sign in to the same Hub account. With edit permission, keep the original plugin or app identifier and use a new version number. The desktop signs the update with a device-local key. The Hub calculates the fingerprint from the submitted public key. If the key is new, an administrator must verify and register it before approving the update. The published version stays available during review.
+
+The review dialog shows the publishing account and the registration status of this device's key. An upgrade from a shared device key creates a separate key for each Hub account on this installation. The old key file stays on disk. An administrator may need to register the new key once. See [publisher identity and version checks](../docs/plugin-authoring.en.md#publisher-identity-and-version-checks).
 
 Try “Connect to Gmail”. Choose permissions, then sign in or enter credentials in the private setup card. Feishu and WeCom keep QR sign-in. Check the verification result before enabling the connection. Some services can only verify the configuration.
 
@@ -47,6 +63,8 @@ After a restart, SoduWork checks each saved WeCom, DingTalk and Feishu account w
 To remove one account, open its **…** menu in **My connectors** and choose **Uninstall connector**. Check the account and tags before confirming. This removes only that connection's configuration, credentials and tags. Other accounts remain available. Manage Feishu registrations under platform accounts. To revoke access at the provider, use the provider’s settings.
 
 Edit the suggested tags before confirming, or use **Edit tags** on an existing personal connection to change or clear them. Search the directory by tag. Each connection supports up to 10 tags of 24 characters each. “Use PostgreSQL #production #orders” requires a single connection matching both tags. Write tags containing spaces as `#[East Region]`. If the match is ambiguous, provide another tag or the full connection name. Tags cannot grant access or change a plugin's fixed binding. Keep credentials out of tags.
+
+To query a service with a custom name, say “Use inventory-east to read orders” or include its tag. A name in ordinary prose alone may not trigger a lookup. “Create a Gmail reporting app” describes the app you want to build and does not select a mailbox. A plugin with a fixed connection keeps that account. To use another account, deselect the plugin and specify the connection in a new message.
 
 In the same chat, you can follow up on a selected connection with “Open the second email” or “Show the next page”. The desktop stores a fingerprint of the selection locally and checks access again each turn. Name a service and tag to switch accounts. You can also tag selected company connections and system tools. Personal tags on company connections apply only to your account on the current device. They leave the published settings unchanged and are excluded from shares and exports.
 
@@ -102,7 +120,7 @@ These prompts apply to recognized requests in ordinary desktop chat. Explicit pl
 
 While the first message in a new local chat is starting, you can queue one more plain-text message. Type it in the chat and press Enter. Editing it cancels the pending send. If startup fails or you leave the chat before it connects, the second message stays in the draft.
 
-Before your first message, the composer checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft. The Hub overview can open runtime and model settings in the installed desktop app. While the composer is open, it reports whether those selections are ready for the signed-in account.
+Before your first message, the desktop app checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft.
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
 
@@ -157,6 +175,70 @@ In `client/`, run `node e2e/conversation-creation.cjs` to exercise a new databas
 
 ## Source map
 
+The Electron main process shares a Cordis root between the Agent registry and the `soduwork-desktop` plugin. Preflight, the instance lock and credential recovery stay in the bootstrap code. The desktop mounts once its credentials are ready. The existing bridge drains sessions before releasing its adapter scopes. Closing a borrowed runtime host leaves unrelated plugins running.
+
+### Built-in desktop plugins
+
+After mounting, trusted main-process modules use `desktop.plugins` from `main/desktop-host.cjs`. Only code shipped with the client registers initializers. Preferences supply no executable paths. This interface has no renderer IPC or third-party package loader.
+
+Use `plugins.register(manifest, apply)` with a unique ID, a three-part numeric version, `apiVersion: 1` and Cordis service names for dependencies. See the [warmup manifest](main/desktop-plugins/conversation-warmup.plugin.json). A missing required service suspends activation until it returns. Read optional services with `ctx.get(name)` at call time. They can change without restarting the plugin. The default is enabled. Put expensive imports inside `apply(ctx, config, signal)` and bind services with `ctx.set`.
+
+Use `ctx.on('dispose', fn)` for synchronous cleanup. For asynchronous work, honor the abort signal and return the cleanup function from the initializer, which may itself be async. The manager waits for returned cleanup before reusing the same ID. Use `setEnabled(id, boolean)`, `configure(id, object)`, `reload(id)` or `unregister(id)` outside lifecycle callbacks. Wait for `plugins.idle()` before inspecting `plugins.list()`. Startup time, CPU time and heap changes describe the process during initialization, so concurrent work can affect them.
+
+The profile stores non-sensitive settings in `desktop-plugins.json` only after a change. Keep credentials in the existing credential store. Unregistering preserves preferences unless passed `{ forget: true }`. The first managed plugin, `conversation-warmup`, prepares SDK and model resources. Disabling it leaves chat and Agent registration available. Run `node --expose-gc e2e/desktop-plugin-lifecycle.cjs` from `client/` for the offline reload and cleanup check.
+
+### Capabilities, hosted apps and DSH plugins
+
+These built-in plugins share the desktop host. Use `desktop.plugins.setEnabled(id, false)` to disable one and pass `true` to restore it. Inspect status after `desktop.plugins.idle()` resolves. Disabling the capability service suspends both adapters and keeps Agent runtimes registered.
+
+| Plugin ID | Responsibility |
+| --- | --- |
+| [capability-service](main/desktop-plugins/capability-service.cjs) | Registers and routes operations through `soduWorkCapabilities`. Checks authorization, runtime identity and service lifetime before and after calls. Unregistering cancels pending calls. |
+| [jiyong-bridge](main/desktop-plugins/jiyong-bridge.cjs) | Maps allowed App Bridge v1 methods to `app.<method>`. The main process checks the page, origin, account, declared permissions and request owner. |
+| [dsh-plugins](main/desktop-plugins/dsh-plugins.cjs) | Manages DSH Cordis extensions in a separate profile. Routes compatible tools through the per-turn MCP grant. |
+| [ui-extensions](main/desktop-plugins/ui-extensions.cjs) | Registers trusted providers of panel data through `soduWorkUiExtensions`. The desktop renders the controls. |
+| [dsh-ui](main/desktop-plugins/dsh-ui.cjs) | Groups running tools by verified bundle and supplies the extension details and chat action. Disabling it leaves DSH management and tool authorization available. |
+
+Only trusted main-process modules register handlers. Use `ctx.get('soduWorkCapabilities').list({ adapterId: 'codex', source: 'dsh' })` to inspect protocol compatibility. Invocation also requires per-call host authorization. Hosted apps cannot choose a runtime, load modules or access native sessions. Pi is the default. From the host, use `desktop.plugins.configure('jiyong-bridge', { conversationRuntimes: { 'plugin:local:reports': 'codex' } })` to assign a runtime to an exact app ID. An unavailable configured runtime blocks the request. Reopen the app conversation after changing its mapping.
+
+#### Developing native capability plugins
+
+Use this interface only in trusted main-process code. Inject internal services directly through Cordis. A plugin registers the operations it wants other callers to discover and request. Apps and Agents retain their own entry points and authorization checks. Registration never expands the App SDK, MCP tool list or permissions automatically.
+
+1. Put `soduWorkCapabilities` in the manifest's `required` list, resolve the service in `apply`, and call `service.register(definition, handler)`. Give each operation a stable, unique `id`, a provider `source` and a `permission`. Optional `requires` lists the Agent runtime capabilities needed to invoke it.
+2. New plugins can supply a three-part numeric contract `version`, a short `description`, and `inputSchema` and `outputSchema`. Both schemas describe an `object` at the root. Use plain JSON with a combined limit of 64 KiB for the four fields. Describe public parameters only. Keep credentials, user data and host objects out. The handler validates arguments and enforces resource access.
+3. Read summaries with `service.list({ source, adapterId })` and retrieve a separate copy on demand with `service.describe(id, { source, adapterId })`. Both filters are optional. A missing or incompatible capability returns `undefined`. Legacy definitions still report their original four fields.
+4. A trusted entry point builds `scope` for `service.invoke(id, payload, scope)`. Its synchronous `authorize(info)` checks current identity, resources and grants before execution and before returning the result. Never accept an authorization context from a page. Handlers honor their third argument, `signal`, and account for writes that may have succeeded before their receipt was lost.
+5. Bind the returned unregister function with `ctx.on('dispose', unregister)` to revoke pending calls on disable or reload. Keep registration cheap and start expensive resources on demand.
+
+See the [isolated text counter plugin](main/capability-provider.test.cjs). Run `node --test main/capability-provider.test.cjs main/capability-service.test.cjs` from `client/`. Only the test registers the example.
+
+#### Adding a panel provider
+
+A trusted desktop plugin declares `soduWorkUiExtensions` as required and registers a synchronous projection with `const unregister = ctx.get('soduWorkUiExtensions').register('example', project)`. Bind `ctx.on('dispose', unregister)`. The host integration calls `panels('example', snapshot)` on demand with its own state. Return rows with a unique `key`, `title`, `version`, `state` (`disabled`, `idle` or `running`) and `tools` containing names and descriptions. Running rows can offer `action: { type: 'compose', pluginId }` to select a plugin in chat. This grants no tool access. The host decides where to show the panel and handles the action. Extensions cannot inject markup or callbacks through this interface.
+
+#### DSH extensions and Agent Plugins
+
+The desktop itself uses Cordis. DSH extensions are native combinations of Cordis plugins loaded by the installed DSH runtime. The Agent Plugins catalog manages portable agent packages separately. A DSH listing never becomes an Agent Plugin. The existing **DSH tools** conversation entry only grants access to tools.
+
+1. Install trusted versions of `@deepseek-ai/dsh`, compatible standalone Node.js and pnpm. Discovery checks the Windows user npm installation, or `node_modules` under `/opt/homebrew/lib`, `/usr/local/lib`, `/usr/lib` and `~/.npm-global/lib` on macOS and Linux. The tested DSH version is `0.3.0-rc.4`.
+2. Open **Plugins → My plugins → DSH extensions → DSH Market**. On first use, SoduWork downloads and verifies the original [dshmarket](https://github.com/dsh-market/dsh-market) 1.89.1 frontend. An isolated frame runs the panel with React and controls from the local DSH installation. SoduWork fetches the community index if no snapshot is available. Search and filter npm bundles matching the current DSH version. The desktop handles installation, activation and removal.
+3. Search for an extension such as `dsh-calc-tool` and select Install. The desktop prompt lists the source, exact version and all bundles that will run. Approval installs and enables the package and registers compatible tools. Only an idle extension process can reload. Wait for active turns to finish. If reload fails, check the enabled packages in **Installed** before restarting them. Stop the profile before disabling, updating or removing bundles. SoduWork keeps a dedicated home per Hub, device and account and uses the [DSH profile and patch mechanism](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md). It does not modify your other DSH profiles.
+4. Open **Installed → How to use** to check the extension state and tools. **Use in chat** selects only this bundle without sending a message. You can also select the bundle from the plugin picker in an ordinary tool-enabled conversation. Use the control on the selected chip to see its tools in the side panel. Only tools matched to an enabled package and version can be selected this way.
+5. Selecting **DSH tools** alone exposes the full compatible set, including tools without a verified owner and the bundled examples. Pi, Codex, Claude Code and DSH require native confirmation for each `extension.*` call. Stopping the profile or changing accounts revokes the grants. Select the bundle again after a restart. The bundled CSV example and badge skill use a separate worker that exits after 15 idle seconds. The `tools` preference controls only these bundled examples.
+
+**Index and manual install** lets you refresh the community catalog or enter a trusted public HTTPS [format-1 index](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md). Each account retains its latest valid snapshot for offline search and paging. The catalog process exits after 45 idle seconds. Review the exact npm version or Git commit and choose **Install** to leave the new package disabled.
+
+**Trust and compatibility.** Native extensions run with your operating system permissions, including file and network access. A separate process and per-call consent do not sandbox code that runs during startup. Only start trusted bundles. The profile stays active until stopped, logout, adapter shutdown or desktop exit. Version compatibility in the index is a preliminary check. The native host loads the base profile and enabled bundles. It shares newly registered, individually callable JSON tools through the DSH execution pipeline. UI themes, custom web views and tools requiring a DSH session or additional services do not automatically work in other clients. No extension can obtain a chat grant through a market listing alone.
+
+For online verification, set `SODUWORK_TEST_DSH_ROOT` and run `node e2e/dsh-community-tool.cjs`. It installs and verifies a pinned calculator in a disposable directory, then exercises local calls and revocation across four adapters. Also set `SODUWORK_TEST_DSH_MARKET_UI=1` and run `node e2e/dsh-extension-panels.cjs` to exercise the original UI up to the desktop approval prompt.
+
+From `client/`, run `node e2e/dsh-extension-panels.cjs` to check the panel with synthetic data, `node e2e/app-h5-postmessage.cjs` for the hosted app bridge and `node e2e/dsh-process.cjs "<installed @deepseek-ai/dsh directory>" --electron` for the separate process. Set `SODUWORK_TEST_DSH_ROOT` to that directory and run `node --test main/dsh-plugins.test.cjs` to exercise cross-runtime grants offline without an account or a model.
+
+### Agent adapters and source locations
+
+The `dsh` catalog entry provides `soduWorkDsh` to trusted main-process plugins for capability discovery. Execution still goes through the Runner and ACP. DSH uses its own Cordis loader. From `client/`, run `node e2e/dsh-cordis-plugin.cjs "<installed @deepseek-ai/dsh package directory>"` to check a local installation with a temporary sample plugin. This optional test checks configuration, invocation and cleanup without a model or an account. It does not install plugins into the desktop.
+
 | Location | Responsibility |
 | --- | --- |
 | `main.js`, `main/` | Application lifecycle, native windows, device identity, updates, files, and execution runtimes; overlay lifecycle is in `main/desktop-overlay.cjs` |
@@ -165,13 +247,13 @@ In `client/`, run `node e2e/conversation-creation.cjs` to exercise a new databas
 | `index.html` | Transparent pet and shortcut overlay |
 | `core/` | State, synchronization, localization, and shared utilities |
 | `components/requirements/` | Requirement pool, requirement drawer, dispatch lifecycle, and shared fields |
-| Other `components/` directories | Conversations, AI team, and business views; runtime selectors also live under `panels/` |
+| Other `components/` directories | Conversations, the shared inbox and business views. Runtime selectors also live under `panels/` |
 | `theme/`, `assets/`, `vendor/` | Themes, assets, and licensed renderer dependencies |
 | `tests/`, `e2e/` | Unit/contract checks and Electron validation; excluded from product packaging |
 | `scripts/`, `build/` | Runtime preparation and native packaging |
 | `runner/`, `dist/`, `.runtime/` | Generated Runner, release packages, and runtime resources |
 
-Conversations and task execution share the same session path: `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. AI team assignments open the corresponding conversation. Requirement drawers expand task traces; legacy detail links resolve the same requirement rather than creating duplicate records.
+Conversations and task execution both use `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. The inbox supports claiming and assigning requirements. The requirement drawer shows task progress, and legacy detail links open the same requirement.
 
 The desktop history catalog uses three modules in `main/conversation/`. `history-scope.cjs` handles viewer changes and pagination. `history-catalog-policy.cjs` lists the trusted metadata readers and checks visibility. `history-catalog-index.cjs` merges changes in memory and rechecks account-specific entries when the viewer changes. Rebuilding this index leaves stored conversations intact.
 
@@ -194,6 +276,10 @@ History refreshes retain all observed runtime execution sources for the same con
 If a Runner plugin draft check cannot read its files, the conversation reports the failure and stops showing active execution. Existing files remain available and dependent queued work waits for an explicit resume. A failed final check does not replay the completed model request. Cancelling or changing permissions during the check retains the user's new control state.
 
 Selecting the built-in Plugin Developer marks that authorized turn as plugin authoring. The message describes the reusable plugin's behavior; values that vary between uses belong in the plugin's inputs instead of triggering a one-off business task. Necessary authoring questions remain possible. A generated package must pass the existing draft checks before the conversation offers **Check and install**; installation still requires the user's confirmation. Ordinary conversations and other plugins keep their existing behavior.
+
+Plugin Developer always produces plugins. Declare public parameters in the top-level `inputs` array. Adding a plugin or skill to a new or existing chat leaves the composer ready for typing. You can click a plugin chip to edit parameters for this turn without sending. When you send, the client uses your message, attachments, saved answers and defaults. If required information is still missing, `AskUserQuestion` asks only for those fields. Cancel or press Esc to keep your draft. The final answer continues the pending send with parameters separate from the message text. Use App Developer for a standalone app or workspace navigation entry.
+
+All desktop chat runtimes share this plugin input flow. Interactive Pi chats can also call `AskUserQuestion` directly. A choice question accepts a written alternative only with `allowCustom: true`. Runner can show compatible structured ACP choice requests and returns the original option ID. Agent-initiated questions depend on the model and protocol. Answers do not grant tool permissions. Switching between Chinese, English, Japanese and Korean preserves the supplied questions, choices and draft.
 
 When the requirement creator and executor are the same person, execution continues in the original conversation. An explicitly selected runtime or model is applied through the normal native selection transaction while retaining the conversation ID and history. Acceptance also reuses the original execution conversation. These rules apply to Pi and every other runtime; only an authoritative missing-archive result permits a new conversation. Temporary read failures, denied access, and unconfirmed runtime switches preserve the original conversation and stop submission.
 
@@ -247,7 +333,7 @@ After an upgrade, a recovered Pi chat may have been closed before its first mess
 
 On an Agent switch, the desktop archives the newly completed messages, tools, and usage records in a local segment. The next switch upgrades a legacy archive. For a manual backup, copy the entire `conversation-runtime-segments` directory from user data, including each JSON manifest and its adjoining `.json.parts` directory. The desktop verifies each segment’s SHA-256 when reading the conversation.
 
-Opening a saved ordinary chat displays its messages and tool records before starting a model or Agent. To continue, choose an available Agent and model for the signed-in account and send a message. When recovery is possible, the new turn keeps the conversation ID and earlier messages. After an unexpected exit, the desktop checks that the previous execution has stopped. If only the last batch of Pi tool calls lacks some or all receipts, a verified stopped session can continue in a fresh execution segment. Missing results remain unknown. The desktop never replays those calls automatically.
+Opening an ordinary local chat shows recent messages first. The desktop loads tools, attachments and results for the open chat automatically, without starting an Agent. To continue, choose an available Agent and model for the signed-in account and send a message. When recovery is possible, the new turn keeps the conversation ID and earlier messages. After an unexpected exit, the desktop checks that the previous execution has stopped. If only the last batch of Pi tool calls lacks some or all receipts, a verified stopped session can continue in a fresh execution segment. Missing results remain unknown. The desktop never replays those calls automatically.
 
 If the last Pi record is still being written, the desktop retries the read twice. When the original execution cannot resume, the composer indicates that sending will start a separate chat. You can reopen the history to check for newer records before sending. A separate chat can use a limited excerpt of verified dialogue. It does not inherit the old execution permissions or task approvals. The original archive remains intact. Cloud sessions retain their own access controls.
 
@@ -257,15 +343,19 @@ For older Qwen chats, the desktop can also use the matching local Qwen receipt t
 
 When a previously saved Pi archive is shortened or rewritten, the desktop preserves the last verified local copy. You can continue in a new chat while transfer and execution from the original archive remain paused. Restoring the original archive, optionally with appended records, enables verification again.
 
+Deleting a finished cloud chat from Recent tasks hides it for the current account on a Hub that supports history hiding. Other devices apply the change on sync, including after a reinstall. The task, execution record and deliverables remain available. With an older Hub, a synced chat can only be hidden on this device. Deleting a local copy alone leaves the cloud chat visible.
+
 Conversation project synchronization shares only verified cloud members and their project name. Projects containing only local conversations stay on the desktop. Mixed projects retain their local members and folders when cloud membership changes or its remote project is deleted; native IDs, encoded device references, local titles and workspace paths are not uploaded as project members.
 
 When a saved reply contains a screenshot gallery, the desktop matches each relative path against the conversation’s file index. A missing or ambiguous match displays an unavailable preview. Verified primary outputs appear with the relevant reply or under **Chat output** when the index identifies only the conversation.
 
 The desktop can recover a detached image or gallery declaration with a mistyped media label when every file uniquely matches that reply’s verified inventory. Requests to explain or reproduce code examples retain their literal text. Output-format instructions in a webpage-and-screenshot task still allow media previews when the final reply links that turn’s verified webpage and all referenced images match its inventory. Pi website delivery versions are published after the turn completes, so a page assembled through several writes opens with its completed contents. An older page saved before completion can recover from an existing final backup when the original execution record and archived files verify its provenance. Earlier version IDs remain readable.
 
+For a self-contained HTML file written outside the workspace, the desktop can restore a private preview from a successful local Pi write recorded in a completed turn. The final reply must identify the file unambiguously. Click the filename or result card to preview that version on the right. Recovery never reads the external path.
+
 Screenshots of the result can be previewed in the reply. To receive an image file as a deliverable, request it explicitly. After closing a single-file preview or saving the file to the library, click its original card title or icon to reopen that turn’s version. When a requirement delivery records its conversation and submission IDs, its card stays with the turn that produced it. Opening that card retrieves the original delivery even after a later review attaches a file with the same name.
 
-Work-form conversations show their saved runtime selection in the sidebar before execution, labelled “Selected runtime”. Selection changes and reopening preserve this icon independently of actual execution provenance. Legacy drafts without a saved selection do not infer it from their archive format. Run `node e2e/workspace-runtime-label.cjs /absolute/evidence/directory` to check draft updates, history restoration and narrow sidebar layouts in isolated Electron.
+The title and runtime icons in the conversation header use only the space they need. Long titles truncate and icons overlap only when space runs out. Hover over the icons beside the title for the full list, or over a truncated title for its full text. Sidebar rows keep runtime names in their screen reader labels. Before execution, work-form drafts show their saved choice as “Selected runtime”. Legacy drafts without a saved choice show no icon. Run `node e2e/workspace-runtime-label.cjs /absolute/evidence/directory` to check draft updates, history restoration and narrow layouts in isolated Electron.
 
 Remote notice history and receipt markers use account-scoped IndexedDB transactions and Web Locks when both browser capabilities are available. Local reminders remain in the existing localStorage cache. Migration retires a legacy snapshot only after a successful durable commit, and a failed write preserves that snapshot for retry. Environments without these capabilities keep the existing cache behavior.
 
@@ -273,13 +363,21 @@ Opening the notification center leaves the unread count unchanged. Selecting a r
 
 Business alerts use one presentation: a bubble when the desktop pet is enabled and visible, otherwise a bottom-right toast. Ordinary operation feedback uses toasts. Disabling the pet immediately dismisses its bubble; startup no longer shows the requirement-pool greeting. Notification history and unread records remain independent of this presentation choice.
 
-Animated desktop companions work while a chat, collaborative task or automation is running, even when you switch conversations or minimize the workspace. When nothing is running and a conversation needs your input or a task awaits review, a question mark appears. The companion celebrates success briefly, shows an exclamation mark on failure and returns to standby on cancellation. Opening completed history does not replay these reactions. With no open work, the usual inactivity and nap settings apply. Static orbs keep their existing behavior.
+Right-click a desktop companion or static orb to open companion settings or hide the companion. Click the unread count at the top right to open notifications. When a question mark appears at the top left, click it to open the requirement or conversation that needs your attention. If a delivery awaits your review, the detail view scrolls to the review card and waits for your decision. The question mark works even while other tasks are running.
+
+Animated desktop companions work while a chat, collaborative task or automation is running, even when you switch conversations or minimize the workspace. The companion celebrates success briefly, shows an exclamation mark on failure and returns to standby on cancellation. Opening completed history does not replay these reactions. With no open work, the usual inactivity and nap settings apply.
+
+Read-only task records and tasks whose execution you cannot view do not trigger the working animation by themselves. Live execution events still update the companion. The unread count reflects notifications.
 
 On Windows, Linux and macOS, the pet and shortcut dock stay on the primary display and can be dragged within its work area, clear of the Dock, menu bar and taskbar. On first display, the pet sits at the bottom-right with a 24 px margin from the right and bottom edges; the shortcut dock sits at the right edge, vertically centered. Valid saved positions on the primary display are restored. Legacy positions on another display and out-of-bounds positions fall back inside the primary work area. Display and resolution changes keep both widgets within that area; automatic position corrections preserve unrelated preferences.
 
 Enable the desktop companion in General settings to keep it on top, including when SoduWork or another application is full screen. Maximizing SoduWork or entering full screen hides the shortcut dock. Restoring the workspace brings the dock back if enabled.
 
+Under **Desktop companion → Desk Planets**, choose SoduWork, Colorful box, Mint Mailbox or Moonlight Box as your static companion. Glass orb, Ice crystal, Vermilion and Jade are now available only as themes under **Appearance**. If you previously chose one of them as your companion, the SoduWork icon takes its place and your theme stays the same.
+
 Under **Desktop companion → Pixel Squad**, select a character and preview its work, rest or celebration animation. The four pixel characters use the same nearby gaze, click and nap preferences as the 3D companions. With reduced motion enabled, they show a still pose for the current state. To regenerate the original pixel artwork, run `node scripts/companion-pixel/render.cjs` from `client/`.
+
+Pudding Tabby replaces the red panda under **Desktop companion → Pet Agency**. If you had the red panda selected, you’ll see Pudding Tabby automatically and keep your interaction settings.
 
 A visible speech bubble follows the pet within the primary display's work area. The overlay stays above ordinary workspaces without taking focus. The pet body, visible ring controls, and the shortcut dock's grip and navigation buttons remain interactive. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace.
 
@@ -319,6 +417,8 @@ For isolated Electron tests, set the local, shared, memory and recall flags abov
 
 ## Local conversation history and access
 
+New or updated SQLite snapshots keep large, canonical base64 tool images as binary data keyed by conversation and content hash. A text window reads image counts. Opening an image checks the recorded generation and the requested bytes. Complete reads reconstruct and verify the original snapshot digest. Existing inline snapshots stay readable and are converted on a changed save. No bulk rewrite or automatic disk compaction runs at startup. Older desktop builds cannot decode the new compact records. Keep a backup of the profile before testing a downgrade.
+
 Ordinary conversations, requirement conversations and schedules targeting a personal computer keep their messages, tool receipts and workspace on the executing computer. The Hub owns the business requirement, versioned schedule definition, run status and explicitly submitted deliverables. Cloud conversations use cloud storage. A desktop can authorize another paired desktop to view its history through a directional read-only connection.
 
 Desktop chat usage reports send accounting identifiers, model, token counts, duration and cost. A new cloud chat or a handoff uses an online Runner with conversation storage and durable admission. It stores the conversation, input attachments and generated files. The Hub keeps ownership, Runner IDs, receipts, usage and the download index (filename, type, size and checksum). Explicit delivery or a save to the library creates a business copy. Another device may initially show a generic cloud title until it reads the conversation. Earlier persisted records require a separate migration.
@@ -327,7 +427,7 @@ For manual review, the executor confirms the requirement version and chooses the
 
 Each new chat takes a snapshot of its selected access mode. Changing the device default affects future chats. The permission menu shows the applied mode and pending changes. Open **Add and configure** from the composer’s **+** button and choose **View saved chat permissions** to inspect or revoke a grant. When the runtime requests approval, the user can deny the operation, allow it once or grant the displayed scope for this conversation when supported. For Pi shell approvals, **Allow for chat** remembers the displayed command and its arguments in the current workspace. The same chat can repeat it under the same policy. Changing the command or its arguments triggers a new permission check. Scheduled runs use their plan's permissions.
 
-Opening a chat saved on this device shows up to 40 recent messages and saved work cards first. Scroll up for older messages. Load the original record for tools and attachments, or when only the title is available. Editing a card or sending a follow-up checks the current account’s permissions. Downloaded copies and cloud conversations retain their existing access rules. Continuing a shared chat can reuse its verified working directory. The desktop checks tool permissions for the current execution and does not carry over the previous account's full access approval. Hub records require separate authorization. When a working directory moves, the desktop verifies its identity before resuming. In a reopened local conversation, **Open location** checks the saved directory identity before opening the folder. Older sessions without a directory identity use the original path recorded in both the local catalog and the native archive. A missing or unverifiable location produces an explanation. In an ordinary local chat the owner can explicitly select a different directory at a new path. This clears previous grants and resets full access to standard for that workspace. Run `node scripts/benchmark-history-open.cjs 20` from the client directory to measure opening indexed histories of 200, 2,184 and 10,000 messages with cold and warm SQLite workers. Run `node e2e/chat-model-picker-presentation.cjs <output-directory> --benchmark` for 20 cached model menu samples in isolated Electron. The report measures click to the first animation frame with a visible model row and counts repeated catalog reads.
+Opening a chat saved on this device shows up to 40 recent messages and saved work cards first. Scroll up for older messages. The desktop automatically loads available tool records and attachments. If only the title is available, it checks the original local archive for the transcript. It retries temporary read failures in the background and keeps any readable messages visible. When switching chats, the desktop shows the saved model and permission labels for that chat while it verifies access. A saved label cannot grant access. If the model directory confirms that a model was removed, select another model before sending. A temporary directory outage keeps the selection. A verified Pi archive without a unified access policy shows legacy permissions. Editing a card or sending a follow-up checks the current account’s permissions. Downloaded copies and cloud conversations retain their existing access rules. Continuing a shared chat can reuse its verified working directory. The desktop checks tool permissions for the current execution and does not carry over the previous account's full access approval. Hub records require separate authorization. When a working directory moves, the desktop verifies its identity before resuming. On macOS, a device number change alone can be resolved automatically for a verified automation workspace. If the original directory cannot be verified, you can still edit a text draft. Locate the directory before sending. In a reopened local conversation, **Open location** checks the saved directory identity before opening the folder. Older sessions without a directory identity use the original path recorded in both the local catalog and the native archive. A missing or unverifiable location produces an explanation. In an ordinary local chat the owner can explicitly select a different directory at a new path. This clears previous grants and resets full access to standard for that workspace. Run `node scripts/benchmark-history-open.cjs 20` from the client directory to measure opening indexed histories of 200, 2,184 and 10,000 messages with cold and warm SQLite workers. Run `node e2e/chat-model-picker-presentation.cjs <output-directory> --benchmark` for 20 cached model menu samples in isolated Electron. The report measures click to the first animation frame with a visible model row and counts repeated catalog reads.
 
 For local diagnostics, set any of these environment variables to `1` before starting the desktop. Each takes effect independently. Unset it and restart to restore the default.
 
@@ -379,8 +479,14 @@ Review generated JavaScript styles, artwork and embedded pages manually. Switch 
 Reopening the desktop targets the workspace even when the pet and shortcut dock are hidden.
 An empty desktop overlay stays natively hidden; visible widgets or feedback restore it only
 after renderer readiness and geometry are available. Explicit hiding and workspace maximization
-still take precedence. X11 uses an auxiliary toolbar window type; native Wayland may still list
-the overlay while it has visible content.
+still take precedence.
+
+On Linux, launching again opens the workspace even with the companion or dock enabled.
+The DEB, RPM and tar.gz builds use the same startup code. In a Wayland session the packaged
+client prefers XWayland for a floating companion and dock when `xprop` confirms that the
+local window manager supports keeping windows above others. Explicit `--ozone-platform=x11` and `--ozone-platform=wayland`
+choices are preserved. Native Wayland uses a movable panel because Electron cannot confine
+input to the visible controls of a transparent desktop window there.
 
 Run `node e2e/desktop-overlay-visibility.cjs --ozone-platform=wayland` or
 `node e2e/desktop-overlay-visibility.cjs --ozone-platform=x11` in a Linux desktop session
@@ -454,7 +560,7 @@ npm start
 
 Use Node.js 22.19+. A separately started client retains its own profile and Hub connection settings. See the [developer guide](../docs/development.en.md) for service addresses and profile isolation.
 
-Flow is the default visual style. Closing the guide leaves Flow on. Choose Minimal in Appearance to turn it off. This preference persists across skin changes, sign-outs and restarts. After sign-in and onboarding, each local profile shows the guide once per Hub and account for this flow update. Flow stays on for the restored skin, falling back to SoduWork if unavailable. Switching workspace pages dismisses the guide and keeps the current glow. Cancel saves Minimal. Motion preferences are preserved. To replay it from source, quit the desktop and stop any existing root launcher session first. Run `sh start.sh --desktop --preview-flow` from the repository root on macOS or Linux, or `.\start.cmd --desktop --preview-flow` in Windows PowerShell. For independent development with Hub running, use `npm start -- --preview-flow` in `client/`. The preview plays once after the first sign-in in each workspace window. Signing out and back in does not replay it. The preview ignores the seen marker and leaves it unchanged. Explicit choices still save.
+Minimal is the default visual style and motion is enabled by default. After sign-in and onboarding, each local profile shows a one-time Flow preview for the current skin per Hub and account. The preview animates when the platform allows motion. If the user does not choose an action within 10 seconds after the guide appears, the guide fades out and Minimal is restored. Choose Keep Flow to save Flow and enable motion, or choose Minimal in Appearance to turn it off. These preferences persist across skin changes, sign-outs and restarts. The preview uses the restored skin and falls back to SoduWork if that skin is unavailable. Switching workspace pages dismisses the guide and keeps Minimal unless the user explicitly chooses Flow. Reduced-motion preferences and graphics limits keep the effect static. To replay it from source, quit the desktop and stop any existing root launcher session first. Run `sh start.sh --desktop --preview-flow` from the repository root on macOS or Linux, or `.\start.cmd --desktop --preview-flow` in Windows PowerShell. For independent development with Hub running, use `npm start -- --preview-flow` in `client/`. The preview plays once after the first sign-in in each workspace window. Signing out and back in does not replay it. The preview ignores the seen marker and leaves it unchanged. Explicit choices still save.
 
 To replay the three-step onboarding wizard after sign-in, stop the existing launcher and run `sh start.sh --desktop --preview-onboarding` (macOS or Linux) or `.\start.cmd --desktop --preview-onboarding` (Windows PowerShell). Reuse the same `--data-dir` and port. With a separate Hub, run `npm start -- --preview-onboarding` in `client/`. Skipping a replay preserves existing preferences. Finishing saves the changes, including the account nickname and local work folder. A genuine pending first run keeps its normal behavior. Omit the flag for normal startup. Packaged clients ignore both preview flags.
 
@@ -498,7 +604,19 @@ If verification fails, keep the installation markers intact. Run Setup for the s
 
 After a desktop reinstall, Hub checks each signed-in account before that desktop accepts scheduled work. Hub pauses previously enabled local plans targeting the reinstalled computer and withdraws their unclaimed automatic runs. Plans created or enabled after the desktop detected the reinstall keep their new authorization. Existing chats, cloud schedules and plans for other computers remain available. To resume a personal plan, open Automations on the device that originally created it. For an affected one-time appointment whose time has passed, choose a future time there.
 
-Windows installer upgrades preserve the installation identity. The portable Windows build also preserves it across normal restarts. On macOS, dragging an application into place can look identical to reinstalling it, even after opening the update disk image in SoduWork. A registered desktop pauses its old local plans after that replacement or the first migration from a version without installation tracking. Deploy the Hub migration and backend before the desktop update.
+Windows installer upgrades preserve the installation identity. The portable Windows build also preserves it across normal restarts. Deploy the Hub migration and backend before the desktop update.
+
+Before quitting for an update, the desktop waits for confirmation of pending attachment sends in app windows. If a send cannot be confirmed, check the conversation before retrying.
+
+On **macOS**, run SoduWork from `/Applications/SoduWork.app`. If your account can replace the app and the installed version supports automatic updates, choose **Restart and install**. SoduWork waits for active work to finish, verifies the download and the app signature, and prepares a copy on the same volume. It then quits, replaces the app and opens the new version. If the new version fails to launch, the updater tries to restore the previous version once it confirms the app is no longer running.
+
+Older clients may need one manual upgrade to install the new updater. If you see **Quit and open installer**, follow the Finder instructions. If the client stays open, save your work, quit SoduWork completely and open the downloaded DMG. Drag SoduWork to **Applications**, choose **Replace**, then launch it from **Applications**. Use this procedure for a nonstandard installation or ask an administrator for help if you lack permission. If SoduWork says some services have stopped, quit completely and reopen it before checking for updates again.
+
+Automatic updates preserve local schedules when the replacement receipt matches both the old and new installations. A manual Finder replacement can look like a reinstall, even if SoduWork opened the DMG. On a registered desktop, that replacement or the first migration from a version without installation tracking pauses existing local schedules. Review them in **Automations**.
+
+On a Mac with Xcode Command Line Tools, run `npm run test:e2e:mac-update` in `client/` to test the update with two temporary Electron apps and a local DMG. The test leaves your installed app and profile untouched.
+
+The built-in App Developer reads `sdk/soduwork-app.d.ts` at runtime. Keep its explicit file set in the build configuration. The default electron-builder filter excludes TypeScript declarations. Installed-client checks open the workspace plugin catalog and verify that the plugin can read the bundled declarations.
 
 Frozen input directories contain at most 64 files to avoid repeated compiler scans. Installation and verification share one extraction function with compression and per-file verification; the verifier documents compatibility exceptions for older installers. Installer fault-injection tests share the build directory and must also run sequentially. Before release, verify the final installer, upgrade, and rollback. Packaging excludes test files and selects only the single-file Runner executable as a Runner resource.
 

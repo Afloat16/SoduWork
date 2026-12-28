@@ -117,6 +117,23 @@ if (typeof electron === 'string') {
       await until('document.querySelector("#archiveHistoryTitle").textContent===' + JSON.stringify(locale === 'en-US' ? 'Archives' : '归档管理'));
       assert.equal(await js('Array.from(document.querySelectorAll(".archive-history-item-title")).some(e=>e.textContent==="设置")'), true, 'user chat title must not be translated');
     }
+    const archiveScroll = await js(`(() => {
+      const panel = document.querySelector('#archivePanel');
+      const list = panel.querySelector('#archiveHistoryList');
+      const panes = panel.querySelector('.archive-history-panes');
+      const controls = panel.querySelectorAll('.archive-history-head,.archive-history-filters,.archive-history-toolbar');
+      const positions = () => Array.from(controls, el => el.getBoundingClientRect().top);
+      const before = positions(), top = list.getBoundingClientRect().top;
+      panes.scrollTop = 150;
+      panel.scrollTop = 150;
+      const result = { before, after: positions(), moved: list.getBoundingClientRect().top < top, outer: panel.scrollTop };
+      panes.scrollTop = panel.scrollTop = 0;
+      return result;
+    })()`);
+    assert.equal(archiveScroll.before.length, 3);
+    assert.deepEqual(archiveScroll.after, archiveScroll.before);
+    assert.equal(archiveScroll.moved, true);
+    assert.equal(archiveScroll.outer, 0);
     await click('#archiveHistorySortTrigger'); await click('[data-archive-sort="alpha"]');
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
     await until('document.querySelector("#archiveHistorySortLabel").textContent==="按名称排序"');

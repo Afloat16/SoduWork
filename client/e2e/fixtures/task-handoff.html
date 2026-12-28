@@ -17,7 +17,6 @@ window.Store={persistTask:async id=>{calls.persisted.push(id);return true},dropT
 window.SoduWorkAPI={
  taskExecutionOptions:async()=>{calls.execution.push('options');throw Error('Runner offline');},
  listTeammates:async()=>[{id:'recipient-1',name:'演示同事',canReceive:true,org:'测试组'}],
- workCatalog:async()=>{calls.execution.push('catalog');return{scenarios:[]};},
  createAssignedTask:async body=>{calls.created.push({kind:'assigned',body});await new Promise(r=>setTimeout(r,100));return{task:{id:body.taskId,title:body.title},targetName:'演示同事'}},
  uploadAttachment:async(id,file)=>{calls.uploads.push({id,name:file.name,size:file.size,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});return{id:file.name}}
 };

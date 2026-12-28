@@ -114,7 +114,7 @@ async def run(root, executable):
     for key in config.Settings.model_fields:
         os.environ.pop(key.upper(), None)
     os.environ.update(_isolated_env({}, root, 0, "runner-connectors"))
-    settings = config.Settings(_env_file=None, report_auto=False, repository_sync_interval_seconds=0)
+    settings = config.Settings(_env_file=None, repository_sync_interval_seconds=0)
     config.get_settings = lambda: settings
 
     from fastapi import FastAPI

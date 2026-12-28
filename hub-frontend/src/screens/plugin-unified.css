@@ -1,7 +1,7 @@
 /* Plugin catalog: scan cards first; inspect and decide in a focused drawer.
    Skin colours are inherited. Blue is an action, amber is an issue, green is availability. */
 .plugin-page { --pc-muted: var(--ink-3, #64748b); --pc-line: var(--line, #e2e8f0); }
-.plugin-page .plugin-catalog-page { width: 100%; max-width: 1760px; margin: 0 auto; }
+.plugin-page .plugin-catalog-page { width: 100%; }
 .plugin-catalog { min-width: 0; }
 .plugin-catalog-controls { padding: 0 0 18px; }
 @media (min-width: 901px) {
@@ -349,4 +349,27 @@
 @media (prefers-reduced-motion: reduce) {
   .plugin-detail-overlay .plugin-title-state.tone-live b i { animation: none; }
   .plugin-detail-overlay .plugin-detail-tabs button, .plugin-entry-list > div, .plugin-detail-overlay .plugin-run-row, .plugin-detail-overlay .plugin-capability-grid .capability { transition: none; }
+}
+
+
+/* Keep plugin search and refinement controls aligned to the same content edges. */
+.plugin-catalog-search-row {
+  display: grid;
+  grid-template-columns: minmax(210px, var(--filter-search-width, 310px)) minmax(0, 1fr) minmax(0, max-content);
+  align-items: center;
+  gap: 12px 20px;
+}
+.plugin-catalog-search-row .plugin-catalog-search { grid-column: 1; width: 100%; }
+.plugin-catalog-search-row .plugin-catalog-refine {
+  grid-column: 3;
+  justify-content: flex-end;
+  gap: clamp(10px, .75vw, 16px);
+}
+@media (max-width: 1180px) {
+  .plugin-catalog-search-row { grid-template-columns: minmax(210px, 1fr) minmax(0, 1fr); }
+  .plugin-catalog-search-row .plugin-catalog-search { grid-column: 1; }
+  .plugin-catalog-search-row .plugin-catalog-refine { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 720px) {
+  .plugin-catalog-search-row { display: flex; align-items: stretch; gap: 10px; }
 }

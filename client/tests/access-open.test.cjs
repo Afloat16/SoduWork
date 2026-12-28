@@ -33,6 +33,7 @@ function fixture(options = {}) {
     memories: options.memories || { context: async () => ({}),
       attach: options.memoryAttach || (async () => {}), assertOwner() {} },
     pluginGrant: require('../main/pi-session/plugin-grant'),
+    dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
     updateWorkloads: { guard: () => ({ ok: true }) },
     session: { findBySessionId: id => options.live?.sessionId === id ? options.live : null,
       get: () => options.live,
@@ -72,7 +73,7 @@ function fixture(options = {}) {
         const actual = require(path.join(__dirname, '../main/pi-session', name));
         return { ...actual, bind(...args) { rendererGrants++; return actual.bind(...args); } };
       }
-      if (['../work-preview', '../conversation/app-surfaces.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
+      if (['../jiyong-edit-source.cjs', '../work-preview', '../conversation/app-surfaces.cjs', '../conversation/app-origin.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
         return require(path.join(__dirname, '../main/pi-session', name));
       }
       if (name === '../conversation/history-access') {
@@ -284,6 +285,19 @@ test('opening a saved Codex task on the desktop uses the ordinary composer and a
   assert.ok(!opened.taskRef && !opened.requireTaskBinding && !opened.resumePath && !opened.runtimeConversationId);
 });
 
+test('background history reads preserve retryable storage failures without retrying denied reads', async () => {
+  for (const [code, denied] of [['SQLITE_BUSY', false], ['RUNNER_HISTORY_BUSY', false],
+    ['HISTORY_PREVIEW_VERSION_CHANGED', false], ['EAGAIN', true], ['EACCES', false]]) {
+    const f = fixture({ sharedHistory: { resolve: async () => {
+      throw Object.assign(Error('Archive unavailable'), { code, historyAccessFailure: denied });
+    } } });
+    const result = await f.open({ chatId: 'saved', historyIntent: 'view', previewOnly: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.retryable === true, !denied && code !== 'EACCES', code);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 test('history navigation reads the authorized transcript before credentials and an explicit continuation honors a new runtime', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-device-preview-'));
   const app = { getPath: () => root }, a = automationIdentity(), b = automationIdentity('second');
@@ -433,12 +447,21 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
     assert.deepEqual(result.snapshot.modelSelection.model, { id: name, label });
     assert.equal(result.snapshot.adapterId, 'pi');
   }
+  const warmSelection = { name: 'warm-model', model: { label: 'Warm model' } };
   live = { sessionId: 'chat-a', adapterId: 'qwen', usageIdentity: { accountScope: rows[0].workOwner },
-    snapshot: () => ({ status: 'idle', modelSelection: { name: 'warm-model', model: { label: 'Warm model' } } }) };
+    snapshot: () => ({ status: 'idle', modelSelection: warmSelection }) };
   const warm = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
   assert.equal(warm.ok, true, warm.reason);
   assert.equal(warm.snapshot.adapterId, 'qwen');
   assert.equal(warm.snapshot.modelSelection.model.label, 'Warm model');
+  for (const status of [{ unavailable: true }, { unavailable: true, missing: true }]) {
+    warmSelection.model = { label: 'Warm model', ...status };
+    const preview = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.deepEqual(preview.snapshot.modelSelection.model, { id: 'warm-model', ...warmSelection.model });
+    assert.equal(preview.snapshot.execution.readOnly, true);
+  }
+  warmSelection.model = { label: 'Warm model' };
   Object.assign(live, { ref: 'running-ref', uiSnapshot: () => ({ status: 'idle', adapterId: 'qwen' }) });
   Object.assign(live.usageIdentity, { clientId: owner.clientId, hub: owner.hub });
   const restore = ref => f.open({ chatId: live.sessionId, historyIntent: 'view', restoreRef: ref });
@@ -461,7 +484,7 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
   const reopened = async () => (await f.open({ chatId: 'chat-a', historyIntent: 'view' })).snapshot.modelSelection;
   assert.equal((await reopened()).model.label, 'GLM Renamed');
   localModels.save({ models: [] });
-  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true });
+  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true, missing: true });
   locked = true;
   assert.deepEqual((await reopened()).model, { id: glm, label: '本地模型配置无法读取' });
   viewer = automationIdentity('second');
@@ -734,7 +757,57 @@ test('only a confirmed model or adapter failure can fall back to the owner’s p
       } } });
     const result = await f.open({ chatId: row.id, historyIntent: 'view' });
     assert.equal(result.ok, code !== 'TASK_BINDING_MISMATCH');
+    assert.equal(result.modelUnavailable === true, ['LOCAL_HISTORY_MODEL_UNAVAILABLE', 'RUNNER_MODEL_UNAVAILABLE'].includes(code));
     assert.equal(reads, result.ok ? 1 : 0);
+  }
+});
+
+test('a private owner can replace an unavailable model only from the matching preview', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-private-model-pick-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, identity = automationIdentity();
+  const row = { id: 'private-chat', adapterId: 'pi', cwd: root, creator: { account: 'owner', hub: identity.hub } };
+  require('../main/conversation/session-memory').bind(app, row.id, identity, ['private-selection'], true);
+  const picks = [];
+  const live = { sessionId: row.id, ref: 'existing', adapterId: 'pi', cwd: root,
+    snapshot: () => ({ status:'idle' }), selectModel: async (...args) => { picks.push(args); return { ok:true }; } };
+  const preview = { sessionId: row.id, ref: 'owner-preview', localReplica: true,
+    snapshot: () => ({ execution: { ownerHistoryPreview: true, canContinueOnDevice: true } }) };
+  const request = { chatId:row.id, historyIntent:'view', ownerModelRef:preview.ref, modelName:'replacement', modelProviderId:'original' };
+  for (const attached of [false, true]) {
+    const f = fixture({ app, identity, archive: row, sharedHistory:{ resolve:async () => row },
+      live: attached ? live : null, session: { get: ref => ref === preview.ref ? preview : live } });
+    preview.attachedWindow = { webContents: {} };
+    assert.equal((await f.open(request)).ok, false);
+    preview.attachedWindow.webContents = f.event.sender;
+    const result = await f.open(request);
+    assert.equal(result.ok, true, result.reason);
+    if (attached) assert.deepEqual(picks, [['replacement', 'original']]);
+    else {
+      assert.equal(f.calls[0].ownerModelReplacement, true);
+      assert.equal(f.calls[0].modelName, 'replacement');
+      assert.equal(f.calls[0].modelProviderId, 'original');
+    }
+  }
+});
+
+test('a new private app edit records its own allocation without granting scratch capture', async t => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-edit-binding-')));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const app = { getPath: () => profile };
+  const config = require('../main/pi-session/environment-ipc').createConfiguration(() => app);
+  const bindings = require('../main/conversation/workspace-binding.cjs');
+  t.mock.method(require('../main/jiyong-edit-source.cjs'), 'prepare', async () => ({ guide: 'Edit source' }));
+  for (const id of ['managed', 'explicit']) {
+    const source = fixture({ app, identity: automationIdentity(), newCwd: config._newSessionCwd, workDir: config.workDir,
+      openResult: { ok: true, session: { sessionId: id, close: async () => true } } });
+    const result = await source.open({ pluginEditId: 'local:sample', ...(id === 'explicit' ? { cwd: profile } : {}) });
+    assert.equal(result.ok, true, result.reason);
+    const { cwd, ref } = source.calls[0];
+    const binding = bindings.read(app, id);
+    assert.equal(binding.appEditRef, id === 'managed' ? ref : undefined);
+    assert.equal(binding.scratchRef, undefined);
+    assert.equal(bindings.ownsScratch(binding, config.workDir(app), cwd), false);
   }
 });
 
@@ -1734,6 +1807,117 @@ test('生产 IPC 只给通过回执和 Hub 校验的 Pi 首次草稿传递首次
   assert.equal(f.calls.length, before, '其他账号的草稿仍拒绝启动');
 });
 
+async function remountedWorkForm(t, executed) {
+  // macOS normally exposes the test temp directory through the /var alias.
+  const tmp = fs.realpathSync.native(os.tmpdir());
+  t.mock.method(os, 'tmpdir', () => tmp);
+  const { fixture } = require('./fixture/conversation-send-auth.cjs');
+  const f = await fixture(t, require('../main/agent-runtime/runtime-catalog').runtime('pi'));
+  const workDir = path.join(f.root, 'SoduWork');
+  fs.writeFileSync(path.join(f.root, 'chat-config.json'), JSON.stringify({ workDir }));
+  // The real storage worker creates both the Pi archive and its work-entry marker.
+  const reserved = await f.handlers.get('pi-session-reserve-work')(f.event, { title: 'Work form' })
+    .finally(() => require('../main/agent-runtime/process-session').reset(f.app));
+  assert.equal(reserved.ok, true, reserved.reason);
+  const id = reserved.sessionId, task = 'form-task', identity = await f.identity();
+  const native = require('../main/pi-session/session'), workspaces = require('../main/pi-session/resume-cwd');
+  t.mock.method(f.engine, 'historyEntry', native.historyEntry);
+  const { entry } = await native.historyEntry(f.app, id, { strict: true });
+  const { path: file, cwd, workOwner } = entry;
+  assert.equal(entry.workOnly, true);
+  assert.equal(path.dirname(cwd), path.join(workDir, 'temp'));
+  assert.match(path.basename(cwd), /^chat-[a-f0-9-]{36}$/);
+  if (executed) {
+    const sdk = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
+    const manager = require('../main/pi-session/session-helpers').openArchive(sdk, file);
+    manager.appendCustomEntry('soduwork.access.policy', require('../main/access-control/policy').create('readonly', cwd));
+    manager.appendCustomEntry('soduwork.task.binding', { schemaVersion: 2, activeTaskId: task,
+      tasks: [{ taskId: task, taskTitle: 'Work form' }], at: Date.now() });
+    manager.appendMessage({ role: 'user', content: 'Prepare a draft', timestamp: Date.now() });
+    manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Draft ready' }], timestamp: Date.now(), stopReason: 'stop' });
+  } else {
+    const cards = require('../main/conversation/work-conversation-cards').location(f.app, id);
+    fs.mkdirSync(path.dirname(cards), { recursive: true });
+    fs.writeFileSync(cards, JSON.stringify({ version: 1, sessionId: id, owner: workOwner,
+      cards: [{ actionId: 'work.requirement.create', state: { phase: 'succeeded', receipt: { id: task } } }] }));
+  }
+  const row = (await native.historyEntry(f.app, id, { strict: true })).entry;
+  if (executed) Object.assign(row, { adapterId: 'pi', creator: { account: 'fixture-account-a', hub: identity.hub } });
+  await f.installed.deviceHistory.register([row]);
+  const binding = workspaces.read(f.app, id), [dev, ino, birth] = binding.identity.split(':').map(BigInt);
+  assert.equal(binding.scratchRef, undefined);
+  const prior = { ...binding, identity: [dev + 1n, ino, birth].join(':') };
+  const dir = path.join(f.root, 'conversation-workspaces');
+  fs.writeFileSync(path.join(dir, fs.readdirSync(dir)[0]), JSON.stringify(prior));
+  const picker = t.mock.method(workspaces, 'pick', async () => false);
+  const routes = [];
+  t.mock.method(require('../main/pi-session/task-input'), 'request', async (_identity, route) => {
+    routes.push(route);
+    return { id: task, status: 'todo', ownerClientId: identity.clientId };
+  });
+  const open = f.engine.open;
+  t.mock.method(f.engine, 'open', async options => open({ ...options, resumePath: id }));
+  const request = { chatId: id, taskRef: task, taskSession: true, requireTaskBinding: true, adapterId: 'pi' };
+  return { f, id, task, file, cwd, workspaces, binding, prior, picker, routes, request };
+}
+
+test('macOS opens a remounted unstarted work form only with a verified creation receipt', { skip: process.platform !== 'darwin' }, async t => {
+  const { f, id, task, file, cwd, workspaces, binding, picker, routes, request } = await remountedWorkForm(t, false);
+  const reply = await f.openInstalled({ ...request, accessMode: 'readonly', modelName: 'fixture-model' });
+  assert.equal(reply.ok, true, reply.reason);
+  assert.equal(reply.sessionId, id);
+  assert.equal(reply.cwd, cwd);
+  assert.equal(picker.mock.callCount(), 0);
+  assert.deepEqual(workspaces.read(f.app, id), binding);
+  assert.ok(routes.length && routes.every(route => route === '/tasks/' + task));
+  const options = f.engine.open.mock.calls[0].arguments[0];
+  assert.equal(options.resumePath, file);
+  assert.equal(options.workConversationId, id);
+  assert.equal(options.requireTaskBinding, false);
+  assert.equal(options.accessPolicy.mode, 'readonly');
+  assert.deepEqual(f.turns, []);
+  await f.bridge.get(reply.ref).close();
+});
+
+test('macOS refuses a replacement directory even with the original work form receipt', { skip: process.platform !== 'darwin' }, async t => {
+  const { f, id, cwd, workspaces, prior, picker, routes, request } = await remountedWorkForm(t, false);
+  fs.renameSync(cwd, path.join(f.root, 'previous'));
+  fs.mkdirSync(cwd);
+  const reply = await f.openInstalled(request);
+  assert.equal(reply.code, 'WORKSPACE_RELOCATION_CANCELLED', reply.reason);
+  assert.equal(picker.mock.callCount(), 1);
+  assert.deepEqual(workspaces.read(f.app, id), prior);
+  assert.deepEqual(routes, []);
+  assert.equal(f.engine.open.mock.callCount(), 0);
+});
+
+test('macOS previews a remounted work form read-only then resumes its existing task binding', { skip: process.platform !== 'darwin' }, async t => {
+  const { f, id, task, file, cwd, workspaces, binding, prior, picker, routes, request } = await remountedWorkForm(t, true);
+  const preview = await f.handlers.get('pi-session-open')(f.event, { chatId: id, historyIntent: 'view', previewOnly: true });
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.snapshot.execution.requirementPreview, true);
+  assert.equal(preview.snapshot.execution.continuationAccess?.mode, 'readonly');
+  assert.equal(preview.snapshot.accessPolicy, undefined);
+  assert.deepEqual(workspaces.read(f.app, id), prior);
+  assert.equal(f.engine.open.mock.callCount(), 0);
+  await f.handlers.get('pi-session-release')(f.event, preview.ref);
+  await f.bridge.get(preview.ref)?.close();
+  const reply = await f.openInstalled(request);
+  assert.equal(reply.ok, true, reply.reason);
+  assert.equal(reply.sessionId, id);
+  assert.equal(reply.cwd, cwd);
+  assert.equal(picker.mock.callCount(), 0);
+  assert.deepEqual(workspaces.read(f.app, id), binding);
+  const options = f.engine.open.mock.calls[0].arguments[0];
+  assert.equal(options.resumePath, file);
+  assert.equal(options.taskRef, task);
+  assert.equal(options.requireTaskBinding, true);
+  assert.equal(options.workConversationId, undefined);
+  assert.deepEqual(routes, []);
+  assert.deepEqual(f.turns, []);
+  await f.bridge.get(reply.ref).close();
+});
+
 test('project opening persists its namespace and passes real readiness before a first history row exists', async t => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'sw-project-open-')));
   const cwd = path.join(root, 'project'); fs.mkdirSync(cwd);
@@ -1811,8 +1995,12 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
     session, sharedHistory: history, attachView: projection => { previews++; return projection; },
     openReply: handle => ({ ok: true, handle, ...(handle.requirementPreview || {}), snapshot: handle.uiSnapshot() }) });
   require('../main/conversation/requirement-delivery-index.cjs').save(app, owner.hub, row.workOwner, id, privateTask, [], true);
+  const draft = { ...row, id: 'unstarted-form', taskId: 'separate-task', activeTaskId: 'separate-task' };
+  await history.register([draft]);
+  assert.equal((await f.open({ chatId: draft.id, historyIntent: 'view', previewOnly: true })).ok, false);
+  assert.equal(previews, 0, 'a form without native execution or messages stays a draft');
   const start = performance.now();
-  const cold = await f.open({ chatId: id, historyIntent: 'view' });
+  const cold = await f.open({ chatId: id, historyIntent: 'view', previewOnly: true });
   const coldMs = performance.now() - start;
   assert.equal(cold.ok, true, cold.reason);
   assert.equal(cold.snapshot.execution.requirementPreview, true);
@@ -1840,6 +2028,7 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   assert.equal(previews, 2);
   live = { sessionId: id, adapterId: 'qwen', snapshot: () => ({ status: 'streaming' }),
     uiSnapshot: () => ({ status: 'streaming', messages: [{ text: 'Current turn' }] }) };
+  assert.equal((await f.open({ chatId: id, historyIntent: 'view', previewOnly: true })).ok, false);
   const running = await f.open({ chatId: id, historyIntent: 'view' });
   assert.equal(running.ok, true, running.reason);
   assert.equal(running.handle, live);

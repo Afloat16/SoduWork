@@ -1,8 +1,8 @@
 'use strict';
 
-function install({ app, ipcMain, session, identityOf, notify, assertOwner = () => {} }) {
+function install({ app, ipcMain, session, identityOf, notify, onHistoryHidden, assertOwner = () => {} }) {
   const nativeHandle = Symbol.for('soduwork.agent-runtime.native-handle');
-  const controller = require('./cloud-handoff').create({ app, identityOf, remoteDirectory: true,
+  const controller = require('./cloud-handoff').create({ app, identityOf, remoteDirectory: true, onHistoryHidden,
     notify(handle, touched) {
       // Ownership and UI subscriptions belong to the registered facade. Early
       // polls before attachment and callbacks from disposed views cannot publish.

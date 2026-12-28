@@ -90,6 +90,11 @@ if (typeof electron === 'string') {
     await until(`!!document.querySelector('#wazForm')`, 'automation draft form');
     assert.equal(await js(`!!document.querySelector('[name=enabled]')`), false);
     assert.equal(await js(`document.querySelector('[data-waz-save]').textContent`), '保存草稿');
+    await js(`for (const [name,value] of [['every','daily'],['clockHour','9'],['clockMinute','15']]) {
+      const field = document.querySelector('#wazForm').elements[name];
+      field.value = value;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }`);
   }
   app.whenReady().then(async () => {
     try {

@@ -36,7 +36,8 @@ if (typeof electron === 'string') {
   }
   app.on('window-all-closed', () => {});
   app.whenReady().then(async () => {
-    fs.writeFileSync(path.join(temp, 'host.html'), '<!doctype html><title>Hidden input fixture owner</title>');
+    fs.writeFileSync(path.join(temp, 'host.html'), `<!doctype html><title>Hidden input fixture owner</title>
+      <script>window.manageRequests=[];soduWorkAPI.workPreview.onAppsManage(p=>manageRequests.push(p));</script>`);
     fs.writeFileSync(path.join(temp, 'sidebar.html'), `<!doctype html><style>
       body{margin:0;background:#f3f4f6;font:16px sans-serif}button{padding:12px;margin:8px}
       </style><button id="side">对话侧栏测试 0</button><script>
@@ -48,7 +49,7 @@ if (typeof electron === 'string') {
       res.end(`<!doctype html><style>body{margin:0;background:#10151c;color:white;font:20px sans-serif}
         button{margin:60px;padding:25px;font:24px sans-serif}</style><button id="test">应用按钮：0</button>
         <p style="margin:60px">本地隔离窗口：验证应用按钮、标题栏刷新与右侧栏。</p>
-        <script>window.clicks=0;test.onclick=()=>{clicks++;test.textContent='应用按钮：'+clicks;};</script>`);
+        <script>window.clicks=Number(sessionStorage.clicks || 0);test.onclick=()=>{sessionStorage.clicks=++clicks;test.textContent='应用按钮：'+clicks;};</script>`);
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     require('../main/work-preview').install({ app, BrowserWindow,
@@ -86,20 +87,24 @@ if (typeof electron === 'string') {
     report.cases.push('Three native sibling views only; installed Electron supports native border radius and has no webContents.setIgnoreMouseEvents.');
     assert.equal(await chrome.webContents.executeJavaScript('typeof window.soduWorkWindowChrome?.action'), 'function');
     assert.equal((await chrome.webContents.executeJavaScript('window.soduWorkWindowChrome.action("apps")')).ok, true);
-    assert.equal(report.input.settings, 1, 'Production chrome action reaches the owner');
-    report.input.settings = 0; // Above is an IPC check, separate from native mouse input counts.
-    report.cases.push('Production title-bar preload and settings IPC reach the owner (programmatic IPC check; not mouse evidence).');
+    await until(() => host.webContents.executeJavaScript('manageRequests.length === 1'), 'owner receives apps action');
+    assert.deepEqual(await host.webContents.executeJavaScript('manageRequests'), [{ pluginId: plugin.pluginId }]);
+    host.hide();
+    report.cases.push('Production title-bar preload and app management IPC reach the owner (programmatic IPC check; not mouse evidence).');
     // These cases measure manually sized ordinary windows, after the new maximized opening.
     if (detached.isMaximized()) { detached.unmaximize(); await until(() => !detached.isMaximized(), 'restore before layout checks'); await delay(80); }
     for (const size of [[1120, 780], [650, 500]]) {
       detached.setContentSize(...size);
       for (const mode of [{ expanded: false, hover: false }, { hover: true }, { expanded: true }]) {
-        assert.equal(invoke('composer-mode-set', sidebar.webContents, mode).ok, true);
+        assert.equal((await invoke('composer-mode-set', sidebar.webContents, mode)).ok, true);
         const a = application.getBounds(), c = chrome.getBounds(), s = sidebar.getBounds();
+        assert.deepEqual(c, { x: 0, y: 0, width: size[0], height: size[1] }, 'chrome backs the whole native window');
+        const barBottom = await chrome.webContents.executeJavaScript('document.getElementById("bar").getBoundingClientRect().bottom');
+        assert.equal(barBottom, 30, 'the draggable title bar stays 30px tall');
         assert.equal(a.x, 10, 'application keeps its left outer margin');
-        assert.equal(a.y, c.y + c.height, 'application meets title bar without a gap');
+        assert.equal(a.y, c.y + barBottom, 'application meets title bar without a gap');
         assert.equal(a.y + a.height, size[1] - 10, 'application keeps its bottom outer margin');
-        assert.ok(s.y >= c.y + c.height, 'sidebar leaves title bar reachable');
+        assert.ok(s.y >= c.y + barBottom, 'sidebar leaves title bar reachable');
         if (mode.expanded) {
           assert.equal(s.width, Math.max(320, Math.min(440, Math.round(size[0] * .36))) - 10, 'initial default width stays unchanged');
           assert.equal(a.x + a.width, s.x, 'floating sidebar toggle attaches to application edge without a gap');
@@ -111,13 +116,13 @@ if (typeof electron === 'string') {
         }
         assert.equal(detached.contentView.children.length, 3);
         (report.layouts ||= []).push({ size, state: mode.expanded ? 'pinned' : mode.hover ? 'float' : 'rail',
-          app: a, chrome: c, sidebar: s, topGap: a.y - c.y - c.height,
+          app: a, chrome: c, sidebar: s, topGap: a.y - c.y - barBottom,
           ...(mode.expanded ? { sidebarGap: s.x - a.x - a.width } : {}) });
         report.cases.push(`${size.join('x')}: ${mode.expanded ? 'pinned' : mode.hover ? 'float' : 'rail'} layout bounds passed`);
       }
     }
     detached.setContentSize(1120, 780);
-    invoke('composer-mode-set', sidebar.webContents, { expanded: true });
+    assert.equal((await invoke('composer-mode-set', sidebar.webContents, { expanded: true })).ok, true);
     await delay(200);
     const beforeResize = { app: application.boundsCalls, chrome: chrome.boundsCalls, sidebar: sidebar.boundsCalls, invalidations: sidebar.invalidations };
     for (const width of [440, 440, 460, 460, 480]) {
@@ -145,8 +150,8 @@ if (typeof electron === 'string') {
           if (W >= 1120) assert.ok(s.width > 620, 'chat can expand beyond the old fixed cap');
         } else assert.equal(s.width, min - 10, 'chat shrinks back to its original default');
       }
-      invoke('composer-mode-set', sidebar.webContents, { expanded: false });
-      invoke('composer-mode-set', sidebar.webContents, { expanded: true });
+      assert.equal((await invoke('composer-mode-set', sidebar.webContents, { expanded: false })).ok, true);
+      assert.equal((await invoke('composer-mode-set', sidebar.webContents, { expanded: true })).ok, true);
       assert.equal(sidebar.getBounds().width, min - 10, 'collapse/reopen retains resized width');
     }
     detached.setContentSize(1440, 780); await delay(80);
@@ -158,30 +163,42 @@ if (typeof electron === 'string') {
     assert.equal(sidebar.getBounds().width, wide - 10, 'growing the window restores the chosen wide sidebar');
     detached.setContentSize(1120, 780); await delay(80);
     report.cases.push('1120/1440/1920px sidebars expand beyond 620px until the app reaches the default chat minimum; both drag limits, 480/600/650px adaptation, collapse/reopen and window shrink/restore preserve flush bounds.');
-    invoke('composer-mode-set', sidebar.webContents, { expanded: false, railArrival: false });
+    assert.equal((await invoke('composer-mode-set', sidebar.webContents, { expanded: false, railArrival: false })).ok, true);
     const area=detached.getContentBounds();
     const beforeRail=sidebar.getBounds();
     assert.equal(beforeRail.width,64); assert.equal(beforeRail.height,80);
-    assert.equal(invoke('composer-mode-set', application.webContents, {railScreenY:area.y+100}).ok,false,'application content cannot reposition the sidebar');
-    assert.equal(invoke('composer-mode-set', sidebar.webContents, {railScreenY:NaN}).ok,false,'non-finite placements are rejected');
+    assert.equal((await invoke('composer-mode-set', application.webContents, {railScreenY:area.y+100})).ok,false,'application content cannot reposition the sidebar');
+    assert.equal((await invoke('composer-mode-set', sidebar.webContents, {railScreenY:NaN})).ok,false,'non-finite placements are rejected');
     for(const offset of [-1000,100,10000]){
-      assert.equal(invoke('composer-mode-set', sidebar.webContents, {railScreenY:area.y+offset}).ok,true);
+      assert.equal((await invoke('composer-mode-set', sidebar.webContents, {railScreenY:area.y+offset})).ok,true);
       const placed=sidebar.getBounds();
       assert.equal(placed.x+placed.width,area.width,'horizontal edge remains locked');
       assert.ok(placed.y>=30&&placed.y+placed.height<=area.height-10,'drag clamps inside application body');
       if(offset===100)assert.equal(placed.y+placed.height/2,100,'vertical placement follows the cursor');
     }
     const parked=sidebar.getBounds();
-    invoke('composer-mode-set',sidebar.webContents,{expanded:true});
-    invoke('composer-mode-set',sidebar.webContents,{expanded:false});
+    assert.equal((await invoke('composer-mode-set',sidebar.webContents,{expanded:true})).ok, true);
+    assert.equal((await invoke('composer-mode-set',sidebar.webContents,{expanded:false})).ok, true);
     assert.deepEqual(sidebar.getBounds(),parked,'expand/collapse retains the parked position');
     detached.setContentSize(650,500);await delay(80);
     assert.equal(sidebar.getBounds().y+sidebar.getBounds().height,490,'resizing keeps a bottom-docked sprite in view');
     report.cases.push('64×80 rail is fixed to the right; only its owned renderer can drag it vertically; NaN is rejected, extremes clamp, expand/collapse retains position, resizing keeps it inside the body.');
     assert.equal(await application.webContents.executeJavaScript('clicks'), 0);
     await detached.webContents.capturePage().then(img => fs.writeFileSync(path.join(output, 'fixture.png'), img.toPNG()));
-    if (!interactive) return finish();
+    if (!interactive) {
+      const loaded = new Promise(resolve => application.webContents.once('did-finish-load', resolve));
+      assert.equal((await chrome.webContents.executeJavaScript('window.soduWorkWindowChrome.action("refresh")')).ok, true);
+      await loaded;
+      assert.equal(await application.webContents.executeJavaScript('performance.getEntriesByType("navigation")[0].type'), 'reload');
+      assert.deepEqual(await host.webContents.executeJavaScript('manageRequests'), [{ pluginId: plugin.pluginId }]);
+      report.cases.push('Refresh reloads the active app without a second management request.');
+      return finish();
+    }
     report.cases.push('Interactive fixture ready; input counts below come from page handlers and production chrome IPC, without synthetic click injection.');
+    application.webContents.on('did-finish-load', async () => {
+      if (await application.webContents.executeJavaScript('performance.getEntriesByType("navigation")[0].type === "reload"'))
+        report.input.refresh++;
+    });
     save(); detached.show(); detached.focus();
     detached.on('close', () => {
       if (done) return;

@@ -9,7 +9,11 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 
 模块职责与状态归属见[首版范围](../docs/release-scope.md)。
 
-首次对话清单根据可用模型目录和当前管理员最近一次桌面端报告显示进度。设备上报底座和模型选择是否就绪。五分钟内未收到新报告时，Hub 会将这两步显示为等待桌面端报告。
+## Pi 可选的原生联网搜索
+
+Hub 管理员可以为平台付费的 OpenAI 兼容服务启用[智谱对话联网搜索](https://docs.bigmodel.cn/cn/guide/tools/web-search)。将 `ZHIPU_WEB_SEARCH_MODELS` 设置为由服务商 ID 和上游模型 ID 配对组成的 JSON 数组，例如 `[["provider-id","model-id"]]`，然后重启 Hub。默认为空列表。请只启用已确认在 Chat Completions 接口支持智谱联网搜索工具并返回结构化 `web_search` 记录的组合。搜索和模型调用都可能产生费用。
+
+桌面端使用本轮 Pi 票据，向所选服务发送简短的公开检索词。Hub 在转发前再次检查服务与模型。该配置不适用于本地模型和个人凭据。服务商未返回可用来源时，桌面端可以在授权范围内改用 Browser Use。
 
 ## 更改账号邮件设置
 
@@ -192,6 +196,12 @@ outbox 移除；Windows 载荷保留 DPAPI 保护，采集标记保持不变。�
 真实 Hub 事件均保持原状，NACK 不会被当成 ACK。恢复文件总量限制为配置的 outbox
 字节预算的三倍，包含编码开销。归档失败时保留原事件并输出诊断；无关 Hub 事件的
 投递与采集仍可继续，但受实际 outbox 容量限制。恢复文件应保持私有，在完成核查前保留。
+
+若 Hub 对已尝试投递的队首事件返回 `DELIVERY_FORBIDDEN`，Runner 会保存重试间隔，
+依次为 5 秒、30 秒、5 分钟、30 分钟，后续每次拒收后等待 1 小时。重连、重启均保留
+等待时间。同一事件流内的后续事件按序等待，其他流仍可投递。保留的事件包仍计入原有
+outbox 容量限制，等待期间收到匹配的 ACK 也能正常移除队首事件。
+
 运行 `python3 -m unittest test_runner_event_scope test_runner_event_delivery` 可验证
 归属路由、重启恢复、归档写入中断和 Hub 事件保留。
 
@@ -481,7 +491,7 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 省略 `sourceType` 时使用 `chat`。允许的类型为 `chat`、`task`、`workflow`、`automation` 和 `system`，使用所列的小写拼写。任务和工作流上报须关联本设备拥有或当前账号获派的任务。无效类型返回 HTTP 422。每条回执均包含已入账的累计计数，以及 `created`（新建）、`updated`（计数增长）或 `duplicate`（计数没有增长）状态。
 
-聊天用量的 `sourceId` 和 `conversationId` 均表示本地会话 ID，可任选其一，同时提供时两者必须一致。同一回执在重试时保留首次上报的会话，归属冲突时整批返回 HTTP 422。仅提供幂等键也可以累计用量。Hub 按账号、设备和本地会话核对会话目录，匹配后，回执和用量明细返回会话 ID 及 `sourceVerification: "verified"`。尚未匹配时返回空 ID 和 `"unverified"`。如果会话晚于用量同步，下次查询即可看到核验结果。
+聊天用量的 `sourceId` 和 `conversationId` 均表示本地会话 ID，可任选其一，同时提供时两者必须一致。同一回执在重试时保留首次上报的会话，归属冲突时整批返回 HTTP 422。仅提供幂等键也可以累计用量。Hub 按账号、设备和本地会话核对会话目录，匹配后，回执和用量明细返回会话 ID 及 `sourceVerification: "verified"`。尚未匹配时返回空 ID 和 `"unverified"`。本机会话仅能通过已有匹配记录核验。用量上报不会上传会话历史。
 
 - 客户端契约（员工登录或管理员配对 → 短期 `Device` 会话，Hub 只保存设备密钥摘要）
   - `GET/POST /api/v1/tasks`、`GET/PATCH/DELETE /api/v1/tasks/{id}`
@@ -524,7 +534,9 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 禁用账号会使其已有设备会话及 AI/工具凭据失效，将设备退回待登录状态，并断开事件、终端和 Runner 连接；保留设备密钥、配置和历史归属。同一设备可以登录其他正常账号，原账号重新启用后需要重新登录，旧会话不会恢复。管理员单独停用的设备继续保持停用，阻止所有账号登录。旧版账号禁用逻辑已造成的设备停用，需要管理员核实后激活；重新启用账号不会自动解除设备停用。
 
-PC 本地历史不再向账号上传目录或正文。`POST /api/v1/account-conversations/sync` 返回 `410` 和 `LOCAL_CONVERSATION_SYNC_DISABLED`，旧客户端需要升级。已有记录与正文继续保留；旧目录、来源、Hub 保留正文和归档/删除接口同时验证原账号与来源设备，通知也仅发给来源设备。旧分支接口返回 HTTP 410；新的本地显式转云交接仍独立保留。终端历史读取和上下文拼接在服务层直接拒绝，不联系任何电脑；插件回执不再附带旧历史目录投影。账号正文迁移的候选发现与访问遵守同一来源边界。云端会话仍在同账号设备之间共享。共享会话分组只接受已验证的本账号云端任务；旧版本留下的本地成员不再对账号展示，编辑云端成员时也不会丢弃这些历史关联。
+PC 本地历史不再向账号上传目录或正文。`POST /api/v1/account-conversations/sync` 返回 `410` 和 `LOCAL_CONVERSATION_SYNC_DISABLED`，旧客户端需要升级。已有记录与正文继续保留；旧目录、来源、Hub 保留正文和归档/删除接口同时验证原账号与来源设备，通知也仅发给来源设备。原账号可在来源设备上从 Hub 保留的会话正文显式创建分支。仅存于设备的正文可通过设备直传或主动转云交接。终端历史读取和上下文拼接在服务层直接拒绝，不联系任何电脑；插件回执不再附带旧历史目录投影。账号正文迁移的候选发现与访问遵守同一来源边界。云端会话仍在同账号设备之间共享。共享会话分组只接受已验证的本账号云端任务；旧版本留下的本地成员不再对账号展示，编辑云端成员时也不会丢弃这些历史关联。
+
+升级到迁移 `0106_cloud_history_hide` 后，账号本人可通过 `POST /api/v1/cloud-conversations/{taskId}/hide` 提交当前 `ref`，从历史中隐藏已结束的普通云端会话。Hub 保留任务、执行记录和交付物。存在待处理消息或审批时无法隐藏。同账号各设备的云端目录和会话分组会过滤隐藏项。支持 `supportsHistoryHide` 的客户端通过 `GET /api/v1/cloud-execution-sync?includeHidden=true` 获取带有 `hidden: true` 的记录，同步清理本地历史展示。
 
 旧 `personal-conversation-relay` 的目标定位、新请求和领取接口返回 HTTP 410。兼容轮询不再返回指令或更新在线状态，升级前已准备的记录也不会下发。经过授权的历史回执查询、确认和明确核实未知结果仍可使用；确认仅保存固定状态说明。原电脑显式导入旧 Hub 存档时，只返回固定校验和与大小回执，不能回传任意本地历史或错误正文。
 
@@ -543,6 +555,18 @@ AI 验收可在保留旧文本报告的同时，为检查项保存固定 gate �
 升级前必须备份数据库和匹配版本程序。0053 在事务中迁移并删除旧表；文件内容及对象存储键不变。同一交付 Task 的原需求若来自不同可见范围，升级明确失败并回滚，不能静默扩大权限。重复执行不会重复迁移。统一需求开始产生新写入后，自动降级被禁止，应使用升级前数据库备份和对应程序一起回滚。旧 `/work-items` 路由返回 410，旧插件 `work.task.create` 仅作为统一 Task 创建的别名。
 
 隔离验证入口：`python3 -B tests/unified_requirements_upgrade.py --sqlite` 和 `python3 -B tests/unified_requirements_upgrade.py`。后者仅创建随机本机 PostgreSQL 临时实例，完成后停止并清理，不使用业务数据库。权限回归为 `test_unified_requirements_acl.py`，包含真实迁移后的 HTTP 多身份和 WebSocket 投影检查。
+
+## 桌面端升级与历史工作场景维护
+
+建议先升级 Hub。新版拒绝远程 `set-skin` 指令，含 `character`、`theme`、`tube`、`_lastSkinId`、`_defaultLogoVersion` 或 `remind` 的远程 `config.patch` 会整包拒绝。个人配置仍能同步，已保存的设置没有来源标记，升级时保留原值。新版桌面端使用 `GET /api/v1/team/inbox`。分批升级期间保留已标记弃用的只读接口 `GET /api/v1/team` 和 `GET /api/v1/team/tasks`，分别仅返回分派权限和权限范围内的候选成员。
+
+如果自建职业画像或场景阻止部门清理，可按需使用下列接口。路径前缀均为 `/api/v1/admin`。升级不会自动迁移数据。源部门和目标部门都需在管理范围内、未归档且属于同一企业，测试部门和非测试部门之间不能迁移。
+
+1. 持有 `work.catalog.manage` 权限时，可用 `GET /positions?orgId=src&includeManaged=true` 查看本部门自建画像，含归档及测试记录。普通分派列表仍会过滤这两类记录。向 `PATCH /positions/{pid}` 提交 `{"orgId":"dest"}` 迁移未归档的自建画像。先处理目标部门的同名冲突，以及迁移后会失去画像访问权的员工和场景引用。
+2. 场景维护还需 `org.manage` 权限。用 `GET /orgs/{oid}/scenario-references` 列出本部门自建场景，含已禁用项。加上 `?positionId=p` 可查找本企业管理范围内引用该部门自建画像 `p` 的场景。
+3. 使用场景当前所属部门，向 `POST /orgs/{oid}/scenario-references/move` 提交 `{"scenarioId":"legacy","targetOrgId":"dest","positionReplacements":{"p":"p2"}}` 可同时迁移场景和替换画像。省略映射可保留原引用，目标部门与原部门相同时仅替换引用。请先核对两边下属部门的继承关系，禁用场景也会覆盖上级同键规则。迁移保留启用状态，遇到同键冲突或目标画像不可用时拒绝操作。可在审计日志中核对 `profession.update` 和 `work_scenario.update`。
+
+若历史引用指向不存在或其他企业的画像，仅超级管理员可在原部门内将其替换为当前部门可用的画像。此操作只修改本地场景引用。
 
 ## 非 Pi 底座的任务续跑
 
@@ -578,11 +602,13 @@ Codex Harness、Qwen、Kimi 和 DeepSeek Harness 使用 Runner 数据根目录�
 
 `python3 -m unittest test_acp_home_isolation` 验证真实文件冲突、模拟权限拒绝，以及真实子进程与 ACP 桥接下使用合成底座的 Runner 准入流程，确认准备失败时执行组件未启动、修复目录后能够执行。这不等同真实模型服务或原生平台验收。
 
-## ACP 文件与 Kimi 问答契约
+## ACP 文件与问答契约
 
 ACP `fs/read_text_file` 在省略 `limit` 时返回完整 UTF-8 文件并保留换行符；显式正整数 `line` / `limit` 用于范围读取。超过宿主 4 MB 限制的文件会明确报错，桥接不会静默截断内容后再交给原生编辑工具写回。
 
-Kimi 的 `AskUserQuestion` 权限回退会显示为具体答案选项。用户选择的 `optionId` 经桌面端和 Runner 原样回传；完全访问模式也必须等待用户回答，取消问题不会授权或拒绝后续工具操作。此回退保留 Kimi 只处理第一个问题、单选的行为，客户端不声明支持 elicitation 表单。显式标记 `localOnly: true` 的受管 Kimi 模型允许省略 API 密钥：启动环境会注入满足 Kimi 校验的固定非秘密占位值，不修改已保存凭据或远程模型校验。
+Runner 通过 `native.question` 转发结构化的 `AskUserQuestion` 选项。Kimi 保留只处理第一个问题、单选的回退行为。其他 ACP 底座需要在当前会话的 `session/request_permission` 中提供工具调用 ID、纯文本问题和至少两个名称明确且互不重复的 `allow_once` 答案。桥接会排除工具操作和审批选项。请求执行同名工具时仍走普通权限流程。此兼容能力取决于底座是否发送上述结构，桥接不会额外开放原生工具，也不声明支持 elicitation 表单。
+
+完全访问模式也必须等待用户回答。用户选择的 `optionId` 经桌面端和 Runner 原样回传。回答或取消都不会改变工具授权或拒绝记录。显式标记 `localOnly: true` 的受管 Kimi 模型允许省略 API 密钥。启动环境会注入满足 Kimi 校验的固定非秘密占位值，不修改已保存凭据或远程模型校验。
 
 离线回归命令为 `python3 -m smoke.smoke_acp_runtime`、`python3 -m smoke.smoke_access_policy` 和 `python3 -m unittest tests.test_cli_runtime_compatibility`，覆盖完整文件编辑与追加、问答选择与取消、本地模型环境构造。另使用真实 Kimi Code 2.6.2 和回环模型接口验证了原生 ACP 行为；这不代表外部模型服务验收。
 

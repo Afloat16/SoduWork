@@ -473,6 +473,35 @@ test('confirmed preflight waits retry only with a fresh claim, without starving 
   assert.equal(calls.length,3);
 });
 
+test('an idle claim survives temporary runtime probes and rechecks the claim before one dispatch',async()=>{
+  const f=fixture();
+  Object.assign(f.task,{claimedByMe:true,hasExecutionHistory:false});
+  let probes=0;
+  f.ctx.soduWorkAPI.conversationSession.probe=async()=>{
+    if(++probes===1)return {ok:false,state:'unknown'};
+    if(probes<=4)throw Object.assign(Error('timeout'),{code:'ETIMEDOUT'});
+    return health;
+  };
+  f.bot.configure('execute',enabled('pi'));await f.drain();
+  assert.equal(f.bot.read().jobs[0].preflightCode,'PROBE_UNAVAILABLE');
+  assert.equal(f.bot.retryIdle(),1);await f.drain();
+  for(let i=0;i<12;i++)await f.tick();
+  assert.equal(probes,5);
+  assert.deepEqual(f.calls,[['issue','one','pi']]);
+
+  for(const failure of [{state:'unknown'},{state:'missing'},{authStatus:'unauthed'},{retryable:false}]){
+    const g=fixture();
+    Object.assign(g.task,{claimedByMe:true,hasExecutionHistory:false});
+    g.ctx.soduWorkAPI.conversationSession.probe=async()=>({ok:false,...failure});
+    g.bot.configure('execute',enabled('pi'));await g.drain();
+    assert.equal(g.bot.read().jobs[0].status,failure.state==='unknown'?'waiting':'blocked');
+    g.task.claimedByMe=false;
+    g.ctx.soduWorkAPI.conversationSession.probe=async()=>health;
+    await g.tick();
+    assert.deepEqual(g.calls,[]);
+  }
+});
+
 test('a temporary detail outage can outlast three scans only for a confirmed idle claim',async()=>{
   const f=fixture(), read=f.api.getTask;
   Object.assign(f.task,{claimedByMe:true,hasExecutionHistory:false});
@@ -598,6 +627,61 @@ test('a temporary review packet outage retries before open, never after a native
     assert.deepEqual([reads,opens,sends],point==='packet'?[2,1,1]:point==='denied'?[1,0,0]:[1,1,1],point);
     assert.equal(bot.read().jobs[0].status,point==='packet'?'started':'blocked');
   }
+});
+
+test('a failed native review unlocks the card after restart without replaying accepted work',async()=>{
+  const sent=[];
+  let failedId='';
+  function setup(records) {
+    const f=fixture(records), {ctx,api,task}=f;
+    ctx.crypto=require('node:crypto');
+    ctx.document={querySelector:()=>null};
+    for(const file of ['requirement-bot-review','requirement-bot-panel'])
+      vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/requirements',file+'.js'),'utf8'),ctx);
+    Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:true,reviewRequestId:'r',reviewArtifactId:'v'});
+    f.packet={task,canDecide:true,approvalId:'r',artifactVersionId:'v',artifact:{id:'v',kind:'files'},
+      requirementVersion:1,requirementTimelineRevision:'a'.repeat(64),criteria:['ok'],readiness:{canApprove:true}};
+    api.getAcceptanceContext=async()=>f.packet;
+    Object.assign(ctx.soduWorkAPI.conversationSession,{
+      async open(options){
+        return {ok:true,ref:'ref',sessionId:'review-'+sent.length,adapterId:'pi',snapshot:{accessPolicy:{mode:'full'}},
+          accessControl:health.accessControl,acceptanceSession:{...options,acceptanceAdapterId:'pi'}};
+      },
+      async send(ref,text,files,options){sent.push(options.submissionId);return {ok:true,accepted:true};},
+      async reviewFailed(a){
+        return a.sessionId==='review-0' && a.submissionId===failedId && a.timelineRevision==='a'.repeat(64) &&
+          a.taskId==='one' && a.approvalId==='r' && a.artifactId==='v' && a.version===1;
+      },
+      async release(){},
+    });
+    return f;
+  }
+  const first=setup();
+  first.bot.configure('review',enabled('pi'));await first.drain();
+  assert.equal(first.bot.enqueue(first.task,true,'review'),false);
+  assert.equal(sent.length,1);
+  failedId=sent[0];
+  const f=setup(new Map(first.records));
+  await f.tick();await f.tick();
+  assert.equal(f.bot.activity('review').state,'failed');
+  assert.match(f.ctx.RequirementBotPanel.cardAction(f.task),/重试验收/);
+  assert.equal(sent.length,1);
+  for(const condition of ['closed','reassigned','changed','superseded']){
+    const other=setup(new Map(f.records));
+    if(condition==='closed')other.task.reviewedAt=1;
+    if(condition==='reassigned')other.packet.canDecide=false;
+    if(condition==='changed')other.packet.requirementTimelineRevision='b'.repeat(64);
+    if(condition==='superseded')other.ctx.soduWorkAPI.conversationSession.reviewFailed=async()=>false;
+    assert.equal(other.bot.enqueue(other.task,true,'review'),condition!=='closed');
+    await other.drain();
+    assert.equal(sent.length,1,condition);
+  }
+  assert.ok(f.bot.enqueue(f.task,true,'review'));
+  assert.equal(f.bot.enqueue(f.task,true,'review'),false);
+  await f.drain();await f.tick();
+  assert.equal(sent.length,2);
+  assert.equal(f.bot.read().jobs[0].status,'started');
+  assert.equal(f.ctx.RequirementBotPanel.cardAction(f.task),'');
 });
 
 test('a restart rechecks interrupted reads but never replays a send with no acknowledgement',async()=>{

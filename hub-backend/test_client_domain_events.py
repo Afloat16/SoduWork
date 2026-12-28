@@ -180,18 +180,52 @@ class ClientDomainEventsTests(IsolatedDatabase):
             async with self.sessions() as session:
                 self.assertEqual((await session.get(ModelProvider, "provider")).note, "committed")
 
+    async def test_admin_cannot_change_skin_or_reminders_even_in_mixed_offline_updates(self):
+        user = SimpleNamespace(id="admin", is_super=True)
+        personal = {"character": "diamond", "theme": "vivid", "tube": "glass",
+                    "_lastSkinId": "diamond-ice", "_defaultLogoVersion": 1, "remind": "strong"}
+        denied = [{"type": "command", "action": "set-skin", "payload": {"skinId": "diamond-ice"}},
+                  {"type": "config.patch", "patch": personal}]
+        denied.extend({"type": "config.patch", "patch": {"uiScale": "large", key: value}}
+                      for key, value in personal.items())
+        with patch.object(admin.hub, "publish", new_callable=AsyncMock) as publish, \
+                patch.object(admin.hub, "is_online", return_value=False), \
+                patch.object(admin.audit, "log", new_callable=AsyncMock) as audit, \
+                patch.object(events.native_discovery, "wake", new_callable=AsyncMock) as wake:
+            async with self.sessions() as session:
+                before = copy.deepcopy((await session.get(Client, "one")).config)
+                for body in denied:
+                    with self.subTest(body=body), self.assertRaises(HTTPException) as raised:
+                        await admin.client_push("one", body, user, session)
+                    self.assertEqual(raised.exception.status_code, 403)
+            await events.flush_for_test(self.sessions)
+            wake.assert_not_awaited()
+            publish.assert_not_awaited()
+            audit.assert_not_awaited()
+            async with self.sessions() as session:
+                client = await session.get(Client, "one")
+                self.assertEqual(client.config, before)
+                current = await config.get_config(client, withRevision=True)
+                await config.put_config({**personal, "_configRevision": current["_configRevision"]},
+                                        client, session, withRevision=True)
+            await events.flush_for_test(self.sessions)
+            wake.assert_awaited_once_with("one", "alice", "config")
+            async with self.sessions() as session:
+                self.assertEqual(await config.get_config(await session.get(Client, "one")), personal)
+                self.assertEqual(await config.get_config(await session.get(Client, "two")), {})
+
     async def test_legacy_config_push_failure_preserves_error_and_already_queued_hint(self):
         with patch.object(admin, "_assert_client_in_scope", new_callable=AsyncMock), \
                 patch.object(admin.hub, "publish", new_callable=AsyncMock, side_effect=OSError("socket unavailable")), \
                 patch.object(events.native_discovery, "wake", new_callable=AsyncMock) as wake:
             async with self.sessions() as session:
                 with self.assertRaisesRegex(OSError, "socket unavailable"):
-                    await admin.client_push("one", {"type": "config.patch", "patch": {"theme": "dark"}},
+                    await admin.client_push("one", {"type": "config.patch", "patch": {"uiScale": "large"}},
                                             SimpleNamespace(id="admin"), session)
             await events.flush_for_test(self.sessions)
             self.assertEqual([call.args for call in wake.await_args_list], [("one", "alice", "config")])
             async with self.sessions() as session:
-                self.assertEqual((await session.get(Client, "one")).config["theme"], "dark")
+                self.assertEqual((await session.get(Client, "one")).config["uiScale"], "large")
 
     async def test_admin_client_detail_hides_local_model_configuration(self):
         async with self.sessions() as session:

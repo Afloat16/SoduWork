@@ -10,7 +10,7 @@
 
 
   var BASE_EXCLUDE = 'button, a, input, textarea, select, label, [contenteditable], ' +
-    '.seg, .status-pick, .tp-tabs, .ball, .kanban-card, .quad-strip';
+    '.seg, .status-pick, .ball, .kanban-card, .quad-strip';
 
 
 
@@ -185,8 +185,8 @@
     var settings = byId('settingsPanel'); if (settings) makeDraggable(settings, settings);
     var skin = byId('skinManager'); var skinHead = skin && skin.querySelector('.sm-head');
     if (skin && skinHead) makeDraggable(skin, skinHead);
-    var team = byId('teamPanel'); var teamHead = team && team.querySelector('.tp-head');
-    if (team && teamHead) makeDraggable(team, teamHead);
+    var inbox = byId('inboxPanel'); var inboxHead = inbox && inbox.querySelector('.tp-head');
+    if (inbox && inboxHead) makeDraggable(inbox, inboxHead);
     var addMask = byId('addMask'); var modal = addMask && addMask.querySelector('.modal');
     var modalHead = modal && modal.querySelector('h3');
     if (modal && modalHead) makeDraggable(modal, modalHead);

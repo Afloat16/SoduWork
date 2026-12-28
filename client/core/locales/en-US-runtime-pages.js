@@ -1,6 +1,10 @@
 (function (global) {
   const messages = {
     '恢复按职责选人': 'Restore role-based selection',
+    '成果已验收，可以办结需求': 'The results have been accepted. You can close this requirement.',
+    '已验收 · 待办结': 'Accepted · Ready to close',
+    '需求尚未办结，请刷新后查看交付状态': 'The requirement is still open. Refresh to check the delivery status.',
+    '需求已办结': 'Requirement closed',
     '本条需求的验收人': 'Reviewers for this requirement',
     '指定验收人': 'Assign a reviewer',
     '验收人': 'Reviewer',

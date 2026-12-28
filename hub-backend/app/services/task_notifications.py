@@ -9,7 +9,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, delete, exists, or_, select, update
+from sqlalchemy import and_, bindparam, delete, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
@@ -66,23 +66,33 @@ def _due(row, now):
             or_(row.lease_until.is_(None), row.lease_until < now))
 
 
+def _candidate_query(row):
+    # Both workers poll even when idle. Reuse the query tree, binding the
+    # same instant used by the lease CAS afresh on every poll.
+    candidates = select(row.id).where(*_due(row, bindparam("claim_now")))
+    if row is models.TaskNotificationOutbox:
+        earlier = aliased(row)
+        first_for_task = ~exists(select(earlier.id).where(earlier.task_id == row.task_id,
+            or_(earlier.created_at < row.created_at,
+                and_(earlier.created_at == row.created_at, earlier.id < row.id))))
+        candidates = candidates.where(first_for_task)
+    return candidates.order_by(row.created_at, row.id).limit(20)
+
+
+_TASK_CANDIDATES = _candidate_query(models.TaskNotificationOutbox)
+_EXECUTION_CANDIDATES = _candidate_query(RunnerNotificationOutbox)
+
+
 async def claim(sessions=SessionLocal, *, execution=False):
     """CAS also protects against overlap during cluster leader failover."""
     row = RunnerNotificationOutbox if execution else models.TaskNotificationOutbox
+    candidates = _EXECUTION_CANDIDATES if execution else _TASK_CANDIDATES
     now = datetime.now(timezone.utc)
-    earlier = aliased(row)
-    first_for_task = ~exists(select(earlier.id).where(earlier.task_id == row.task_id,
-        or_(earlier.created_at < row.created_at,
-            and_(earlier.created_at == row.created_at, earlier.id < row.id))))
-    due = _due(row, now)
     async with sessions() as session:
-        candidates = select(row.id).where(*due)
-        if not execution:
-            candidates = candidates.where(first_for_task)
-        ids = list(await session.scalars(candidates.order_by(row.created_at, row.id).limit(20)))
+        ids = list(await session.scalars(candidates, params={"claim_now": now}))
         for job_id in ids:
             token = str(uuid.uuid4())
-            result = await session.execute(update(row).where(row.id == job_id, *due)
+            result = await session.execute(update(row).where(row.id == job_id, *_due(row, now))
                 .values(lease_token=token, lease_until=now + timedelta(seconds=LEASE_SECONDS),
                         attempts=row.attempts + 1).execution_options(synchronize_session=False))
             if result.rowcount:

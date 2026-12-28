@@ -19,10 +19,11 @@ function finish(sender, payload) {
   return { ok: true };
 }
 const appOwner = require('./work-preview-app-owner.cjs');
-async function submit({ owner, item, request, deps }) {
-  appOwner.assertCurrent(item);
+async function submit({ owner, item, request, deps, signal, assertActive = () => appOwner.assertCurrent(item) }) {
+  assertActive();
   const pluginId = String(item.appBridge.appId || '').replace(/^plugin:/, '');
   const authorized = await require('./work-preview-app-connection.cjs').authorize(item,deps,'automation.create');
+  assertActive();
   const installed = authorized.installed;
   authorized.assertCurrent();
   if (!installed.jiyong && !request.params.context.spaceId) throw Error('请选择有效的当前空间');
@@ -44,12 +45,16 @@ async function submit({ owner, item, request, deps }) {
   const id = 'automation-' + crypto.randomUUID();
   const promise = new Promise(resolve => {
     const pending = owner.pendingAppRequests ||= new Map();
-    const timer = setTimeout(() => {
-      pending.delete(id); pendingComposers.delete(id); resolve({ ok: false, uncertain: true, reason: '创建结果尚未确认，请先到 SoduWork 自动化管理中核对，勿重复创建' });
-    }, 180000);
+    // Losing the bridge does not prove that creation failed. Preserve the
+    // uncertain receipt so a plugin reload cannot create a second schedule.
+    const uncertain = () => pending.get(id)?.resolve({ ok: false, uncertain: true,
+      reason: '创建结果尚未确认，请先到 SoduWork 自动化管理中核对，勿重复创建' });
+    const timer = setTimeout(uncertain, 180000);
     pending.set(id, { id, parentId: owner.sender.id, timer, item,
-      assertActive: () => appOwner.assertCurrent(item), resolve(result) {
+      assertActive, resolve(result) {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', uncertain);
+      pending.delete(id); pendingComposers.delete(id);
       try { appOwner.assertCurrent(item); }
       catch (error) { resolve({ ok: false, uncertain: true, code: error.code, reason: error.message }); return; }
       let currentScope = '';
@@ -60,6 +65,7 @@ async function submit({ owner, item, request, deps }) {
       if (result?.ok === false && !result.uncertain) receipts.delete(key);
       resolve(result);
     } });
+    signal?.addEventListener('abort', uncertain, { once: true });
     const root=item.appWindowRoot || item, composer=root.composer?.view?.webContents;
     const envelope={ version: 1, id, tabId: (item.appWindowRoot || item).id,
       appId: item.appBridge.appId, contributionId: item.appBridge.contributionId, method: 'automation.create',
@@ -70,7 +76,9 @@ async function submit({ owner, item, request, deps }) {
     if(composer && !composer.isDestroyed()){
       pending.get(id).parentId=composer.id;
       pendingComposers.set(id,{sender:composer,authorize:async()=>{
+        assertActive();
         const current=await require('./work-preview-app-connection.cjs').authorize(item,deps,'automation.create');
+        assertActive();
         current.assertCurrent();
         if(current.installed.version!==installed.version || current.installed.checksum!==installed.checksum || scope!==require('./app-settings-store.cjs').scope({pluginId,origin:item.appBridge.origin}))throw Error('即用版本或账号已变化，请重新发起');
       },resolve:result=>{

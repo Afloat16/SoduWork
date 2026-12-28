@@ -78,7 +78,8 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
   async function completeDeletion(guard, result, synced = {}) {
     guard();
     const sources = [...new Set([...guard.aliasIds, ...(guard.row?.historyAliasIds || []), ...(synced.aliasIds || [])])];
-    const copies = await sharedHistory?.deleteCloudCaches(sources) || [];
+    const copies = await sharedHistory?.deleteCloudCaches(sources, guard.cloudTaskId
+      ? { taskId: guard.cloudTaskId, identity: guard.captured.identity } : undefined) || [];
     guard();
     require('./skill-failure-context.cjs').remove(app, guard.readScope,
       [...sources, guard.nativeId, ...copies]);
@@ -175,7 +176,17 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       const local = await localAction('delete', requestedId, rawOptions, desktop);
       if (local) return local;
       const canonicalId = await cloudHistory?.resolveDeleteAlias(requestedId);
-      const guard = await authorize(canonicalId || requestedId, { allowMissing: !canonicalId });
+      // Native probes intentionally exclude cloud storage. Verify both the
+      // direct receipt and a directory alias before considering missing files.
+      let cloudRow = null;
+      if (canonicalId) {
+        const directory = await cloudHistory.history({ includeAliases: true });
+        const row = directory.chats?.find(item => item.id === canonicalId && item.cloud === true && item.taskId);
+        if (!row) return { ok: false, reason: '会话状态已变化，请刷新列表后重新删除' };
+        cloudRow = { ...row, historyAliasIds: [...(row.historyAliasIds || []), requestedId] };
+      }
+      if (desktop) desktop();
+      const guard = await authorize(canonicalId || requestedId, { allowMissing: !canonicalId, cloudRow });
       target = guard;
       const id = guard.nativeId || canonicalId || requestedId;
       guard.ensureIdle();
@@ -192,7 +203,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       const piEntry = found && found.ok && found.entry && found.entry.path ? found.entry : null;
       /* Search runtime records when the conversation is absent from Pi archives. */
       let runnerRow = missingOnly ? guard.row || { title: '这条会话' } : guard.accountOnly ? guard.row
-        : switched || piEntry ? null : await session.findRunnerRow(id, { strict: true, metadataOnly: true });
+        : switched || piEntry ? null : cloudRow || await session.findRunnerRow(id, { strict: true, metadataOnly: true });
       const accountOnly = guard.accountOnly || (!switched && !piEntry &&
         (!runnerRow || runnerRow.accountConversation) && guard.account?.found === true);
       if (accountOnly) runnerRow = guard.account?.projection || guard.row || { title: '这条会话' };
@@ -214,7 +225,12 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       } : accountOnly ? {
         title: '删除聊天',
         message: '删除“' + String(runnerRow.title || '这条会话') + '”？',
-        detail: '该会话将从当前账号的会话列表中删除，其他设备也会同步；需求和成果文件不会删除。',
+        detail: '该会话将从当前账号的会话列表中删除。需求和成果文件会保留。',
+        buttons: ['取消', '删除会话'],
+      } : cloudRow ? {
+        title: '删除聊天',
+        message: '删除“' + String(cloudRow.title || '这条会话') + '”？',
+        detail: '从当前账号的会话列表中隐藏这条会话，并删除本机自动缓存。旧版服务仅在本机隐藏。需求和成果文件会保留。',
         buttons: ['取消', '删除会话'],
       } : switched ? {
         title: '删除聊天',
@@ -284,7 +300,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       }
       guard();
       if (canonicalId) {
-        const deleted = await cloudHistory.forget(canonicalId);
+        const deleted = await cloudHistory.forget(canonicalId, { accountWide: true });
         return await finishDeletion(guard, deleted, synced);
       }
       if (piEntry) await trash(shell, piEntry.path);

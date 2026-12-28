@@ -111,24 +111,33 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaO
   }
   const skills = require('../pi-session/skill-package-candidate');
   const skill = skills.fromLegacy(body, { skillRuntimeEntry }, archive ? manifest.bytes : undefined);
+  let checksum;
   if (!skill) {
     const preview = require('../personal-plugins').preflight(body);
     const failed = preview.checks?.find(row => row.ok === false);
     if (!preview.ok || failed) throw Error(failed?.label || '插件静态检查未通过');
+    checksum = preview.checksum;
   }
-  return { body, looseResources, ...(skill ? skills.result(skill) : {}), editBaseline, dependencies: [...dependencies],
+  return { body, looseResources, ...(skill ? skills.result(skill) : { checksum }), editBaseline, dependencies: [...dependencies],
     revision: drafts.revisionOf(signatures), digest: manifest.revision, skillName: skill?.name };
 }
 
 async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
   const cards = [];
-  for (const { relative, stamp } of files) {
-    let loaded, diagnostic;
+  const { isAuthored, assertCreatorDraft } = require('./runtime-artifacts.cjs');
+  for (const { relative, stamp, pendingPluginCheck } of files) {
+    let loaded, diagnostic, authoring;
     try {
       loaded = await load(root, relative, receipts, skillRuntimeEntry, undefined, mediaOrigins);
       if (!loaded) continue;
+      // Compare the revision computed from the recorded package and all
+      // dependencies. A changed resource creates a different revision.
+      if (isAuthored(pendingPluginCheck) && pendingPluginCheck.revision === loaded.revision) {
+        authoring = pendingPluginCheck.authoring;
+        assertCreatorDraft(authoring, loaded);
+      }
     } catch (error) {
-      if (path.basename(relative).toLowerCase() === 'plugin.json') continue;
+      if (!loaded && path.basename(relative).toLowerCase() === 'plugin.json') continue;
       diagnostic = require('../pi-session/plugin-generation-gate.cjs').diagnostic({ relative }, error);
     }
     const revision = loaded?.revision || drafts.revisionOf(stamp);
@@ -140,7 +149,9 @@ async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
       pluginVersion: loaded?.body.version || '', pluginRevision: revision, pluginManifestDigest: loaded?.digest,
       dependencies, looseResources: loaded?.looseResources, pluginDeliveryPaths: (loaded?.body.resources || []).map(row => path.join(path.dirname(relative), row.path)),
       pluginRevisionAt: Math.round(revisionAt), pluginValidation: { state: diagnostic ? 'invalid' : 'ready',
-        revision, relative, attempt: 0, ...(diagnostic ? { diagnostic } : {}) } });
+        revision, relative, attempt: 0, ...(authoring ? { authoring } : {}),
+        ...(!diagnostic && loaded?.checksum ? { checksum: loaded.checksum } : {}),
+        ...(diagnostic ? { diagnostic } : {}) } });
   }
   return cards;
 }

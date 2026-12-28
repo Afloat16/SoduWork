@@ -6,7 +6,11 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 Hub provides identity, authorization, execution governance, plugins, shared materials, and desktop connectivity. It uses FastAPI and asynchronous SQLAlchemy with PostgreSQL; local development can use SQLite.
 
-The first-chat checklist combines the available model catalog with the signed-in administrator’s latest desktop report. The device sends two readiness flags for its runtime and model selection. After five minutes without a fresh report, the Hub shows those steps as awaiting the desktop.
+## Optional native web search for Pi
+
+Hub operators can enable [Zhipu Web Search in Chat](https://docs.bigmodel.cn/cn/guide/tools/web-search) for an exact, platform-funded OpenAI-compatible route. Set `ZHIPU_WEB_SEARCH_MODELS` to a JSON array of provider ID and upstream model ID pairs, for example `[["provider-id","model-id"]]`, then restart Hub. The default is an empty list. Enable only routes whose Chat Completions API accepts the Zhipu web search tool and returns structured `web_search` records. Search and model calls can incur charges.
+
+The desktop sends a short public query to the selected route with its existing Pi ticket. Hub rechecks the route at dispatch. Private local models and personal credentials are excluded. When the provider returns no usable source records, the desktop can fall back to Browser Use if permitted.
 
 ## Changing account email settings
 
@@ -226,6 +230,13 @@ Recovery files are bounded to three times the configured outbox byte budget, inc
 encoding overhead. Archive failures retain the original packets and emit a diagnostic;
 unrelated Hub delivery and collection continue subject to actual outbox capacity.
 Keep these recovery files private and retain them until their contents have been reviewed.
+
+When Hub returns `DELIVERY_FORBIDDEN` for an attempted stream head, Runner saves a retry
+delay of 5 seconds, 30 seconds, 5 minutes, 30 minutes, then 1 hour per further rejection.
+The delay survives reconnects and restarts. Later events in the stream wait for the head.
+Other streams remain eligible for delivery. Retained packets count toward the original
+outbox limits, and a matching ACK can still clear the head during the delay.
+
 Run `python3 -m unittest test_runner_event_scope test_runner_event_delivery` to verify
 routing, restart recovery, interrupted archive writes, and Hub delivery preservation.
 
@@ -623,7 +634,7 @@ When posting usage to `POST /api/v1/usage/events`, omit `occurredAt` to use the 
 
 Omitting `sourceType` selects `chat`. Supported categories are `chat`, `task`, `workflow`, `automation` and `system`. Use the lowercase names as shown. Task and workflow reports require a task the device owns or its account is assigned. Invalid categories return HTTP 422. Each event receipt includes the cumulative stored counters and a `status` of `created`, `updated` (a counter increased), or `duplicate` (no counter increased).
 
-For chat usage, supply the local session ID in `sourceId` or `conversationId`. If both are present, they must match. A receipt keeps its original session on retries. Conflicting references return HTTP 422 for the batch. A report containing only an idempotency key can still count toward usage. Receipts and usage details expose the session ID with `sourceVerification: "verified"` when the Hub conversation directory matches the account, device and session. Until then they return empty IDs and `"unverified"`. Usage reported before conversation sync becomes attributable on the next read.
+For chat usage, supply the local session ID in `sourceId` or `conversationId`. If both are present, they must match. A receipt keeps its original session on retries. Conflicting references return HTTP 422 for the batch. A report containing only an idempotency key can still count toward usage. Receipts and usage details expose the session ID with `sourceVerification: "verified"` when the Hub conversation directory matches the account, device and session. Otherwise they return empty IDs and `"unverified"`. Only existing matching records can verify local sessions. Usage reporting does not upload chat history.
 
 - A new installation can connect before sign-in. The Hub saves its device ID and key digest after the employee signs in or an administrator pairs the device. Trusted devices renew their short-lived sessions with `POST /api/v1/clients/enroll`. Existing pre-v1 clients can use compatibility mode with an established credential. A fresh pre-v1 installation needs the current desktop client.
 - To pair a device, the employee copies a pairing code from the sign-in screen or Account Security and gives it directly to the administrator. In the device fleet, choose **Pair device**, select the employee and paste the code within ten minutes. The employee can then select **Retry connection** on the desktop. The Hub also requires a fresh code when activating a pending device or changing its owner. Reset a revoked device before requesting a new code.
@@ -634,7 +645,9 @@ For chat usage, supply the local session ID in `sourceId` or `conversationId`. I
 
 Disabling an account invalidates its existing device sessions and AI/tool tickets, returns devices to pending sign-in, and closes their event, terminal and Runner channels. Device keys, configuration and historical ownership are retained. Another active account can sign in on the same device; re-enabling the original account requires a new sign-in and never restores old sessions. Explicit administrator device bans remain revoked and block every account. Devices already revoked by older account-disable behavior require an administrator to review and activate them; account re-enablement does not automatically lift device bans.
 
-PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. The old branch route returns HTTP 410. A user can still explicitly hand a conversation to a cloud environment. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
+PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. On the original device, the owner can explicitly branch from a retained Hub transcript. Device-only content uses direct transfer or explicit cloud handoff. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
+
+After migration `0106_cloud_history_hide`, the owner can hide a finished direct cloud chat with `POST /api/v1/cloud-conversations/{taskId}/hide` and its current `ref`. The Hub keeps the task, execution history and outputs. Pending messages or approvals prevent hiding. Cloud directories and chat groups omit hidden chats across devices. Clients that support `supportsHistoryHide` request `GET /api/v1/cloud-execution-sync?includeHidden=true` to reconcile cached entries marked `hidden: true`.
 
 Legacy `personal-conversation-relay` lookup, creation and claim routes return HTTP 410. Compatibility polls return an empty result, including for requests prepared before upgrade. Authorized historical receipts can still be reconciled. When the original PC explicitly imports an old Hub archive, the server accepts a fixed receipt containing the identity, checksum and size.
 
@@ -683,6 +696,18 @@ The second command creates and tears down an isolated local PostgreSQL instance.
 
 See [release scope](../docs/release-scope.en.md) for distribution boundaries.
 
+## Desktop rollout and existing work scenarios
+
+Upgrade the Hub first. It rejects remote `set-skin` commands and the entire `config.patch` if it includes `character`, `theme`, `tube`, `_lastSkinId`, `_defaultLogoVersion` or `remind`. Personal settings still sync. Previously stored settings have no source marker and remain in place. New desktops use `GET /api/v1/team/inbox`. Keep the deprecated read-only `GET /api/v1/team` and `GET /api/v1/team/tasks` during rollout. They return only the permission flag and eligible member directory respectively.
+
+If a custom profile or scenario prevents department cleanup, use the following operations under `/api/v1/admin`. Nothing moves automatically. Both departments must be active, in your scope, in the same company and on the same side of the test data boundary.
+
+1. With `work.catalog.manage`, use `GET /positions?orgId=src&includeManaged=true` to see the department’s own profiles, including archived and test records. Default assignment lists still exclude these records. Send `PATCH /positions/{pid}` with `{"orgId":"dest"}` to move an active custom profile. Resolve name conflicts and any employee or scenario references that would lose access first.
+2. Scenario maintenance also requires `org.manage`. Use `GET /orgs/{oid}/scenario-references` to list local overrides, including disabled ones. Add `?positionId=p` to find managed scenarios in the company that reference this department's custom profile `p`.
+3. Use the scenario's current department in `POST /orgs/{oid}/scenario-references/move`. For example, `{"scenarioId":"legacy","targetOrgId":"dest","positionReplacements":{"p":"p2"}}` moves the row and replaces a reference. Omit the mapping to keep all references or keep the same department to replace references only. Check inheritance for both subtrees first. A disabled override can mask an ancestor's rule. The operation preserves the enabled flag and rejects conflicting keys or unavailable destination profiles. Check `profession.update` and `work_scenario.update` in the audit log.
+
+If a historical reference points to a missing profile or one in another company, only a super administrator can replace that reference in place. Use a profile available to the scenario's current department. This changes only the local reference.
+
 ## Non-Pi task continuation
 
 Codex, Codex Harness, OpenCode, DeepSeek Harness, Kimi and Qwen use a Runner-owned task controller when goal mode is selected or a desktop message explicitly requests continuous completion. Pi's existing controller is unchanged. Ordinary questions and instructions without this request keep their existing turn behavior.
@@ -717,11 +742,13 @@ Codex Harness, Qwen, Kimi and DeepSeek Harness use private state directories und
 
 `python3 -m unittest test_acp_home_isolation` checks real file collisions, injected permission failures, and Runner admission through a real subprocess/ACP bridge with a synthetic vendor. It verifies that failed preparation launches no executor and that a repaired directory permits execution. This does not establish real-provider or native-platform acceptance.
 
-## ACP file and Kimi question contracts
+## ACP file and question contracts
 
 ACP `fs/read_text_file` returns the complete UTF-8 file when `limit` is omitted, preserving line endings. Explicit positive `line`/`limit` values select a range. Files over the 4 MB host limit fail explicitly; the bridge never returns a silently truncated file that a native edit could write back.
 
-Kimi's `AskUserQuestion` permission fallback is presented as answer choices. The selected `optionId` travels through the desktop and Runner unchanged; full access still waits for a human answer, and cancelling does not grant or deny subsequent tool operations. This fallback retains Kimi's first-question, single-choice behavior; the client does not advertise elicitation forms. A managed Kimi model explicitly marked `localOnly: true` may omit its API key: the launch environment receives a fixed non-secret placeholder required by Kimi, without changing saved credentials or remote-model validation.
+Runner forwards structured `AskUserQuestion` choices through `native.question`. Kimi retains its first-question, single-choice fallback. Other ACP adapters must send a `session/request_permission` for the active session with a tool call ID, plain-text question and at least two distinct, named `allow_once` answers. The bridge excludes tool operations and approval options. Requests to run the same-named tool still follow the ordinary permission policy. Support depends on the adapter sending this envelope. The bridge does not enable additional native tools or advertise elicitation forms.
+
+Even full access waits for a human answer. The desktop and Runner return the selected `optionId` unchanged. Answering or cancelling leaves grants and denials untouched. A managed Kimi model explicitly marked `localOnly: true` may omit its API key. The launch environment receives a fixed non-secret placeholder required by Kimi, without changing saved credentials or remote-model validation.
 
 Offline regressions run with `python3 -m smoke.smoke_acp_runtime`, `python3 -m smoke.smoke_access_policy`, and `python3 -m unittest tests.test_cli_runtime_compatibility`. They cover whole-file edit/append, question selection/cancellation and local model environment construction. Real Kimi Code 2.6.2 was also checked against a loopback model fixture; this verifies the native ACP behavior, not acceptance by an external model provider.
 

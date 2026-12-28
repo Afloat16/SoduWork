@@ -40,7 +40,6 @@ services:
       DEVICE_AUTH_COMPAT: "false"
       DB_MIGRATION_MODE: auto
       HUB_LOCAL_EXECUTION_ENABLED: "false"
-      REPORT_AUTO: "false"
       REPOSITORY_SYNC_INTERVAL_SECONDS: "0"
       LIBRARY_STORAGE_BACKEND: local
       ARTIFACT_STAGING_DIR: ${ARTIFACT_STAGING_DIR:-/srv/app/hub-backend/uploads/.ingest}

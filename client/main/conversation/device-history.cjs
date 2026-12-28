@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const native = require('./device-history-native.cjs');
 const archive = require('./device-artifact-archive.cjs');
+const piArtifacts = require('./pi-history-artifacts.cjs');
 const { hasUnresolvedTools } = require('./tool-terminal-receipts.cjs');
 const { withTranscript, incompleteReason } = require('./conversation-body.cjs');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
@@ -49,8 +50,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
   const indexedMessages = new WeakMap();
   let background = Promise.resolve();
   const scheduled = new Set();
-  function artifactsChanged(id, previous, latest) {
-    if (!isDeepStrictEqual(previous, latest)) onArtifactsChanged(id);
+  function artifactsChanged(id, previous, latest, restored = false) {
+    if (!isDeepStrictEqual(previous, latest)) onArtifactsChanged(id, restored);
   }
   function readGuard(row, verify, capturingTurn = false) {
     const check = guard(row, capturingTurn); let evidence = row;
@@ -88,7 +89,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (localArtifactHistory?.archive) {
       localArtifactHistory = await archive.rebind(app.getPath('userData'), row.id, localArtifactHistory, current);
       if (!received) localArtifactHistory = await require('./artifact-versions.cjs')
-        .pinLegacyDeliveries(app.getPath('userData'), row.id, localArtifactHistory, current);
+        .pinLegacyDeliveries(app.getPath('userData'), row.id, localArtifactHistory, current, data.snapshot);
     }
     if (localArtifactHistory?.archive?.pendingFiles?.length) {
       try {
@@ -103,6 +104,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (images) localArtifactHistory = await recoverImages(row, data, localArtifactHistory, check, createdOriginals);
     current();
     if (localArtifactHistory === data.localArtifactHistory) return data;
+    if (data.deferredHistoryImages) {
+      const complete = await store.deviceHistory(row.id);
+      current();
+      if (!complete || complete.digest !== data.digest) throw historyChanged();
+      data = complete;
+    }
     const { digest: oldDigest, savedAt, ...body } = data;
     const updated = { ...body, localArtifactHistory };
     let result;
@@ -246,12 +253,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi } = {}, priorBody) {
+  async function refresh(id, { verify, journal, rejectedPlugins, pendingPlugins, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi, liveHandle } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     // A desktop preview may return an incomplete prefix. Never share that job
     // with callers reading a complete native history for export or transfer.
-    const key = verify || checkSource || journal || allowOversizedPrefix || !updateCatalog || idlePi ? Symbol(id) : id;
+    const key = verify || checkSource || journal || rejectedPlugins?.size || pendingPlugins?.size || allowOversizedPrefix || !updateCatalog || idlePi || liveHandle ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -282,12 +289,21 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const expected = { expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '',
         expectedHistoryDigest: previous?.digest ?? null };
       let data;
+      // A provider stop can precede a hidden continuation or a Runner repair.
+      // Remember if this read crossed a live turn, even if it settles during I/O.
+      const running = () => {
+        const handle = liveHandle || session?.findBySessionId?.(row.id);
+        return Boolean(handle?.inFlight?.() || handle?.adapterId !== 'pi' && handle?.snapshot?.()?.execution?.running);
+      };
+      let crossedTurn = running();
+      const isRunning = () => (crossedTurn ||= running());
       const piRecovery = require('./unstarted-pi-recovery.cjs');
       const frozenPi = piRecovery.applies(manifest) && !row.deviceTransferId && !previous?.imported
         ? piRecovery.frozen(manifest, previous) : undefined;
       const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
         data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi, idlePi,
+          isRunning,
           previousBusyRunnerIds: previous?.localBusyRunnerIds,
           expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
@@ -342,10 +358,19 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       expected.expectedHistoryDigest = previous?.digest ?? null;
       if (frozenPi?.length) data.localFrozenPiSources = frozenPi;
       if (previous?.localPiOriginReviewed) data.localPiOriginReviewed = previous.localPiOriginReviewed;
-      const original = !data.localPiOriginReviewed && !previous?.imported && !row.deviceTransferId &&
+      const original = (!data.localPiOriginReviewed || piArtifacts.needsHtmlUpgrade(previous)) && !previous?.imported && !row.deviceTransferId &&
         !check.evidence().historyProtection && native.retiredPiOrigin(manifest) && allowsArtifacts(check.evidence())
         ? await native.originalPiJournal({ app, session, row, record: manifest, guard: check, previousSources: previous?.coverage?.sources }) : null;
-      const workspace = data.localWorkspace, nativeJournal = data.localJournal;
+      // A passive checkpoint's fileChanges may still describe the previous
+      // run. Keep verified pending writes, but leave the directory scan and
+      // final journal to captureTurn or a settled replay (including restart).
+      if (isRunning() && !previous?.imported && !row.deviceTransferId && !data.historyProtection) {
+        data.localArtifactsPending = true;
+        journal = undefined;
+      }
+      const workspace = data.localArtifactsPending ? undefined : data.localWorkspace, nativeJournal = data.localJournal;
+      const pages = [...(original?.localHtml || []), ...(data.localHtml || [])];
+      delete data.localHtml;
       delete data.localWorkspace;
       delete data.localJournal;
       const priorCursors = new Map((previous?.coverage?.sources || []).filter(source => source.adapterId !== 'pi')
@@ -375,7 +400,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         // local turn can contribute only its verified on-disk change receipts.
         // The terminal callback owns collection in a managed delivery directory.
         // A passive replay must not attribute unrelated project changes to it.
-        const collected = row.deliveryWorkspaceKey ? prior : await require('./device-history-artifacts.cjs').capture({ row, previous: prior,
+        const collected = row.deliveryWorkspaceKey ? prior : await require('./device-history-artifacts.cjs').capture({ row, previous: prior, rejectedPlugins, pendingPlugins,
           journal: journal || (!receivingTurn && nativeJournal), nativePiEvidence: !receivingTurn && !journal && Boolean(nativeJournal),
           ...(!receivingTurn ? { workspace, workRoot: workspace ? workRoot?.() : null, retained: manifest?.artifactHistory } : {}) });
         const artifacts = archive.retain(prior, collected);
@@ -429,6 +454,15 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       if (images) data.localArtifactHistory = images;
       let saved;
       try {
+        if (pages.length && !row.deviceTransferId && !manifest?.deviceTransferId && !data.imported && !data.historyProtection &&
+            !check.evidence().historyProtection && !manifest?.deviceShared && allowsArtifacts(check.evidence())) {
+          for (const page of pages) {
+            try {
+              data.localArtifactHistory = await piArtifacts.recoverPage(app.getPath('userData'), row,
+                data.localArtifactHistory, page, check, createdOriginals);
+            } catch (error) { check(); if (error.historyAccessFailure) throw error; }
+          }
+        }
         check();
         saved = await store.saveDeviceHistory(row.id, data, expected);
       } finally {
@@ -439,7 +473,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       if (!saved.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
       indexedMessages.set(data.snapshot.messages, saved.digest);
       data = { ...data, digest: saved.digest };
-      if (original && !data.historyProtection && allowsArtifacts(check.evidence())) {
+      if (original && !data.localPiOriginReviewed && !data.historyProtection && allowsArtifacts(check.evidence())) {
         try { data = await saveOriginalPi(row, data, original, check); }
         catch (error) {
           // The current transcript was already committed. A temporarily
@@ -463,7 +497,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         } catch { /* A missing or contended legacy binding does not prevent reading the conversation. */ }
       }
       if (hasUnresolvedTools(previous) && !hasUnresolvedTools(data)) onToolsSettled(row.id);
-      artifactsChanged(row.id, previous?.localArtifactHistory, data.localArtifactHistory);
+      artifactsChanged(row.id, previous?.localArtifactHistory, data.localArtifactHistory, createdOriginals.length > 0);
       return data;
     })().finally(() => {
       pending.delete(key);
@@ -487,7 +521,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (retry) retry.check(row);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
-    const priorBody = await store.deviceHistory(row.id);
+    const priorBody = await store.deviceHistory(row.id, { preview: options.previewImages === true });
     check(priorBody?.historyProtection ? { historyProtection: priorBody.historyProtection } : undefined);
     let data = priorBody;
     if (data?.snapshot?.messages && data.digest) indexedMessages.set(data.snapshot.messages, data.digest);
@@ -528,8 +562,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       ? require('./runtime-segments').read(app, row.id) : null;
     // Recheck old Pi receipts once: a complete dialogue can still have frozen
     // an intermediate write before the turn's final shell appends.
+    const pendingArtifacts = checkLocalArtifacts && data?.localArtifactsPending;
     const legacyPi = checkLocalArtifacts &&
-      (!row.deliveryWorkspaceKey && data?.coverage?.sources?.some(source => source.id === row.id &&
+      (piArtifacts.needsHtmlUpgrade(data) || piArtifacts.needsContinuationRepair(data, row.id) ||
+      !row.deliveryWorkspaceKey && data?.coverage?.sources?.some(source => source.id === row.id &&
         source.adapterId === 'pi' && !(source.artifactEvidenceVersion >= 3)) ||
         !data?.localPiOriginReviewed && native.retiredPiOrigin(manifest));
     const legacyRunner = local && !shared && data?.coverage?.sources?.some(source =>
@@ -544,12 +580,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     // the SQLite checkpoint. Recheck outstanding evidence before enabling a new turn.
     const verifyReceipts = continuationPreview && (hasUnresolvedTools(data) || data?.localBusyRunnerIds?.length);
     const localDisplay = preferRecorded && !shared && !verify && dialogue.length > 0 &&
-      !verifyTail && !legacyPi && !legacyRunner && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
+      !verifyTail && !pendingArtifacts && !legacyPi && !legacyRunner && (!continuationPreview || recorded?.coverage?.complete && !verifyReceipts);
     // A dormant source certifies absence only at the time of its probe. It
     // cannot stand in for an independently archived turn on a later resume.
     const hadDormantSegment = data?.coverage?.sources?.some(source => source.dormant);
     let refreshed = false;
-    if (!onlyUpgrade && !localDisplay && (update || legacyPi || legacyRunner || !data || !data.coverage?.complete ||
+    if (!onlyUpgrade && !localDisplay && (update || pendingArtifacts || legacyPi || legacyRunner || !data || !data.coverage?.complete ||
         verifyReceipts || hadDormantSegment || transcriptError)) {
       try {
         // Continuation and export must sample admission after the user's request.
@@ -559,7 +595,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           checkSource: retry?.check,
           idlePi: continuationPreview && manifest?.active?.adapterId === 'pi' && manifest.active.started === false
             ? session.findBySessionId?.(row.id) : options.idlePi,
-        }, priorBody);
+        }, priorBody?.deferredHistoryImages ? undefined : priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
@@ -631,7 +667,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           await archive.retire(profile, row.id, prior.archive, updated.archive, !!result?.ok).catch(() => {});
         }
         if (!result.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
-        data = { ...data, localArtifactHistory: updated, digest: result.digest };
+        const snapshot = data.deferredHistoryImages ? { ...data.snapshot,
+          tools: data.snapshot.tools.map(tool => tool?.detailsDeferred && tool.detailVersion === oldDigest
+            ? { ...tool, detailVersion: result.digest } : tool) } : data.snapshot;
+        data = { ...data, snapshot, localArtifactHistory: updated, digest: result.digest };
         check();
         artifactsChanged(row.id, prior, updated);
       }

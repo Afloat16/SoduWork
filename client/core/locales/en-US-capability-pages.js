@@ -93,7 +93,6 @@
     "请先移除凭据或敏感文件，授权时再安全填写": "Remove credentials and sensitive files. Enter credentials during authorization.",
     "创建助手不可用，内容已保留，请重试": "Creation assistant unavailable. Your draft is safe. Try again.",
     "请先退出创建再切换对话模式": "Exit creation before switching chat modes.",
-    "将完整技能包提交至当前 Hub 预检，确认后安装并启用": "Submit the entire skill package to this Hub for validation. Confirm to install and enable it.",
     "成果已变化，请重新打开最新草稿": "The result changed. Open the latest draft.",
     "请另开普通对话进行创建。": "Open a separate regular chat to start creating.",
     "创建助手已变化，请确认后重新发送。": "The creation assistant changed. Check it and send again.",

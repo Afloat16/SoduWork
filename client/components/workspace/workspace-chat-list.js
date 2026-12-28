@@ -38,13 +38,6 @@
     const legacy = String(row.adapterId || row.runtime || '').toLowerCase();
     return harnessName(legacy) ? [legacy] : [];
   }
-  function harnessIcon(id) {
-    // Sidebar details are already in the row's accessible name. Nested brand
-    // titles would otherwise restore a tooltip over the scrolling title.
-    if (global.AgentBrand?.html) return global.AgentBrand.html(id, { title: harnessName(id) }).replace(/ title="[^"]*"/g, '');
-    return '<span class="agent-brand" data-agent-brand="' + id + '"><svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path d="m12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10"/></svg></span>';
-  }
   function displayedHarnesses(row) {
     const ids = historyHarnesses(row);
     const selected = historicalHarnessId(row.draftAdapterId);
@@ -99,15 +92,24 @@
       // A page requested after completion can still read the preceding SQLite
       // snapshot. Compare activity from the same native run, not the page time.
       const terminal = presenceVersions.get(id);
-      const staleActive = row.localReplica && terminal?.settledAt > 0 && terminal.ref === row.ref &&
+      const matchesRun = item => item.ref ? item.ref === terminal.ref
+        : item.historyRunTag && item.historyRunTag === terminal.historyRunTag;
+      const sameRun = row.localReplica && terminal?.settledAt > 0 && matchesRun(row);
+      const staleActive = sameRun &&
         Number(row.at) <= terminal.settledAt && ['running', 'starting', 'waiting'].includes(ctx.chatState(row)) &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(current));
+      // An internal retry keeps the original submission time. A shorter
+      // transcript can still describe the failure before the recovered answer.
+      const staleFailure = sameRun && matchesRun(current) && ctx.chatState(current) === 'completed' &&
+        ctx.chatState(row) === 'failed' && Number(row.at) > 0 &&
+        (Number(row.at) < terminal.settledAt || (Number(row.at) === terminal.settledAt &&
+          Number.isInteger(row.count) && row.count < terminal.count));
       // A still-unused draft cannot gain usage from a trailing draft index.
       // Real execution clears workOnly and may introduce its first runtime.
       const staleDraftUsage = Array.isArray(current.usedHarnesses) && !current.usedHarnesses.length &&
         current.workOnly === true && row.workOnly === true && !row.live && !(row.count > 0) &&
         Array.isArray(row.usedHarnesses) && row.usedHarnesses.length > 0;
-      const preserve = newer || staleDraftUsage || staleActive;
+      const preserve = newer || staleDraftUsage || staleActive || staleFailure;
       // Durable indexing trails live presence. Execution provenance grows for
       // this identity even when a read starts after the event but before its write.
       // Never infer usage from an unexecuted runtime selection or another row.
@@ -123,7 +125,7 @@
   let localRows = [], localLoad = null, localReady = false, localNext = null, localRestart = false;
   let accountRows = [], accountLoadAppend = false, accountReady = false, accountNext = null;
   let localCatalog = null, localRecords = new Map(), localAliases = new Set();
-  let accountDisplayLinks = new Map();
+  let accountDisplayLinks = new Map(), displayed = new Map();
   const cloudCacheKeys = new Map();
   let localError = '', accountError = '', localSlow = false, accountSlow = false;
   let localLoadAppend = false;
@@ -287,18 +289,33 @@
   }
   const isLocalId = id => localAliases.has(String(id || ''));
   const canonicalLocalId = id => global.WorkspaceSidebarState?.localHistoryId(id) || '';
-  function cloudDisplaySource(id) {
-    for (const row of localRows) {
+  const noCloudSelection = () => false;
+  function cloudSelection(active = ctx.activeChatId) {
+    if (!active || ctx.active !== 'create') return noCloudSelection;
+    // Scope the lookup to this paint/selection. History, aliases and visibility
+    // can all change before the next one. The first visible local copy wins,
+    // even when a cloud row lists its aliases in a different order.
+    const sources = new Map(), matches = new Map();
+    for (let index = 0; index < localRows.length; index++) {
+      const row = localRows[index];
       const source = row.displayCloudSourceId;
       if (!source || !localVisible(row)) continue;
-      if (row.id === id || source === id || ctx.chatItems.some(item => item.id === id &&
-          item.cloud && !hiddenRow(item) && item.historyAliasIds?.includes(source))) return source;
+      if (!sources.has(source)) sources.set(source, index);
+      if (!matches.has(row.id)) matches.set(row.id, index);
+      if (!matches.has(source)) matches.set(source, index);
     }
-    return '';
-  }
-  function selectedCloudCache(id, active = ctx.activeChatId) {
-    const source = cloudDisplaySource(id);
-    return Boolean(source && source === cloudDisplaySource(active));
+    if (!sources.size) return noCloudSelection;
+    for (const item of ctx.chatItems) {
+      if (!item.cloud || !Array.isArray(item.historyAliasIds) || hiddenRow(item)) continue;
+      const id = item.id;
+      for (const alias of item.historyAliasIds) {
+        const rank = sources.get(alias);
+        if (rank !== undefined && rank < (matches.get(id) ?? Infinity)) matches.set(id, rank);
+      }
+    }
+    const sourceOf = id => localRows[matches.get(id)]?.displayCloudSourceId;
+    const selected = sourceOf(active);
+    return selected ? id => sourceOf(id) === selected : noCloudSelection;
   }
   function selectedChat(id, active = ctx.activeChatId) {
     if (!id || !active) return false;
@@ -327,7 +344,7 @@
       ...(Array.isArray(row?.aliasIds) ? row.aliasIds : [])].filter(Boolean).map(String))];
   }
   function hiddenRow(row) {
-    return rowIds(row).some(id => lifecycle.get(id)?.hidden);
+    return lifecycle.size > 0 && rowIds(row).some(id => lifecycle.get(id)?.hidden);
   }
   function activeConversationIds() {
     const ids = new Set(rowIds({ id: ctx.activeChatId }));
@@ -462,6 +479,7 @@
     nativeRefreshStarted = false; localRefreshPending = false; localError = '';
     ctx.chatNames?.clear();
     ctx.chatItems = retained.map(rememberChatName);
+    displayed.clear();
     if (!keepSelection) ctx.activeChatId = '';
     ctx.chatsLoading = !localReady && Boolean(historyOwner); accountError = '';
     closeChatMenu();
@@ -510,8 +528,9 @@
         localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); return;
       }
       nativeRefreshStarted = true;
-      void refreshLocalHistory({ refresh: true });
-      void refreshAccountHistory();
+      const initial = beginInitialHistory();
+      void refreshLocalHistory({ refresh: true, initial });
+      void refreshAccountHistory({ initial });
     }
   });
   global.addEventListener?.('beforeunload', () => {
@@ -716,7 +735,8 @@ function updateChatState(event) {
       const settled = row.live && row.ref && !row.cloud && !row.accountConversation &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
       presenceVersions.delete(canonical);
-      presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref, settledAt: settled ? Number(row.at) : 0 });
+      presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref,
+        historyRunTag: row.historyRunTag, settledAt: settled ? Number(row.at) : 0, count: row.count });
       if (presenceVersions.size > 1024) {
         const oldest = presenceVersions.keys().next().value;
         presenceFloor = Math.max(presenceFloor, presenceVersions.get(oldest).sequence);
@@ -866,7 +886,7 @@ function chatMenuItem(label, iconMarkup, className = '') {
 
 function bindTitleScroll(row, title, text) {
     let animation = null, frame = 0, active = false, hovered = false, distance = -1;
-    const motion = global.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let motion, observer;
     const position = () => {
       const transform = global.getComputedStyle(text).transform;
       return transform === 'none' ? 0 : new global.DOMMatrixReadOnly(transform).m41;
@@ -901,7 +921,6 @@ function bindTitleScroll(row, title, text) {
       if (next || from) move(from, -next, !next);
     }
     function schedule() { if (active && !frame) frame = global.requestAnimationFrame(measure); }
-    const observer = global.ResizeObserver ? new global.ResizeObserver(schedule) : null;
     function stop(immediate = false) {
       active = false; distance = -1;
       if (frame) global.cancelAnimationFrame(frame);
@@ -915,7 +934,9 @@ function bindTitleScroll(row, title, text) {
     function update() {
       const focused = row.contains(document.activeElement) && document.activeElement?.matches(':focus-visible');
       if (!hovered && !focused) { stop(); return; }
+      motion ??= global.matchMedia?.('(prefers-reduced-motion: reduce)');
       if (active || motion?.matches) return;
+      if (!observer && global.ResizeObserver) observer = new global.ResizeObserver(schedule);
       active = true; observer?.observe(title); observer?.observe(text);
       motion?.addEventListener('change', reduced); schedule();
     }
@@ -935,9 +956,7 @@ function _newChatRow() {
     const title = document.createElement('span'); title.className = 'ws-chat-title';
     const titleText = document.createElement('span'); titleText.className = 'ws-chat-title-text';
     title.appendChild(titleText);
-    const runtime = document.createElement('small');
-    runtime.className = 'ws-chat-runtime'; runtime.hidden = true;
-    b.append(dot, title, runtime);
+    b.append(dot, title);
     bindTitleScroll(row, title, titleText);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -946,8 +965,13 @@ function _newChatRow() {
       if (b.dataset.firstSend) { firstSends?.show(b.dataset.firstSend); return; }
       const id = b.dataset.chatId || '';
       if (id && global.WorkspaceHost) {
+        // Pooled buttons can outlive the account or represent a cloud alias.
+        // Recheck the exact local row rather than retaining its payload in DOM.
+        const local = historyOwner && historyOwner === accountOwner() && localRows.find(item => item.id === id);
+        const badge = local?.deviceHistory && local.historyBadge;
         global.WorkspaceHost.open('create', {
           tab: 'chat', chatId: id, chatTitle: title.textContent || '', taskSession: b.dataset.taskSession === '1',
+          ...(badge && badge.adapterId === local.adapterId ? { historyBadge: badge } : {}),
           ...sidebarProjectContext(b.dataset.sidebarChatId || id, b.closest?.('[data-project-id]')?.dataset.projectId),
         });
         return;
@@ -970,6 +994,29 @@ function _newChatRow() {
     more.setAttribute('aria-label', '会话操作'); more.setAttribute('aria-haspopup', 'menu');
     more.setAttribute('aria-expanded', 'false'); more.title = '会话操作';
     more.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>';
+    const actions = document.createElement('div'); actions.className = 'ws-chat-actions';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.className = 'ws-chat-more ws-first-send-discard'; discard.hidden = true;
+    discard.textContent = '×';
+    discard.addEventListener('click', e => {
+      e.stopPropagation();
+      void firstSends?.discard(b.dataset.firstSend, discard.dataset.attemptId);
+    });
+    actions.append(pin, more, discard);
+    row.append(b, actions);
+    more.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (ctx.openChatMenu?.row === row) { closeChatMenu(true); return; }
+      closeChatMenu();
+      const menu = row.querySelector('.ws-chat-menu') || createChatMenu(row, b, more);
+      showChatMenu(row, menu, more);
+    });
+    return row;
+  }
+
+  // Create the actions only for rows whose menu is actually used. Keep that
+  // row's controls across reopens so in-flight archive/delete guards survive.
+  function createChatMenu(row, b, more) {
     const menu = document.createElement('div');
     menu.className = 'ws-chat-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
     // Keep the row's styles and ownership, but escape sidebar overflow clipping.
@@ -1023,22 +1070,15 @@ function _newChatRow() {
       try { await archiveHistoryChat(id); }
       finally { archive.dataset.busy = ''; archive.disabled = false; }
     });
-    const actions = document.createElement('div'); actions.className = 'ws-chat-actions';
-    const discard = document.createElement('button');
-    discard.type = 'button'; discard.className = 'ws-chat-more ws-first-send-discard'; discard.hidden = true;
-    discard.textContent = '×';
-    discard.addEventListener('click', e => {
-      e.stopPropagation();
-      void firstSends?.discard(b.dataset.firstSend, discard.dataset.attemptId);
-    });
-    actions.append(pin, more, discard);
     menu.append(rename, move);
     global.LocalChatFork?.attach(menu, b, chatMenuItem, closeChatMenu);
     menu.append(archive, remove);
-    more.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (ctx.openChatMenu?.row === row) { closeChatMenu(true); return; }
-      closeChatMenu();
+    row.append(menu);
+    paintChatMenu(row, b._localeChat);
+    return menu;
+  }
+
+  function showChatMenu(row, menu, more) {
       row.classList.add('has-chat-menu'); menu.hidden = false; more.setAttribute('aria-expanded', 'true');
       menu.showPopover?.();
       const anchor = more.getBoundingClientRect();
@@ -1063,9 +1103,22 @@ function _newChatRow() {
         window.removeEventListener('resize', dismiss);
       } };
       menu.querySelector('[role="menuitem"]:not([hidden]):not(:disabled)')?.focus({ preventScroll: true });
-    });
-    row.append(b, actions, menu);
-    return row;
+  }
+
+  function runtimeLabel(names, draft) {
+    return (draft ? ctx.wsT('chat.harness.selected', '已选底座') + ' · ' : '') + names;
+  }
+
+  // Resolve the selected history entry even when its project is collapsed.
+  // An unexecuted composer selection must not change this conversation's marks.
+  function chatRuntimes() {
+    const id = ctx.activeChatId;
+    if (!id) return null;
+    const row = displayed.get(id) || ctx.chatItems.find(item => item.id === id) ||
+      ctx.chatItems.find(item => selectedChat(item.id, id) || item.historyAliasIds?.includes(id));
+    if (!row || hiddenRow(row) || hiddenDisplaySource(row)) return null;
+    const { ids, draft } = displayedHarnesses(row);
+    return { ids, label: runtimeLabel(ids.map(harnessName).join('、'), draft) };
   }
 
 function _paintChatLocale(button) {
@@ -1083,17 +1136,22 @@ function _paintChatLocale(button) {
     // the generic DOM adapter from interpreting the combined attribute text.
     button.setAttribute('data-user-attributes', 'title aria-label');
     const separator = global.SoduWorkI18n?.getLocale() === 'en-US' ? ', ' : '，';
-    const harnesses = (copy.draftHarness ? ctx.wsT('chat.harness.selected', '已选底座') + ' · ' : '') + copy.harnesses;
+    const harnesses = runtimeLabel(copy.harnesses, copy.draftHarness);
     button.setAttribute('aria-label', label + separator + status + (harnesses ? separator + harnesses : ''));
     // Long titles scroll within the row; retain details for screen readers
     // without a browser tooltip obscuring neighboring conversations.
     button.title = '';
-    button.querySelector('.ws-chat-runtime').title = '';
     const title = button.querySelector('.ws-chat-title-text') || button.querySelector('.ws-chat-title');
     if (title.textContent !== label) title.textContent = label;
   }
 
-function _paintChatRow(row, c, isPinned) {
+  function sameRow(previous, next) {
+    if (!previous || next.firstSend || next.pending) return false;
+    for (const key in next) if (previous[key] !== next[key]) return false;
+    return true;
+  }
+
+function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) {
     const id = String(c.id || '');
     const selected = ctx.active === 'create' && (c.forkId ? global.LocalChatFork.selected(c.forkId) :
       c.firstSend ? firstSends?.activeId === c.firstSend.intentId || selectedChat(c.firstSend.sessionId) :
@@ -1101,43 +1159,41 @@ function _paintChatRow(row, c, isPinned) {
     const state = ctx.chatState(c);
     const label = c.title || '未命名对话';
     const b = row.querySelector('.ws-chat');
+    const linked = Boolean(c.taskId || (Array.isArray(c.taskIds) && c.taskIds.length) ||
+      c.collaboration || c.mode === 'goal');
+    const canDelete = Boolean(id) && !c.pending &&
+      state !== 'starting' && state !== 'running' && state !== 'waiting';
+    const canFork = canDelete && !linked && !c.cached && !c.cloud && !c.offlineCloudCache &&
+      !c.workOnly && !c.importedHistory && !c.deviceTransferId && !c.accountProjection && !c.remoteProjection;
+    const { ids: harnesses, draft } = displayedHarnesses(c);
+    // Compare only rendered values. History rows can be updated in place, and
+    // retaining them here would keep their full payloads alive.
+    const view = { id, key: ctx._chatUiKey(c), slot: c.displaySlotId || id, isPinned, linked,
+      canDelete, canFork, pending: !!c.pending, forkId: c.forkId, title: c.title, state,
+      harnesses: harnesses.map(harnessName).join('、'), draftHarness: draft, firstSend: c.firstSend,
+      offlineCloudCache: c.offlineCloudCache, historyContentState: c.historyContentState };
+    if (sameRow(b._localeChat, view) && b.classList?.contains('is-active') === selected) return;
     const dot = b.querySelector('.st-chat');
-    const runtime = b.querySelector('.ws-chat-runtime');
     const pin = row.querySelector('.ws-chat-pin');
     const more = row.querySelector('.ws-chat-more');
-    const archive = row.querySelector('.ws-chat-archive');
-    const remove = row.querySelector('.ws-chat-delete');
     const menuOpen = ctx.openChatMenu?.row === row;
     row.className = 'ws-chat-row' + (isPinned ? ' is-pinned' : '') + (menuOpen ? ' has-chat-menu' : '');
-    row.dataset.chatKey = ctx._chatUiKey(c);
+    row.dataset.chatKey = view.key;
     b.className = 'ws-task ws-chat is-' + state + (c.pending ? ' is-pending' : '') +
       (selected ? ' is-active' : '');
     if (c.forkId) b.dataset.forkId = c.forkId;
     else delete b.dataset.forkId;
     b.dataset.chatId = id; b.dataset.firstSend = c.firstSend?.intentId || ''; b.disabled = !id && !c.firstSend && !c.forkId;
     b.dataset.firstSendSession = c.firstSend?.sessionId || '';
-    b.dataset.sidebarChatId = c.displaySlotId || id;
+    b.dataset.sidebarChatId = view.slot;
     b.setAttribute('aria-current', selected ? 'page' : 'false');
-    const { ids: harnesses, draft } = displayedHarnesses(c);
-    const runtimeName = harnesses.map(harnessName).join('、');
-    b._localeChat = { title: c.title, state, harnesses: runtimeName, firstSend: c.firstSend,
-      draftHarness: draft, offlineCloudCache: c.offlineCloudCache, historyContentState: c.historyContentState };
+    b._localeChat = view;
     _paintChatLocale(b);
     dot.className = 'st-chat st-chat-' + state;
     /* A local collaboration cache is presentation state, not proof that this
        history entry is a task session. It can outlive a task or be keyed by a
        temporary id, so ordinary chats must not be routed through openTask. */
-    const linked = Boolean(c.taskId || (Array.isArray(c.taskIds) && c.taskIds.length) ||
-      c.collaboration || c.mode === 'goal');
     b.dataset.taskSession = linked ? '1' : '0';
-    runtime.hidden = !harnesses.length;
-    const markup = harnesses.map(harnessIcon).join('');
-    if (runtime._harnessMarkup !== markup) {
-      runtime.innerHTML = markup;
-      runtime._harnessMarkup = markup;
-    }
-    runtime.setAttribute('aria-hidden', 'true');
-    runtime.setAttribute('data-user-attributes', 'title');
     pin.title = isPinned ? '取消置顶' : '置顶聊天';
     pin.hidden = Boolean(c.firstSend || c.forkId);
     pin.setAttribute('aria-label', pin.title);
@@ -1155,12 +1211,19 @@ function _paintChatRow(row, c, isPinned) {
       more.setAttribute('aria-label', '会话操作：' + label);
       more.setAttribute('aria-expanded', String(menuOpen));
     }
-    /* Allow deletion of Pi archives and Runner records except active conversations; IPC enforces the same restriction. */
-    const canDelete = Boolean(id) && !c.pending &&
-      state !== 'starting' && state !== 'running' && state !== 'waiting';
+    paintChatMenu(row, view);
+    ctx.sidebarProjects?.enhanceRow(row, c);
+  }
+
+  function paintChatMenu(row, { id, pending, title, canDelete, canFork }) {
+    const archive = row.querySelector('.ws-chat-archive');
+    if (!archive) return;
+    const label = title || '未命名对话';
+    const remove = row.querySelector('.ws-chat-delete');
+    const move = row.querySelector('.ws-chat-move');
+    if (move) move.disabled = !id || pending;
     const fork = row.querySelector('.ws-fork-trigger');
-    if (fork) fork.hidden = !canDelete || linked || c.cached || c.cloud || c.offlineCloudCache ||
-      c.workOnly || c.importedHistory || c.deviceTransferId || c.accountProjection || c.remoteProjection;
+    if (fork) fork.hidden = !canFork;
     archive.hidden = !canDelete;
     archive.title = '归档此会话';
     archive.setAttribute('aria-label', '归档“' + label + '”');
@@ -1172,10 +1235,12 @@ function _paintChatRow(row, c, isPinned) {
     remove.disabled = !canDelete;
     remove.title = '删除聊天';
     remove.setAttribute('aria-label', '删除“' + label + '”');
-    ctx.sidebarProjects?.enhanceRow(row, c);
   }
 
 function _syncChatList(target, items, isPinned, pool, emptyText) {
+    // Index only automatic lists with ordinary rows. Pending and fork entries
+    // have their own insertion rules and need a full render after a send.
+    const indexSends = pool.sendRows && !items.some(item => item.pending || item.firstSend || item.forkId);
     // Replacing an empty drop target during history refresh cancels native drops.
     if (items.length || !emptyText) target.querySelectorAll('.ws-list-empty').forEach((node) => node.remove());
     const wanted = new Set();
@@ -1184,8 +1249,9 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
       if (!key) return;
       wanted.add(key);
       /* A conversation may appear in pinned and project sections. Reuse each pooled node once and create additional rows for other placements. */
-      const row = (pool.get(key) || []).shift() || _newChatRow();
-      _paintChatRow(row, item, isPinned);
+      const row = pool.rows.get(key)?.shift() || _newChatRow();
+      _paintChatRow(row, item, isPinned, pool.selectedCloudCache);
+      if (indexSends) pool.sendRows.set(item.displaySlotId || item.id, row);
       const current = target.children[index];
       if (current !== row) target.insertBefore(row, current || null);
     });
@@ -1203,6 +1269,23 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
   function displayRows(items, available = items, placed = new Set()) {
     // These associations come from the authenticated main-process index. They
     // affect painting only: account actions and device lifecycle IDs stay separate.
+    // Index the repeated identity lookups once per paint. The sidebar can contain
+    // thousands of local copies and each one may point at a cloud alias. Keeping
+    // the first match preserves Array.find semantics while avoiding a full scan
+    // of the available rows and chat history for every copy.
+    const availableById = new Map(), availableVisibleById = new Map();
+    for (const row of available) {
+      if (!availableById.has(row.id)) availableById.set(row.id, row);
+      if (!hiddenRow(row) && !availableVisibleById.has(row.id)) availableVisibleById.set(row.id, row);
+    }
+    const remoteByIdOrAlias = new Map();
+    for (const row of ctx.chatItems) {
+      if (!row.cloud || row.archived || row.deleted || hiddenRow(row)) continue;
+      if (!remoteByIdOrAlias.has(row.id)) remoteByIdOrAlias.set(row.id, row);
+      for (const alias of Array.isArray(row.historyAliasIds) ? row.historyAliasIds : []) {
+        if (!remoteByIdOrAlias.has(alias)) remoteByIdOrAlias.set(alias, row);
+      }
+    }
     const native = new Map(available.filter(row => !hiddenRow(row) && localVisible(row))
       .map(row => [canonicalLocalId(row.id), row]));
     const representatives = new Map(native), replacedNative = new Set();
@@ -1231,11 +1314,10 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
     for (const copy of localRows) {
       const source = copy.displayCloudSourceId;
       if (!source || !localVisible(copy) || hiddenRow(copy)) continue;
-      const cached = available.find(row => row.id === copy.id);
+      const cached = availableById.get(copy.id);
       if (!cached) continue;
-      const remote = ctx.chatItems.find(row => row.cloud && !row.archived && !row.deleted && !hiddenRow(row) &&
-        (row.id === source || row.historyAliasIds?.includes(source)));
-      const original = available.find(row => row.id === (remote?.id || source) && !hiddenRow(row));
+      const remote = remoteByIdOrAlias.get(source);
+      const original = availableVisibleById.get(remote?.id || source);
       const slot = original && (!placed.has(copy.id) || placed.has(original.id)) ? original : cached;
       if (!cloudCacheKeys.has(source)) cloudCacheKeys.set(source, remote ? ctx._chatUiKey(remote) : 'chat:' + source);
       // Keep storage, selection targets and lifecycle IDs intact. Only the
@@ -1260,19 +1342,19 @@ function renderChats() {
     const pins = pinnedIds();
     const scroller = ctx.root.querySelector('#wsSideScroll');
     const scrollTop = scroller.scrollTop;
-    const pool = new Map([...ctx.root.querySelectorAll('.ws-chat-row')]
-      .reduce((acc, row) => {                                  /* Pool every row for a shared key so duplicate placements do not leave orphaned nodes. */
-        const key = String(row.dataset.chatKey || '');
-        if (!key) return acc;
-        const list = acc.get(key);
-        if (list) list.push(row); else acc.set(key, [row]);
-        return acc;
-      }, new Map()));
+    const pool = { rows: new Map(), selectedCloudCache: cloudSelection() };
+    for (const row of ctx.root.querySelectorAll('.ws-chat-row')) {
+      const key = String(row.dataset.chatKey || '');
+      if (!key) continue;
+      const rows = pool.rows.get(key);
+      if (rows) rows.push(row); else pool.rows.set(key, [row]);
+    }
     const groups = ctx.sidebarProjects?.partition(list);
     const available = groups ? [...groups.pinned, ...groups.recent, ...(groups.projects || []).flatMap(project => project.items)] : list;
     const placed = new Set(groups ? [...groups.pinned, ...(groups.projects || []).flatMap(project => project.items)]
       .map(item => item.id) : pins);
-    const displayed = new Map(displayRows(available, available, placed).map(item => [item.displaySlotId || item.id, item]));
+    // This also includes saved pins and project entries outside the current history page.
+    displayed = new Map(displayRows(available, available, placed).map(item => [item.displaySlotId || item.id, item]));
     const visible = items => items.filter(item => !hiddenRow(item)).flatMap(item => displayed.has(item.id) ? [displayed.get(item.id)] : []);
     const pinned = visible(groups ? groups.pinned : list.filter((item) => pins.has(String(item.id || ''))));
     const recent = visible(groups ? groups.recent : list.filter((item) => !pins.has(String(item.id || ''))));
@@ -1288,7 +1370,8 @@ function renderChats() {
     pinnedBox.classList.toggle('is-empty', !pinned.length);
     ctx.root.querySelector('#wsChatsBox').classList.toggle('is-empty', !recent.length);
     _syncChatList(ctx.pinnedChats, pinned, true, pool);
-    _syncChatList(ctx.chats, recent, false, pool);
+    const automaticPool = { ...pool, sendRows: groups?.sendRows };
+    _syncChatList(ctx.chats, recent, false, groups?.manualOrder?.recent ? pool : automaticPool);
     if (supportsLocalHistory() || localError || accountError || localSlow || accountSlow || accountNext) {
       let accountStatus = ctx.root.querySelector('#wsAccountHistoryStatus');
       if (!accountStatus) {
@@ -1338,12 +1421,14 @@ function renderChats() {
     }
     for (const project of groups?.projects || []) {
       const items = projects.get(project.id);
-      _syncChatList(project.target, ctx.sidebarProjects.previewItems(project, items), false, pool, '拖入会话，开始整理');
+      const rows = groups.manualOrder?.projects?.[project.id] ? pool : automaticPool;
+      _syncChatList(project.target, ctx.sidebarProjects.previewItems(project, items), false, rows, '拖入会话，开始整理');
     }
     if (!recent.length && initialHistoryLoading()) ctx._historyLoading?.(ctx.chats, historyText('workspace.history.loading', '正在加载聊天…'));
     else if (!recent.length && !localError && !accountError) ctx._empty(ctx.chats, list.length ? '没有更多聊天' : '还没有聊天');
     if (ctx.openChatMenu && !ctx.openChatMenu.row?.isConnected) closeChatMenu();
     scroller.scrollTop = scrollTop;
+    global.ChatChrome?.refreshRuntimes?.();
   }
 function subscribeConversationPresence() {
     syncHistoryOwner();
@@ -1430,10 +1515,12 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
       ctx.renderChats();
       return false;
     }).finally(() => {
-      if (ctx.historyLoad !== job) return;
+      // A lifecycle row can invalidate the load slot while applying this very
+      // response. Only a newer request or owner should skip its completion.
+      if (requestId !== accountRequestId || epoch !== historyEpoch) return;
       ctx.historyLoad = null;
       clearSlowTimer('account'); accountSlow = false; accountLoadAppend = false;
-      if (initial) settleInitialHistory('account', epoch);
+      settleInitialHistory('account', epoch);
       ctx.renderChats();
       // Local indexing can finish after the account snapshot was prepared.
       // Recheck its display associations once, without racing a newer account.
@@ -1574,6 +1661,13 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     const remote = refreshAccountHistory({ initial });
     return local ? Promise.all([local, remote]).then(values => values.some(Boolean)) : remote;
   }
+  function accountHistoryLimit(current, item) {
+    // Reserve the fetched window while drafts are pending. On a first-page
+    // refresh let reconciliation expire missing rows using its usual grace period.
+    const drafts = current.filter(row => row.pending).length + (item?.pending ? 1 : 0);
+    return Math.max(ctx.MAX_CHAT_ITEMS, current.length, accountRows.length + drafts);
+  }
+
   /* Insert an optimistic row on the first message, then replace it by title and time once Pi's archive index is available. */
   function setChats(items) {
     if (historyViewReady) ctx.chatsLoading = false;
@@ -1583,10 +1677,12 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     items = (items || []).map(rememberChatName);
     if (localReady) {
       const currentLocal = ctx.chatItems.filter(row => isLocalId(row.id)), incomingLocal = items.filter(row => isLocalId(row.id));
+      const currentAccount = ctx.chatItems.filter(row => !isLocalId(row.id));
       const limit = Math.max(1, new Set([...currentLocal, ...incomingLocal].map(row => row.id)).size);
       ctx.chatItems = [...ctx._reconcileChats(currentLocal, incomingLocal, Date.now(), { limit, canonicalId: canonicalLocalId }),
-        ...ctx._reconcileChats(ctx.chatItems.filter(row => !isLocalId(row.id)), items.filter(row => !isLocalId(row.id)), Date.now())];
-    } else ctx.chatItems = ctx._reconcileChats(ctx.chatItems, items, Date.now());
+        ...ctx._reconcileChats(currentAccount, items.filter(row => !isLocalId(row.id)), Date.now(),
+          { limit: accountHistoryLimit(currentAccount) })];
+    } else ctx.chatItems = ctx._reconcileChats(ctx.chatItems, items, Date.now(), { limit: accountHistoryLimit(ctx.chatItems) });
     renderChats();
   }
 
@@ -1595,11 +1691,18 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     if (needsHistoryConfirmation(item)) { void refreshConversationHistory(); return; }
     const local = localReady && isLocalId(item.id);
     const current = localReady ? ctx.chatItems.filter(row => isLocalId(row.id) === local) : ctx.chatItems;
-    const options = { deferUnconfirmedCloudTasks: true, ...(local ? { limit: Math.max(1, current.length + 1), canonicalId: canonicalLocalId } : {}) };
+    const options = { deferUnconfirmedCloudTasks: true, ...(local
+      ? { limit: Math.max(1, current.length + 1), canonicalId: canonicalLocalId }
+      : { limit: accountHistoryLimit(current, item) }) };
     const next = ctx._upsertChatItems(current, rememberChatName(item), options);
     if (next === null) {
       void refreshConversationHistory();
       return;
+    }
+    if (!local && accountReady) {
+      // Later pages reuse the first page. Do not replay its stale live state.
+      const index = accountRows.findIndex(row => row.id === item.id);
+      if (index >= 0) accountRows[index] = { ...accountRows[index], ...item };
     }
     if (!localReady) ctx.chatItems = next;
     else if (local) ctx.chatItems = [...next, ...ctx.chatItems.filter(row => !isLocalId(row.id))];
@@ -1620,18 +1723,20 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     const next = String(id || '');
     if (ctx.activeChatId === next) return;
     ctx.activeChatId = next;
+    global.ChatChrome?.refreshRuntimes?.();
     global.WorkspaceNavigation?.chatChanged(next);
+    const selectedCloudCache = cloudSelection(next);
     for (const button of ctx.root?.querySelectorAll('.ws-chat') || []) {
       const selected = ctx.active === 'create' && (button.dataset.forkId ? global.LocalChatFork.selected(button.dataset.forkId) :
         button.dataset.firstSend ? firstSends?.activeId === button.dataset.firstSend || selectedChat(button.dataset.firstSendSession, next) :
-        selectedChat(button.dataset.chatId, next) || selectedCloudCache(button.dataset.chatId, next));
+        selectedChat(button.dataset.chatId, next) || selectedCloudCache(button.dataset.chatId));
       if (button.classList.contains('is-active') === selected) continue;
       button.classList.toggle('is-active', selected);
       button.setAttribute('aria-current', selected ? 'page' : 'false');
     }
   }
 
-  return { isDeviceHistory, prefetchLocalHistory, mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
+  return { isDeviceHistory, prefetchLocalHistory, mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
   }
   global.WorkspaceChatList = { create };
 })(window);

@@ -126,6 +126,7 @@ test('vendor and enterprise choices with the same model ID reach different execu
   accountAvailable = false;
   const archived = await open(true);
   assert.equal(archived.session.snapshot().modelSelection.model.unavailable, true);
+  assert.equal(archived.session.snapshot().modelSelection.model.missing, undefined, 'an offline account does not prove deletion');
   assert.equal(archived.session.send({ text: 'No silent fallback' }).accepted, false);
   accountAvailable = true;
   assert.equal((await archived.handle.selectModel(vendor)).ok, true);
@@ -166,6 +167,7 @@ test('an account-only archive resolves its original bare model or CLI default on
       }
       assert.equal(requested.at(-1), modelName);
       assert.equal(Boolean(selection.model.unavailable), modelName === 'retired');
+      assert.equal(Boolean(selection.model.missing), modelName === 'retired');
       if (modelName === 'retired') assert.equal(session.send({ text: 'Keep original choice' }).accepted, false);
       if (modelName === 'native-model') {
         const handle = getRunnerSessionDetails(session).handle;

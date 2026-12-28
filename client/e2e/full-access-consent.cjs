@@ -160,6 +160,8 @@ app.whenReady().then(async () => {
   report.cases.push('actual new-conversation entry: session confirmation is pre-acknowledged; initial Enter still cancels without opening');
 
   task = newChat.open(parent); dialog = await shown(parent);
+  await click(dialog, '#consentAcknowledged');
+  assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
   await click(dialog, '#consentAllow'); assert.equal(newChat.calls.length, 0);
   const payload = await dialog.webContents.executeJavaScript('fullAccessConsent.content()');
   const outsider = new BrowserWindow({ show: false, webPreferences: { preload: path.resolve(__dirname, '../main/access-control/full-access-consent-preload.cjs'), sandbox: true, contextIsolation: true } });
@@ -168,6 +170,7 @@ app.whenReady().then(async () => {
   const forged = await outsider.webContents.executeJavaScript('fullAccessConsent.answer(' + JSON.stringify({ requestId: payload.requestId, decision: 'allow', acknowledged: true }) + ')');
   assert.equal(forged.ok, false); assert.equal(newChat.calls.length, 0);
   outsider.destroy();
+  await click(dialog, '#consentAcknowledged');
   assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), false);
   await shot(dialog, 'full-access-zh-checked');
   await click(dialog, '#consentAllow'); const opened = await settled(task); assert.equal(opened.ok, true, JSON.stringify(opened)); assert.equal(newChat.calls.length, 1);

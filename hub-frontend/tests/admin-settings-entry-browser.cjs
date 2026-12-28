@@ -25,6 +25,7 @@ if (!process.versions.electron) {
   const calls = [], errors = [], checks = []
   const users = {
     admin: { id: 'fixture-admin', displayName: 'Test administrator', isSuper: true, permissions: [] },
+    policy: { id: 'fixture-policy', displayName: 'Policy administrator', isSuper: false, permissions: ['client.view', 'client.assign'] },
     manager: { id: 'fixture-manager', displayName: 'Identity administrator', isSuper: false, permissions: ['identity.manage'] },
     member: { id: 'fixture-member', displayName: 'Test member', isSuper: false, permissions: ['task.view'] },
   }
@@ -140,11 +141,14 @@ if (!process.versions.electron) {
     win.webContents.on('console-message', event => { if (/Uncaught|React error/.test(event.message)) errors.push(event.message) })
     await win.loadURL(origin)
     await wait('document.querySelectorAll(".rc-row").length === 1', 'repository catalog in real shell')
-    assert.ok(await js(`!!${navText('邮件与协议设置')}`), 'Administrator navigation includes account security')
-    await js(`(()=>{const button=${navText('邮件与协议设置')};button.scrollIntoView({block:'center'});button.click()})()`)
+    assert.ok(await js(`!!${navText('账户与安全')}`), 'Administrator navigation includes account security')
+    await js(`(()=>{const button=${navText('账户与安全')};button.scrollIntoView({block:'center'});button.click()})()`)
     await wait('!!document.querySelector(".mail-fields")', 'mail page through sidebar')
     assert.equal(await js('document.querySelector(".app").dataset.screen'), 'account-security')
     assert.ok(await js('document.querySelector(".mail-settings").textContent.includes("填入阿里邮箱配置")'))
+    assert.equal(await js('document.querySelector(".page-title h1").textContent.trim()'), '账户与安全')
+    await wait(`[...document.querySelectorAll('.mail-legal')].some(card => card.innerText.includes('个人数据处理请求') &&
+      card.innerText.includes('查看个人数据导出和账号注销进度。注销清理失败时，可重新处理。'))`, 'privacy request guidance')
     await shot('account-security-desktop')
     checks.push('Built administrator shell exposes Account and security; clicking opens the actual mail settings page')
     await win.loadURL(origin)
@@ -237,6 +241,7 @@ if (!process.versions.electron) {
     await win.loadURL(origin + '/?role=member')
     await wait('document.querySelector(".app")?.dataset.screen === "overview"', 'unauthorized route fallback')
     assert.equal(await js(`!!${navText('邮件与协议设置')}`), false)
+    assert.equal(await js(`!!document.querySelector('.nav-item[href="#/account-security"]')`), false)
     assert.equal(await js('!!document.querySelector(".mail-fields")'), false)
     assert.equal(calls.filter(c => c.role === 'member' && c.path.includes('mail-')).length, 0)
     await js(`(${navText('仓库目录')}).click()`)
@@ -248,7 +253,16 @@ if (!process.versions.electron) {
     await win.loadURL(origin + '/?role=manager')
     await wait('!!document.querySelector(".mail-fields")', 'scoped identity administrator')
     assert.ok(await js(`!!${navText('邮件与协议设置')}`))
-    checks.push('identity.manage permission grants account settings without requiring superadministrator')
+    assert.equal(await js('!!document.querySelector(".cap-panel")'), false)
+    assert.equal(calls.some(call => call.role === 'manager' && call.path.endsWith('/client-auth-policy')), false)
+    checks.push('identity.manage permission grants account settings without exposing login policy')
+    await win.loadURL(origin + '/?role=policy#/account-security')
+    await wait('!!document.querySelector(".account-settings .cap-actions button")', 'scoped login policy administrator')
+    assert.ok(await js(`!!${navText('登录策略')}`))
+    assert.equal(await js('!!document.querySelector(".mail-settings")'), false)
+    assert.equal(calls.some(call => call.role === 'policy' && /\/(mail-settings|mail-deliveries|account-legal|account-privacy-requests)$/.test(call.path)), false)
+    assert.ok(calls.some(call => call.role === 'policy' && call.path.endsWith('/client-auth-policy')))
+    checks.push('login policy access alone does not load mail, agreements or privacy requests')
     assert.deepEqual(errors, [])
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ ok: true, checks, errors,
       boundary: 'Built React App, real API client and Chromium with isolated HTTP fixture; no live SMTP, GitLab, GitHub or business database' }, null, 2))

@@ -217,3 +217,13 @@ test('account switch while follow-up opens cannot acknowledge the previous accou
   f.scope('two');f.rows.received=[];f.context._renderNoticePanel();complete(true);await settle();
   assert.deepEqual(f.reads,[]);assert.deepEqual(f.localReads,[]);assert.doesNotMatch(f.html(),/收到需求/);
 });
+
+test('historical report notifications retain the entire original message as a normal notice',async()=>{
+  const f=fixture();
+  const text='日报已生成：完成 2 项、记录 3 条进展';
+  f.rows.received.push({id:'history',kind:'notice',text,at:Date.now()});
+  await f.open();
+  assert.ok(f.html().includes(text));
+  assert.match(f.html(),/工作通知/);
+  assert.doesNotMatch(f.html(),/is-report/);
+});

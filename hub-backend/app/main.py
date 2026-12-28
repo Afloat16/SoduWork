@@ -21,7 +21,6 @@ from .api import (
     admin_mail,
     agents,
     ai_proxy,
-    aidesk,
     approvals,
     attachments,
     business_records,
@@ -43,7 +42,7 @@ from .api import (
     download,
     environments,
     evolution,
-    first_chat,
+    execution_names,
     identity,
     ingest,
     jiyong_data,
@@ -63,7 +62,6 @@ from .api import (
     release,
     remote_screen,
     repomap,
-    reports,
     repositories,
     repository_issues,
     retired_endpoints,
@@ -82,7 +80,6 @@ from .api import config as config_api
 from .api import im as im_api
 from .api import model_capabilities as model_capabilities_api
 from .api import model_runtime as model_runtime_api
-from .api import work_catalog as work_catalog_api
 from .config import get_settings
 from .db import SessionLocal, init_db
 from .log_safety import install_log_redaction
@@ -212,8 +209,6 @@ async def lifespan(app: FastAPI):
     )
 
     term_sweep = _spawn_bg(pty_term.sweep_loop(), "term_sweep")  # Reap idle terminals.
-    # Periodic report generation can be disabled while manual generation remains available.
-    # REPORT_AUTO=false disables scheduling without disabling generation endpoints.
     # Automatic bug batching is off by default; the coroutine exits immediately when disabled.
     from .services import autobatch
     # Reconcile completed, pushed code into immutable review candidates; never merge or publish automatically here.
@@ -254,9 +249,6 @@ async def lifespan(app: FastAPI):
     ]
     if settings.im_enabled:
         factories.append(("im_transport", im_worker.loop))
-    if settings.report_auto:
-        from .services.daily_report import report_loop
-        factories.append(("daily_report", report_loop))
     bg = [watch, term_sweep]
     if bus.enabled:
         bg.append(_spawn_bg(cluster_control.supervise(factories), "cluster-supervisor"))
@@ -349,10 +341,22 @@ async def request_observability(request: Request, call_next):
         directives = response.headers["Cache-Control"].lower().split(",")
         if "no-store" not in (directive.strip() for directive in directives):
             response.headers["Cache-Control"] = "no-store"
+        # Starlette's ``add_vary_header`` reads ``get("Vary")``.  When a
+        # response contains multiple Vary header lines, that returns only the
+        # first line and silently drops the remaining cache dimensions.  Fold
+        # every line into one canonical header before applying the admin
+        # authorization dimension.
         vary = {field.strip().lower() for value in response.headers.getlist("Vary")
-                for field in value.split(",")}
-        if not vary.intersection({"authorization", "*"}):
-            response.headers.add_vary_header("Authorization")
+                for field in value.split(",") if field.strip()}
+        if "*" in vary:
+            # Vary: * already disables shared caching.  Keep its wildcard
+            # semantics and avoid adding meaningless dimensions beside it.
+            response.headers["Vary"] = "*"
+        else:
+            if "authorization" not in vary:
+                vary.add("authorization")
+            if vary:
+                response.headers["Vary"] = ", ".join(sorted(vary))
     timing = getattr(request.state, "model_timing", None) or {}
     parts = [f"app;dur={elapsed:.1f}"]
     for key, label in (("admissionMs", "model-admission"),
@@ -439,8 +443,8 @@ async def global_exception_handler(request: Request, exc: Exception):
                         content={"detail": "服务器内部错误", "requestId": request_id})
 
 
-for _r in (cloud_execution_sync.router, legal_documents.router, legal_documents.admin_router, account_profile.router, account_profile.admin_router, admin_mail.router, client_email_auth.router, account_conversations.router, conversation_projects.router, remote_screen.router, im_api.router, admin_cloud_runners.router, cloud_environments.router, cloud_conversations.router, conversation_handoffs.router, session_memory.router, memory_records.router, memory_records.admin_router, client_auth.router, clients.router, tasks.router, retired_endpoints.router, task_options.router, approvals.router, delivery.router, aidesk.router, config_api.router,
-           admin.router, business_records.router, quotas.router, model_runtime_api.router, model_capabilities_api.router, work_catalog_api.router, work_catalog_api.admin_router,
+for _r in (cloud_execution_sync.router, legal_documents.router, legal_documents.admin_router, account_profile.router, account_profile.admin_router, admin_mail.router, client_email_auth.router, account_conversations.router, conversation_projects.router, remote_screen.router, im_api.router, admin_cloud_runners.router, cloud_environments.router, cloud_conversations.router, conversation_handoffs.router, session_memory.router, memory_records.router, memory_records.admin_router, client_auth.router, clients.router, tasks.router, retired_endpoints.router, task_options.router, approvals.router, delivery.router, execution_names.router, config_api.router,
+           admin.router, business_records.router, quotas.router, model_runtime_api.router, model_capabilities_api.router,
            release.router, environments.router, project_issue_delivery.router, repomap.router,
            repositories.router, repository_issues.router, attachments.router, ingest.router,
            library.router, deliveries.router,
@@ -449,11 +453,10 @@ for _r in (cloud_execution_sync.router, legal_documents.router, legal_documents.
            client_release_notes.router, client_release_notes.admin_router,
            ws.router, term.router, agents.router, runner_ws.router, usage.router, ai_proxy.router,
            trace.router, trace.admin_router, evolution.router, evolution.admin_router, task_mcp.router,
-           operations.router, identity.router, reports.router,
+           operations.router, identity.router,
            capabilities.router, capabilities.admin_router, jiyong_data.router):
     app.include_router(_r)
 app.include_router(personal_conversation_relay.router)
-app.include_router(first_chat.router)
 app.include_router(device_peer_identity.router)
 app.include_router(conversation_content_migrations.router)
 from .api import desktop_capabilities

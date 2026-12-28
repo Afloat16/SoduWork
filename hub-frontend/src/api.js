@@ -260,8 +260,6 @@ export const api = {
   exportClients: filters => download('/admin/client-inventory/export.csv?' + new URLSearchParams(filters), 'soduwork-clients.csv'),
   clientAuthPolicy: () => call('GET', '/admin/client-auth-policy'),
   saveClientAuthPolicy: (b) => call('PUT', '/admin/client-auth-policy', b),
-  teamModuleScope: () => call('GET', '/admin/team-module-scope'),
-  setTeamModuleScope: (scope) => call('PUT', '/admin/team-module-scope', { scope }),
   // Retain legacy managed events only in server compatibility and audit history.
   // Project task dependencies and layered graph views.
   projects: (includeManaged = false) => call('GET', '/admin/projects' + (includeManaged === true ? '?includeManaged=true' : '')),
@@ -483,7 +481,7 @@ export const api = {
   rotateIntegrationToken: (id) => call('POST', '/admin/integrations/' + id + '/token/rotate', {}),
   pullIntegration: (id) => call('POST', '/admin/integrations/' + id + '/pull', {}),
   deleteIntegration: (id) => call('DELETE', '/admin/integrations/' + id),
-  // Organization defaults for reports and compatibility execution; model catalogs are managed elsewhere.
+  // Organization defaults for legacy execution.
   llmConfig: () => call('GET', '/admin/llm-config'),
   saveLlmConfig: (b) => call('PUT', '/admin/llm-config', b),
   // Map external projects to repositories and configure batch dispatch.

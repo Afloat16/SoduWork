@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     # auto: upgrade/adopt at startup (single-instance/dev); check: release job migrates first.
     db_migration_mode: str = "auto"
     proxy_usage_shadow_enabled: bool = False
+    # Optional exact (provider id, model id) pairs for managed Pi search.
+    zhipu_web_search_models: list[tuple[str, str]] = Field(default_factory=list, max_length=128)
     # Enable before transcript migration; old peers then cannot refill Hub bodies.
     # Rolling upgrades keep legacy reads until every endpoint has acknowledged.
     soduwork_conversation_metadata_only: bool = False
@@ -193,10 +195,6 @@ class Settings(BaseSettings):
     # Video generation results are larger than ordinary chat attachments. Keep
     # a dedicated bounded cap so document uploads stay small.
     video_max_mb: int = Field(default=256, ge=20, le=2048)
-
-    # Automatic daily personal reports at REPORT_HOUR when enabled.
-    # When disabled, reports remain available through explicit user or administrator actions.
-    report_auto: bool = True
 
     # Automatic issue batching through services/autobatch.py.
     # Disabled by default because automatic dispatch can change code without an individual approval.

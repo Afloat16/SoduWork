@@ -10,6 +10,8 @@ function streamKey(item, round = 1) {
 
 function create(state, redact = value => value) {
   const streams = new Map();
+  // Accounting can close a displayed row before its native stream finishes.
+  const unfinished = new WeakSet();
   const rawStreams = new Map();
   const pendingPositions = new Map();
   const filterDiagnostics = ['codex', 'codex-harness'].includes(state.adapterId);
@@ -64,6 +66,8 @@ function create(state, redact = value => value) {
         block.text = String(redact(item.delta && !filterDiagnostics ? block.text + text : text)).slice(-50000);
       }
       message.done = item.done === true;
+      if (message.done) unfinished.delete(message);
+      else unfinished.add(message);
       block.done = message.done;
       if (message.done && !message.completedAt) message.completedAt = epoch(item.completedAt) || epoch(item.at);
       return true;
@@ -113,6 +117,7 @@ function create(state, redact = value => value) {
     }
     return args;
   }
-  return { apply, finish, argumentsOf, takePreparation: item => preparation.take(state, item.callId) };
+  return { apply, finish, argumentsOf, takePreparation: item => preparation.take(state, item.callId),
+    finished: message => message.done === true && !unfinished.has(message) };
 }
 module.exports = { create, streamKey };

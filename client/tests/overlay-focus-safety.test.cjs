@@ -45,7 +45,7 @@ test('桌宠和竖条单独或同时显示时，主进程按真实组件区域�
   const sync = block(main, 'function _syncOverlayInputNow()', 'function _startOverlayInputGuard()');
   assert.match(sync, /screen\.getCursorScreenPoint\(\)/);
   assert.match(sync, /_overlayShape\.containsPoint/);
-  assert.match(sync, /_setOverlayInputIgnored\(!inside\)/);
+  assert.match(sync, /_setOverlayInputIgnored\(!inside, local\)/);
   const guard = block(main, 'function _startOverlayInputGuard()', 'function applyOverlayShape(');
   assert.match(guard, /_syncOverlayInputNow\(\)/);
   assert.doesNotMatch(sync + guard, /_overlayInputRects\.length [!=]==? 1/);
@@ -100,7 +100,8 @@ test('heartbeat watchdog ignores a single busy or GC interval', () => {
 });
 
 test('passive transparent overlay cannot retain the native keyboard focus', () => {
-  const input = block(main, 'function _setOverlayInputIgnored(ignore)', 'function _syncOverlayInputNow()');
+  const input = block(main, 'function _setOverlayInputIgnored(ignore, point)', 'function _syncOverlayInputNow()');
+  assert.match(input, /if \(mac\) \{[\s\S]*?mainWindow\.setFocusable\(keyboard\);[\s\S]*?return;/);
   assert.match(input, /setFocusable\(!next\)/);
   assert.match(input, /if \(next && typeof mainWindow\.blur === 'function'\) mainWindow\.blur\(\)/);
 });

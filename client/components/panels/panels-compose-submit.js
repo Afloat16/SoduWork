@@ -281,24 +281,24 @@
     }
   }
 
-  function done(ctx) {
-    const box = ctx.box;
-    if (!box) return;
+  // Local history has a display-only receipt. Keep the shared markup independent
+  // of the signed-in user's task cache and of all creation callbacks.
+  function renderReceipt(box, ctx, task = ctx) {
     const esc = ctx.esc;
     const inChat = ctx.variant === 'chat';
     const inSheet = ctx.variant === 'sheet';
-    const outcome = { handedOff: ctx.gone === true && !ctx.warn, attachments: ctx.attachments || [] };
-    const latest = typeof tasks !== 'undefined' ? tasks.find(task => task.id === ctx.id) : null;
-    const task = { ...ctx, ...(latest || {}) };
     const time = global.Requirements?.timeInfo?.({ createdAt: task.createdAt, created: task.created });
     const assignee = task.assigneeName || (task.assigneeUserId ? '成员 ' + String(task.assigneeUserId).slice(0, 6) : ctx.who || '');
     const priorities = global.TaskPriority?.labels || global.Requirements?.priorities || { critical: '紧急', high: '高', normal: '普通', low: '低' };
     const priority = Object.hasOwn(priorities, task.priority) ? task.priority : 'normal';
     const kinds = global.Requirements?.kinds || { requirement: '需求', bug: 'Bug', ticket: '工单', improvement: '优化', other: '其它' };
-    const kindLabel = kinds[task.kind] || kinds.requirement || '需求';
+    const kindLabel = Object.hasOwn(kinds, task.kind) ? kinds[task.kind] : kinds.requirement || '需求';
     const timeHtml = time ? '<time class="cp-receipt-time"' + (time.datetime ? ' datetime="' + esc(time.datetime) + '"' : '') +
       ' title="' + esc(time.title) + '">' + esc(time.text) + '</time>' : '<span>时间未记录</span>';
-    const openLabel = inChat && !outcome.handedOff ? '进入协作' : '查看详情';
+    const openLabel = inChat && !(ctx.gone === true && !ctx.warn) ? '进入协作' : '查看详情';
+    const open = ctx.historyOnly
+      ? (ctx.gone ? '' : '<button type="button" class="cp-primary" data-cp-history-open>' + openLabel + '</button>')
+      : (ctx.id ? '<button class="cp-primary" id="cpOpen">' + openLabel + '</button>' : '');
     box.innerHTML = '<div class="cp-card cp-ok">' +
       '<div class="cp-card-head cp-okh"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' +
       (ctx.who ? '已创建，已交给 ' + esc(ctx.who) : '已创建') + '</div>' +
@@ -307,10 +307,17 @@
       '<div><span class="cp-receipt-label">优先级</span><span class="cp-receipt-priority is-' + priority + '">' + esc(priorities[priority]) + '</span></div>' +
       '<div><span class="cp-receipt-label">创建时间</span>' + timeHtml + '</div></div>' +
       (ctx.warn ? '<div class="cp-warn">' + esc(ctx.warn) + '</div>' : '') +
-      '<div class="cp-acts">' +
-      (ctx.id ? '<button class="cp-primary" id="cpOpen">' + openLabel + '</button>' : '') +
+      '<div class="cp-acts">' + open +
       (ctx.persistent ? '' : '<button class="' + (ctx.id ? 'cp-ghost' : 'cp-primary') + '" data-cp-receipt-close>' +
       (inChat ? '继续对话' : inSheet ? '关闭' : '再建一条') + '</button>') + '</div></div>';
+  }
+
+  function done(ctx) {
+    const box = ctx.box;
+    if (!box) return;
+    const outcome = { handedOff: ctx.gone === true && !ctx.warn, attachments: ctx.attachments || [] };
+    const latest = typeof tasks !== 'undefined' ? tasks.find(task => task.id === ctx.id) : null;
+    renderReceipt(box, ctx, { ...ctx, ...(latest || {}) });
 
     // Variant hook: the full-screen entry sheet must close itself before the
     // detail opens, or the detail renders underneath the sheet layer (pui-layer
@@ -336,6 +343,6 @@
     if (typeof global.render === 'function') global.render();
   }
 
-  global.ComposeDraftSubmit = { submit, handOff, done, card, snapshot, publish, createRequirement };
+  global.ComposeDraftSubmit = { submit, handOff, done, renderReceipt, card, snapshot, publish, createRequirement };
   global.addEventListener?.('soduwork-data-scope-changed', () => cards.clear());
 })(window);

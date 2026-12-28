@@ -61,6 +61,14 @@ async function check(name, visible) {
       mapState: info.match(/Map State:\s*(\S+)/)?.[1] || null };
     assert.equal(result.x11.toolbar, true, name + ': auxiliary window must advertise toolbar type');
     assert.equal(result.x11.mapState, visible ? 'IsViewable' : 'IsUnMapped', name + ': native mapping');
+    if (visible) {
+      const size = overlay.getContentBounds();
+      const desktop = screen.getPrimaryDisplay().bounds;
+      assert.ok(size.width < desktop.width && size.height < desktop.height, name + ': bounded X surface');
+      assert.deepEqual(await js('[innerWidth, innerHeight]'), [desktop.width, desktop.height],
+        name + ': preserve the desktop coordinate space');
+      assert.equal(BrowserWindow.fromWebContents(overlay.webContents), overlay, name + ': same IPC owner');
+    }
   }
   report.cases.push(result);
 }
@@ -121,7 +129,7 @@ app.whenReady().then(async () => {
   timeout = setTimeout(() => finish(Error('Native visibility verification exceeded 45 seconds')), 45000);
   fs.copyFileSync(path.resolve(__dirname, '../preload.js'), path.join(root, 'preload.js'));
   fs.writeFileSync(path.join(root, 'index.html'), html());
-  controller = require('../main/desktop-overlay.cjs').create({ app, BrowserWindow, ipcMain,
+  controller = require('../main/desktop-overlay.cjs').create({ app, BrowserWindow, WebContentsView: electron.WebContentsView, ipcMain,
     screen, globalShortcut, powerMonitor, Notification: { isSupported: () => false },
     getRendererRoot: () => root, getIcon: () => nativeImage.createEmpty(), translate: value => value });
   controller.start();

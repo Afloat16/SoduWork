@@ -2,7 +2,54 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { configure, showRecovery, secureStorageReady, recoveryPage, focusRecovery } = require('../main/linux-startup.cjs');
+const { configure, showRecovery, secureStorageReady, recoveryPage, focusRecovery,
+  preferXWayland } = require('../main/linux-startup.cjs');
+
+function launch({ platform = 'linux', packaged = true, display = ':1.0', ozone = 'wayland',
+  args = [], env = {}, probe = 'ok', fail = false } = {}) {
+  const calls = [];
+  const app = { isPackaged: packaged, commandLine: { getSwitchValue: name => name === 'ozone-platform' ? ozone : '' },
+    relaunch(options) {
+      if (fail) throw new Error('Relaunch unavailable');
+      calls.push(options.args);
+    },
+    exit: code => calls.push(code) };
+  const result = preferXWayland({ app, platform, env: { DISPLAY: display, ...env },
+    argv: ['soduwork', ...args], run: (file, probeArgs, options) => {
+      calls.push([file, probeArgs, options.env.DISPLAY, options.timeout]);
+      if (probe === 'absent') return { error: { code: 'ENOENT' } };
+      const stdout = probe === 'unsupported' ? '_NET_WM_STATE_FULLSCREEN' : '_NET_WM_STATE_ABOVE, _NET_ACTIVE_WINDOW';
+      if (probe === 'timeout') return { error: { code: 'ETIMEDOUT' }, status: null, stdout };
+      return { status: probe === 'denied' ? 1 : 0, stdout };
+    } });
+  return { result, calls };
+}
+
+test('a packaged Wayland launch can select local XWayland once and carry all arguments through', () => {
+  const args = ['soduwork://first-chat/model', '--', 'a file.txt'];
+  const next = ['--ozone-platform=x11', ...args];
+  assert.deepEqual(launch({ args }), { result: true,
+    calls: [['/usr/bin/xprop', ['-root', '_NET_SUPPORTED'], ':1.0', 1500], next, 0] });
+  assert.deepEqual(launch({ args: next }), { result: false, calls: [] });
+});
+
+test('failed probes and failed handoffs keep the Wayland process running', () => {
+  for (const options of [{ probe: 'absent' }, { probe: 'unsupported' }, { probe: 'denied' },
+    { probe: 'timeout' }, { fail: true }]) {
+    const { result, calls } = launch(options);
+    assert.equal(result, false);
+    assert.deepEqual(calls, [['/usr/bin/xprop', ['-root', '_NET_SUPPORTED'], ':1.0', 1500]]);
+  }
+});
+
+test('other platforms, source sessions, explicit choices and unavailable XWayland stay on the original backend', () => {
+  for (const options of [{ platform: 'win32' }, { platform: 'darwin' }, { packaged: false },
+    { env: { SODUWORK_SOURCE_SESSION: '1' } }, { display: '' }, { display: 'localhost:10.0' },
+    { ozone: 'x11' }, { ozone: 'headless' }, { args: ['--ozone-platform=wayland'] },
+    { args: ['--ozone-platform', 'wayland'] }]) {
+    assert.deepEqual(launch(options), { result: false, calls: [] }, JSON.stringify(options));
+  }
+});
 
 function commandFixture({ platform = 'linux', env = {}, ready = false, explicit = false } = {}) {
   const switches = [];

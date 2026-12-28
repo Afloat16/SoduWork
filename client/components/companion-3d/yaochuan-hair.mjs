@@ -8,10 +8,10 @@ import { profile, surface } from './tianqing/Surface.mjs'
 // Rows give the center (x, y, z), half-width and thickness in model units.
 function strand(group, material, rows) {
   const { compact } = group.userData
-  const count = compact ? 14 : 31
+  const count = compact ? 14 : 32
   const p = new Vector3()
   let axis, across, center, width, thickness
-  surface(group, material, compact ? 18 : 32, count, (u, v) => {
+  surface(group, material, compact ? 16 : 36, count, (u, v) => {
     if (u === 0) {
       const [x, y, z, w, depth] = profile(rows, v)
       center = new Vector3(x, y, z)
@@ -31,11 +31,11 @@ function strand(group, material, rows) {
     // Bend the width gently round the dome so adjacent locks nest together.
     const rib = (Math.sin(phi) - 0.51 + 0.19 * v) / 0.15
     const groove = Math.exp(-rib * rib) * Math.max(0, lift)
-    const rise = thickness * (lift - 0.13 * groove) - offset * offset / 490
+    const rise = thickness * (lift - 0.08 * groove) - offset * offset / 490
     p.copy(center).addScaledVector(across, offset).addScaledVector(axis, rise)
-    const band = (p.y - 86 + p.x * 0.12 - 0.0008 * p.x ** 2) / 21
+    const band = (p.y - 96 + p.x * 0.12 - 0.0008 * p.x ** 2) / 32
     const sheen = Math.exp(-band * band)
-    const shade = (0.73 + 0.27 * lift - 0.12 * groove) * (1 + 0.27 * sheen - 0.26 * v ** 3)
+    const shade = (0.79 + 0.21 * lift - 0.09 * groove) * (1 + 0.31 * sheen - 0.28 * v ** 3)
     return [p.x, p.y, p.z, shade]
   })
 }
@@ -44,7 +44,7 @@ function cut(head, color, locks) {
   const { compact } = head.userData
   const hair = joint(head, 0, 0)
   const material = new MeshStandardMaterial({
-    color, roughness: 0.43, side: DoubleSide, vertexColors: true,
+    color, roughness: 0.55, side: DoubleSide, vertexColors: true,
   })
   // Continuous underlayer, with a rounded hairline tucked into the head.
   surface(hair, material, compact ? 44 : 88, compact ? 20 : 44, (u, v) => {
@@ -73,7 +73,7 @@ function cut(head, color, locks) {
 }
 
 export function sweptHair(head) {
-  return cut(head, 0x263d72, [
+  return cut(head, 0x29457c, [
     // Right temple and a narrow comma curl just inside the parting.
     [[68, 20, 42, 10, 5], [145, 19, 75, 47, 25], [217, 75, 71, 54, 30],
      [240, 151, 53, 40, 24], [239, 225, 15, 0, 0]],
@@ -87,7 +87,7 @@ export function sweptHair(head) {
     [[-15, 18, 86, 12, 4], [-85, 59, 161, 60, 29], [-144, 123, 178, 54, 28],
      [-171, 214, 160, 29, 25], [-200, 257, 114, 0, 0]],
     [[54, 37, 100, 18, 7], [60, 98, 200, 50, 26], [29, 171, 237, 54, 27],
-     [-17, 213, 234, 36, 18], [-68, 234, 220, 15, 9], [-116, 235, 189, 0, 0]],
+     [-15, 209, 230, 34, 18], [-54, 232, 217, 14, 8], [-97, 244, 190, 0, 0]],
     [[97, 30, 78, 16, 11], [45, -16, 108, 44, 25], [-61, -6, 151, 55, 31],
      [-165, 51, 157, 64, 32], [-223, 114, 129, 39, 26], [-248, 125, 110, 18, 15], [-278, 129, 90, 0, 0]],
     [[85, 28, 107, 10, 9], [52, 33, 194, 59, 31], [-10, 92, 249, 75, 34],
@@ -109,10 +109,10 @@ export function silverHair(head) {
     [[42 * s, 19, 84, 8, 4], [94 * s, 44, 171, 51, 30], [133 * s, 128, 204, 56, 31],
      [163 * s, 201, 182, 33, 20], [174 * s, 253, 155, 17, 11], [170 * s, 302, 125, 0, 0]],
   ])
-  return cut(head, 0xc8d5f2, [
+  return cut(head, 0xc0d1ee, [
     ...temples,
     [[18, 12, 55, 6, 4], [18, -17, 47, 33, 16], [-15, -38, 55, 26, 11],
-     [-52, -48, 65, 14, 8], [-121, -45, 61, 0, 0]],
+     [-52, -46, 65, 14, 8], [-95, -27, 61, 0, 0]],
     [[1, -15, 38, 8, 3], [-87, 1, 119, 35, 24], [-153, 73, 160, 64, 30],
      [-195, 139, 157, 38, 24], [-256, 175, 124, 0, 0]],
     [[-7, 7, 67, 10, 4], [-52, 63, 196, 52, 28], [-64, 151, 229, 52, 26],

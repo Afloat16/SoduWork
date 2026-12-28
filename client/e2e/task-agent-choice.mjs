@@ -44,7 +44,7 @@ window._humanErr=e=>e.message;window._flowTlCache={};window._redrawTimeline=()=>
 window.Store={persistTask:async id=>{calls.push({type:'persist',id,body:structuredClone(tasks.find(t=>t.id===id))});return true},dropTask:()=>{},applyServerEvent:e=>{tasks.push(e.task)}};
 window.SoduWorkAPI={
  taskExecutionOptions:async body=>{calls.push({type:'options',body});return structuredClone(options)},
- listTeammates:async()=>({mates:[]}),workCatalog:async()=>({scenarios:[{key:'office',name:'通用办公',defaultPluginKey:'sample'}]}),
+ listTeammates:async()=>({mates:[]}),
  listAttachments:async()=>[{name:'需求截图.png'},{name:'说明.txt'}],
  uploadAttachment:async(id,f,meta)=>{calls.push({type:'upload',id,name:f.name,meta});return {id:'uploaded-'+f.name}},
  dispatchToAI:async(...args)=>{calls.push({type:'dispatch',args});return {ok:true,identifier:'isolated-accepted'}},

@@ -229,7 +229,7 @@
  * status, and right-aligned actions.
  */
 html[data-desk-panel="workspace"] :is(
-  .dk-head,.hb-head,.ap-head.sch-head,.sch-panel>.sch-head,.sm-head,.tp-head,.np-head,
+  .hb-head,.ap-head.sch-head,.sch-panel>.sch-head,.sm-head,.tp-head,.np-head,
   .set-page-head,.detail-page-head,.add-page-head
 ){
   min-height:68px!important;box-sizing:border-box!important;display:flex!important;align-items:center!important;
@@ -241,7 +241,7 @@ html[data-desk-panel="workspace"] :is(
 html[data-desk-panel="workspace"] :is(.sch-h-ico,.ap-brand,.sm-title .ico,.tp-title .ico){display:none!important}
 
 html[data-desk-panel="workspace"] :is(
-  .dk-title,.hb-title,.sch-h-txt,.ap-head-copy,.np-title,.set-page-title,.detail-page-title,.add-page-title
+  .hb-title,.sch-h-txt,.ap-head-copy,.np-title,.set-page-title,.detail-page-title,.add-page-title
 ),
 html[data-desk-panel="workspace"] :is(.sm-head,.tp-head)>div:first-child{
   min-width:0;display:flex!important;align-items:baseline!important;flex-direction:row!important;
@@ -250,7 +250,7 @@ html[data-desk-panel="workspace"] :is(.sm-head,.tp-head)>div:first-child{
   font-size:var(--ui-font-20, 20px)!important;font-weight:600!important;line-height:1.22!important;letter-spacing:-.018em!important;
 }
 html[data-desk-panel="workspace"] :is(
-  .dk-title-kicker,.sch-h-kicker,.ap-head-copy>span,.np-kicker,
+  .sch-h-kicker,.ap-head-copy>span,.np-kicker,
   .set-page-kicker,.detail-page-kicker,.add-page-kicker
 ),
 html[data-desk-panel="workspace"] :is(.sm-head,.tp-head)>div:first-child::before{
@@ -258,19 +258,19 @@ html[data-desk-panel="workspace"] :is(.sm-head,.tp-head)>div:first-child::before
   font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600;letter-spacing:1.45px;line-height:1;text-transform:uppercase;
 }
 html[data-desk-panel="workspace"] .sm-head>div:first-child::before{content:"APPEARANCE"}
-html[data-desk-panel="workspace"] .tp-head>div:first-child::before{content:"TEAM SPACE"}
+html[data-desk-panel="workspace"] .tp-head>div:first-child::before{content:"INBOX"}
 html[data-desk-panel="workspace"] :is(.sm-title,.tp-title){display:inline-flex!important;align-items:baseline!important;gap:0!important;
   color:var(--ink)!important;font:inherit!important;letter-spacing:inherit!important}
 html[data-desk-panel="workspace"] :is(.sch-h-title,.ap-head-copy>b){color:var(--ink)!important;font:inherit!important;line-height:inherit!important}
 html[data-desk-panel="workspace"] :is(
-  .dk-sub,.hb-count,.sch-h-sub,.ap-head-copy>small,.np-sub,.sm-sub,.tp-sub,
+  .hb-count,.sch-h-sub,.ap-head-copy>small,.np-sub,.sm-sub,.tp-sub,
   .set-page-sub,.detail-page-sub,.add-page-sub
 ){
   margin:0 0 0 12px!important;color:var(--ink-4)!important;font-family:inherit!important;
   font-size:max(var(--font-min-readable, 14.5px), 12px) !important;font-weight:400!important;font-style:normal!important;line-height:1.4!important;
   letter-spacing:0!important;white-space:nowrap;
 }
-html[data-desk-panel="workspace"] :is(.sch-h-acts,.ap-head-actions,.np-acts,.hb-head-actions,.tp-acts,.dk-acts){
+html[data-desk-panel="workspace"] :is(.sch-h-acts,.ap-head-actions,.np-acts,.hb-head-actions,.tp-acts){
   margin-left:auto!important;display:flex!important;align-items:center!important;gap:8px!important;flex:0 0 auto;
 }
 html[data-desk-panel="workspace"] :is(.sch-h-acts .btn-mini,.ap-icon-btn,.np-clear){
@@ -301,30 +301,15 @@ html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal-act
 html[data-desk-panel="workspace"]{--ws-page-gutter:clamp(12px,.8vw,18px)}
 
 html[data-desk-panel="workspace"] :is(
-  #aiDeskPanel .dk-head,#teamPanel .tp-head,
+  #inboxPanel .tp-head,
   #schPanel>.sch-head,#skPanel>.sch-head,#capPanel>.sch-head,#mdPanel>.sch-head,#agPanel>.sch-head,#cloudEnvironmentPanel>.sch-head,#caPanel>.sch-head
 ){padding-left:var(--ws-page-gutter)!important;padding-right:var(--ws-page-gutter)!important}
 
-/* Use horizontal execution-workspace space for comparable task columns. */
-html[data-desk-panel="workspace"] #aiDeskPanel .dk-body{
-  padding:16px var(--ws-page-gutter) 26px
-}
-html[data-desk-panel="workspace"] #aiDeskPanel .dk-body>*{
-  width:100%;max-width:1760px;margin-left:auto;margin-right:auto
-}
-
-/* Allow team metrics, members, and trends to use a wide comparison layout. */
-html[data-desk-panel="workspace"] #teamPanel .tp-tabs{
-  padding-left:var(--ws-page-gutter);padding-right:var(--ws-page-gutter)
-}
-html[data-desk-panel="workspace"] #teamPanel .tp-body{
+html[data-desk-panel="workspace"] #inboxPanel .tp-body{
   padding:14px var(--ws-page-gutter) 22px
 }
-html[data-desk-panel="workspace"] #teamPanel .tp-body>*{
+html[data-desk-panel="workspace"] #inboxPanel .tp-body>*{
   width:100%;max-width:1840px;margin-left:auto;margin-right:auto
-}
-html[data-desk-panel="workspace"] #teamPanel .ov-members{
-  grid-template-columns:repeat(auto-fit,minmax(220px,1fr))
 }
 
 /* Align capability pages to the shared content edge; expanded credentials and explanations retain full-width rows. */
@@ -347,10 +332,10 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
 
 @media(max-width:720px){
   html[data-desk-panel="workspace"] :is(
-    .dk-head,.hb-head,.ap-head.sch-head,.sch-panel>.sch-head,.sm-head,.tp-head,.np-head,
+    .hb-head,.ap-head.sch-head,.sch-panel>.sch-head,.sm-head,.tp-head,.np-head,
     .set-page-head,.detail-page-head,.add-page-head
   ){padding-left:16px!important;padding-right:16px!important}
-  html[data-desk-panel="workspace"] :is(.dk-sub,.hb-count,.sch-h-sub,.ap-head-copy>small,.np-sub,.sm-sub,.tp-sub,.set-page-sub,.detail-page-sub,.add-page-sub){display:none!important}
+  html[data-desk-panel="workspace"] :is(.hb-count,.sch-h-sub,.ap-head-copy>small,.np-sub,.sm-sub,.tp-sub,.set-page-sub,.detail-page-sub,.add-page-sub){display:none!important}
 }
 /* Narrow the default sidebar in small windows while preserving explicitly resized widths. */
 @media(max-width:980px){

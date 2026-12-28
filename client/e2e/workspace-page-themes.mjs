@@ -45,7 +45,7 @@ try{
     await delay(120);
   }
   async function shot(name){const s=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name+'.png'),Buffer.from(s.data,'base64'));}
-  const views=['schedules','history','briefs','skills','aidesk'];
+  const views=['schedules','history','skills'];
   for(const skin of skins){
     await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin;document.documentElement.dataset.character=s.character},skin);
     await page.call('Emulation.setDeviceMetricsOverride',{width:1680,height:1000,deviceScaleFactor:1,mobile:false});
@@ -54,9 +54,9 @@ try{
       await delay(140);
       if(view==='skills')assert.ok(await page.run(()=>!!document.querySelector('#capContent')),'plugin page renders with fixture catalog');
       const result=await page.run(view=>{
-        const ids={schedules:'schPanel',history:'historyBoard',briefs:'briefPanel',skills:'capPanel',aidesk:'aiDeskPanel'};
+        const ids={schedules:'schPanel',history:'historyBoard',skills:'capPanel'};
         const root=document.getElementById(ids[view]),head=root.querySelector('.ws-page-head'),s=getComputedStyle(head);
-        const title=head.querySelector('.sch-h-title,#hbTitleText,h1,.dk-title-name'),kicker=head.querySelector('.sch-h-kicker,.hb-kicker,.br-kicker,.dk-title-kicker');
+        const title=head.querySelector('.sch-h-title,#hbTitleText,h1'),kicker=head.querySelector('.sch-h-kicker,.hb-kicker');
         const rect=e=>e.getBoundingClientRect(),r=rect(head);
         const probe=document.createElement('i');probe.style.color='var(--accent)';head.appendChild(probe);
         const accent=getComputedStyle(probe).color;probe.remove();
@@ -65,12 +65,12 @@ try{
           .filter(e=>rect(e).width && rect(e).height && getComputedStyle(e).visibility!=='hidden' &&
             [...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&parseFloat(getComputedStyle(e).fontSize)<12)
           .map(e=>({class:e.className,font:getComputedStyle(e).fontSize}));
-        const actions=head.querySelector('.sch-h-acts,.hb-head-actions,.br-head-actions,.dk-acts');
+        const actions=head.querySelector('.sch-h-acts,.hb-head-actions');
         return {view,title:title.textContent,titleSize:getComputedStyle(title).fontSize,kickerDisplay:kicker?getComputedStyle(kicker).display:'none',
           viewport:innerWidth,padding:s.paddingLeft,height:r.height,background:s.backgroundColor,accent,kickerColor:kicker?getComputedStyle(kicker).color:null,
           control:control?getComputedStyle(control).color:null,
           overflow:head.scrollWidth>head.clientWidth+1,actionsFit:!actions||rect(actions).right<=r.right+1,small,
-          icons:[...head.querySelectorAll('.sch-h-ico,.br-title-mark')].map(e=>getComputedStyle(e).display)};
+          icons:[...head.querySelectorAll('.sch-h-ico')].map(e=>getComputedStyle(e).display)};
       },view);
       assert.equal(result.titleSize,'18px',JSON.stringify(result));assert.equal(result.kickerDisplay,'none');
       // The catalog header follows the same responsive gutter as its tabs.
@@ -90,7 +90,7 @@ try{
       const r=await page.run(()=>{
         const h=[...document.querySelectorAll('.ws-page-head')].find(e=>e.getBoundingClientRect().width>0);
         const p=h.parentElement;
-        const body=p.querySelector('.sch-body,.br-body,.hb-body,.dk-main');
+        const body=p.querySelector('.sch-body,.hb-body');
         return{overflow:h.scrollWidth>h.clientWidth+1,body:body.scrollWidth>body.clientWidth+1,
           panelOverflow:p.scrollWidth>p.clientWidth+1,window:document.documentElement.scrollWidth>innerWidth+1};
       });
@@ -101,16 +101,6 @@ try{
     }
   }
   await page.call('Emulation.setDeviceMetricsOverride',{width:1680,height:1000,deviceScaleFactor:1,mobile:false});
-  await click('[data-test-view="aidesk"]');await click('#dkAgentManage');
-  assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='agents')),'Agent management retains its original entry');
-  await page.run(()=>{window.holdDeskRefresh=true});await click('#dkRefresh');
-  assert.ok(await page.run(()=>document.querySelector('#dkRefresh').disabled),'refresh disables while loading');
-  await page.run(()=>{window.holdDeskRefresh=false;window.finishDeskRefresh()});
-  await page.waitFor(()=>!document.querySelector('#dkRefresh').disabled);
-  assert.ok(await page.run(()=>fixtureCalls.filter(c=>c[0]==='desk-refresh').length>1));
-  assert.equal(await page.run(()=>document.querySelector('#dkSub').textContent),'1 条运行中 · 2 条需要处理');
-  const headShot=await page.call('Page.captureScreenshot',{format:'png',clip:{x:220,y:10,width:1450,height:100,scale:1}});
-  fs.writeFileSync(path.join(output,'ai-team-header.png'),Buffer.from(headShot.data,'base64'));
   await click('[data-test-view="history"]');
   await click('.rq-card');
   await page.waitFor(() => !!document.querySelector('[data-rq-execution]'));
@@ -138,8 +128,7 @@ try{
   assert.equal(await page.run(()=>getComputedStyle(document.activeElement).outlineStyle),'solid');
   assert.deepEqual(await page.run(()=>fixtureErrors),[]);
   fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({ok:true,checks,responsive,interactions:[
-    '5 real page headers across all registered skins','3 additional desktop widths, no header/page overflow',
-    'AI team Agent management entry, refresh loading/complete and live summary',
+    views.length+' real page headers across all registered skins','3 additional desktop widths, no header/page overflow',
     'requirement details open/close',
     'unified requirement retains creation callback','task card mounts and closes the execution trace',
     'search empty/clear','keyboard focus ring','no renderer exceptions',

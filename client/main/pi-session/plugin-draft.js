@@ -10,7 +10,7 @@ const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 const outputRoot = handle => deliveryWorkspaces.root(handle.cwd, handle.deliveryWorkspace);
 const resources = require('../plugin-resources');
 const candidates = require('./plugin-draft-candidates');
-const { continuedPlugins } = require('../conversation/runtime-artifacts.cjs');
+const { continuedPlugins, isAuthored, pluginChecks, pluginRejections, rejectedPlugin } = require('../conversation/runtime-artifacts.cjs');
 
 const { DRAFT_NAME, MAX_BYTES } = candidates;
 
@@ -25,13 +25,14 @@ function _candidate(handle, snapshot) {
     try { snapshot = handle.outputSnapshot(); } catch (_) { return null; }
   }
   const recorded = continuedPlugins(handle);
-  return newest(handle, candidates.collect(outputRoot(handle), recorded ? { ...snapshot, excludedDrafts: recorded.paths } : snapshot));
+  return newest(handle, candidates.collect(outputRoot(handle), recorded ? { ...snapshot, excludedDrafts: recorded.paths } : snapshot),
+    snapshot.pluginValidation);
 }
 
-function newest(handle, matches) {
+function newest(handle, matches, snapshotChecks) {
   matches.sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
   const file = matches[0];
-  return file ? { handle, file, at: Number(file.at || handle.startedAt || 0) } : null;
+  return file ? { handle, file, snapshotChecks, at: Number(file.at || handle.startedAt || 0) } : null;
 }
 
 function findRecent(handles) {
@@ -54,7 +55,7 @@ async function readRecentAsync(handles, app) {
         ? await handle.outputSnapshotAsync() : handle?.outputSnapshot?.();
       const recorded = continuedPlugins(handle);
       return snapshot && handle.cwd ? newest(handle, await candidates.collectAsync(outputRoot(handle),
-        recorded ? { ...snapshot, excludedDrafts: recorded.paths } : snapshot)) : null;
+        recorded ? { ...snapshot, excludedDrafts: recorded.paths } : snapshot), snapshot.pluginValidation) : null;
     } catch (_) { return null; }
   }))).filter(Boolean).sort((a, b) => b.at - a.at);
   return rows.length ? readLiveCandidate(rows[0], app)
@@ -64,6 +65,18 @@ async function readRecentAsync(handles, app) {
 function matchesDisplayedRevision(file, revision) {
   return revision === undefined || (typeof revision === 'string' && file &&
     revision === String(file.pluginRevision || file.at || 0));
+}
+function denied({ handle, file, snapshotChecks }) {
+  const rejection = rejectedPlugin(file, pluginRejections(handle, snapshotChecks));
+  if (rejection) return { ok: false, reason: rejection.diagnostic.message };
+  // A paused authoring turn can have a draft on disk before its first check.
+  // Recent-draft lookup must not present those bytes as an installable app.
+  const matches = row => isAuthored(row) && row.relative === file.relative && row.revision === file.pluginRevision;
+  const checks = [...(snapshotChecks || []), ...pluginChecks(handle)].filter(matches);
+  // Explicit rejections above take priority. A completed parent inspection
+  // can release a stale worker hold only for the same authored revision.
+  if (checks.length && !checks.some(row => row.state === 'ready' && !row.interrupted && row.checksum))
+    return { ok: false, reason: '插件还在制作中，请等本轮完成后安装' };
 }
 function readSession(handle, target, indexed, app, revision, read = readCandidate) {
   if (!handle) return { ok: false, reason: '请重新打开制作插件的会话后安装' };
@@ -98,7 +111,9 @@ function readSession(handle, target, indexed, app, revision, read = readCandidat
     file = current;
   }
   if (!matchesDisplayedRevision(file, revision)) return { ok: false, reason: '成果文件已改变，请重新选择成果' };
-  return read({ handle, file: { ...file, pluginMediaArchive: file.pluginMediaArchive ?? described.pluginMediaArchive }, at: Number(file.at || 0) }, app, { verifyRevision: revision !== undefined });
+  return read({ handle, snapshotChecks: snapshot.got.pluginValidation,
+    file: { ...file, pluginRevision: file.pluginRevision || described.pluginRevision,
+    relative: file.relative || described.relative, pluginMediaArchive: file.pluginMediaArchive ?? described.pluginMediaArchive }, at: Number(file.at || 0) }, app, { verifyRevision: revision !== undefined });
 }
 
 async function readHistoryPlugin(handle, history, file, app, identityOf) {
@@ -156,6 +171,8 @@ async function readSessionAsync(handle, target, app, identityOf, expectedRevisio
 
 async function readLiveCandidate(found, app, options) {
   if (!found.file.pluginMediaArchive && !found.file.pluginLooseMedia) return readCandidate(found, app, options);
+  const refusal = denied(found);
+  if (refusal) return refusal;
   const { handle, file } = found;
   const cwd = outputRoot(handle), owner = JSON.stringify(handle.deliveryOwner), id = handle.sessionId;
   const draft = await require('../app-resource-cache.cjs').request({ action: file.pluginMediaArchive ? 'read-media-draft' : 'read-loose-media-draft',
@@ -171,6 +188,10 @@ function readCandidate(found, app, options = {}) {
   try {
     if (!options.staticValidation && typeof found.handle.inFlight === 'function' && found.handle.inFlight()) {
       return { ok: false, reason: '插件还在制作中，请等本轮完成后安装' };
+    }
+    if (!options.staticValidation) {
+      const refusal = denied(found);
+      if (refusal) return refusal;
     }
     resources.assertNoLinks(path.resolve(outputRoot(found.handle)), path.resolve(found.file.path));
     const stat = fs.statSync(found.file.path);

@@ -294,7 +294,6 @@ class RepositoryIssueAccessTests(unittest.IsolatedAsyncioTestCase):
         from app.services import tasks
         with patch.object(tasks, "task_to_api_live", AsyncMock(return_value={})), \
                 patch.object(task_requirements, "refresh_memory", AsyncMock()), \
-                patch.object(task_requirements, "forget_previous_viewers", AsyncMock()), \
                 patch.object(task_access, "publish_task", AsyncMock()):
             async with self.sessions() as session:
                 task = await session.get(models.Task, "issue")
@@ -487,7 +486,6 @@ class RepositoryIssueAccessTests(unittest.IsolatedAsyncioTestCase):
         from app.services import tasks
         with patch.object(tasks, "task_to_api_live", AsyncMock(return_value={})), \
                 patch.object(task_requirements, "refresh_memory", AsyncMock()), \
-                patch.object(task_requirements, "forget_previous_viewers", AsyncMock()), \
                 patch.object(task_access, "publish_task", AsyncMock()):
             async with self.sessions() as session:
                 task = await session.get(models.Task, "issue")

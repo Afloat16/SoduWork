@@ -116,11 +116,6 @@
       "category": "style"
     },
     {
-      "file": "client/components/team/team.js",
-      "lines": 821,
-      "category": "runtime"
-    },
-    {
       "file": "hub-backend/app/api/runner_ws.py",
       "lines": 805,
       "category": "runtime"

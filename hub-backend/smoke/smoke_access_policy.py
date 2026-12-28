@@ -609,14 +609,21 @@ console.log('guard verified');"""
 
 
 class NativeQuestionTests(unittest.TestCase):
-    """Kimi answers traverse the private channel without becoming permissions."""
+    """ACP answers traverse the private channel without becoming permissions."""
 
     # Reuse the isolated run fixture without inheriting the permission tests.
     setUp = AccessPolicyTests.setUp
     tearDown = AccessPolicyTests.tearDown
 
-    def channel_env(self, mode="standard"):
-        local_base._RUNS[self.ref]["cli"] = "kimi"
+    def channel_env(self, mode="standard", agent="kimi"):
+        run = local_base._RUNS[self.ref]
+        run.update(cli=agent, eventDestination="local", conversationMode="adaptive")
+        if mode == "request":
+            run["accessPolicy"] = None
+            env = {}
+            self.channel = access_broker.attach(self.ref, {}, env)
+            self.assertTrue(self.channel.applied({"mode": "request"})["ok"])
+            return env
         return AccessPolicyTests.channel_env(self, mode)
 
     def question(self):
@@ -664,7 +671,7 @@ class NativeQuestionTests(unittest.TestCase):
         # Exercise the same RPC operation used by the desktop approval card.
         import runner_main
         runner = object.__new__(runner_main.Runner)
-        return asyncio.run(runner._job({"op": "job.permission", "ref": self.ref,
+        return asyncio.run(runner._local_rpc_dispatch({"op": "job.permission", "ref": self.ref,
             "requestId": row["requestId"], "decision": decision,
             "policyRevision": revision, "optionId": option_id}))
 
@@ -677,20 +684,29 @@ class NativeQuestionTests(unittest.TestCase):
         self.assertFalse(run.get("permissionDenied"))
 
     def test_second_answer_roundtrips_through_http_and_runner_in_every_mode(self):
-        for mode in ("standard", "full", "readonly"):
-            with self.subTest(mode=mode):
-                env = self.channel_env(mode)
+        cases = [("kimi", mode) for mode in ("standard", "full", "readonly")]
+        cases.extend((agent, "full" if agent in {"opencode", "freehand"} else
+                      "readonly" if agent == "dsh" else "standard")
+                     for agent in sorted(access_policy.ACP_AGENTS - {"kimi"}))
+        cases.extend((agent, "request") for agent in sorted(access_policy.REQUEST_AGENTS))
+        for agent, mode in cases:
+            with self.subTest(agent=agent, mode=mode):
+                env = self.channel_env(mode, agent)
                 with patch.dict(os.environ, {
                         "SODUWORK_APPROVAL_CHANNEL": env["SODUWORK_APPROVAL_CHANNEL"]}):
-                    bridge = AcpBridge([], str(self.root), "kimi",
-                                       "readonly" if mode == "readonly" else "workspace")
+                    bridge = AcpBridge([], str(self.root), agent,
+                                       mode if mode in {"readonly", "request"} else "workspace",
+                                       "" if agent == "kimi" else "isolated-session")
                 self.addCleanup(bridge.close)
                 request = self.start_request(lambda: bridge._permission_result(self.question()))
                 row = request[-1]
                 self.assertEqual(row["action"], "native.question")
+                self.assertEqual(row["agent"], agent)
                 self.assertEqual(row["title"], "Which format should the report use?")
                 self.assertEqual(row["options"], self.question()["options"])
                 self.assertFalse(row["allowSession"])
+                self.assertFalse(self.respond(row, "once")["ok"])
+                self.assertFalse(self.respond(row, "session")["ok"])
                 status = ai_local.status_sync({}, self.ref)
                 self.assertEqual(status["pendingPermissions"][0]["options"], row["options"])
                 reply = self.respond(row, "answer", "q0_opt_1")
@@ -702,6 +718,80 @@ class NativeQuestionTests(unittest.TestCase):
                 self.assertFalse(self.channel.pending)
                 self.assertFalse(local_base._RUNS[self.ref]["permissionWaiting"])
                 self.assert_no_permission_effects()
+
+    def test_non_kimi_question_requires_pure_same_session_answer_choices(self):
+        env = self.channel_env("full", "codex")
+        with patch.dict(os.environ, env):
+            bridge = AcpBridge([], str(self.root), "codex", "workspace", "isolated-session")
+        self.addCleanup(bridge.close)
+        params = self.question()
+        call = params["toolCall"]
+        first, second = params["options"]
+        invalid = [{"sessionId": None}, {"sessionId": "another"}, {"options": [first]},
+                   {"_meta": {"codex": {"params": {"itemId": call["toolCallId"], "command": "fixture"}}}}]
+        invalid.extend({"toolCall": {**call, **change}} for change in (
+            {"title": "OtherTool"}, {"toolCallId": ""}, {"kind": "execute"},
+            {"_meta": {"codebuddy.ai/toolName": "Write"}},
+            {"rawInput": {"command": "fixture"}}, {"locations": [{"path": "fixture"}]},
+            {"content": []}, {"content": [{"type": "content", "content": {"type": "text", "text": " "}}]},
+            {"content": [*call["content"], {"type": "diff"}]}))
+        invalid.extend({"options": [first, {**second, **change}]} for change in (
+            {"optionId": first["optionId"]}, {"optionId": "approve_once"},
+            {"name": "Allow always"}, {"name": "总是允许"}, {"name": " pdf "}, {"name": ""}))
+        for label in ("Yes, allow once", "Yes, allow always", "同意一次", "永久授权",
+                      "今回のみ許可", "常に許可", "今回は許可", "このチャットで許可",
+                      "한 번 허용", "이번만 허용", "항상 허용", "이 대화에서 허용"):
+            invalid.append({"options": [first, {**second, "name": label}]})
+        for option_id in ("acceptForSession", "alwaysallow", "approve-always", "allow_once"):
+            invalid.append({"options": [first, {**second, "optionId": option_id}]})
+        invalid.append({"options": [first, second, {"kind": "allow_always", "optionId": "always"}]})
+        with patch.object(bridge.access, "call") as channel:
+            for change in invalid:
+                with self.subTest(change=change):
+                    self.assertEqual(bridge._permission_result({**params, **change}),
+                                     {"outcome": {"outcome": "cancelled"}})
+            bridge.access.observe_tool({"sessionUpdate": "tool_call", "toolCallId": call["toolCallId"],
+                                        "kind": "execute", "rawInput": {"command": "fixture"}})
+            self.assertEqual(bridge._permission_result(params), {"outcome": {"outcome": "cancelled"}})
+            channel.assert_not_called()
+        self.assert_no_permission_effects()
+
+    def test_non_kimi_answers_with_similar_words_are_not_approvals(self):
+        env = self.channel_env("full", "codex")
+        with patch.dict(os.environ, env):
+            bridge = AcpBridge([], str(self.root), "codex", "workspace", "isolated-session")
+        self.addCleanup(bridge.close)
+        params = self.question()
+        first, second = params["options"]
+        first.update(optionId="acceptance_tests", name="Acceptance tests")
+        second.update(name="Unit tests")
+        # A single incomplete answer must never become a full-access approval.
+        with patch.object(bridge.access, "call") as channel:
+            self.assertEqual(bridge._permission_result({**params, "options": [first]}),
+                             {"outcome": {"outcome": "cancelled"}})
+            channel.assert_not_called()
+        request = self.start_request(lambda: bridge._permission_result(params))
+        row = request[-1]
+        self.assertEqual(row["action"], "native.question")
+        self.assertTrue(self.respond(row, "answer", "acceptance_tests")["ok"])
+        self.finish_request(request, {"outcome": {"outcome": "selected", "optionId": "acceptance_tests"}})
+        self.assert_no_permission_effects()
+
+    def test_non_kimi_same_named_gate_is_an_ordinary_approval(self):
+        env = self.channel_env("standard", "opencode")
+        with patch.dict(os.environ, env):
+            bridge = AcpBridge([], str(self.root), "opencode", "workspace", "isolated-session")
+        self.addCleanup(bridge.close)
+        gate = self.question()
+        gate["options"] = [{"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                           {"optionId": "no", "name": "Deny", "kind": "reject_once"}]
+        request = self.start_request(lambda: bridge._permission_result(gate))
+        row = request[-1]
+        self.assertEqual(row["action"], "native.tool")
+        self.assertFalse(self.respond(row, "answer", "yes")["ok"])
+        self.assertTrue(self.respond(row, "once")["ok"])
+        self.finish_request(request, {"outcome": {"outcome": "selected", "optionId": "yes"}})
+        self.assert_no_permission_effects()
 
     def test_question_rejects_permission_decisions_invalid_choices_and_old_revisions(self):
         env = self.channel_env()

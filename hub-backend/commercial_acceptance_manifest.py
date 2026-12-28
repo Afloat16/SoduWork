@@ -9,7 +9,7 @@ from public_source import is_public_snapshot
 
 
 SCHEMA_VERSION = "soduwork.commercial-acceptance/1.0"
-REQUIRED_IDS = tuple(f"UJ-{index:02d}" for index in range(1, 17))
+REQUIRED_IDS = tuple(f"UJ-{index:02d}" for index in range(1, 17) if index != 8)
 
 
 JOURNEYS = {
@@ -53,10 +53,10 @@ JOURNEYS = {
         "productMarker": "UJ-05",
     },
     "UJ-06": {
-        "tier": "p0", "label": "AI work progress is understandable",
+        "tier": "p0", "label": "Task details show AI execution progress",
         "roles": ("task_owner", "ai_executor", "runner_executor"),
         "productRequired": True,
-        "deterministic": ("smoke/smoke_aidesk.py", "smoke/smoke_task_trace.py"),
+        "deterministic": ("smoke/smoke_task_trace.py",),
         "product": ("../client/e2e/user-journeys.mjs",),
         "live": ("smoke/smoke_execution_live.py",),
         "productMarker": "UJ-06",
@@ -69,13 +69,6 @@ JOURNEYS = {
         "product": ("../client/e2e/user-journeys.mjs",),
         "live": ("smoke/smoke_approvals.py",),
         "productMarker": "UJ-07",
-    },
-    "UJ-08": {
-        "tier": "p0", "label": "Daily and weekly briefs are employee features",
-        "roles": ("office_worker", "team_lead"), "productRequired": True,
-        "deterministic": ("smoke/smoke_team_daily_report.py", "smoke/smoke_work_reports.py"),
-        "product": ("../client/e2e/user-journeys-catalog.mjs",), "live": (),
-        "productMarker": "UJ-08",
     },
     "UJ-09": {
         "tier": "p0", "label": "Interrupted work recovers without duplication",
@@ -150,7 +143,7 @@ def audit(root: Path, groups: Mapping[str, Sequence[str]]) -> list[str]:
     """Reject paper coverage that is absent from the executable quality tiers."""
     errors: list[str] = []
     if tuple(JOURNEYS) != REQUIRED_IDS:
-        errors.append("commercial journeys must be exactly UJ-01 through UJ-16")
+        errors.append("commercial journeys must match the active IDs in REQUIRED_IDS")
     offline = set(groups.get("release", ())) | set(groups.get("extended", ()))
     live = set(groups.get("live", ()))
     for journey_id, item in JOURNEYS.items():

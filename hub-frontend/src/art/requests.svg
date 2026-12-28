@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 106 100" fill="none">
+<defs>
+<linearGradient id="front0" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#b4f3ff"/>
+<stop offset="0.3333333333333333" stop-color="#75d9ff"/>
+<stop offset="0.6666666666666666" stop-color="#367df8"/>
+<stop offset="1" stop-color="#2362fd"/>
+</linearGradient>
+<linearGradient id="deep0" x2=".5" y2="1">
+<stop offset="0" stop-color="#75d9ff"/>
+<stop offset="0.3333333333333333" stop-color="#2362fd"/>
+<stop offset="0.6666666666666666" stop-color="#367df8"/>
+<stop offset="1" stop-color="#2362fd"/>
+</linearGradient>
+<linearGradient id="cap0" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="white"/>
+<stop offset="0.5" stop-color="#b4f3ff"/>
+<stop offset="1" stop-color="#75d9ff"/>
+</linearGradient>
+<linearGradient id="side0" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#75d9ff"/>
+<stop offset="0.5" stop-color="#367df8"/>
+<stop offset="1" stop-color="#2362fd"/>
+</linearGradient>
+<radialGradient id="shade0">
+<stop stop-color="#367df8" stop-opacity=".41"/>
+<stop offset="1" stop-color="#367df8" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<ellipse cx="54" cy="86" rx="45" ry="9" fill="url(#shade0)"/>
+<g transform="translate(2 1) rotate(-8 48 48)">
+<path d="M17 35Q17 29 24 27L63 15Q70 13 71 20L76 61 20 73Z" fill="url(#deep0)"/>
+<path d="M26 27Q26 21 34 20L72 15Q79 14 79 21V58L26 66Z" stroke="#c4f2ff" fill="url(#side0)"/>
+<path d="M34 21Q34 16 40 16H78Q86 16 86 24V60H34Z" fill="url(#cap0)" stroke="#fff" stroke-width="1.3"/>
+<path d="M44 26H74M44 34H63" stroke="#458fff" stroke-width="3.7" stroke-linecap="round" opacity=".74"/>
+<path d="M13 37 23 42 23 78 12 70Q10 69 10 64V43Q10 38 13 37Z" fill="url(#deep0)"/>
+<path d="M13 37H37Q42 37 45 43L48 47H86L91 51 79 77H24Z" fill="url(#side0)" stroke="#ecfbff"/>
+<path d="M20 46Q20 41 26 41H42Q47 41 50 46L52 49H86Q93 49 91 56L86 73Q85 80 77 80H27Q20 80 20 73Z" fill="url(#front0)" stroke="#d5f8ff" stroke-width="1.4"/>
+<path d="M45 60H66" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+<path d="M22 71Q48 57 91 55L85 75Q84 78 77 78H27Q22 78 22 71" fill="#fff" opacity=".14"/>
+</g>
+<path transform="translate(14 24) scale(0.4)" fill="#75d9ff" opacity="1" d="M0-11C1-3 3-1 10 0 3 1 1 3 0 11-1 3-3 1-10 0-3-1-1-3 0-11"/>
+<path transform="translate(87 12) scale(0.3)" fill="#367df8" opacity="0.75" d="M0-11C1-3 3-1 10 0 3 1 1 3 0 11-1 3-3 1-10 0-3-1-1-3 0-11"/>
+<circle cx="94" cy="42" r="2.4" fill="#75d9ff"/>
+</svg>

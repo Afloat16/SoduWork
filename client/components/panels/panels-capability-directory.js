@@ -178,9 +178,6 @@
     const action = hero ? '查看插件' : item.taskOnly ? '查看' :
       item.updateAvailable ? '查看升级' :
       item.installed ? '打开' : item.defaultInstall ? '重新启用' : '安装';
-    const feature = '<span class="cap-market-kicker"><svg viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path d="M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9Zm9-2v6m-3-3h6"/></svg>' +
-      (item.featured ? '精选插件' : '<span data-user-content>' + h(item.category) + '</span>') + '</span>';
     const meta = '<span class="cap-directory-meta"><em data-user-content title="' +
       h(item.category + ' · ' + item.source) + '">' + h(item.source) + '</em><small>' +
       h(item.status) + '</small></span>';
@@ -189,7 +186,7 @@
       (item.taskOnly ? ' is-task-only' : '') + (item.featured ? ' is-featured' : '') +
       (item.taskOnly || item.defaultInstall ? ' has-policy-status' : '') +
       (hero ? ' cap-market-hero' : '') + '">' +
-      (hero ? art + feature : marketBrand(item)) +
+      (hero && art ? art : '') + marketBrand(item) +
       '<span class="cap-directory-copy"><b title="' + h(item.name) + '"><span data-user-content>' +
       h(item.name) + '</span>' + global.SoduWorkPluginCatalogFormat.processBadge(item) +
       '</b><span data-user-content title="' + h(item.description) + '">' + h(item.description) + '</span></span>' +
@@ -204,21 +201,21 @@
     return item.taskOnly || item.defaultInstall || item.updateAvailable;
   }
 
+  function marketHero(item) {
+    const art = '<span class="cap-market-art" aria-hidden="true">' +
+      (item.cover ? '<img alt="" src="' + h(item.cover) + '">' : '') +
+      (global.SoduWorkCapabilityArt?.image(4) || '') + '</span>';
+    return marketRow(item, true, art);
+  }
+
   function marketBanner(items) {
     if (!items.length) return '';
-    const cover = items[0].cover;
-    const art = '<span class="cap-market-art" aria-hidden="true">' +
-      (cover ? '<img alt="" src="' + h(cover) + '">' : '') + (global.SoduWorkCapabilityArt?.image(4) || '') + '</span>';
-    const first = marketRow(items[0], true, art);
-    if (items.length === 1) return first;
-    const dots = items.map((item, i) => '<button type="button" class="cap-market-dot" aria-label="' +
-      (i + 1) + ' / ' + items.length + ' · ' + h(item.name) + '" title="' + h(item.name) + '" ' +
-      'aria-current="' + (i === 0) + '"' + (i >= 5 ? ' hidden' : '') + '></button>').join('');
+    if (items.length === 1) return marketHero(items[0]);
+    if (items.length <= 3) {
+      return '<div class="cap-market-static">' + items.map(marketHero).join('') + '</div>';
+    }
     return '<div class="cap-market-carousel" role="group" aria-label="精选插件">' +
-      '<div class="cap-market-slide">' + first + '</div>' +
-      '<template>' + items.slice(1).map(item => marketRow(item, true)).join('') + '</template>' +
-      '<span class="cap-market-announcement" aria-live="polite" data-user-content></span>' +
-      '<div class="cap-market-controls">' + dots + '</div></div>';
+      '<div class="cap-market-slide">' + items.map(marketHero).join('') + '</div></div>';
   }
 
   function marketEmpty(title, detail) {
@@ -235,63 +232,7 @@
     });
   }
 
-  function bindCarousel(root, items, ctx) {
-    const slide = root.querySelector('.cap-market-slide');
-    const pending = root.querySelector('template').content;
-    bindMarketActions(pending, ctx);
-    const cards = [slide.firstElementChild, ...pending.children];
-    const art = root.querySelector('.cap-market-art');
-    const announcement = root.querySelector('.cap-market-announcement');
-    const dots = Array.from(root.querySelectorAll('.cap-market-dot'));
-    const controls = root.querySelector('.cap-market-controls');
-    let current = 0;
-    function syncIndicators() {
-      const start = Math.max(0, Math.min(current - 2, items.length - 5));
-      const pauseAction = carouselPaused ? '继续轮播' : '暂停轮播';
-      root.classList.toggle('is-paused', carouselPaused);
-      dots.forEach((dot, i) => {
-        dot.hidden = i < start || i >= start + 5;
-        dot.setAttribute('aria-current', String(i === current));
-        dot.title = i === current ? pauseAction : items[i].name;
-      });
-    }
-    function show(index, automatic = false) {
-      current = (index + items.length) % items.length;
-      syncIndicators();
-      // Reuse one artwork slot and decode only the current recommendation's cover.
-      art.querySelector('img')?.remove();
-      const cover = items[current].cover;
-      if (cover) {
-        const image = global.document.createElement('img');
-        image.alt = '';
-        image.addEventListener('error', () => image.remove(), { once: true });
-        image.src = cover;
-        art.prepend(image);
-      }
-      cards[current].prepend(art);
-      slide.replaceChildren(cards[current]);
-      if (!automatic) announcement.textContent = dots[current].getAttribute('aria-label');
-    }
-    syncIndicators();
-    dots.forEach((dot, index) => dot.addEventListener('click', () => {
-      if (index !== current) return show(index);
-      carouselPaused = !carouselPaused;
-      syncIndicators();
-    }));
-    controls.addEventListener('keydown', event => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      show(current + (event.key === 'ArrowLeft' ? -1 : 1));
-      dots[current].focus({ preventScroll: true });
-    });
-    // The active dot's progress animation owns the clock. Removing the market
-    // or switching to reduced motion automatically stops it without a timer.
-    root.addEventListener('animationiteration', event => {
-      if (event.animationName === 'cap-market-advance' && event.target === dots[current] &&
-          !global.document.hidden && !carouselPaused) show(current + 1, true);
-    });
-  }
-
+  let disposeMarketRail;
   let marketCategoryKey = '';
   let onlyUninstalled = false;
   let carouselPaused = false;
@@ -338,8 +279,11 @@
       bindMarketActions(target, ctx);
     }
     paint(content);
-    const carousel = highlights.length > 1 && content.querySelector?.('.cap-market-carousel');
-    if (carousel) bindCarousel(carousel, highlights, ctx);
+    const carousel = content.querySelector?.('.cap-market-carousel');
+    disposeMarketRail?.();
+    disposeMarketRail = carousel && global.SoduWorkRecommendationRail?.mount(carousel.querySelector('.cap-market-slide'), {
+      paused: carouselPaused, onPause(value) { carouselPaused = value; }
+    });
   }
 
   global.SoduWorkCapabilityDirectory = { marketCount: catalog => marketItems(catalog || {}).length,

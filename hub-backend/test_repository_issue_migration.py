@@ -16,7 +16,7 @@ os.environ.update({
     "AUTH_SECRET": "isolated-repository-migration-test-secret",
     "ADMIN_PASS": "isolated-repository-migration-bootstrap",
     "SODUWORK_ENV": "development", "CLUSTER_REDIS_URL": "",
-    "POLL_INTERVAL_SECONDS": "0", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0", "REPORT_AUTO": "false",
+    "POLL_INTERVAL_SECONDS": "0", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
 })
 
 from alembic.autogenerate import compare_metadata

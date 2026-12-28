@@ -1,5 +1,6 @@
 // Isolated browser only: no running SoduWork window, user data or backend is touched.
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -14,16 +15,36 @@ const browser=process.env.CHROME_PATH || (process.platform==='darwin' ? '/Applic
 const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
   '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,
   '--window-size=1120,780','about:blank'],{windowsHide:true,stdio:'ignore'});
+// Let Node read protected Windows source files, as in the workspace theme test.
+const server=http.createServer((req,res)=>{
+  const file=path.resolve(client,'.'+new URL(req.url,'http://localhost').pathname);
+  if(!file.startsWith(client+path.sep)||!(/\.(css|js)$/.test(file)||file===path.join(client,'tests','workspace-profile.html'))) return res.writeHead(404).end();
+  const type=file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'text/html';
+  fs.readFile(file,(error,data)=>error?res.writeHead(404).end():res.writeHead(200,{'Content-Type':type+';charset=utf-8'}).end(data));
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let page;const checks=[];
 try{
   let port;
   for(let i=0;i<80;i++){try{port=Number(fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]);if(port)break;}catch{}await delay(100);}
   assert.ok(port,'isolated browser starts');
   page=await CdpPage.connect((await listPages(port))[0]);
-  await page.call('Page.navigate',{url:new URL('../tests/workspace-profile.html',import.meta.url).href});
-  await page.waitFor(()=>document.querySelector('#wsRailMine [data-soduwork-user-initial]')?.textContent==='张',null,10000);
+  await page.call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/tests/workspace-profile.html'});
+  await page.waitFor(()=>document.querySelector('#wsRailMine [data-soduwork-user-initial]')?.textContent==='张' &&
+    document.querySelector('.soduwork-auth-gate')?.hidden,null,10000);
   await page.call('Page.bringToFront');
   await page.call('Emulation.setFocusEmulationEnabled',{enabled:true});
+  // Cover the former one-second identity polling interval before sending profile events.
+  const idleWrites=await page.run(async()=>{
+    const avatar=document.querySelector('#wsRailMine [data-soduwork-user-initial]');
+    let writes=0;
+    const observer=new MutationObserver(records=>{writes+=records.length});
+    observer.observe(avatar,{childList:true,characterData:true,subtree:true});
+    await new Promise(resolve=>setTimeout(resolve,1250));
+    observer.disconnect();
+    return writes;
+  });
+  assert.equal(idleWrites,0,'idle avatar must not be repainted');
   const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,name:s.name,theme:s.palette,skin:s.material})));
   for(const skin of skins){
     const result=await page.run(s=>{
@@ -32,7 +53,7 @@ try{
       return {initial:avatar.textContent,avatar:avatar.getBoundingClientRect().width,
         color:getComputedStyle(active).color, items:document.querySelectorAll('#wsNav button').length};
     },skin);
-    assert.equal(result.initial,'张');assert.equal(result.avatar,24);assert.equal(result.items,11);
+    assert.equal(result.initial,'张');assert.equal(result.avatar,24);assert.equal(result.items,12);
     checks.push({skin:skin.id,...result});
   }
   const identity=async user=>page.run(u=>window.dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:u}})),user);
@@ -85,6 +106,7 @@ try{
   const result={ok:true,skins:checks.length,checks:['identity Chinese/Latin/empty/Unicode/XSS','real connection-state transitions','168–440px with update badge','Enter, Space and pointer open personal account security','hover geometry stable','reduced motion'],skinResults:checks};
   fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{
+  server.close();
   if(page){try{await page.call('Browser.close')}catch{}page.close();}
   if(child.exitCode===null)child.kill();
   // Keep the temporary isolated profile for failure diagnosis; never touch the user's profile.

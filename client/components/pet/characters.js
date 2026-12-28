@@ -429,7 +429,8 @@ function _petCharacter() {
   if (typeof CompanionRegistry === 'undefined') return { character: cfg.character };
   const item = CompanionRegistry.current(cfg);
   const builtin = SkinRegistry.BUILTIN_SKINS.find(s => s.id === item.id);
-  return { id: item.id, character: item.character || builtin?.character || 'soduwork' };
+  // Keep the selected artwork underneath the actor while native visibility changes.
+  return { id: item.id, character: item.character || builtin?.character || 'soduwork', portrait: item.portrait };
 }
 
 function renderPetSVG(gender) {
@@ -449,8 +450,8 @@ function renderPetSVG(gender) {
       // Keep the default desktop companion identical to the borderless picker art.
       html = '<image class="soduwork-logo-art" x="0" y="0" width="120" height="120" href="icon.png" preserveAspectRatio="xMidYMid meet"/>';
     } else {
-      const cutout = selected && typeof SkinArt !== 'undefined'
-        ? SkinArt.source(selected, 'pet') : '';
+      const cutout = chosen.portrait || (selected && typeof SkinArt !== 'undefined'
+        ? SkinArt.source(selected, 'pet') : '');
       html = cutout
         ? `<image x="8" y="8" width="104" height="104" href="${cutout}"/>`
         : ch.render(gender || cfg.gender || 'boy', cv);

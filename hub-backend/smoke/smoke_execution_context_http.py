@@ -18,7 +18,6 @@ os.environ['DATABASE_URL'] = (
         _root.name, 'context.db').replace('\\', '/'))
 os.environ['SODUWORK_DATA_ROOT'] = os.path.join(_root.name, 'data')
 os.environ['DB_MIGRATION_MODE'] = 'auto'
-os.environ['REPORT_AUTO'] = 'false'
 os.environ['POLL_INTERVAL_SECONDS'] = '0'
 
 import httpx  # noqa: E402

@@ -42,7 +42,7 @@ html[data-window-titlebar] .window-menu button,html[data-window-titlebar] .windo
 .wm-about-details button,.wm-retry{border:0;padding:0;background:transparent;font:inherit;color:var(--accent);cursor:default}
 /* These are the same content roots hosted by WorkspaceShell; overlays stay centred. */
 html[data-window-menu] .workspace-shell{top:var(--window-menu-height)}
-html[data-window-menu]:not([data-desk-panel="workspace"]) :is(#deskRoot,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#historyBoard,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#multiPanel,#mcPanel,#aiConsolePanel,#briefPanel,#addMask){top:var(--window-menu-height)!important}
+html[data-window-menu]:not([data-desk-panel="workspace"]) :is(#deskRoot,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#historyBoard,#inboxPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#aiConsolePanel,#addMask){top:var(--window-menu-height)!important}
 
 html[data-window-sidebar-hidden][data-desk-panel="workspace"]{--ws-main-left:var(--ws-rail-w,48px)!important}
 html[data-window-sidebar-hidden] #workspaceShell{--ws-main-left:var(--ws-rail-w,48px);grid-template-columns:var(--ws-rail-w,48px) minmax(0,1fr)}

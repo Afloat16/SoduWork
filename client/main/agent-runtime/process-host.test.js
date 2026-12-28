@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
 const path = require('node:path'), os = require('node:os');
 const { createRpcPeer } = require('./process-rpc');
 const { createProcessHost, environment } = require('./process-host');
@@ -27,7 +28,10 @@ function fixture(t, options = {}) {
   const child = new EventEmitter(); child.pid = options.spawnPidPending ? undefined : 410009;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   const wire = [], receivedIdentities = [], auths = [], errors = [], operations = [], projections = new Map();
-  const app = { isPackaged: false, getPath: name => path.join(os.tmpdir(), 'soduwork-host-fixture', name),
+  // Setup receipts survive host shutdown. A repeated test must start with its own profile.
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-host-fixture-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const app = { isPackaged: false, getPath: name => path.join(profile, name),
     getAppPath: () => path.resolve(__dirname, '../..'), getVersion: () => '1.12.94' };
   let spawns = 0, treeStarts = 0, treeStops = 0, kills = 0, spawnOptions, watchdogTick = null, watchdogDelay = null;
   let currentIdentity = { hub: 'https://isolated-hub.example', clientId: 'isolated-device',
@@ -341,6 +345,27 @@ test('trusted identities use the flat capability codec and never send long-lived
   assert.equal(f.spawnOptions.env.NODE_OPTIONS, undefined);
   assert.equal(f.spawnOptions.env.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(f.spawns, 1); assert.equal(f.treeStarts, 1);
+});
+
+test('model listing RPC projects approved names only for the current owner', async t => {
+  const f = fixture(t);
+  f.identity = require('../../tests/helpers/platform-session-fixture.cjs').identity();
+  const admission = require('../device-auth-request');
+  const login = new AbortController();
+  admission.setRequestAdmission(() => ({ signal: login.signal }));
+  t.after(() => admission.setRequestAdmission(null));
+  const request = t.mock.method(global, 'fetch', async () => Response.json({
+    usable: [{ own: false, name: 'Chat-1', providerName: 'not-for-worker' }],
+  }));
+  await f.host.call('inspectIdentity', [f.identity]);
+  const { id } = f.receivedIdentities[0];
+  await assert.rejects(f.remote.call('availableChatModels', ['unknown']));
+  const projected = await f.remote.call('availableChatModels', [id]);
+  assert.deepEqual(projected, { names: ['Chat-1'], localCount: 0, partial: false });
+  assert.equal(JSON.stringify(f.wire).includes('not-for-worker'), false);
+  login.abort();
+  assert.deepEqual(await f.remote.call('availableChatModels', [id]), { names: [], partial: true });
+  assert.equal(request.mock.callCount(), 1);
 });
 
 test('renewed identity objects for the same Hub and device reuse their trusted auth capability', async t => {

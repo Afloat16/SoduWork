@@ -284,7 +284,8 @@ async function readDesktopMessages(app, row, guard = () => {}) {
       const latest = source(app, id, adapterId, true);
       if (!latest || latest.file !== archive.file || latest.revision !== archive.revision ||
           stamp(latest.stat) !== stamp(opened) || !single()) return [];
-      return page.messages.map(({ role, text }) => ({ role, text }));
+      return page.messages.map(({ role, text, sentAt, completedAt }) => ({ role, text,
+        ...(sentAt ? { sentAt } : {}), ...(completedAt ? { completedAt } : {}) }));
     } finally { await handle.close(); }
   } catch (error) {
     if (cancelled) throw cancelled;

@@ -15,8 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models
 from app.api import attachments, plugin_client_runs, trace, usage
 from app.db import Base
-from app.services import (aidesk_cleanup, attachment_ownership, execution_sessions,
-                          live_view_cache, task_read_models, team)
+from app.services import attachment_ownership, execution_sessions, live_view_cache
 
 
 class AccountTaskSurfaceTests(unittest.IsolatedAsyncioTestCase):
@@ -108,38 +107,10 @@ class AccountTaskSurfaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(uploaded.evidence_meta["kind"], "requirement_input")
         self.assertTrue(attachment_ownership.owns_attachment(uploaded, self.client))
 
-    async def test_ai_and_console_lists_and_cleanup_do_not_inherit_old_tasks(self):
-        before, total, _ = await task_read_models.agent_task_page(
-            self.session, self.client.id, "", "", 0, 10)
-        self.assertEqual(total, 1)
-        self.assertEqual([task.id for task, _ in before], [self.task.id])
+    async def test_console_lists_do_not_inherit_old_tasks(self):
         self.assertEqual(len(await execution_sessions.console_rows(self.session, self.client.id)), 1)
         await self.switch_account()
-        self.assertEqual(await task_read_models.agent_task_page(
-            self.session, self.client.id, "", "", 0, 10), ([], 0, {}))
         self.assertEqual(await execution_sessions.console_rows(self.session, self.client.id), [])
-        with patch.object(aidesk_cleanup.task_status, "mark", new_callable=AsyncMock) as mark:
-            result = await aidesk_cleanup.cleanup_abnormal(self.session, self.client, {
-                "tasks": [{"id": self.task.id, "phase": "failed"}]})
-            self.assertEqual(result["cleaned"], [])
-            self.assertEqual(result["skipped"], [self.task.id])
-            mark.assert_not_awaited()
-
-    async def test_team_scope_uses_frozen_task_user_not_current_device_user(self):
-        await self.switch_account()
-        second_user = await self.session.get(models.User, "second-user")
-        with patch.object(team, "_can_manage", new=AsyncMock(return_value=True)), \
-             patch.object(team, "_team_members", new=AsyncMock(return_value=(
-                 [second_user], {second_user.id: "blue"}, {second_user.id: "Second"}))):
-            self.assertEqual((await team.team_tasks(self.session, self.client))["tasks"], [])
-            for action in (
-                team.set_team_task_status(self.session, self.client, self.task.id, "done"),
-                team.reassign_team_task(self.session, self.client, self.task.id, second_user.id),
-                team.nudge_team_task(self.session, self.client, self.task.id),
-            ):
-                self.assertEqual(await action, {"ok": False, "reason": "out_of_scope"})
-        self.assertEqual(self.task.owner_user_id, "first-user")
-        self.assertEqual(self.task.status, "todo")
 
 
 if __name__ == "__main__":

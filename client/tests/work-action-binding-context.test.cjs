@@ -140,7 +140,7 @@ test('plugin-looking body text never becomes selected binding metadata', async (
 test('blank compose passes the actual chosen adapter and independent engineering identities to its route', async () => {
   let received;
   const c = { _workspace: { repoId: 'repo-compose', projectId: 'project-compose', sidebarProjectId: 'local-group' },
-    _accessExplicit: false, _accessConsent: null,
+    _setupRevision: 0, _accessExplicit: false, _accessConsent: null,
     _composeViewSeq: 1, _menuSelectionSeq: 0, _pickedModel: 'model', _mode: 'standard', _skillPicker: null, _attachments: null,
     _pluginMention: {}, document: { getElementById: () => ({ value: 'create automation' }) },
     ComposeExecution: { value: () => 'local' }, ComposeRuntime: { value: () => 'codex-harness', accessSupported: () => false },
@@ -163,7 +163,7 @@ test('blank compose passes the actual chosen adapter and independent engineering
   assert.deepEqual(clone(received.bindingContext), { repoId: 'repo-compose', projectId: 'project-compose', adapterId: 'codex-harness' });
 });
 
-test('new compose preserves an explicit repository and clears it on a later unbound entry', () => {
+function composeEntry() {
   let pickerClosures = 0;
   const panel = { classList: { add() {} }, dataset: {}, querySelector: () => ({ value: '' }) };
   const c = { _panel: () => panel, _rememberComposeDraft() {}, _restoreComposeDraft() {},
@@ -177,15 +177,36 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   c.window = c; c.global = c; vm.createContext(c);
   vm.runInContext(read('compose-surface'), c);
   const source = read('panels-compose'), start = source.indexOf('  const historySubmissions = new WeakMap()');
-  vm.runInContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), c);
+  vm.runInContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  async function _enterChat(')), c);
   const end = source.indexOf('  function closeComposePanel()', start);
   assert(start >= 0 && end > start); vm.runInContext(source.slice(start, end), c);
+  return { c, closures: () => pickerClosures };
+}
+
+test('new compose preserves an explicit repository and clears it on a later unbound entry', () => {
+  const { c, closures } = composeEntry();
   c.openComposePanel({ newSession: true, repoId: 'repo-current', projectId: 'project-current' });
-  assert.equal(pickerClosures, 1, 'opening a new entry dismisses the previous requirement picker');
+  assert.equal(closures(), 1, 'opening a new entry dismisses the previous requirement picker');
   assert.equal(c._workspace.repoId, 'repo-current');
   assert.equal(c._workspace.projectId, 'project-current');
   c.openComposePanel({ newSession: true, sidebarProjectId: 'sidebar-only' });
-  assert.equal(pickerClosures, 2, 'the next entry also releases its previous picker');
+  assert.equal(closures(), 2, 'the next entry also releases its previous picker');
   assert.equal(c._workspace.repoId, '');
   assert.equal(c._workspace.projectId, '');
+});
+
+test('entering a file or task invalidates the starter and dismisses its plugin questions', async () => {
+  for (const payload of [{ fileOpen: { file: 'example' } }, { taskId: 'task', taskSession: true }, { taskMode: 'create' }]) {
+    const { c } = composeEntry();
+    const changes = [];
+    const opened = () => { changes.push('open'); return true; };
+    c._pluginMention = { dismissQuestions() { changes.push('dismiss'); } };
+    c._rememberComposeDraft = () => changes.push('save');
+    c.NativeChat = { enter: opened, openTask: opened, prepare() {}, openWorkAction: opened };
+    c.WorkEntrySheet = {};
+    c.draftBridge = () => ({});
+    await c.openComposePanel(payload);
+    assert.equal(c._composeViewSeq, 1);
+    assert.deepEqual(changes, ['save', 'dismiss', 'open']);
+  }
 });

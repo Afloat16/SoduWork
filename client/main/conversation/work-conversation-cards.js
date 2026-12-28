@@ -85,8 +85,21 @@ const sessionId = value => {
   if (typeof value !== 'string' || !value.trim() || value.length > 512) throw Error('会话标识无效');
   return value.trim();
 };
-function readLocalHistory(app, row) {
-  return history.read(app, row, location(app, sessionId(row.id)), MAX_STORE_BYTES);
+function readLocalHistory(app, row, onDraft) {
+  return history.read(app, row, location(app, sessionId(row.id)), MAX_STORE_BYTES, onDraft);
+}
+// The card projection can be read after logout. Only the signed-in owner
+// can recover the separate composer choices, never a consent or policy.
+function ownedDraftSelection(app, row, header) {
+  if (!header || !Number.isSafeInteger(header.draftSelectionRevision) || header.draftSelectionRevision < 1) return;
+  try {
+    const identity = require('./requirement-context').cachedIdentity(app);
+    if (!identity) return;
+    const candidates = accountCandidates(app);
+    if (!scopeMatches(header.owner, identity, candidates) ||
+        row.workOwner && !scopeMatches(row.workOwner, identity, candidates)) return;
+    return { draftSelection: normalizeDraftSelection(header.draftSelection), draftSelectionRevision: header.draftSelectionRevision };
+  } catch { /* Missing or invalid choices must not hide saved work. */ }
 }
 function jsonValue(value) {
   let count = 0;
@@ -139,7 +152,7 @@ function normalizeCard(value) {
 }
 function normalizeDraftSelection(value) {
   const limits = { adapterId: 160, modelName: require('../../core/model-choice').nameLimit(value?.modelName),
-    modelLabel: 300, modelProviderId: 160, reasoningEffort: 40, thinkingLevel: 40 };
+    modelLabel: 300, modelProviderId: 160, reasoningEffort: 40, thinkingLevel: 40, requestedAccessMode: 8 };
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some(key => !Object.hasOwn(limits, key))) throw Error('草稿执行选项包含不支持的字段');
   const result = { adapterId: 'pi', modelName: '', modelLabel: '', reasoningEffort: '', thinkingLevel: '' };
@@ -147,6 +160,8 @@ function normalizeDraftSelection(value) {
     if (typeof text !== 'string' || text.length > limits[key] || /[\x00-\x1f\x7f]/.test(text)) throw Error('草稿执行选项无效');
     result[key] = text.trim();
   }
+  if (Object.hasOwn(result, 'requestedAccessMode') && !require('../access-control/policy').MODES.has(result.requestedAccessMode))
+    throw Error('草稿执行选项无效');
   result.adapterId ||= 'pi';
   return result;
 }
@@ -800,4 +815,4 @@ function install({ ipcMain, BrowserWindow, ...options }) {
   }
   return controller;
 }
-module.exports = { protection, protectionSnapshot, create, install, normalizeCard, visibleHistory, localDraftAdapter, readLocalHistory, assertCreatedTask, location, ENTRY_TYPE, MAX_FILES, MAX_FILE_BYTES, MAX_STORE_BYTES };
+module.exports = { protection, protectionSnapshot, create, install, normalizeCard, visibleHistory, localDraftAdapter, readLocalHistory, ownedDraftSelection, assertCreatedTask, location, ENTRY_TYPE, MAX_FILES, MAX_FILE_BYTES, MAX_STORE_BYTES };

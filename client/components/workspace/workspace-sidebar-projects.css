@@ -1,8 +1,8 @@
 /* Quiet folder hierarchy; all color/type choices follow the active SoduWork theme. */
 .ws-projects-heading,.ws-project-heading{display:flex;align-items:center;gap:2px;min-width:0}
 .ws-projects-heading>.ws-section-toggle{flex:1;width:auto;justify-content:flex-start}
-.ws-projects{margin:0 0 10px;padding:0;border:0;border-radius:0;background:transparent}
-.ws-projects-heading>.ws-section-toggle span{font-size:var(--ui-font-14-5,14.5px);font-weight:600;letter-spacing:.02em;color:var(--ink-2)}
+.ws-projects{margin:0 0 4px;padding:0;border:0;border-radius:0;background:transparent}
+.ws-projects-heading>.ws-section-toggle span{font-size:var(--ui-font-14,14px);font-weight:400;letter-spacing:.01em;color:var(--ink-2)}
 .ws-projects-heading>.ws-section-toggle::before{content:"";width:.32em;height:1.25em;flex:none;border-radius:4px;background:var(--section-marker,var(--accent))}
 .ws-project-icon-button{appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;
   width:26px;height:26px;flex:none;padding:5px;display:grid;place-items:center;border-radius:7px;cursor:pointer}
@@ -27,7 +27,7 @@
 .ws-project-heading:hover .ws-project-edit,.ws-project-heading:hover .ws-project-create,
 .ws-project-heading:focus-within .ws-project-edit,.ws-project-heading:focus-within .ws-project-create{opacity:1}
 .ws-project-create:disabled{opacity:.35;cursor:default}
-.ws-project-chats{--chat-row-height:33px;margin:1px 0 4px 18px;padding-left:7px;
+.ws-project-chats{--chat-row-height:32px;margin:1px 0 4px 18px;padding-left:7px;
   border-left:1px solid color-mix(in srgb,var(--ink-3) 22%,transparent)}
 .ws-project-chats .ws-chat:not(.is-active,:hover){color:var(--ink-3)}
 .ws-project-chats[hidden],#wsProjectsList[hidden]{display:none}

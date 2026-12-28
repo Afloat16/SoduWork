@@ -4,11 +4,18 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { accountId } = require('./device-auth-request');
 const { diskJournal } = require('./automation-conversations');
-const fingerprint = require('./conversation/personal-relay').fingerprint;
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const METHODS = ['history.list', 'history.read', 'conversation.send', 'conversation.status',
   'migration.offer', 'migration.chunk', 'migration.prepare', 'migration.grant', 'migration.abort'];
 const textId = value => typeof value === 'string' && value.length > 0 && value.length <= 512 && !/[\x00-\x1f]/.test(value);
+
+function fingerprint(handle) {
+  const value = handle.snapshot();
+  return JSON.stringify({ messages: value.messages, status: value.status,
+    adapterId: handle.adapterId, cwd: handle.cwd, modelSelection: value.modelSelection,
+    accessControl: value.accessControl, activePlugins: value.activePlugins,
+    taskRef: handle.taskRef, skills: handle.ui?.selectedSkills });
+}
 
 function create({ app, identityOf, conversation, session, peer, transfer,
   journal = diskJournal(path.join(app.getPath('userData'), 'device-direct-message-receipts')) }) {

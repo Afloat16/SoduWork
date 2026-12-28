@@ -21,7 +21,7 @@ from app import models
 from app.account_conversation_models import AccountConversation
 from app.api import (account_conversations, admin, ai_proxy, attachments, client_auth, clients, cloud_conversations,
                      config, personal_models, plugin_client_catalog, plugin_client_runs,
-                     quotas, reports, tasks, usage)
+                     quotas, tasks, usage)
 from app.auth import sign_token
 from app.db import get_session
 from app.services import client_access, device_auth, rbac, usage_ledger
@@ -53,7 +53,7 @@ class TokenQuotaTests(unittest.IsolatedAsyncioTestCase):
         for router in (account_conversations.router, admin.router, client_auth.router, clients.router, tasks.router, usage.router,
                        ai_proxy.router, config.router, personal_models.router,
                        plugin_client_catalog.router, plugin_client_runs.router,
-                       attachments.router, cloud_conversations.router, reports.router):
+                       attachments.router, cloud_conversations.router):
             app.include_router(router)
 
         async def isolated_session():
@@ -281,7 +281,7 @@ class TokenQuotaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.json()["detail"]["code"], "TOKEN_QUOTA_EXCEEDED")
         for route in ("/api/v1/tasks/parse", "/api/v1/my-models/test",
                       "/api/v1/tasks/absent/plugin-runs", "/api/v1/conversations/check/images",
-                      "/api/v1/reports/generate", "/api/v1/ai-proxy/vision/analyze"):
+                      "/api/v1/ai-proxy/vision/analyze"):
             response = await self.http.post(route, headers=self.headers, json={})
             self.assertEqual(response.status_code, 403, (route, response.text))
             self.assertEqual(response.json()["detail"]["code"], "TOKEN_QUOTA_EXCEEDED")

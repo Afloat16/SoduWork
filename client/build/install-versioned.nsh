@@ -76,6 +76,14 @@ ${If} ${FileExists} "$appExe"
   ${EndIf}
 ${EndIf}
 !insertmacro soduworkLog "staging"
+; Do not let an interrupted transaction supply the phase for this transaction.
+Delete "$soduWorkRoot\.soduwork-update-phase"
+Delete "$soduWorkRoot\.soduwork-update-phase.next"
+; Likewise discard the previous transaction's completion snapshot before the
+; first phase is published. Otherwise a new transaction can briefly render
+; 100% together with its old phase while the zero-progress snapshot is written.
+Delete "$soduWorkRoot\.soduwork-update-progress"
+Delete "$soduWorkRoot\.soduwork-update-progress.next"
 !insertmacro soduworkPhase "preparing"
 !insertmacro soduWorkProgress 0 0 0
 ; Persist the UI language the running client supplied via the environment so

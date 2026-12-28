@@ -68,11 +68,25 @@ def overlaps(files, number, base):
     return common
 
 
+def package_checks(root):
+    # Keep this runnable on a clean checkout, before npm ci, signing or installer builds.
+    tests = ["linux-acceptance", "installed-client-smoke", "installed-client-inspection",
+             "installed-client-cdp", "installed-client-timing", "installed-client-secure-storage",
+             "default-hub-build", "installer-compatibility", "windows-acceptance-support",
+             "macos-acceptance", "macos-signature", "accept-macos"]
+    subprocess.run(["node", "--test", *(f"client/tests/{name}.test.cjs" for name in tests)],
+                   cwd=root, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", metavar="BASE")
+    parser.add_argument("--package", type=Path, metavar="CHECKOUT")
     parser.add_argument("--overlaps", action="store_true")
     args = parser.parse_args()
+    if args.package:
+        package_checks(args.package)
+        return
     if args.local:
         base = subprocess.check_output(["git", "merge-base", args.local, "HEAD"], cwd=ROOT, text=True).strip()
         files = changed(base, working=True)

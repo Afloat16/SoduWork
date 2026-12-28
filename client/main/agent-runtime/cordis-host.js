@@ -33,12 +33,16 @@ function createCordisRuntimePlugin(registry) {
   };
 }
 
-function createCordisHost(registry, context = new (require('@cordisjs/core').Context)()) {
+function createCordisHost(registry, parent, ownsContext = !parent) {
+  const context = parent || new (require('@cordisjs/core').Context)();
+  if (context.soduWorkAgentRuntime) throw new RuntimeContractError('RUNTIME_SERVICE_CONFLICT',
+    'Cordis context already has a SoduWork runtime service');
   const service = context.plugin(createCordisRuntimePlugin(registry));
+  const adapters = new Set();
   let disposed = false;
   return {
     context, registry,
-    register(adapter) {
+    register(adapter, configure) {
       if (disposed) throw new RuntimeContractError('RUNTIME_DISPOSED', 'Runtime host is closed');
       let unregister, failure;
       const scope = context.plugin({
@@ -48,16 +52,19 @@ function createCordisHost(registry, context = new (require('@cordisjs/core').Con
           try {
             unregister = ctx.soduWorkAgentRuntime.register(adapter);
             ctx.on('dispose', unregister);
+            configure?.(ctx, adapter);
           } catch (error) { failure = error; }
         },
       });
-      if (!unregister) {
+      if (!unregister || failure) {
         scope.dispose();
         throw failure || new RuntimeContractError('ADAPTER_UNAVAILABLE', 'Adapter registration did not complete');
       }
+      adapters.add(scope);
       return () => {
         // A live session retains its adapter and plugin scope until it closes.
         if (!unregister()) return false;
+        adapters.delete(scope);
         scope.dispose();
         return true;
       };
@@ -66,7 +73,9 @@ function createCordisHost(registry, context = new (require('@cordisjs/core').Con
       if (disposed) return false;
       disposed = true;
       await registry.dispose();
-      if (typeof context.stop === 'function') await context.stop();
+      for (const scope of adapters) scope.dispose();
+      adapters.clear();
+      if (ownsContext && typeof context.stop === 'function') await context.stop();
       else await service.dispose();
       return true;
     },
@@ -89,7 +98,7 @@ async function startCordisHost(options) {
   if (!cordis || typeof cordis.Context !== 'function') {
     throw new RuntimeContractError('CORDIS_INVALID', 'Cordis module does not export Context');
   }
-  return createCordisHost(registry, new cordis.Context());
+  return createCordisHost(registry, new cordis.Context(), true);
 }
 
 module.exports = { createCordisRuntimePlugin, createCordisHost, startCordisHost };

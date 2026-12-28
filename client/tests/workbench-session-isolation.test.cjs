@@ -7,8 +7,8 @@ const tick = async () => { for (let n = 0; n < 20; n++) await Promise.resolve();
 function fixture() {
   const frames = new Map(), listeners = new Map(), requests = [], editors = [], materializations = [], states = [];
   let nextFrame = 0, ref = 'session-a', scope = 'account-a', current;
-  const node = () => ({ dataset: {}, setAttribute() {}, replaceChildren() { this.innerHTML = ''; }, classList: { toggle() {}, remove() {} } });
-  const window = { URL, console, document: { activeElement: null },
+  const node = () => ({ dataset: {}, setAttribute() {}, replaceChildren(child) { this.innerHTML = ''; this.child = child; }, classList: { toggle() {}, remove() {} } });
+  const window = { URL, console, document: { activeElement: null, createElement: node },
     requestAnimationFrame(fn) { frames.set(++nextFrame, fn); return nextFrame; }, cancelAnimationFrame(id) { frames.delete(id); },
     addEventListener(name, handler) { (listeners.get(name) || listeners.set(name, []).get(name)).push(handler); },
     ChatWorkspaceSplit: { DEFAULT: 0.5, set() {}, bind: () => ({ dispose() {} }) },
@@ -30,7 +30,7 @@ function fixture() {
     const nodes = { '.ncw': node(), '.ncw-tabs': tabs, '.ncw-body': body,
       '[data-wb-native]': { ...node(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 400 }) },
       '[data-code-editor]': { querySelector: () => textarea } };
-    const root = { ...node(), offsetParent: {}, querySelector: selector => nodes[selector] || null,
+    const root = { ...node(), offsetParent: {}, contains: el => el === textarea, querySelector: selector => nodes[selector] || null,
       addEventListener(name, fn) { events.set(name, fn); } };
     return { root, body, tabs, textarea, events };
   };
@@ -42,6 +42,7 @@ function fixture() {
     current.events.get('click')({ target: button, preventDefault() {}, stopPropagation() {} });
   };
   return { window, wb, requests, editors, frames, states, materializations, click,
+    emit(name, detail) { for (const handler of listeners.get(name) || []) handler({ detail }); },
     get current() { return current; },
     async flush() { while (frames.size) { const batch = [...frames.values()]; frames.clear(); for (const fn of batch) await fn(); } await tick(); },
     switch(nextRef = 'session-b') { wb.reset(); ref = nextRef; bind(); },
@@ -51,6 +52,94 @@ function fixture() {
     },
   };
 }
+
+function dshFixture() {
+  const f = fixture(), pending = [];
+  const item = { pluginId: 'local:soduwork-dsh-scope-test', name: 'DSH · <Notes>' };
+  const panel = { title: '<Notes>', state: 'running', action: { type: 'compose', pluginId: item.pluginId } };
+  f.window.soduWorkAPI.dshExtensions = { request(action) {
+    assert.equal(action, 'status');
+    const request = deferred();
+    pending.push(request);
+    return request.promise;
+  } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/extension-panel.js'), 'utf8'), f.window);
+  return { f, pending, panel, item, open: () => f.wb.openDshExtension(item, f.current.textarea) };
+}
+
+test('a selected DSH label opens the host tool view and a stop revokes both that tab and the draft grant', async () => {
+  const { f, item, panel, pending } = dshFixture();
+  const document = { addEventListener() {}, createElement: () => ({
+    dataset: {}, setAttribute() {}, addEventListener(name, fn) { this[name] = fn; },
+    replaceChildren() { this.child = null; }, appendChild(child) { this.child = child; },
+    append(...children) { this.children = children; },
+  }) };
+  const ctx = vm.createContext({ window: f.window, document });
+  for (const name of ['chat-plugin-mention-model', 'compose-candidate-navigation', 'chat-plugin-mention']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels', name + '.js'), 'utf8'), ctx);
+  }
+  const host = { insertBefore(strip) { this.strip = strip; }, appendChild() {} };
+  const input = Object.assign(f.current.textarea, { value: 'draft', addEventListener() {}, removeAttribute() {}, focus() {} });
+  let items = [{ ...item, builtIn: true, personal: true }];
+  const picker = f.window.ChatPluginMention.create({ host, input, catalog: () => ({ items, personalComplete: true }) });
+  await picker.select(item.pluginId, () => true, { keepText: true });
+  const button = host.strip.child.children.find(node => node.className?.includes('nplugin-extension'));
+  button.click();
+  button.click();
+  assert.equal(pending.length, 1, 'repeat clicks share the pending request');
+  panel.tools = [{ name: 'extension.notes', description: '<img src=x>' }];
+  pending[0].resolve({ ok: true, data: { panels: [panel] } });
+  await tick();
+  assert.match(f.current.body.child.innerHTML, /extension\.notes.*&lt;img src=x&gt;/);
+  assert.equal(input.value, 'draft');
+  items = [];
+  f.emit('soduwork:plugins-changed', { dshChanged: true });
+  assert.equal(f.wb.state().has, false);
+  await assert.rejects(picker.resolve('session-a'), /请重新选择/);
+});
+
+test('DSH details mount only inside the selected chat, reuse their tab and preserve existing previews', async () => {
+  const { f, item, open, panel, pending } = dshFixture();
+  assert.equal(f.wb.openDshExtension(item, {}), false, 'starter uses its own surface');
+  assert.equal(pending.length, 0);
+  f.wb.openLink('https://chosen.example.test');
+  assert.equal(open(), true);
+  assert.equal(f.wb.state().open, true);
+  assert.match(f.current.tabs.innerHTML, /&lt;Notes&gt;/);
+  pending[0].resolve({ ok: true, data: { panels: [
+    { ...panel, title: 'unrelated', action: { type: 'compose', pluginId: 'other' } }, panel,
+  ] } });
+  await tick();
+  assert.match(f.current.body.child.innerHTML, /&lt;Notes&gt;/);
+  assert.doesNotMatch(f.current.body.child.innerHTML, /unrelated/);
+  open();
+  assert.equal(f.current.tabs.innerHTML.match(/data-wb-tab="/g).length, 2);
+  f.emit('soduwork:plugins-changed', { dshChanged: true });
+  assert.doesNotMatch(f.current.tabs.innerHTML, /Notes/);
+  await f.flush();
+  assert.equal(f.requests.at(-1).url, 'https://chosen.example.test');
+});
+
+test('a stale or unscoped DSH reply cannot paint after close, account change, stop or navigation', async () => {
+  for (const reason of ['close', 'switch', 'account', 'logout', 'stop', 'unscoped', 'disabled', 'error']) {
+    const { f, open, panel, pending } = dshFixture();
+    open();
+    const content = f.current.body.child;
+    if (reason === 'close') f.click('data-wb-tab-close', { wbTabClose: f.current.tabs.innerHTML.match(/data-wb-tab="([^"]+)"/)[1] });
+    if (reason === 'switch') f.switch();
+    if (reason === 'account') f.account('other');
+    if (reason === 'logout') f.emit('soduwork-client-auth-required');
+    if (reason === 'stop') f.emit('soduwork:plugins-changed', { dshChanged: true });
+    if (reason === 'unscoped') delete panel.action;
+    if (reason === 'disabled') panel.state = 'disabled';
+    if (reason === 'error') pending[0].reject(Error('private details'));
+    else pending[0].resolve({ ok: true, data: { panels: [panel] } });
+    await tick();
+    assert.doesNotMatch(String(content.innerHTML), /Notes|private details/, reason);
+    if (['error', 'unscoped', 'disabled'].includes(reason)) assert.match(content.textContent, /无法加载/);
+    else assert.equal(f.wb.state().has, false, reason);
+  }
+});
 
 test('queued native state from the previous session cannot rename or repopulate its replacement tab', async () => {
   const f = fixture(); f.wb.openLink('https://old.example.test'); await f.flush();

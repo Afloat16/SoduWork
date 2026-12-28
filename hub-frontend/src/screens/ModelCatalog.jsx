@@ -220,7 +220,7 @@ export default function ModelCatalog() {
           <div className="model-catalog-summary-card"><span>{tx("配置完整服务")}</span><strong>{d ? readyProviders : '—'}</strong><small>{tx("服务已启用，且地址与密钥均已填写。")}</small></div>
           <p className="model-dimension-note">{error ? tx("目录读取失败") : tx("配置完整仅表示设置已齐全。")}</p>
           <button type="button" className="btn btn-ghost xs" aria-haspopup="dialog" onClick={() => setDefaultOpen(true)}
-            title={tx("此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}>
+            title={tx("此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}>
             <Icon name="key" />{tx("组织默认调用（旧版兼容）")}</button>
         </section>
       } catalogActions={

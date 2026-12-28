@@ -17,6 +17,8 @@
     typeof window.SoduWorkI18n.translateText === 'function' ? window.SoduWorkI18n.translateText(value) : value) || value;
 
   const MAX_SELECTED = 3;
+  const dshScope = item => item.pluginId?.startsWith('local:soduwork-dsh-scope-');
+  const dshUnavailable = () => _uiText('所选 DSH 扩展已停止或重新运行，请重新选择');
 
   const actionPaths = new Map([
     ['work.requirement.create', 'M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 13l3 3 5-5'],
@@ -99,6 +101,21 @@
     let catalogRevision = 0;
     let destroyed = false;
     const inputDrafts = new Map();
+    let pendingQuestions = null;
+    let editingInputs = null;
+    function dismissQuestions(id) {
+      if (editingInputs && (!id || editingInputs.pluginId === id)) {
+        editingInputs.close(true);
+        editingInputs = null;
+      }
+      const form = pendingQuestions;
+      if (!form || (id && form.pluginId !== id)) return;
+      pendingQuestions = null;
+      form.handle?.close?.();
+      form.finish(null);
+    }
+    // Only the current catalog can validate a restored or restarted extension.
+    const staleDsh = item => dshScope(item) && (!item.builtIn || !item.enabled || !catalog.includes(item));
     const initialActions = typeof o.actions === 'function' ? o.actions() : o.actions;
     actions = normalizeActions(initialActions);
 
@@ -143,57 +160,105 @@
       const maker = icons && icons.image;
       return typeof maker === 'function' ? maker(item && item.icon) : '';
     };
-    function openPluginForm(item, options) {
-      const mode = options || {};
-      if (!item || !item.inputs || !item.inputs.length || !eventRoot ||
-          !eventRoot.PluginInputSheet || typeof eventRoot.PluginInputSheet.open !== 'function') return false;
-      const seed = mode.seed == null ? currentInputText() : String(mode.seed);
-      const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId),
-        mode.context || currentInputContext());
-      const shownFields = mode.missingOnly ? plan.missing : plan.fields;
-      if (!shownFields.length) return false;
-      const sheet = eventRoot.PluginInputSheet.open({
-        plugin: Object.assign({}, item, { inputs: shownFields }),
-        host: formHost,
-        anchor: formAnchor,
-        seed,
-        initialValues: plan.values,
-        surfaceContext: 'conversation',
-        sectionSubtitle: mode.missingOnly ? '只补充当前对话无法判断的必填信息' : '按需调整，本轮有效',
-        footnote: '这些设置只用于本轮，不会修改插件默认配置',
-        submitLabel: mode.missingOnly ? '补充并发送' : '保存本轮参数',
-        onApply(_prompt, values) {
-          // A missing-fields sheet does not show the inferred goal. Only its
-          // displayed fields are confirmed; infer hidden goals again next send.
-          const confirmed = mode.missingOnly ? Object.fromEntries(shownFields
-            .filter(field => Object.prototype.hasOwnProperty.call(values, field.key))
-            .map(field => [field.key, values[field.key]])) : { ...plan.values, ...values };
-          inputDrafts.set(item.pluginId, { ...(inputDrafts.get(item.pluginId) || {}), ...confirmed });
-          renderStrip();
-          input.focus();
-          if (typeof mode.onDone === 'function') mode.onDone(true);
-        },
-        onClose() {
-          if (typeof mode.onDone === 'function') mode.onDone(false);
-        },
-      });
-      return Boolean(sheet);
+    function inputPlan(item, seed, context, saved = inputDrafts.get(item.pluginId)) {
+      // Older trial drafts included a generated instruction before the user's text.
+      const prefix = '请使用「' + item.name + '」完成下面的工作：';
+      let text = seed;
+      if (seed.startsWith(prefix)) {
+        const rest = seed.slice(prefix.length);
+        if (!rest.trim() || /^\r?\n\r?\n/.test(rest)) text = rest.replace(/^\r?\n\r?\n/, '');
+      }
+      return prepareConversationInputs(item.inputs, text, saved, context);
     }
 
-    async function requestMissingInputs(item, seed, context) {
-      const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId), context);
-      if (plan.ready) return true;
-      return new Promise((resolve) => {
-        let settled = false;
-        const done = (accepted) => {
-          if (settled) return;
-          settled = true;
-          resolve(Boolean(accepted));
-        };
-        if (!openPluginForm(item, {
-          seed, context, missingOnly: true, onDone: done,
-        })) done(false);
+    function currentSelection(item, scope) {
+      return !destroyed && scope === o.questionScope?.() &&
+        selected.some(row => row.pluginId === item.pluginId && row.version === item.version);
+    }
+
+    function focusPendingQuestions() {
+      if (editingInputs?.surface?.root?.isConnected) {
+        editingInputs.surface.root.querySelector('textarea,input,select,button[type="submit"]')?.focus();
+        return true;
+      }
+      if (!pendingQuestions) return false;
+      pendingQuestions.handle?.focus?.();
+      return true;
+    }
+
+    // Only an explicit chip click opens the editor. Saving never starts a turn.
+    function openPluginForm(item) {
+      if (destroyed || !eventRoot?.PluginInputSheet?.open || focusPendingQuestions()) return;
+      const scope = o.questionScope?.();
+      const seed = currentInputText();
+      const plan = inputPlan(item, seed, currentInputContext());
+      let displayedValues;
+      const sheet = eventRoot.PluginInputSheet.open({
+        plugin: { ...item, inputs: plan.fields },
+        host: formHost, anchor: formAnchor, seed, initialValues: plan.values,
+        surfaceContext: 'conversation',
+        sectionSubtitle: '按需调整，本轮有效',
+        footnote: '这些设置只用于本轮，不会修改插件默认配置',
+        submitLabel: '保存本轮参数',
+        // Compare the controls' initial values because the DOM normalizes line endings.
+        onChange(values) { displayedValues ??= values; },
+        onApply(_prompt, values) {
+          if (editingInputs !== sheet || !currentSelection(item, scope)) return;
+          const confirmed = {};
+          for (const { key } of plan.fields) {
+            if (!Object.hasOwn(values, key)) continue;
+            // An unchanged inferred value must follow subsequent edits to the message.
+            if (plan.inferredKeys.includes(key) && values[key] === (displayedValues || plan.values)[key]) continue;
+            confirmed[key] = values[key];
+          }
+          inputDrafts.set(item.pluginId, confirmed);
+          editingInputs = null;
+          renderStrip();
+          input.focus();
+        },
+        onClose() {
+          if (editingInputs === sheet) editingInputs = null;
+          if (currentSelection(item, scope)) input.focus();
+        },
       });
+      editingInputs = sheet;
+    }
+
+    // Only the normal send path may request missing required inputs.
+    async function resolveInputs(item, seed, context) {
+      const plan = inputPlan(item, seed, context);
+      if (plan.ready) return plan.values;
+      if (focusPendingQuestions() || !eventRoot?.SoduWorkQuestions?.askUserQuestion) return null;
+      const scope = o.questionScope?.();
+      const request = pendingQuestions = { pluginId: item.pluginId };
+      try {
+        const answers = await new Promise(resolve => {
+          request.finish = resolve;
+          request.handle = eventRoot.SoduWorkQuestions.askUserQuestion({
+            title: item.name, anchor: host, questions: plan.missing,
+            initialValues: plan.values, submitLabel: '发送',
+            onAnswer: resolve,
+            onCancel: () => resolve(null),
+          });
+          if (!request.handle) resolve(null);
+        });
+        if (!answers || pendingQuestions !== request || !currentSelection(item, scope)) return null;
+        // Only explicit answers belong in the draft. Infer the message again on retry.
+        const confirmed = { ...inputDrafts.get(item.pluginId) };
+        for (const { key } of plan.missing) {
+          if (Object.hasOwn(answers, key)) confirmed[key] = answers[key];
+        }
+        const updated = inputPlan(item, seed, context, confirmed);
+        if (!updated.ready) return null;
+        inputDrafts.set(item.pluginId, confirmed);
+        renderStrip();
+        return updated.values;
+      } finally {
+        if (pendingQuestions === request) {
+          pendingQuestions = null;
+          if (currentSelection(item, scope)) input.focus();
+        }
+      }
     }
 
     function matches() {
@@ -254,7 +319,7 @@
           chip.title = '\u8c03\u6574\u201c' + item.name + '\u201d\u7684\u672c\u8f6e\u53c2\u6570';
           chip.addEventListener('click', () => openPluginForm(item));
           chip.addEventListener('keydown', (event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
+            if (event.target !== chip || (event.key !== 'Enter' && event.key !== ' ')) return;
             event.preventDefault();
             openPluginForm(item);
           });
@@ -271,8 +336,7 @@
         const hint = document.createElement('small');
         hint.textContent = action ? '工作表单' : '插件';
         if (hasForm) {
-          const plan = prepareConversationInputs(item.inputs, currentInputText(), inputDrafts.get(item.pluginId),
-            currentInputContext());
+          const plan = inputPlan(item, currentInputText(), currentInputContext());
           hint.textContent = plan.missing.length ? '\u9700\u8865\u5145' :
             inputDrafts.has(item.pluginId) ? '\u5df2\u914d\u7f6e' : '\u53ef\u9009\u8bbe\u7f6e';
         }
@@ -284,7 +348,7 @@
         remove.addEventListener('click', (event) => {
           event.stopPropagation();
           if (binding) { binding.exit(); return; }
-          if (!action && eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close(item.pluginId);
+          if (!action) dismissQuestions(item.pluginId);
           if (action) selectedAction = null;
           else {
             selected = selected.filter((row) => row.pluginId !== item.pluginId);
@@ -293,7 +357,26 @@
           renderStrip();
           input.focus();
         });
-        chip.append(mark, label, hint, remove);
+        if (staleDsh(item)) {
+          chip.title = dshUnavailable();
+          hint.textContent = _uiText('已停用');
+          hint.className = 'nplugin-stale';
+          chip.append(mark, label, hint, remove);
+        } else if (dshScope(item)) {
+          const details = document.createElement('button');
+          details.type = 'button';
+          details.className = 'sw-btn sw-btn-subtle nplugin-extension';
+          details.title = _uiText('查看扩展工具');
+          details.setAttribute('aria-label', details.title + ' · ' + label.textContent);
+          details.append(label);
+          details.addEventListener('click', () => {
+            if (destroyed || !selected.includes(item)) return;
+            if (!eventRoot?.ChatWorkbench?.openDshExtension?.(item, input)) {
+              eventRoot?.SoduWorkCapabilities?.openDshExtensions?.(item.pluginId);
+            }
+          });
+          chip.append(mark, details, hint, remove);
+        } else chip.append(mark, label, hint, remove);
         strip.appendChild(chip);
         if (!action && item.personal && (item.capabilities || {}).hasWorkflow && typeof o.debugPlugin === 'function') {
           const debug = document.createElement('button');
@@ -412,13 +495,23 @@
 
     function reconcileSelection(payload) {
       const byId = new Map(catalog.map(item => [item.pluginId, item]));
-      const removed = selected.filter(item => !byId.has(item.pluginId) &&
+      // Missing temporary DSH grants must fail closed. Dropping the selection
+      // would allow a retry to inherit the conversation's broader permissions.
+      const removed = selected.filter(item => !dshScope(item) && !byId.has(item.pluginId) &&
         item.pluginId.startsWith('local:') && payload.personalComplete === true);
       removed.forEach(item => {
         inputDrafts.delete(item.pluginId);
-        eventRoot?.PluginInputSheet?.close(item.pluginId);
+        dismissQuestions(item.pluginId);
       });
       const missing = new Set(removed.map(item => item.pluginId));
+      for (const item of selected) {
+        const next = byId.get(item.pluginId);
+        if (next && (next.version !== item.version || next.enabled === false)) {
+          dismissQuestions(item.pluginId);
+          // A restored placeholder can lack the version until its first catalog response.
+          if (item.version && next.version !== item.version) inputDrafts.delete(item.pluginId);
+        }
+      }
       selected = selected.filter(item => !missing.has(item.pluginId)).map(item => byId.get(item.pluginId) || item);
       if (removed.length || selected.length) renderStrip();
     }
@@ -547,6 +640,7 @@
     async function choose(item, keepText = false) {
       if (destroyed || !item || !usable(item)) return;
       if (isAction(item)) {
+        dismissQuestions();
         const detail = selectAction(item);
         close();
         input.focus();
@@ -569,6 +663,7 @@
         openConversationInstall(item);
         return;
       }
+      if (dshScope(item)) selected = selected.filter(row => !staleDsh(row));
       if (!selected.some((row) => row.pluginId === item.pluginId)) {
         if (selected.length >= MAX_SELECTED) {
           say('\u4e00\u8f6e\u5bf9\u8bdd\u6700\u591a\u4f7f\u7528 ' + MAX_SELECTED + ' \u4e2a\u63d2\u4ef6');
@@ -634,21 +729,35 @@
       if ((!target || typeof target.closest !== 'function' || !target.closest('.nplugin-menu'))
           && target !== input) close();
     };
+    const onScopeChanged = () => {
+      dismissQuestions();
+      if (!selected.some(dshScope) && !catalog.some(dshScope)) return;
+      catalogRevision += 1;
+      loaded = false;
+      catalog = catalog.filter(row => !dshScope(row));
+      selected = selected.filter(row => !dshScope(row));
+      close();
+      renderStrip(false);
+    };
     const onCatalogChanged = event => {
       catalogRevision += 1;
       loaded = false;
       loadedAt = 0;
       const removed = event?.detail?.removed === true ? String(event.detail.pluginId || '') : '';
-      if (removed) {
+      const dshChanged = event?.detail?.dshChanged === true || dshScope({ pluginId: removed });
+      if (dshChanged) {
+        catalog = catalog.filter(row => !dshScope(row));
+        if (selected.some(dshScope)) renderStrip(false);
+      } else if (removed) {
         catalog = catalog.filter(item => item.pluginId !== removed);
         inputDrafts.delete(removed);
-        eventRoot?.PluginInputSheet?.close(removed);
+        dismissQuestions(removed);
         if (selected.some(item => item.pluginId === removed)) {
           selected = selected.filter(item => item.pluginId !== removed);
           renderStrip();
         }
       }
-      if (query || selected.length || creator) void load(true);
+      if (query || selected.length || creator) void load(true, dshChanged);
     };
     const onLocaleChanged = () => { renderStrip(); renderMenu(); };
 
@@ -658,10 +767,13 @@
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
+    eventRoot?.addEventListener('soduwork-data-scope-changed', onScopeChanged);
+    eventRoot?.addEventListener('soduwork-client-auth-required', onScopeChanged);
 
     return {
       setCreator(item) {
         if (!creator && !item) return;
+        dismissQuestions();
         creator = item;
         if (creator) void load(!builtIn(catalog, creator.pluginId) || Date.now() - loadedAt > 5000);
         renderStrip(false);
@@ -683,6 +795,10 @@
           inputValues: { ...prepared.values, ...values } };
       },
       selected: () => selectedPlugins(),
+      pluginOnlyText() {
+        return !creator && !selectedAction && selected.some(item => !item.builtIn && item.inputs?.length)
+          ? _uiText('请根据我的回答执行插件。') : '';
+      },
       draft: () => selected.map(item => ({
         pluginId: item.pluginId, name: item.name, version: item.version,
         key: item.key, qualifiedKey: item.qualifiedKey, scopeLabel: scope(item),
@@ -696,6 +812,8 @@
         close();
       },
       open: openPicker,
+      dismissQuestions,
+      focusPendingQuestions,
       restoreAction(item) {
         selectedAction = item && isAction(item) ? item : null;
         renderStrip();
@@ -712,6 +830,7 @@
         let action = actions.find((row) => row.actionId === key);
         if (action) {
           if (!current()) return null;
+          dismissQuestions();
           selectedAction = action;
           if (!keepText) {
             input.value = '';
@@ -726,6 +845,7 @@
         if (destroyed || !current()) return null;
         action = actions.find((row) => row.actionId === key);
         if (action) {
+          dismissQuestions();
           selectedAction = action;
           if (!keepText) {
             input.value = '';
@@ -743,6 +863,7 @@
         return current() ? item : null;
       },
       restore(items) {
+        dismissQuestions();
         const source = Array.isArray(items) ? items : [];
         const ids = new Set(source.map((item) => String(item && item.pluginId || '')).filter(Boolean));
         source.forEach(item => {
@@ -782,17 +903,18 @@
         }
       },
       clear() {
+        dismissQuestions();
         // Empty drafts need no repaint and must not close an open slash menu.
         if (!selected.length && !selectedAction) return;
         selected = [];
         selectedAction = null;
         inputDrafts.clear();
-        if (eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close();
         renderStrip();
         close();
       },
       consume(items) {
         const ids = new Set((items || []).map(item => item.pluginId).filter(Boolean));
+        for (const id of ids) dismissQuestions(id);
         if (!selected.some(item => ids.has(item.pluginId))) return;
         /* Follow-up-turn semantics: after a successful send, workflow plugins stay in the
            composer so sending again in the same session starts a new round; plain plugins
@@ -815,8 +937,16 @@
         /* The picker returns display-safe selection data only. Electron main
            resolves ids, immutable versions, instructions and grants exactly
            once when the turn reaches the queue head. */
+        const questionScope = o.questionScope?.();
+        // A catalog reload or a second draft must not redirect an earlier send.
+        const unchanged = items => !destroyed && questionScope === o.questionScope?.() &&
+          selected.length === items.length && items.every((item, index) =>
+            item.pluginId === selected[index].pluginId && (!item.version || item.version === selected[index].version));
+        if (focusPendingQuestions()) return null;
+        const requested = selected.slice();
         if (selected.length) await load(false);
-        if (destroyed) return null;
+        if (!unchanged(requested)) return null;
+        if (selected.some(staleDsh)) throw new Error(dshUnavailable());
         const scopeProject = String(projectId || currentProjectId()).trim();
         const selectedForTurn = selected.slice();
         const blocked = selectedForTurn.map((item) => ({
@@ -826,24 +956,18 @@
         const originalText = seed == null ? currentInputText() : String(seed);
         const inputContext = Object.assign({}, currentInputContext(),
           context && typeof context === 'object' ? context : {});
+        const inputText = inputContext.inputText ?? originalText;
+        const items = [];
         for (const item of selectedForTurn) {
-          if (!await requestMissingInputs(item, originalText, inputContext)) return null;
+          const inputValues = await resolveInputs(item, inputText, inputContext);
+          if (!inputValues || !unchanged(selectedForTurn)) return null;
+          items.push({
+            pluginId: item.pluginId, inputValues, name: item.name,
+            version: item.version, scopeLabel: scope(item),
+          });
         }
-        // Inferred goals belong to this submission, not the editable parameter
-        // draft: retrying after an edit must infer from the current original.
-        const turnValues = new Map(selectedForTurn.map(item => [item.pluginId,
-          prepareConversationInputs(item.inputs, originalText, inputDrafts.get(item.pluginId), inputContext).values]));
-        return {
-          // Parameters travel as bounded turn data; the transcript keeps the user's text.
-          text: originalText,
-          items: selectedForTurn.filter(item => selected.some(current => current.pluginId === item.pluginId)).map((item) => ({
-            pluginId: item.pluginId,
-            inputValues: { ...(turnValues.get(item.pluginId) || {}) },
-            name: item.name,
-            version: item.version,
-            scopeLabel: scope(item),
-          })),
-        };
+        // Keep the user's message separate from structured plugin parameters.
+        return { text: originalText, items };
       },
       destroy() {
         destroyed = true;
@@ -853,7 +977,9 @@
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
-        if (eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close();
+        eventRoot?.removeEventListener('soduwork-data-scope-changed', onScopeChanged);
+        eventRoot?.removeEventListener('soduwork-client-auth-required', onScopeChanged);
+        dismissQuestions();
         close();
         strip.remove();
         menu.remove();

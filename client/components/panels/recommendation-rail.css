@@ -1,0 +1,121 @@
+.sw-rec {
+  --wing:clamp(32px,3.7vw,62px);
+  --rec-height:clamp(232px,20vw,304px);
+  position:relative; min-width:0; margin:14px 0 22px; padding-inline:var(--wing);
+}
+.sw-rec .sw-rec-track {
+  display:block;position:relative;overflow-x:clip;overflow-y:visible;
+  height:var(--rec-height);margin:0;touch-action:pan-y;user-select:none;
+}
+[data-apps-section="recommended"] .sw-rec .appsx-grid{overflow:clip visible}
+.sw-rec .sw-rec-track>.appsx-cover-card,
+.cap-hub .cap-market .sw-rec .cap-market-hero,
+.compose-panel .cp-recs .sw-rec .sw-rec-track>.appsx-card {
+  position:absolute;left:50%;top:0;width:var(--rec-width);max-width:none;min-height:0;
+  height:100%;max-height:none;aspect-ratio:auto;box-sizing:border-box;margin:0;clip-path:none;
+  border-radius:17px;overflow:hidden;transition:none;
+  box-shadow:0 10px 18px -12px color-mix(in srgb,var(--ink) 24%,transparent);
+}
+.sw-rec .appsx-cover-meta .appsx-card-txt b,
+.cap-hub .cap-market .sw-rec .cap-market-hero .cap-directory-copy>b {
+  font-size:var(--ui-font-18,18px);font-weight:650;
+}
+.sw-rec .appsx-cover-info{padding:10px 13px;gap:6px}
+.sw-rec .appsx-cover-actions{min-width:0}
+.sw-rec .appsx-card-open{padding:7px 11px}
+.cap-hub .cap-market .sw-rec .cap-market-hero {
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:1fr 34px 38px;
+  gap:6px 9px;padding:0 14px 12px;background:var(--bg-1);border:1px solid var(--line);
+}
+.cap-hub .cap-market .sw-rec .cap-market-art {
+  position:relative;inset:auto;grid-column:1/-1;align-self:stretch;justify-self:stretch;
+  width:auto;height:auto;min-height:0;overflow:hidden;margin:0 -14px 4px;opacity:1;
+  background:var(--accent-soft);mask-image:none;
+}
+.cap-hub .cap-market .sw-rec .cap-market-art img {inset:0;width:100%;max-width:none;height:100%;mask-image:none;opacity:1}
+.cap-hub .cap-market .sw-rec .cap-market-hero .cap-plugin-brand{grid-row:2;grid-column:1;width:30px;height:30px;border-radius:9px}
+.cap-hub .cap-market .sw-rec .cap-market-hero .cap-directory-copy{display:contents}
+.cap-hub .cap-market .sw-rec .cap-directory-copy>b{grid-row:2;grid-column:2/-1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cap-hub .cap-market .sw-rec .cap-market-hero .cap-directory-copy>span{grid-row:3;grid-column:1/3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:18px;font-size:var(--ui-font-13,13px)}
+.cap-hub .cap-market .sw-rec .cap-market-footer{grid-row:3;grid-column:3;margin:0;padding:0}
+.cap-hub .cap-market .sw-rec .cap-market-hero .cap-dir-connect.primary{margin:0;height:32px;padding:0 11px;font-size:var(--ui-font-13,13px);border-radius:10px;white-space:nowrap}
+.cap-hub .sw-rec .cap-dir-connect svg{display:none}
+.sw-rec button:is(.sw-rec-arrow,.sw-rec-play,.sw-rec-dot){
+  display:grid;place-items:center;background:transparent;box-shadow:none;border:0;padding:0;
+  color:var(--accent);cursor:pointer;min-width:0;border-radius:8px;
+}
+.sw-rec button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sw-rec .sw-rec-arrow{position:absolute;top:calc(var(--rec-height) / 2);transform:translateY(-50%);width:var(--wing);height:calc(var(--rec-height) * .52);opacity:0;transition:opacity .2s;z-index:3}
+.sw-rec-prev{left:0}.sw-rec-next{right:0}
+.sw-rec .sw-rec-arrow svg{width:100%;height:72%;max-height:112px;fill:none;stroke:var(--ink-3);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.sw-rec:hover .sw-rec-arrow,.sw-rec:has(:focus-visible) .sw-rec-arrow{opacity:.58}
+.sw-rec .sw-rec-arrow:hover{opacity:.95}
+.sw-rec-bar,.sw-rec-dots{display:flex;align-items:center;justify-content:center}
+.sw-rec-bar{height:36px;margin-top:8px}
+.sw-rec-dots{max-width:calc(100% - 32px);touch-action:none}
+.sw-rec button.sw-rec-dot{width:clamp(19px,2vw,29px);height:36px;cursor:default;transition:width .32s}
+.sw-rec-dot i{display:block;width:min(6px,68%);height:auto;aspect-ratio:1;border-radius:12px;background:color-mix(in srgb,var(--ink-3) 36%,transparent)}
+.sw-rec-dot:hover i{background:var(--ink-3)}
+.sw-rec-dot[aria-current=true] i{background:var(--accent)}
+.sw-rec:not(.sw-rec-manual) .sw-rec-dot[aria-current=true]{width:44px}
+.sw-rec:not(.sw-rec-manual) .sw-rec-dot[aria-current=true] i{width:min(30px,90%);height:6px}
+.sw-rec .sw-rec-play{width:32px;height:36px;opacity:.78}
+.sw-rec-play::before{content:"";width:5px;height:11px;border-inline:2.5px solid currentColor;box-sizing:content-box}
+.sw-rec-play.paused::before{width:0;height:0;border:6px solid transparent;border-left:10px solid currentColor;border-right:none}
+.sw-rec-play:hover{opacity:1}
+.compose-panel .cp-recs .cp-recs-list{display:block;max-height:none;overflow:clip;scroll-snap-type:none}
+.compose-panel .cp-recs .cp-recs-list .appsx-card {
+  position:relative;isolation:isolate;display:grid;grid-template-columns:34px minmax(0,1fr);grid-template-rows:auto auto;align-content:center;
+  gap:14px 10px;height:var(--rec-height);padding:clamp(4px,6cqh,20px) clamp(16px,2vw,30px);
+  overflow:hidden;background:linear-gradient(110deg,var(--bg-1),var(--accent-soft));border:1px solid var(--line);
+}
+.cp-recs .rec-art{position:absolute;inset:0 0 0 auto;height:100%;width:66%;object-fit:cover;z-index:-1;mask-image:linear-gradient(90deg,transparent,var(--ink) 84%)}
+.cp-recs .appsx-card .appsx-app-ico{width:34px;height:34px}
+.cp-recs .appsx-card .appsx-card-txt{max-width:78%;text-shadow:0 1px 3px var(--bg-0)}
+.cp-recs .appsx-card .appsx-card-txt b{font-size:var(--ui-font-18,18px)}
+.cp-recs .cp-recs-open{grid-column:1/-1;justify-self:start;padding:9px 16px;background:var(--action-primary,var(--accent));color:var(--action-on-primary,var(--bg-0))}
+.sw-rec-manual{
+  --rec-height:min(195px,19vh,calc(100cqh - var(--heading) - var(--pager)));
+  --wing:clamp(26px,var(--gutter,0px),clamp(32px,3.7vw,62px));
+  margin:0 calc(-1 * min(var(--wing),var(--gutter,0px)));
+}
+.sw-rec-manual .sw-rec-track{mask-image:linear-gradient(90deg,transparent,var(--ink) 7%,var(--ink) 93%,transparent)}
+.sw-rec-manual .sw-rec-peek{opacity:.72}
+.sw-rec-manual .sw-rec-bar{opacity:0;transition:opacity .22s;margin-top:0}
+.sw-rec-manual:is(:hover,:has(:focus-visible),.scrubbing) .sw-rec-bar{opacity:1}
+.sw-rec-manual .sw-rec-dot[aria-current=true] i{transform:scale(1.4)}
+@media(hover:none){.sw-rec .sw-rec-arrow,.sw-rec-manual .sw-rec-bar{opacity:.75}}
+@media(prefers-reduced-motion:reduce){.sw-rec .sw-rec-arrow,.sw-rec button.sw-rec-dot,.sw-rec-manual .sw-rec-bar{transition:none}}
+
+/* Reserve a compact row and its pager before letting a long draft grow. */
+@media(max-height:600px){
+  #cpTask .cp-mid:has(.cp-recs-module){padding-block:8px 28px;gap:6px}
+}
+#cpTask .cp-mid:has(.cp-recs-module) .cp-box>.wc-input{max-height:min(624px,40dvh,max(82px,100dvh - 460px))}
+#cpTask .cp-mid .cp-starter-extras:has(.cp-recs .cp-recs-module){min-height:72px}
+#cpTask .cp-starter-extras:has(.cp-first-chat-notice:not([hidden])):has(.cp-recs-module){flex-basis:auto}
+#cpTask .cp-recs:has(.cp-recs-module){flex-basis:70px}
+#cpTask .cp-recs{container:starter / size;width:100%;flex:1;min-height:0;min-width:0;margin-top:clamp(0px,2vh - 12px,10px)}
+.cp-recs-module{
+  --heading:32px;--pager:clamp(22px,14cqh,36px);
+  --rec-height:min(195px,19vh,calc(100cqh - var(--heading)));
+}
+#cpTask .cp-recs-head{height:var(--heading);box-sizing:border-box}
+#cpTask .sw-rec-manual :is(.sw-rec-bar,.sw-rec-dots,button.sw-rec-dot){height:var(--pager)}
+.sw-rec-manual button.sw-rec-dot{width:clamp(15px,11cqh,29px)}
+@container starter (height < 195px){
+  .cp-recs-module{--heading:24px}
+  #cpTask .cp-recs-head{padding-bottom:4px}
+  #cpTask .cp-recs-list .appsx-card{grid-template-columns:30px minmax(0,1fr) auto;grid-template-rows:auto;gap:8px;padding:4px 12px}
+  #cpTask .cp-recs-open{grid-column:auto;padding:7px 10px}
+  #cpTask .cp-recs .appsx-card-txt{max-width:100%}
+  #cpTask .cp-recs .appsx-card-txt b{font-size:var(--ui-font-15,15px)}
+  #cpTask .cp-recs .appsx-app-ico{width:28px;height:28px}
+}
+@container starter (height < 132px){
+  .cp-recs-module{--heading:0px}
+  #cpTask .cp-recs-head{display:none}
+}
+@container starter (height < 85px) or (width < 350px){
+  #cpTask .cp-recs .appsx-card-txt :not(b),#cpTask .cp-recs-open{display:none}
+}

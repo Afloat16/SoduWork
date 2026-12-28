@@ -7,7 +7,6 @@
 
   const ICONS = {
     request: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="3"/><path d="m8 9 1.5 1.5L12 8m-4 7 1.5 1.5L12 14m2-4h2m-2 6h2"/></svg>',
-    session: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.75h14A2.25 2.25 0 0 1 21.25 7v7.75A2.25 2.25 0 0 1 19 17h-7.5L6 19.75V17H5a2.25 2.25 0 0 1-2.25-2.25V7A2.25 2.25 0 0 1 5 4.75Z"/><path d="M7.5 9.5h9M7.5 13.25h6"/></svg>',
     folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
     summary: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7H12m4 0h4.5M3.5 12H7m4 0h9.5M3.5 17H13m4 0h3.5"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>',
     pane: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M13.5 4v16"/></svg>',
@@ -37,9 +36,10 @@
   function header() {
     const appChat = global.__deskPanel === 'chatbar';
     return '<header class="nchat-head">' +
-      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : ICONS.session) + '<span>' +
+      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : '') + '<span>' +
         (appChat ? '<button type="button" class="nchat-app-title" data-app-chat-history-title title="历史对话" aria-haspopup="dialog" aria-expanded="false">' : '') +
-        '<b id="nchatTitle">新对话</b>' + (appChat ? '</button>' : '') + '</span></div>' +
+        '<b id="nchatTitle">新对话</b>' + (appChat ? '</button>' : '') + '</span>' +
+        (appChat ? '' : '<div class="nchat-runtimes" role="img" data-user-attributes="title aria-label" hidden></div>') + '</div>' +
       '<div class="nchat-head-actions">' +
         '<button type="button" class="nchat-head-icon" data-chat-open-location aria-label="打开位置" title="打开当前工作位置">' +
           ICONS.folder + '</button>' +
@@ -161,6 +161,42 @@
     }
   }
 
+  function runtimeMark(id) {
+    const mark = global.AgentBrand?.element?.(id, { document });
+    if (mark) {
+      // The stack has one tooltip with all names, including covered marks.
+      mark.removeAttribute('title');
+      return mark;
+    }
+    const fallback = document.createElement('span');
+    fallback.className = 'agent-brand';
+    fallback.dataset.agentBrand = id;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    path.setAttribute('d', 'm12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10');
+    svg.append(path);
+    fallback.append(svg);
+    return fallback;
+  }
+
+  function refreshRuntimes() {
+    const stack = root?.querySelector('.nchat-runtimes');
+    if (!stack) return;
+    const { ids = [], label = '' } = global.WorkspaceShell?.chatRuntimes?.() || {};
+    const key = ids.join(',');
+    if (stack.dataset.runtimes !== key) {
+      stack.dataset.runtimes = key;
+      stack.style.setProperty('--runtime-steps', String(Math.max(1, ids.length - 1)));
+      stack.replaceChildren(...ids.map(runtimeMark));
+      stack.hidden = !ids.length;
+    }
+    if (stack.title !== label) {
+      stack.title = label;
+      stack.setAttribute('aria-label', label);
+    }
+  }
+
   function paint() {
     if (!root) return;
     root.classList.toggle('nchat-summary-open', summaryOpen);
@@ -201,6 +237,7 @@
   function bind(nextRoot, context) {
     root = nextRoot;
     getContext = context;
+    refreshRuntimes();
     global.SoduWorkAppConversations?.bind(root);
     mountSummary();
     if (!root || root.dataset.chatChromeBound) { paint(); return; }
@@ -400,7 +437,7 @@
     pendingHistory = null; workbench = { open: false, maximized: false, count: 0, has: false, summary: {} };
   }
 
-  global.ChatChrome = { header, bind, begin, identify, confirmHistory, cancelPending, resume, rename, openRename, setWorkspace,
+  global.ChatChrome = { header, bind, begin, identify, confirmHistory, cancelPending, resume, rename, openRename, setWorkspace, refreshRuntimes,
     get sessionTitle() { return sessionId && title !== '新对话' ? title : ''; },
     get workspace() { return { ...workspace }; }, workbenchState, openSummary, reset };
 })(window);

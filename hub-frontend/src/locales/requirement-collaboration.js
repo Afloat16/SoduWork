@@ -24,7 +24,6 @@ export default {
   "Push 工单为统一需求": "Push tickets as unified issues",
   "的仓库由项目页按目录选择；需求、工单和测试缺陷统一进入 SoduWork。访问凭据使用对应员工 SoduWork 中的代码账号，不在管理端回显。": "repositories are selected from the project catalog; issues, tickets and defects enter SoduWork. Credentials use the employee SoduWork code account and are never shown here.",
   "确定删除「{0}」？已入库的需求会保留（来源变孤儿），接入令牌立即失效。": "Delete “{0}”? Imported issues remain without their source, and the access token becomes invalid immediately.",
-  "。日报总结和兼容执行入口暂时使用它；新需求与 Runner 的可用模型以模型目录为准。": ". Daily summaries and legacy execution use it temporarily; new issues and Runners use the Model catalog.",
   "已保存 · 下一次安排执行即生效": "Saved · takes effect on next dispatch",
   "在员工在线设备启动，仅向本次执行注入凭据": "Run on an online employee device; credentials are provided only for this execution",
   "运行位置：需求所属人的在线 Runner": "Runs on: the issue owner's online Runner",
@@ -32,7 +31,6 @@ export default {
   "需求从执行到发布": "From execution to deployment",
   "近 30 天新建需求": "New issues in the past 30 days",
   "30 天 {0} 需求{1}": "{0} issues in 30 days{1}",
-  "团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。": "The team board covers members, workload and dispatch. Changes take effect immediately and reach clients on their next capability refresh.",
   "版本已审核，尚未开放员工使用或需求绑定。": "Version approved; employee access and issue bindings are not yet open.",
   "企业审核已完成；员工目录与需求绑定按各自策略生效。": "Enterprise review complete. Employee catalog and issue bindings follow their own policies.",
   "版本可信，但尚未开放员工安装，也没有需求绑定。": "Version trusted, but employee installation is closed and no issue bindings exist.",
@@ -97,5 +95,4 @@ export default {
   "及其下属部门将能向这台执行机安排工作": "and its subdepartments can assign work to this Runner",
   "负责领域 / 模块（可多选，分配需求时优先选择对应负责人）": "Owned domains / modules (multi-select; issue assignment prioritizes the corresponding owners)",
   "领域是负责的业务块（支付、订单、前端等）。给成员标记领域后，分配需求时会优先选择对应负责人。": "Domains are business areas such as payments, orders or frontend. Tagging members helps prioritize the right owner when assigning issues.",
-  "。日常需求、收件箱认领和工作日报都在": ". Manage everyday issues, claim inbox items and view work reports in"
 }

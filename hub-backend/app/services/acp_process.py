@@ -1,6 +1,7 @@
 """Bounded cleanup of ACP-owned processes, private POSIX groups and pipe readers."""
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import signal
@@ -17,6 +18,45 @@ class ProcessCleanupError(RuntimeError):
 class OwnedProcessGroup:
     leader_pid: int
     active: bool = True
+    windows_job: int | None = None
+
+
+def create_windows_job(proc: subprocess.Popen) -> OwnedProcessGroup | None:
+    """Attach a Windows process to a private Job so descendants can be reaped."""
+    if os.name != "nt":
+        return None
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_bool
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    handle = getattr(proc, "_handle", None)
+    if not handle or not kernel32.AssignProcessToJobObject(job, handle):
+        kernel32.CloseHandle(job)
+        return None
+    return OwnedProcessGroup(proc.pid, windows_job=int(job))
+
+
+def _terminate_windows_job(ownership: OwnedProcessGroup | None) -> None:
+    if not ownership or not ownership.windows_job or not ownership.active:
+        return
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel32.TerminateJobObject.restype = ctypes.c_bool
+    kernel32.TerminateJobObject(ownership.windows_job, 1)
+    ownership.active = False
+
+
+def _close_windows_job(ownership: OwnedProcessGroup | None) -> None:
+    if not ownership or not ownership.windows_job:
+        return
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle(ownership.windows_job)
+    ownership.windows_job = None
 
 
 def _owned_group(proc: subprocess.Popen, ownership: OwnedProcessGroup | None) -> int | None:
@@ -46,11 +86,13 @@ def _finish_group(ownership: OwnedProcessGroup | None, group: int | None) -> Non
 def kill_process_tree(proc: subprocess.Popen, process_group: OwnedProcessGroup | None = None) -> None:
     group = _owned_group(proc, process_group)
     if proc.poll() is not None:
+        _terminate_windows_job(process_group)
         _finish_group(process_group, group)
         return
     failure = None
     try:
         if os.name == "nt":
+            _terminate_windows_job(process_group)
             result = subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -105,6 +147,17 @@ def close_process(proc: subprocess.Popen, readers: list[threading.Thread],
         kill_process_tree(proc, process_group)
     except (OSError, ProcessCleanupError) as exc:
         errors.append(exc)
+    # On Windows taskkill can reap the process tree while a descendant still
+    # owns an inherited pipe handle.  Closing the parent-side handles here is
+    # required to wake the reader threads.  Waiting for the readers before
+    # closing the streams would deadlock cleanup on those inherited handles.
+    if os.name == "nt":
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except OSError as exc:
+                errors.append(exc)
     for reader in readers:
         if reader is not threading.current_thread():
             reader.join(timeout=1)
@@ -118,5 +171,6 @@ def close_process(proc: subprocess.Popen, readers: list[threading.Thread],
                     stream.close()
             except OSError as exc:
                 errors.append(exc)
+    _close_windows_job(process_group)
     if errors:
         raise ProcessCleanupError("ACP process resource cleanup failed: " + str(errors[0])) from errors[0]

@@ -8,6 +8,7 @@ const path = require('path');
 const modelConfig = require('./model-config');
 const { authHeaders, fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const personalPlugins = require('../personal-plugins');
+const dshPlugins = require('../desktop-plugins/dsh-plugins.cjs');
 const creation = require('./creation-turn.cjs');
 const pluginResources = require('../plugin-resources');
 
@@ -187,7 +188,7 @@ async function resolve(options) {
   return require('../platform-connections/command-broker.cjs').during(register => resolveTurn(options, register), true);
 }
 
-function bridgeGrant(app, ref, names, lease, ticket) {
+function bridgeGrant(app, ref, names, lease, ticket, interactive = false) {
   const servers = unique(names, 20);
   let configFile;
   function cleanup() {
@@ -200,7 +201,8 @@ function bridgeGrant(app, ref, names, lease, ticket) {
     const rules = [{ value: lease.token, replacement: '[已隐藏凭据]' }];
     return grants.attach({
       servers, configFile, cleanup, guide: guide(app, configFile, servers, bridge) +
-        (ticket ? '' : '\n本轮本机连接仅授权读取。目标有歧义时先请用户确认，不要自行选择账号或尝试写入。'),
+        (interactive ? '\n仅按用户要求调用 extension. 开头的原生扩展工具，每次都需要用户在工作台确认。其余工具仅授权读取。'
+          : ticket ? '' : '\n本轮本机连接仅授权读取。目标有歧义时先请用户确认，不要自行选择账号或尝试写入。'),
       redact: text => grants.redact(ticket ? String(text || '').split(ticket).join('[已隐藏凭据]') : text, rules),
     }, rules);
   } catch (error) { cleanup(); throw error; }
@@ -210,6 +212,32 @@ async function resolveTurn(options, register) {
   const opts = options || {};
   const ids = unique(opts.pluginIds);
   if (!ids.length) return { items: [], grant: null };
+  if (ids.some(dshPlugins.isSelection)) {
+    if (ids.length !== 1 || !opts.dshTurn || opts.appContext || opts.personalMcpServers?.length) {
+      throw Error('请在普通会话中单独选择 DSH 工具');
+    }
+    if (dshPlugins.unavailableSelection(opts.app, ids)) {
+      throw Error(ids[0] === dshPlugins.ID ? 'DSH 工具未启用或未安装' : '所选 DSH 扩展已停止或重新运行，请重新选择');
+    }
+    const adapter = dshPlugins.current(opts.app);
+    // Resolve only the shipped definition. A user package must never be
+    // substituted for a builtin when the optional provider disappears.
+    const { items } = personalPlugins.resolve(opts.app, ids, {}, []);
+    const identity = opts.dshTurn.identity;
+    const { connection, signal, interactive } = await adapter.lease({ app: opts.app, identity, identityOf: opts.identityOf,
+      pluginId: ids[0], turn: opts.dshTurn, lifetime: grantLifetime(identity) });
+    const grant = bridgeGrant(opts.app, opts.ref, [dshPlugins.NAME], connection, undefined, interactive);
+    // Revoke both the listener and the lease file on logout or provider reload.
+    // Keep the grant's non-enumerable redaction rules across the process boundary.
+    const cleanup = grant.cleanup;
+    grant.cleanup = () => {
+      signal.removeEventListener('abort', grant.cleanup);
+      cleanup();
+    };
+    if (signal.aborted) { grant.cleanup(); signal.throwIfAborted(); }
+    signal.addEventListener('abort', grant.cleanup, { once: true });
+    return { items, grant };
+  }
   const creating = creation.selected(ids);
   if (creating && (ids.length !== 1 || opts.appContext || opts.personalMcpServers?.length))
     throw Error('创建时不能同时使用其他插件或连接器。');

@@ -2,72 +2,67 @@
 import { Color, MathUtils } from './vendor/three.module.min.mjs'
 import { box, cord, joint, loft } from './tianqing/Body.mjs'
 import { profile } from './tianqing/Surface.mjs'
-import { shirtSleeve } from './pet-arm.mjs'
+import { hamsterArm } from './pet-arm.mjs'
 import { oval } from './office-pet-face.mjs'
 
-const { sin, cos, abs, exp } = Math
+const { abs, exp } = Math
 const { smoothstep } = MathUtils
-const suit = 0x8eafd4, trim = 0x48648a, ice = 0xeef8ff, paw = 0xffb699
+const fur = 0xf5ab64, trim = 0x49658c, cream = 0xffedcf, paw = 0xffb49c
 
-export function uniform(body) {
-  const hip = [[24,2,2],[29,105,83],[49,189,149],[98,247,193],
-    [172,278,212],[257,280,216],[323,244,189],[356,3,2]]
-  const count = body.userData.compact ? 20 : 40
-  const belly = loft(body,0xf1a966, Array.from({length:count+1}, (_,i) => profile(hip,i/count)), {steps:76})
+export function hamsterBody(body) {
+  // The cream belly fades into the flanks and the shoulders taper inside
+  // the cheek pouches, keeping the rounded silhouette through head turns.
+  const hip = [[24,1,1],[33,107,85],[57,172,146],[99,217,177],[173,249,201],
+    [240,252,203],[326,235,186],[400,209,162],[478,148,122],[516,1,1]]
+  const count = body.userData.compact ? 26 : 52
+  const coat = joint(body,0,0)
+  const belly = loft(coat,fur,Array.from({length:count+1},(_,i)=>profile(hip,i/count)),{steps:80})
   const {color, position} = belly.geometry.attributes
-  const tint = new Color(), cream = new Color(0xfff4e7)
+  const tint = new Color(), bib = new Color(0xfff6e7)
   for (let i = 0; i < position.count; i++) {
     const x = abs(position.getX(i)), z = position.getZ(i), y = position.getY(i)
-    tint.set(0xf1a966).lerp(cream, smoothstep(z,6,97) * (1-smoothstep(x,109,242)))
-      .multiplyScalar(1 - .24*smoothstep(y,186,240))
+    const front = smoothstep(z,0,98) * (1-smoothstep(x+abs(y-166)*.2,124,211))
+    tint.set(fur).lerp(bib,front).multiplyScalar(1-.28*smoothstep(y,233,364))
     color.setXYZ(i,tint.r,tint.g,tint.b)
   }
-  // The shirt parts over the belly in front. A narrow piped edge follows the hem.
-  const shape = (p,a) => {
-    p[1] += 29 * exp(-((p[0]/18) ** 2)) * smoothstep(cos(a),.82,1) * (1-smoothstep(p[1],246,291))
+  // A blue fabric lanyard tucks under the chin. Give the ID badge a tiny
+  // paw-print emblem so it remains recognizable on the compact desktop rig.
+  for (const s of [-1,1]) {
+    cord(body,trim,13,[[s*142,400,112],[s*109,337,169],[s*67,287,198],[s*14,246,212]])
+    cord(body,0x77aae4,10,[[s*142,400,117],[s*109,337,174],[s*67,287,203],[s*14,246,217]])
   }
-  loft(body,suit,[[233,258,202,0,.55],[235,281,219,0,.6],[238,287,224,0,.73],
-    [245,288,225],[278,286,225],[322,281,219],[371,278,217],[411,271,206,0,.96],
-    [441,266,184,0,.87],[464,264,149,0,.83],[488,257,114,0,.77],
-    [510,237,100,0,.68],[532,218,94,0,.54],[551,2,2,0,.5]], {steps:96,shape})
-
-  // Cream fur descends into the V between the two folded lapels.
-  loft(body,0xfff0de,[[386,1,1,215,.73],[396,11,10,209,.79],[420,47,29,186,.73],
-    [455,104,60,145,.70],[485,145,94,100,.69],[527,140,125,59,.67]], {steps:56})
-  for(const s of [-1,1]) {
-    // Trace each leaf from the inner seam up to the shoulder. The bottom
-    // corner folds over the ribbon; the back edge disappears under the cheek.
-    const leaf = [[383,1,1,229,.62,55],[389,9,4,228,.78,54],
-      [412,47,8,219,.98,80],[437,61,9,200,.97,93],[460,54,8,167,.92,99],
-      [474,40,7,145,.8,107],[501,1,2,110,.58,135]]
-    loft(body,0x9ebee2,Array.from({length:29},(_,i)=>{
-      const row = profile(leaf,i/28)
-      row[5] *= s
-      return row
-    }),{ steps:36,shape(p,a) {
-      p[2] -= (abs(p[0])-50)*.225
-      p[1] += s*sin(a)*2
-    } })
-    cord(body,0x3b5477,5,[[s*55,423,194],[s*36,406,211],[s*19,386,221],[0,360,225]])
-    cord(body,0x6784a8,2,[[s*4,272,225],[s*4,328,218],[s*4,386,211]])
-  }
-  box(body,trim,[76,89,17],8,[0,319,225])
-  box(body,0xfffdf9,[64,77,13],6,[0,318,232])
-  box(body,trim,[21,19,11],4,[0,360,237])
-  box(body,0x63b28e,[42,10,6],1,[0,311,239])
-  oval(body,0x7a9bb9,0,333,238,10,9,4,10)
-  const pocket = joint(body,120,325,199)
-  pocket.rotation.set(-.08,.40,0,'YXZ')
-  box(pocket,0x344b69,[12,46,11],5,[6,44,2])
-  box(pocket,trim,[75,72,14],12,[0,0,0])
-  box(pocket,0x98b8dd,[68,65,14],10,[0,1,4])
-  cord(body,paw,11,[[164,99,-96],[218,71,-171],[270,35,-161],[304,19,-125]])
-  oval(body,paw,304,19,-125,11,11,11,10)
+  const card = joint(body,0,197,215)
+  card.rotation.z=-.1
+  box(card,trim,[101,107,20],9,[0,0,0])
+  box(card,0x79b8f3,[98,104,19],9,[0,0,4])
+  box(card,0xfffefa,[86,81,11],5,[0,-6,10])
+  box(card,trim,[31,22,14],6,[0,49,14])
+  oval(card,0x5c8dcc,0,-6,16,20,14,3)
+  for (const x of [-19,0,19]) oval(card,0x5c8dcc,x,16-abs(x)*.3,16,7,8,3,10)
+  box(card,0x55bbbd,[53,8,6],3,[0,-33,14])
+  return coat
 }
 
 function foot(leg) {
-  oval(leg,paw,0,-11,17,50,26,66,16)
-  for(let i=-1;i<=1;i++) oval(leg,paw,i*23,-18,68-5*abs(i),16,15,24,10)
+  // One gently arched foot from the pads to the ankle. The fur blends
+  // into the heel even when the toes lift off the ground in the seated pose.
+  const rings = [[-36,1,1,22],[-34,42,54,23],[-27,54,67,24],[-13,56,72,24],
+    [1,51,62,16],[13,47,52,6],[36,50,48,-7],[68,46,44,-18],[88,1,1,-23]]
+  const count = leg.userData.compact ? 15 : 30
+  const mesh = loft(leg,0xffffff,Array.from({length:count+1},(_,i)=>profile(rings,i/count)),{
+    steps:48, shape(p) {
+      const groove = exp(-(((abs(p[0])-17)/5)**2)) * smoothstep(p[2],53,85)
+      p[2] -= 6*groove
+      p[3] = .76+.24*smoothstep(p[1],-34,-9)-.18*groove
+    }
+  })
+  const {position,color} = mesh.geometry.attributes
+  const tint = new Color(), heel = new Color(0xffdbb1)
+  for (let i=0;i<position.count;i++) {
+    const y = position.getY(i), z = position.getZ(i)
+    tint.set(paw).lerp(heel,smoothstep(y-.3*z,-11,17)).multiplyScalar(color.getX(i))
+    color.setXYZ(i,tint.r,tint.g,tint.b)
+  }
 }
 
 export function limb(body, side) {
@@ -84,9 +79,8 @@ export function limb(body, side) {
     }
   }
   const hand = joint(body,0,0)
-  oval(hand,paw,0,-1,1,43,42,36,18)
-  oval(hand,paw,-side*33,-6,10,15,24,17,14)
-  for(let i=-1;i<=1;i++) oval(hand,paw,i*20,-27+abs(i)*3,8,14,24,21,14)
-  const {arm,bend} = shirtSleeve(body,side,hand,suit,ice)
+  oval(hand,cream,0,4,1,49,44,43,20)
+  for(let i=-1;i<=1;i++) oval(hand,paw,i*22,-30+abs(i)*4,8,17,21,23,14)
+  const {arm,bend} = hamsterArm(body,side,hand,fur,cream)
   return { side,leg,hip,arm,hand,bend }
 }
