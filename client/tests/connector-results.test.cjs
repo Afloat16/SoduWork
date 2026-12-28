@@ -20,6 +20,22 @@ const first = change(42, 'west'), second = change(61, 'north');
 const accepts = (turn, args) => turn.matches('database_change', args, true);
 const load = (turn, data = page, server) => publish(turn('查数据'), 'read_rows', { table: 'items' }, data, server);
 
+test('Chinese time ranges do not select a prior item on a read-only turn', t => {
+  const scope = Symbol();
+  t.after(() => clear(scope));
+  const turn = (text, mode = 'read') => begin(scope, 'rev1', { provider: 'sqlite', server: 'fixture', mode }, text);
+  for (const period of ['这个月', '上一个月', '这个季度', '下一个星期']) {
+    const query = turn('使用 SQLite 查询' + period + '的订单');
+    assert.equal(query.matches('read_rows', { table: 'items' }, false), true, period);
+  }
+  for (const phrase of ['这个月订单', '这个月有多少订单', '这个月,按日期汇总', '这个星期一的订单']) {
+    assert.equal(turn('使用 SQLite 查询' + phrase).matches('read_rows', { table: 'items' }, false), true, phrase);
+  }
+  assert.equal(turn('查询这个月的第二条记录').matches('read_rows', { table: 'items' }, false), false);
+  assert.equal(turn('查看上一个月报').referring, true);
+  assert.equal(accepts(turn('修改这个月的订单', 'confirm'), first), false);
+});
+
 test('a composite identity is bound to exact types, resource, page order and the active selection', t => {
   const { turn, scope } = session(t, 'postgres');
   load(turn);

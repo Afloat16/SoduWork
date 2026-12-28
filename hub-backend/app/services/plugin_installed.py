@@ -10,28 +10,35 @@ from . import plugin_application_mcp
 
 
 async def resolve(session, org_id, user_id, plugin_ids, *, provision_defaults=True, client=None):
+    selected, _ = await resolve_with_access(
+        session, org_id, user_id, plugin_ids, provision_defaults=provision_defaults, client=client)
+    return selected
+
+
+async def resolve_with_access(session, org_id, user_id, plugin_ids, *, provision_defaults=True, client=None):
     if not user_id:
         raise ValueError("当前设备尚未绑定员工")
     ids = list(dict.fromkeys(str(item).strip() for item in plugin_ids if str(item).strip()))
     if not ids or len(ids) > 3:
         raise ValueError("一轮对话请选择 1 至 3 个插件")
     actor = await session.get(models.User, user_id)
-    scope = await rbac.company_org_ids(session, actor) if actor else set()
+    if not actor or not actor.is_active or actor.account_deleted_at:
+        raise ValueError("当前账号已停用或不存在")
+    scope = await rbac.company_org_ids_for_org(session, actor.org_id)
     plugins = {row.id: row for row in (await session.execute(
         select(am.Plugin).where(am.Plugin.id.in_(ids)))).scalars().all()}
     versions = list((await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id.in_(ids)))).scalars().all())
     by_version = {row.id: row for row in versions}
     allowed = await plugin_audience.allowed_version_ids(
-        session, by_version.keys(), user_id)
+        session, by_version.keys(), user_id, plugins=plugins.values())
     installations = await plugin_installations.by_plugin(session, user_id, ids)
     policies = await plugin_marketplace.by_plugin(session, ids)
     result = []
     for plugin_id in ids:
         plugin = plugins.get(plugin_id)
         if (plugin is None or not plugin.enabled
-                or (plugin.org_id is not None and scope is not None
-                    and plugin.org_id not in scope)):
+                or (plugin.org_id is not None and plugin.org_id not in scope)):
             raise ValueError("插件不存在或不在当前企业的可用范围内")
         policy = plugin_marketplace.public_policy(policies.get(plugin_id))
         if policy["installation"] == plugin_marketplace.NOT_AVAILABLE:
@@ -73,4 +80,4 @@ async def resolve(session, org_id, user_id, plugin_ids, *, provision_defaults=Tr
         preferences = plugin_setup_contracts.context(
             dict(version.manifest or {}).get("setup"), dict(installed.config or {}))
         result.append((plugin, version, preferences))
-    return result
+    return result, allowed

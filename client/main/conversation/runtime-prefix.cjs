@@ -8,6 +8,7 @@ const snapshot = require('./metadata-snapshot.cjs');
 const known = new WeakMap();
 const active = new Map();
 const fields = ['messages', 'tools', 'usageReceipts', 'turnMetrics'];
+const SPLIT_BYTES = 256 * 1024;
 const folder = manifest => manifest + '.parts';
 const partPath = (manifest, hash) => path.join(folder(manifest), hash + '.part');
 
@@ -51,11 +52,12 @@ function read(manifest, parts) {
   return prefix;
 }
 
-async function store(manifest, part) {
+async function store(manifest, part, exact = false) {
   // The privacy migration for old monolithic records applies the same redaction
   // before any imported historical receipts become immutable.
-  const clean = require('../local-model-privacy.cjs').cleanSegmentPrefix(part);
+  const clean = require('../local-model-privacy.cjs').cleanSegmentPrefix(part, { rememberMissing: !exact });
   const bytes = JSON.stringify(clean), hash = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (exact && bytes !== JSON.stringify(part)) throw Error('Prefix requires privacy migration');
   const dir = folder(manifest), file = partPath(manifest, hash);
   assertNoLinks(path.dirname(manifest), file);
   await fsp.mkdir(dir, { mode: 0o700, recursive: true });
@@ -94,11 +96,28 @@ async function encode(manifest, row, previous) {
       if (current.length > old.length) delta[key] = current.slice(old.length);
     }
     parts = Object.keys(delta).length ? [...prior.parts, await store(manifest, delta)] : prior.parts;
-  } else if (previous) parts = [await store(manifest, prefix)];
+  } else if (previous || row.deviceHistoryComplete === true && Buffer.byteLength(JSON.stringify(prefix)) >= SPLIT_BYTES)
+    parts = [await store(manifest, prefix)];
   else return row; // Reading a v1 backup never requires converting it in place.
   validate(parts);
   const { prefix: unused, ...header } = row;
   return { ...header, version: 2, prefixParts: parts };
+}
+
+// Upgrade only lossless snapshots. A privacy migration or repair is a separate operation.
+async function splitLegacy(manifest, row) {
+  const { prefix, ...header } = row;
+  if (!prefix || typeof prefix !== 'object' || Array.isArray(prefix) ||
+      fields.some(key => prefix[key] !== undefined && !Array.isArray(prefix[key])) ||
+      Buffer.byteLength(JSON.stringify(prefix)) < SPLIT_BYTES) return;
+  const hash = await store(manifest, prefix, true);
+  return {
+    header: { ...header, version: 2, prefixParts: [hash] },
+    intact() {
+      const verified = snapshot.digest(path.dirname(manifest), partPath(manifest, hash));
+      return verified.stat.nlink === 1n && verified.revision === hash;
+    },
+  };
 }
 
 async function remove(manifest) {
@@ -109,4 +128,4 @@ async function remove(manifest) {
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   await fsp.rm(folder(manifest), { recursive: true, force: true });
 }
-module.exports = { check, validate, read, encode, remember, remove };
+module.exports = { check, validate, read, encode, remember, remove, splitLegacy, SPLIT_BYTES };

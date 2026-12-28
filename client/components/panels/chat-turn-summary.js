@@ -54,6 +54,10 @@
       const start = epoch(messages[from]?.role === 'user' ? messages[from].sentAt : snap.history?.leadingUserSentAt);
       const end = epoch(message.completedAt);
       const wallTime = Number.isFinite(start) && start > 0 && Number.isFinite(end) && end >= start ? end - start : null;
+      // A legacy text-only page may end with a progress update. Without a
+      // timing receipt keep the preceding text visible instead of folding it.
+      const passive = snap.devicePage || snap.historyRecovery?.reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT';
+      if (passive && wallTime === null && !Number.isFinite(metric?.elapsedMs)) return;
       // The latest cloud receipt belongs to the remote turn, not replay arrival times.
       const latestCloud = snap.execution?.cloud && to === messages.length - 1 &&
         !(snap.history?.messageEnd < snap.history?.totalMessages);

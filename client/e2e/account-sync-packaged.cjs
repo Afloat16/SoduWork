@@ -24,17 +24,9 @@ if (typeof electron === 'string') {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-sync-asar-'));
   app.setPath('userData', profile); app.disableHardwareAcceleration();
   app.whenReady().then(async () => {
-    const store = require(path.join(output, 'sync.asar/account-sync-store.js')).createWorker(path.join(profile, 'outbox.json'));
+    const store = require(path.join(output, 'sync.asar/account-sync-store.js')).createWorker(path.join(profile, 'directory.json'));
     let ok = false;
     try {
-      await store.checkpointAndEnqueue('fixture', { sourceEpoch: 'epoch', sourceRevision: 1 }, {
-        id: 'fixture', ownerKey: 'fixture-owner', hub: 'https://fixture.invalid', clientId: 'fixture-device',
-        body: { sourceSessionId: 'fixture-session', sourceEpoch: 'epoch', sourceRevision: 1, messages: [] },
-      });
-      assert.equal((await store.jobs()).length, 1);
-      await store.ack('fixture', { conversationId: 'fixture-conversation' });
-      assert.equal((await store.session('fixture')).ackedRevision, 1);
-      assert.equal((await store.pending()).length, 0);
       await store.saveDirectory('fixture-owner', [{ id: 'fixture-conversation', revision: 1, archived: false }], 1);
       await store.saveDirectory('fixture-owner', [{ id: 'fixture-conversation', sourceSessionId: 'fixture-session',
         revision: 9, lifecycleRevision: 9, deleted: true }]);

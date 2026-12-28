@@ -50,7 +50,7 @@ function boot(shared = new Map(), schedule = setTimeout) {
 }
 const command = {id: 'work.requirement.create', text: '写一篇400字作文'};
 
-function localCardPage({phase='draft', nested=false, extra=false} = {}) {
+function localCardPage({phase='draft', nested=false, extra=false, actionId=command.id} = {}) {
   const h = boot();
   h.g.document.createElement = element;
   const draft = element('aside'), slot = element('div'), slot2 = element('div'), list = element('section');
@@ -60,7 +60,7 @@ function localCardPage({phase='draft', nested=false, extra=false} = {}) {
   h.ctx._mount=()=>({querySelector:selector=>selector==='.nchat-draft' ? draft : selector==='#nchatList' ? list : null});
   h.ctx._sessionId='local';
   h.ctx._snap={localReplica:true,devicePage:true,workOnly:true,execution:{readOnly:true},messages:[]};
-  const card={id:'form',actionId:command.id,prompt:'原文',revision:2,seed:{},
+  const card={id:'form',actionId,prompt:'原文',revision:2,seed:{},
     state:{phase,draft:{title:'保存的标题',note:'<script>文本</script>',check:['检查项']}},
     files:[{name:'附件.txt'}]};
   const savedCards=extra ? [card,{...card,id:'other',prompt:'另一个表单'}] : [card];
@@ -90,7 +90,10 @@ test('a saved form-only conversation paints and expands without authorization, e
   const saved=details.children[1].children.map(node=>node.textContent);
   assert.ok(saved.includes('<script>文本</script>'));
   assert.ok(saved.includes('附件.txt'));
-  assert.ok(saved.includes('检查项'));
+  const checks=details.children[1].children.find(node=>node.className==='cp-cks');
+  assert.equal(checks.children.length,1);
+  assert.equal(checks.children[0].className,'cp-ck');
+  assert.deepEqual(checks.children[0].children.map(node=>node.textContent),['1','检查项']);
   assert.equal(h.get('span').textContent,'上次提交尚未确认');
   await h.cards.flush();
   h.cards.detach();
@@ -165,6 +168,28 @@ test('newly created work cards join the current local transcript without revivin
   assert.equal(h.calls.selections.length,0);
 });
 
+test('a late save cannot add a card to another local conversation on account change', async () => {
+  const h = localCardPage();
+  h.makeHistory();
+  const seed = await h.cards.prepare(command);
+  seed.onCardState({phase:'draft', draft:{title:'First conversation'}});
+  const save = h.api.saveWorkCard;
+  h.api.saveWorkCard = async (...args) => {
+    const result = await save(...args);
+    return {...result, display:result.card};
+  };
+  // Open the second page before the asynchronous save started by detach resolves.
+  h.cards.detach();
+  h.ctx._viewEpoch++;
+  h.ctx._sessionId = 'second';
+  h.cards.showLocalHistory({sessionId:'second', workOnly:true, cards:[h.ok('other').card]});
+  await h.cards.flush();
+  assert.equal(h.calls.saved[0].id, seed.cardId);
+  h.account('bob');
+  h.cards.clearScope();
+  assert.deepEqual([...h.cards.timeline([])].map(item => item.id), ['other']);
+});
+
 test('a closed editor reverts to saved text and requires fresh authorization after revocation', async () => {
   const h=localCardPage();
   h.makeHistory(); h.cards.paint();
@@ -189,13 +214,25 @@ test('a closed editor reverts to saved text and requires fresh authorization aft
 
 test('a saved receipt cannot open a live task until an explicit, authorized click', async () => {
   const h=localCardPage({phase:'succeeded'});
-  const opened=[];
+  const opened=[], notices=[];
+  h.g.SoduWorkNotifications={localToast:message=>notices.push(message)};
   h.g.RequirementsDetail={open:id=>opened.push(id)};
   h.makeHistory(); h.cards.paint();
+  assert.equal(h.get('details').open,true,'a missing receipt keeps the saved form readable');
   assert.equal(h.get('button').textContent,'查看需求');
   assert.deepEqual(opened,[]);
   h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
   await h.get('button').onclick();
+  const status=h.slot.children[0].children.find(node=>node.role==='status');
+  assert.equal(status.hidden,true);
+  assert.match(notices[0],/无权查看此需求/);
+  h.api.editWorkCard=async()=>{throw Object.assign(Error('Forbidden'),{status:403});};
+  await h.get('button').onclick();
+  assert.equal(notices[1],notices[0]);
+  h.api.editWorkCard=async()=>({ok:false,reason:'当前离线'});
+  await h.get('button').onclick();
+  assert.equal(status.hidden,false);
+  assert.equal(status.textContent,'当前离线');
   assert.deepEqual(opened,[]);
   h.api.editWorkCard=async()=>{
     const granted=h.ok();
@@ -205,6 +242,47 @@ test('a saved receipt cannot open a live task until an explicit, authorized clic
   await h.get('button').onclick();
   assert.deepEqual(opened,['authorized-task']);
   assert.equal(h.calls.saved.length,0);
+});
+
+test('an automation receipt needs a current authorized click and never reopens the creation form', async () => {
+  const h=localCardPage({phase:'succeeded', actionId:'work.automation.create'});
+  const viewed=[];
+  h.g.WorkAutomationView={openDetail:async state=>viewed.push(state.createdId)};
+  h.makeHistory(); h.cards.paint();
+  const button=h.get('button');
+  assert.equal(button.textContent,'查看自动化');
+  const value=h.ok();
+  value.card.state.createdId='saved-schedule';
+  h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
+  await button.onclick();
+  h.api.editWorkCard=async()=>({...value, card:{...value.card,revision:3}});
+  await button.onclick();
+  assert.deepEqual(viewed,[]);
+  let release;
+  h.api.editWorkCard=()=>new Promise(resolve=>{release=resolve;});
+  const click=button.onclick();
+  await button.onclick();
+  release(value); await click;
+  assert.deepEqual(viewed,['saved-schedule']);
+  const late=button.onclick();
+  h.cards.detach(); release(value); await late;
+  assert.deepEqual(viewed,['saved-schedule']);
+  assert.deepEqual(h.calls.opened,[]);
+  assert.deepEqual(h.calls.saved,[]);
+});
+
+test('a closed form switches from saving to edit even if the write acknowledges the same revision', async () => {
+  const h=localCardPage(); h.makeHistory(); h.cards.paint();
+  let seed;
+  h.ctx._openWorkAction=async(command,options)=>!!(seed=await h.cards.prepare(command,options));
+  h.api.editWorkCard=async()=>h.ok();
+  h.api.saveWorkCard=async(_id,value)=>({ok:true,card:value});
+  await h.get('button').onclick();
+  seed.onCardClose();
+  assert.equal(h.get('button').textContent,'正在保存');
+  assert.equal(h.get('button').disabled,true);
+  assert.equal((await h.cards.flush()).ok,true);
+  assert.equal(h.get('button').textContent,'继续编辑');
 });
 
 test('a failed close write keeps the historical card passive until the write is retried', async () => {
@@ -503,6 +581,8 @@ test('mounted earlier pages use their own absolute indices and retain interactiv
     ids.map(id => ({id,index:1})));
 
   reopened.g.document.createElement = element;
+  const viewed = [];
+  reopened.g.WorkAutomationView = {openDetail:async state => viewed.push(state.receipt.id)};
   const slots = ids.map(id => { const node = element(); node.dataset.workCardSlot = id; return node; });
   const container = {querySelectorAll:() => slots};
   reopened.cards.paintPage(container);
@@ -513,10 +593,11 @@ test('mounted earlier pages use their own absolute indices and retain interactiv
     assert.equal(slot.children[0], firstPaint[index], 'the original DOM node is retained');
     slot.children[0].children.at(-1).onclick();
   }
-  assert.deepEqual(reopened.calls.opened.map(call => call.command.id), ['work.requirement.create','work.automation.create']);
+  assert.deepEqual(reopened.calls.opened.map(call => call.command.id), ['work.requirement.create']);
+  assert.deepEqual(viewed,['scheduled']);
   slots[1].isConnected = false;
   firstPaint[1].children.at(-1).onclick();
-  assert.equal(reopened.calls.opened.length, 2, 'an evicted page can no longer activate a card');
+  assert.deepEqual(viewed,['scheduled'], 'an evicted page can no longer activate a card');
 });
 
 test('已启动会话先恢复消息再激活卡片，读取卡片不会提前重建表单', async () => {
@@ -692,7 +773,7 @@ test('目标回执保存期间切换账号或会话不能继续打开执行内�
   }
 });
 
-test('工作会话保存独立执行选择，跨实例恢复且不从解析模型或权限推断', async () => {
+test('工作会话跨实例恢复模型与所选权限，不保存授权凭据或从解析模型推断', async () => {
   const h=boot(); Object.assign(h.ctx._sessionOptions, {adapterId:'qwen', modelName:'chosen', modelLabel:'所选模型',
     reasoningEffort:'high', thinkingLevel:'medium', accessMode:'full', accessConsentId:'never-store'});
   await h.cards.prepare(command, {model:'parser-model'}); await h.cards.flush();
@@ -702,10 +783,149 @@ test('工作会话保存独立执行选择，跨实例恢复且不从解析模�
   assert.equal(fresh.ctx._sessionOptions.modelLabel, '所选模型');
   assert.equal(fresh.ctx._sessionOptions.reasoningEffort, 'high');
   assert.equal(fresh.ctx._sessionOptions.thinkingLevel, 'medium');
-  assert.equal(fresh.ctx._sessionOptions.accessMode, undefined);
+  assert.equal(fresh.ctx._sessionOptions.accessMode, 'full');
+  assert.equal(fresh.ctx._snap.accessPolicy, undefined);
   assert.equal(fresh.ctx._sessionOptions.accessConsentId, undefined);
   assert.deepEqual(Object.keys(h.shared.get('alicechat-1:selection').draftSelection).sort(),
-    ['adapterId','modelName','modelLabel','reasoningEffort','thinkingLevel'].sort());
+    ['adapterId','modelName','modelLabel','reasoningEffort','thinkingLevel','requestedAccessMode'].sort());
+});
+
+async function showOwnerDraft(h) {
+  h.ctx._sessionId = 'chat-1';
+  h.ctx._snap = {devicePage:true, workOnly:true};
+  h.ctx._sessionOptions = {passiveHistory:true};
+  const data = await h.api.workCards('chat-1');
+  assert.equal(h.cards.showLocalHistory({sessionId:'chat-1', ...data}), true);
+}
+
+test('owner device pages restore and update form selections by revision and clear them on account switch', async () => {
+  for (const id of [command.id, 'work.automation.create']) {
+    const h = boot();
+    Object.assign(h.ctx._sessionOptions, {adapterId:'pi', modelName:'original', modelLabel:'Selected model',
+      modelProviderId:'provider-b', accessMode:'readonly', thinkingLevel:'high'});
+    await h.cards.prepare({...command, id}, {});
+    await h.cards.flush();
+    const fresh = boot(h.shared);
+    await showOwnerDraft(fresh);
+    assert.equal(fresh.ctx._snap.modelSelection.model.label, 'Selected model');
+    assert.equal(fresh.ctx._snap.modelSelection.providerId, 'provider-b');
+    assert.equal(fresh.ctx._sessionOptions.accessMode, 'readonly');
+    assert.equal(fresh.ctx._sessionOptions.thinkingLevel, 'high');
+    assert.equal(fresh.calls.selections.length, 0);
+    const write = fresh.api.saveWorkDraftSelection;
+    const gate = Promise.withResolvers();
+    fresh.api.saveWorkDraftSelection = async (...args) => { await gate.promise; return write(...args); };
+    fresh.ctx._sessionOptions.accessMode = 'standard';
+    const pending = fresh.cards.saveDraftSelection();
+    fresh.cards.detach();
+    await showOwnerDraft(fresh);
+    assert.equal(fresh.ctx._sessionOptions.accessMode, 'standard');
+    gate.resolve();
+    assert.equal(await pending, true);
+    assert.equal(fresh.calls.selections.length, 1);
+    assert.equal(fresh.calls.selections[0].selection.requestedAccessMode, 'standard');
+    fresh.account('bob');
+    assert.equal(fresh.cards.draftActive(), false);
+    fresh.cards.capture();
+    fresh.cards.clearScope();
+    assert.equal(fresh.ctx._sessionOptions.accessMode, undefined);
+    assert.equal(fresh.ctx._sessionOptions.modelName, undefined);
+    assert.equal(fresh.ctx._snap.modelSelection, null);
+    assert.equal(await fresh.cards.saveDraftSelection(), true);
+    assert.equal(fresh.calls.selections.length, 1);
+  }
+});
+
+test('reopening after a sidecar write and before its reply keeps the queued model and narrower mode through first send', async () => {
+  const h = boot();
+  Object.assign(h.ctx._sessionOptions, {modelName:'original', accessMode:'readonly'});
+  await h.cards.prepare(command, {});
+  await h.cards.flush();
+  const stored = deferred(), reply = deferred(), save = h.api.saveWorkDraftSelection;
+  h.api.saveWorkDraftSelection = async (id, input) => {
+    const selection = {...input.selection, modelLabel:input.selection.modelLabel.trim()};
+    const result = await save(id, {...input, selection});
+    if (input.revision === 1) {
+      stored.resolve();
+      await reply.promise;
+    }
+    return result;
+  };
+  Object.assign(h.ctx._sessionOptions, {modelName:'first', modelLabel:' First ', accessMode:'standard'});
+  const first = h.cards.saveDraftSelection();
+  await stored.promise;
+  Object.assign(h.ctx._sessionOptions, {modelName:'last', modelLabel:'Last', accessMode:'readonly'});
+  const last = h.cards.saveDraftSelection();
+  h.cards.detach();
+  await showOwnerDraft(h);
+  const ready = h.cards.ensureDraftSelectionSaved();
+  reply.resolve();
+  assert.equal(h.ctx._sessionOptions.accessMode, 'readonly');
+  assert.equal(h.ctx._sessionOptions.modelName, 'last');
+  assert.equal(h.ctx._snap.modelSelection.name, 'last');
+  assert.equal(await ready, true);
+  const data = await h.api.workCards('chat-1');
+  assert.equal(data.draftSelectionRevision, 3);
+  assert.equal(data.draftSelection.modelName, h.ctx._sessionOptions.modelName);
+  assert.equal(data.draftSelection.requestedAccessMode, h.ctx._sessionOptions.accessMode);
+  assert.deepEqual(await Promise.all([first, last]), [true, true]);
+  assert.equal(h.calls.selections.length, 2);
+});
+
+test('a conflicting update from another window supersedes pending choices and suppresses late replies', async () => {
+  for (const stored of [false, true]) {
+    const h = boot(), other = boot(h.shared);
+    await h.cards.prepare(command, {});
+    await h.cards.flush();
+    const started = deferred(), reply = deferred(), save = h.api.saveWorkDraftSelection;
+    let writes = 0;
+    h.api.saveWorkDraftSelection = async (...args) => {
+      writes++;
+      const result = stored && await save(...args);
+      started.resolve();
+      await reply.promise;
+      return result || save(...args);
+    };
+    Object.assign(h.ctx._sessionOptions, {modelName:'first', accessMode:'standard'});
+    const first = h.cards.saveDraftSelection();
+    await started.promise;
+    h.ctx._sessionOptions.modelName = 'queued';
+    const last = h.cards.saveDraftSelection();
+    h.cards.detach();
+    await showOwnerDraft(other);
+    Object.assign(other.ctx._sessionOptions, {modelName:'first', accessMode:'readonly'});
+    assert.equal(await other.cards.saveDraftSelection(), true);
+    await showOwnerDraft(h);
+    reply.resolve();
+    assert.deepEqual(await Promise.all([first, last]), [false, false]);
+    assert.equal(writes, 1);
+    assert.equal(h.ctx._sessionOptions.modelName, 'first');
+    assert.equal(h.ctx._sessionOptions.accessMode, 'readonly');
+    assert.equal(await h.cards.ensureDraftSelectionSaved(), true);
+    assert.deepEqual(h.calls.errors, []);
+    assert.equal(h.cards.draftSelectionError(), '');
+  }
+});
+
+test('a stale form selection in a second window can recover by reopening the latest device page', async () => {
+  const first = boot(), second = boot(first.shared);
+  first.ctx._snap = {adapterId:'pi', modelSelection:null};
+  await first.cards.prepare(command, {});
+  await first.cards.flush();
+  await showOwnerDraft(second);
+  first.ctx._sessionOptions.accessMode = 'readonly';
+  assert.equal(await first.cards.saveDraftSelection(), true);
+  second.ctx._sessionOptions.accessMode = 'full';
+  assert.equal(await second.cards.saveDraftSelection(), false);
+  second.cards.detach();
+  await showOwnerDraft(second);
+  assert.equal(second.ctx._sessionOptions.accessMode, 'readonly');
+  assert.equal(await second.cards.ensureDraftSelectionSaved(), true);
+  second.ctx._ref = 'live';
+  second.ctx._snap = {accessPolicy:{mode:'readonly'}};
+  second.cards.clearScope();
+  assert.equal(second.ctx._snap.accessPolicy.mode, 'readonly');
+  assert.equal(second.ctx._sessionOptions.accessMode, 'readonly');
 });
 
 test('底栏改选立即保存，发送等待最新选择落盘；保存失败保留选择并拒绝按默认发送', async () => {
@@ -819,6 +1039,30 @@ test('成功创建自己的需求加入当前待办，转交和自动化不会�
       assert.equal(bound[0][0],'task-1'); assert.equal(bound[0][2].persist,false);
     }
     assert.equal(h.calls.opened.length,0);
+  }
+});
+
+test('a new receipt in resumable history queues once without binding a reader', async () => {
+  for (const mode of ['preview', 'locked', 'live', 'changed']) {
+    const h = boot(), bound = [];
+    Object.assign(h.ctx, { _sessionId: 'history', _ref: mode, _collabTasks: new Map(),
+      _snap: { messages: [{ role: 'user', text: 'Earlier message' }], localReplica: mode !== 'live',
+        execution: { readOnly: mode !== 'live', canContinueOnDevice: mode !== 'locked' } },
+      _bindCollaborationTask(id, title, options) {
+        bound.push([id, options.persist]);
+        this._collabTasks.set(id, {});
+      } });
+    const seed = await h.cards.prepare(command, {});
+    seed.onCardState({phase:'succeeded', receipt:{id:'new-task', title:'New task'}});
+    if (mode === 'changed') h.g.SoduWorkAPI.getTask = async id => {
+      h.ctx._snap.execution.canContinueOnDevice = false;
+      return {id, title:'New task', status:'todo'};
+    };
+    await seed.onCreated('new-task', 'New task');
+    await seed.onCreated('new-task', 'New task');
+    await h.cards.flush();
+    assert.deepEqual(bound, ['locked', 'changed'].includes(mode) ? [] : [['new-task', mode === 'live']], mode);
+    assert.equal(h.calls.saved.at(-1).state.receipt.id, 'new-task');
   }
 });
 

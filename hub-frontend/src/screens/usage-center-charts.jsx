@@ -97,7 +97,7 @@ export function SceneLedger({ rows, total, selected, onSelect }) {
   return <section className="ugc-panel ugc-scenes">
     <PanelHead icon="grid" title={tx("场景分布")} description={tx("按 Token 用量占比")} meta={tx("{0} 个场景", [rows.length])} />
     {!rows.length ? <Empty text={tx("暂无场景用量")} /> : <div className="ugc-scene-body">
-      <div className="ugc-scene-overview"><div className="ugc-donut" role="img" aria-label={rows.map((row) => `${sceneLabel(row.key, row.label)} ${share(row.tokens, total)}`).join('，')}>
+      <div key={`scene-overview-${selected || 'all'}`} className="ugc-scene-overview"><div className="ugc-donut" role="img" aria-label={rows.map((row) => `${sceneLabel(row.key, row.label)} ${share(row.tokens, total)}`).join('，')}>
         <svg viewBox="0 0 120 120" aria-hidden="true"><circle className="ugc-donut-track" cx="60" cy="60" r="48" />
           {rows.map((row) => { const size = ratio(row.tokens, total), start = offset; offset += size
             return size > 0 && <circle key={row.key} cx="60" cy="60" r="48" pathLength="100" stroke={sceneColor(row.key)} strokeDasharray={`${size} ${100 - size}`} strokeDashoffset={-start} /> })}</svg>

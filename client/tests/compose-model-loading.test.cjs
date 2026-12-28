@@ -441,6 +441,55 @@ test('unknown alias thinking is service-controlled while explicit and canonical 
   }
 });
 
+test('Pi MiniMax wire identities start and reset at low, and restore only legal efforts', async () => {
+  for (const model of [
+    { name: 'MiniMax-M4', providerKind: 'openai-compat', thinkingMode: 'auto' },
+    { name: 'gateway/minimax-m4-highspeed', thinkingFormat: 'openrouter' },
+    { name: 'local:model-' + 'a'.repeat(32), modelName: 'MiniMax-M3.1-Flash', config: { thinkingFormat: 'openai' } },
+    { name: 'alias', wireModelId: 'MiniMax-M4', thinkingMode: 'always' },
+  ]) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve({ usable: [model] });
+    await f.picker.ready();
+    assert.equal(f.picker.value().thinkingLevel, 'low', model.name);
+    assert.match(f.nodes.cpModelPop.innerHTML, /max="4" step="1" value="0" data-effort-slider/);
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    for (const [index, level] of levels.entries()) {
+      f.effort(index);
+      assert.equal(f.picker.value().thinkingLevel, level);
+    }
+    f.nodes.cpModelPop.click({ stopPropagation() {}, target: { closest: selector => selector === '[data-effort-reset]' } });
+    assert.equal(f.picker.value().thinkingLevel, 'low');
+    for (const level of ['off', 'minimal', 'high', 'max']) {
+      assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: model.name, thinkingLevel: level }), true);
+      assert.equal(f.picker.value().thinkingLevel, levels.includes(level) ? level : 'low');
+    }
+  }
+});
+
+test('Pi MiniMax honors restricted levels, aliases and explicit protocol or effort policies', async () => {
+  const f = fixture(); f.start();
+  const restricted = { name: 'MiniMax-M4', thinkingMode: 'controllable',
+    thinkingLevels: ['off', 'minimal', 'low', 'high', 'max'], thinkingLevelMap: { off: 'none', minimal: 'low', low: null } };
+  f.requests[0].resolve({ usable: [restricted, { name: 'other' }] });
+  await f.picker.ready();
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  f.effort(1); assert.equal(f.picker.value().thinkingLevel, 'max');
+  f.choose('other'); assert.equal(f.picker.value().thinkingLevel, '');
+  f.choose(restricted.name); assert.equal(f.picker.value().thinkingLevel, 'high');
+  for (const override of [
+    { name: 'gateway', label: 'MiniMax-M4' }, { wireModelId: 'gateway' }, { name: 'minimax-m4-preview' },
+    { thinkingMode: 'none' }, { reasoning: false }, { config: { supportsReasoningEffort: false } },
+    { providerKind: 'anthropic' }, { thinkingFormat: 'qwen' }, { thinkingLevels: ['off', 'minimal'] },
+  ]) {
+    const g = fixture(); g.start();
+    g.requests[0].resolve({ usable: [{ name: 'MiniMax-M4', ...override }] });
+    await g.picker.ready();
+    assert.equal(g.picker.value().thinkingLevel, '', JSON.stringify(override));
+    assert.doesNotMatch(g.nodes.cpModelPop.innerHTML, /data-effort-slider/);
+  }
+});
+
 test('declared alias protocols expose thinking controls while explicit off policies remain authoritative', async () => {
   for (const [config, supported] of [
     [{ thinkingMode: 'auto', thinkingFormat: 'zai' }, true],

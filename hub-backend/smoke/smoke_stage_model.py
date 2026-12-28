@@ -13,7 +13,6 @@ _SMOKE_TMP = tempfile.TemporaryDirectory(prefix="soduwork-smoke-stage-model-")
 _SMOKE_DB = os.path.join(_SMOKE_TMP.name, "smoke-stage-model.db")
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///" + _SMOKE_DB.replace("\\", "/")
 os.environ["DB_MIGRATION_MODE"] = "auto"
-os.environ["REPORT_AUTO"] = "false"
 
 sys.path.insert(0, ".")
 

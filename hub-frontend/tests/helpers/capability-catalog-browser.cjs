@@ -35,7 +35,8 @@ async function checkCapabilityCatalog({ win, js, waitFor, sleep, screenshot, cha
     const root = document.querySelector('.cap-admin')
     const metric = root.querySelectorAll('.cap-admin-access button')[1]
     return {
-      opened: Number(metric.querySelector('span:last-child').textContent), label: metric.querySelector('.cap-open-label').textContent.trim(),
+      summary: [...root.querySelectorAll('.cap-catalog-summary strong')].map(n => Number(n.textContent)),
+        opened: Number(metric.querySelector('span:last-child').textContent), label: metric.querySelector('.cap-open-label').textContent.trim(),
       selected: root.querySelectorAll('.cap-skill-row button[aria-pressed="true"]').length,
       cards: root.querySelectorAll('.cap-skill-row').length,
       dirty: Boolean(root.querySelector('.cap-admin-dirty')),
@@ -95,7 +96,7 @@ async function checkCapabilityCatalog({ win, js, waitFor, sleep, screenshot, cha
       await waitFor('!document.querySelector(".profile-menu")', 'language picker closed before capability checks')
       const initial = await readState()
       record('capability opened count excludes duplicate and unmatched policy names ' + locale,
-        initial.opened === 2 && initial.selected === 2 && !initial.dirty && initial.saveDisabled, initial)
+        initial.summary.join() === '24,2,16,2' && initial.opened === 2 && initial.selected === 2 && !initial.dirty && initial.saveDisabled, initial)
       record('capability unmatched policy names remain visible until explicitly removed ' + locale,
         initial.warning.includes(ghost) && initial.warning.split(ghost).length === 2, initial.warning)
       const locked = await js('document.querySelector(".cap-admin-switch:disabled")?.getAttribute("aria-pressed")')
@@ -169,7 +170,7 @@ async function checkCapabilityCatalog({ win, js, waitFor, sleep, screenshot, cha
       const draft = await readState()
       languageEvidence[locale].draft = draft.label
       record('capability draft count tracks the full catalog while filtered ' + locale,
-        draft.opened === 3 && draft.selected === 1 && draft.dirty && !draft.saveDisabled && draft.label !== initial.label, draft)
+        draft.summary.join() === '24,3,16,2' && draft.opened === 3 && draft.selected === 1 && draft.dirty && !draft.saveDisabled && draft.label !== initial.label, draft)
       if (locale === 'zh-CN') record('capability draft count is explicitly pending save', draft.label === '待保存开放数', draft.label)
       await js('document.querySelectorAll(".cap-admin-tabs button")[1].click()')
       await waitFor('document.querySelectorAll(".cap-admin-template").length === 2', 'connectors tab opened')

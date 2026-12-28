@@ -64,7 +64,7 @@ def build_and_accept(ctx, folder):
                "-e", "AUTH_SECRET=" + secrets.token_hex(32), "-e", "CONNECTOR_OAUTH_KEY=" + secrets.token_hex(32),
                "-e", "ADMIN_PASS=" + secrets.token_hex(24), "-e", "ADMIN_USER=admin",
                "-e", "DB_MIGRATION_MODE=auto", "-e", "HUB_LOCAL_EXECUTION_ENABLED=false",
-               "-e", "REPORT_AUTO=false", "-e", "REPOSITORY_SYNC_INTERVAL_SECONDS=0", image_id)
+               "-e", "REPOSITORY_SYNC_INTERVAL_SECONDS=0", image_id)
         created.append(hub)
         require(docker("inspect", "--format", "{{.Image}}", hub, output=True) == image_id, "Running image differs")
         origin = "http://" + docker("port", hub, "8989/tcp", output=True)

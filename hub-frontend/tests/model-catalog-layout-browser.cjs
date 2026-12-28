@@ -112,6 +112,13 @@ app.whenReady().then(async () => {
       win.setContentSize(width, height); await sleep(180); await resetScroll()
       const result = await geometry()
       assert.equal(result.closed, true)
+      assert.ok(await js(`(() => {
+        const box = s => document.querySelector(s).getBoundingClientRect()
+        const card = box('.model-runtime'), head = box('.model-runtime-head')
+        const stats = box('.model-runtime-quick-stats')
+        return head.left - card.left >= 12 && card.right - head.right >= 12 &&
+          head.top - card.top >= 12 && stats.left === head.left && card.bottom - stats.bottom >= 12
+      })()`), locale + ' toolbar and summary share insets at ' + width)
       assert.equal(result.first, 'ZZ custom service')
       assert.deepEqual(result.stats, ['11', '1', '2', '1'])
       assert.ok(result.toggle.includes(label), locale)
@@ -173,6 +180,13 @@ app.whenReady().then(async () => {
     await js('document.querySelector(".model-runtime-overview-toggle").click()')
     await wait('!document.querySelector(".model-runtime-overview-body").hidden', 'overview opens')
     assert.equal(await js('document.querySelectorAll(".model-runtime-metrics > section").length'), 3)
+    assert.ok(await js(`(() => {
+      const rect = s => document.querySelector(s).getBoundingClientRect()
+      const head = rect('.model-runtime-head'), metrics = rect('.model-runtime-metrics')
+      const footer = rect('.model-runtime-services')
+      return [metrics, footer].every(r => Math.abs(head.left - r.left) < 1 && Math.abs(head.right - r.right) < 1)
+        && rect('.model-runtime').bottom - footer.bottom >= 12
+    })()`), locale + ' expanded panels stay inside the toolbar edges')
     await screenshot('expanded-' + locale)
     await js('document.querySelector(".model-runtime-services-head").click()')
     await wait('!document.querySelector(".model-runtime-services-body").hidden', 'request groups open')

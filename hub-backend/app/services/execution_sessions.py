@@ -1111,19 +1111,22 @@ async def list_task(session: AsyncSession, task_id: str, *, limit: int = 40,
         return {"sessions": [], "truncated": False}
     ids = [x.id for x in rows]
     per_session = min(400, max(0, int(160 if event_limit is None else event_limit)))
-    # Bound the event query itself because one task may accumulate tens of thousands of records.
-    events = []
-    if per_session:
-        events = list((await session.execute(select(am.ExecutionEvent).where(
-            am.ExecutionEvent.session_id.in_(ids)
-        ).order_by(am.ExecutionEvent.at.desc(), am.ExecutionEvent.seq.desc()).limit(
-            cap * per_session))).scalars().all())
     grouped: dict[str, list[am.ExecutionEvent]] = {x: [] for x in ids}
-    for event in reversed(events):
-        bucket = grouped.setdefault(event.session_id, [])
-        bucket.append(event)
-        if per_session and len(bucket) > per_session:
-            del bucket[0]
+    if per_session:
+        # Rank narrow keys before fetching text and JSON. A busy session must
+        # not consume an older session's entire event allowance.
+        event = am.ExecutionEvent
+        newest = (event.at.desc(), event.seq.desc())
+        if len(ids) == 1:
+            recent = select(event.id).where(event.session_id == ids[0]).order_by(*newest).limit(per_session)
+        else:
+            ranked = select(event.id, func.row_number().over(
+                partition_by=event.session_id, order_by=newest,
+            ).label("position")).where(event.session_id.in_(ids)).subquery()
+            recent = select(ranked.c.id).where(ranked.c.position <= per_session)
+        query = select(event).where(event.id.in_(recent)).order_by(event.at, event.seq)
+        for item in (await session.execute(query)).scalars():
+            grouped[item.session_id].append(item)
     from . import endpoint_events
     return {
         "sessions": [session_api(

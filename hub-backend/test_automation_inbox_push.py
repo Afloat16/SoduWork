@@ -260,15 +260,10 @@ class InboxCommitTests(unittest.IsolatedAsyncioTestCase):
 class NegotiationTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_and_extended_frames_have_separate_allowlists(self):
         def frame(protocol, topics): return json.dumps({"t": "native-discovery", "protocol": protocol, "topics": topics})
-        self.assertEqual(discovery.heartbeat_topics(frame(1, ["remote-screen", "personal-relay"])),
-                         ["remote-screen", "personal-relay"])
-        self.assertIsNone(discovery.heartbeat_topics(frame(1, ["automation-inbox"])))
-        self.assertEqual(discovery.heartbeat_topics(frame(2, ["automation-inbox"])), ["automation-inbox"])
-        self.assertIsNone(discovery.heartbeat_topics(frame(2, ["unknown"])))
-        touch = AsyncMock()
-        with patch.object(discovery.presence, "touch", touch):
-            self.assertTrue(await discovery.heartbeat(frame(2, ["automation-inbox"]), "pc", "alice"))
-        touch.assert_not_awaited()
+        self.assertEqual(discovery.heartbeat_request(frame(1, ["remote-screen"]))["topics"], ["remote-screen"])
+        self.assertIsNone(discovery.heartbeat_request(frame(1, ["automation-inbox"])))
+        self.assertEqual(discovery.heartbeat_request(frame(2, ["automation-inbox"]))["topics"], ["automation-inbox"])
+        self.assertIsNone(discovery.heartbeat_request(frame(2, ["unknown"])))
 
     async def test_mixed_nodes_missing_state_and_redis_failure_do_not_confirm_new_push(self):
         redis = SimpleNamespace(zrangebyscore=AsyncMock(return_value=[b"new", b"old"]),
@@ -297,8 +292,8 @@ class NegotiationTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.sent = []
                 self.frames = iter([json.dumps({"t": "native-discovery", "protocol": version, "topics": topics})
-                    for version, topics in [(1, ["personal-relay"]), (2, ["automation-inbox"]),
-                                            (1, ["personal-relay"]), (2, ["automation-inbox"])]])
+                    for version, topics in [(1, ["remote-screen"]), (2, ["automation-inbox"]),
+                                            (1, ["remote-screen"]), (2, ["automation-inbox"])]])
             async def receive_text(self):
                 try: return next(self.frames)
                 except StopIteration: raise WebSocketDisconnect()

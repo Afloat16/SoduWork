@@ -132,7 +132,7 @@ test('Pi projects the skill hint only onto the current request across revocation
   });
   const recovered = [];
   const { session } = await fixture.open(t, second, { ...selection, resolveEnabledSkills: async () => selection,
-    resumePath: archive, resumeCwd: path.join(first, 'work') }, {
+    resumePath: archive, resumeCwd: path.join(first, 'work'), modelName: 'replacement-chat-model' }, {
     model: { id: 'replacement-chat-model' }, respond(body) { recovered.push(body); },
   });
   assert.equal((await session.submit('Continue after reopening.').completion).ok, true);

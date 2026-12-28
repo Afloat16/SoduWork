@@ -40,7 +40,7 @@ node scripts/skill-package.cjs build --source /work/candidate/purchase-check --o
 命令由助手执行，示例路径替换为实际路径。脚本路径相对于本 Skill 资源目录，source/out 使用真实绝对路径并正确引用含空格路径。out 必须是本轮成果根下不存在的新目录，如 outputs/skill-v1/，不得放进隐藏子目录。若父目录 outputs/ 尚不存在，由助手先创建父目录，再运行打包命令。将 --targets 替换为本次指定的目标，对话创建传入 soduwork 时只生成该目标。
 调整时增加 `--baseline /work/original/purchase-check`。默认阻止文件丢失；只有用户明确同意删除清单时才使用 `--allow-removals`。默认拒绝覆盖已有输出。
 
-targets 支持 portable、codex、claude、copilot、soduwork，逗号分隔。SoduWork 目标生成 .skill 技能包，包内以技能名目录保存 SKILL.md 及全部资源。用户在本次回复下同意将完整包提交 Hub 预检后，再确认安装和启用。保留该格式，不额外生成插件安装草稿或 .soduwork-plugin。
+targets 支持 portable、codex、claude、copilot、soduwork，逗号分隔。SoduWork 目标生成 .skill 技能包，包内以技能名目录保存 SKILL.md 及全部资源。引导用户在本次回复下点击“检查并安装”，在“安装技能”窗口核对内容和权限，确认后点击“安装并启用”。保留该格式，不额外生成插件安装草稿或 .soduwork-plugin。
 工具检查命名、必需字段、引用、路径、体积、常见凭据与变更清单；只接受文档列出的安全 YAML 子集，不声称实现完整 YAML 或自动证明业务正确。
 
 ## 4. 业务验收与交付

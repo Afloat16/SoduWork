@@ -4,7 +4,6 @@
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const dependencies = {
   'panels-schedules.css': ['panels-models.css', 'panels-skills.css'],
-  'team.js': ['team-overview.js'],
   'panels-plugin-maker.js': ['panels-plugin-maker-fields.js'],
   'api.js': ['core/api-work-plugins.js', 'core/manual-schedule-submissions.js'],
   'chat-plugin-mention.js': ['compose-candidate-navigation.js', 'chat-plugin-mention-model.js'],

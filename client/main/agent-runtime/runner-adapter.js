@@ -27,7 +27,6 @@ const skillTurn = require('../pi-session/skill-turn');
 const TURN_SKILLS = Symbol('trusted-turn-skills');
 const creation = require('../pi-session/creation-turn.cjs');
 const taskOutputJournal = require('../conversation/task-output-journal');
-const conversationInputPreparation = require('../conversation/conversation-input-preparation.cjs');
 const fileChangeJournal = require('../conversation/file-change-journal');
 const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 const messageTime = require('../conversation/message-time');
@@ -149,6 +148,19 @@ function _fatalHarnessText(value) {
     return '当前模型网关不支持 Codex Harness 所需的 Responses 接口，请更换支持 Responses 的模型，或改用 OpenCode、Pi 等底座。';
   return /^(?:unexpected status\s+[45]\d\d\b|request timed out\b|error sending request\b)/i.test(clean)
     ? clean : '';
+}
+
+// A harness can emit a request error as assistant text and then retry. A
+// successful terminal alone (or progress before another error) is insufficient.
+function answeredAfterDiagnostic(messages, from, stream) {
+  for (let i = messages.length - 1; i >= from; i--) {
+    const message = messages[i];
+    if (message.role === 'user') break;
+    if (message.role !== 'assistant' || message.taskId || message.taskOutputKey) continue;
+    const answer = message.blocks?.findLast(block => block.kind === 'text' && block.text?.trim());
+    if (answer) return stream.finished(message) && !_fatalHarnessText(answer.text);
+  }
+  return false;
 }
 
 const ACCOUNT_MODEL_UNAVAILABLE = '当前 Codex 账号无法使用所选模型。请在此会话中选择其他可用模型，再发送消息。';
@@ -497,7 +509,7 @@ function detectAccessControl(runtime, adapterId, waitForDiscovery) {
     reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'), waitForDiscovery);
 }
 
-async function createRunnerHandle(request, defaults, initialSession) {
+async function createRunnerHandle(request, defaults, initialSession, pendingSession) {
   const opts = _legacyOptions(request);
   const runtime = defaults.runnerRuntime || runnerRuntime;
   const models = defaults.modelConfig || modelConfig;
@@ -535,25 +547,48 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const selectionModule = require('../conversation/model-selection');
   const modelPreference = selectionModule.preference(app, runnerRef);
   const savedSelection = modelPreference.readSelection();
+  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   const explicitModel = typeof opts.modelName === 'string';
   let modelName = explicitModel ? opts.modelName : savedSelection.name || '';
+  let archivedProviderId = '';
   if (resumeNative && !explicitModel && !modelName && (adapterId !== 'codex' || savedSelection.name === undefined)) {
-    // Older chats may only name their model in the Runner journal. When its first
-    // page is still polling, the same Runner exposes that metadata in its inventory.
-    const history = initialSession?.data;
-    const row = history?.ref === resumedRef ? history : (await _runnerInventory(runtime).catch(() => []))
-      .find(item => item.ref === resumedRef && item.cli === adapterId);
-    if (row?._modelMetadataPrivate === false) {
+    // Only job.session carries the picker alias, provider and vendor source.
+    // The inventory's wire id alone cannot identify the original picker row.
+    const unavailable = () => new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE',
+      '历史会话的原模型无法确认，请重新选择模型后发送');
+    const readPage = async request => {
+      let timer;
+      try {
+        const reply = await Promise.race([request, new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
+        if (!reply?.ok || reply.data?.ok === false || reply.data?.ref !== resumedRef) throw unavailable();
+        if (Array.isArray(reply.data.items)) initialSession = reply;
+        return reply.data;
+      } catch (_) { throw unavailable(); }
+      finally { clearTimeout(timer); }
+    };
+    let row = pendingSession ? await readPage(pendingSession) : initialSession?.data;
+    if (row?._modelMetadataPrivate === false && !row.activeExecutionSelection && !(accountModel && row.model)) {
+      row = await readPage(runtime.rpc('job.session', { ref: resumedRef, since: 0, limit: 1, historyRead: true }, 1500));
+    }
+    if (row?._modelMetadataPrivate === true) throw unavailable();
+    if (row?._modelMetadataPrivate === false || row?.model || row?.activeExecutionSelection?.modelName) {
       const choice = row.activeExecutionSelection;
-      modelName = (choice?.agentId === adapterId ? restoredModelName(adapterId, choice) : row.model) || '';
+      if (row.ref !== resumedRef || row.cli && row.cli !== adapterId || row._modelMetadataPrivate !== false ||
+          (choice ? choice.agentId !== adapterId || typeof choice.modelName !== 'string' : !(accountModel && row.model)))
+        throw unavailable();
+      modelName = choice ? restoredModelName(adapterId, choice) : row.model;
+      if (!modelName && row.model) throw unavailable();
+      if (choice && choice.agentModelSource !== 'vendor' && !accountModel)
+        archivedProviderId = String(choice.providerId || '').trim();
     }
   }
   // The queued name alone cannot pick a catalog row: two rows can share a name
   // while pointing at different provider credentials. Carry the explicit turn's
   // provider id, or the saved picker choice, into the Hub resolution.
-  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedSelection.name === modelName;
+  const restoreNativeProvider = (allowHistoricalModel || opts.runtimeConversationId) &&
+    opts.modelProviderId === undefined && savedSelection.name === modelName;
   const selectionProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim()
-    : String(savedSelection.providerId || '').trim();
+    : archivedProviderId || (modelName === savedSelection.name ? String(savedSelection.providerId || '').trim() : '');
   if (accountModel && (String(modelName).startsWith('local:') ||
       require('../../core/model-choice').imageChoice(modelName)?.name.startsWith('local:'))) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '账号型底座不能使用本地模型，请选择账号模型');
@@ -584,7 +619,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   if (typeof previousRejection === 'string') rejectedModels.add(previousRejection);
   const initialCatalog = adapterId === 'codex' ? await accountCatalog(true) : null;
   if (!modelName && nativeModels.length) modelName = nativeModels[0].id;
-  const absentAccountModel = modelName && (rejectedModels.has(modelName) || initialCatalog?.catalogAvailable === true && !nativeModels.some(row => row.id === modelName));
+  const absentAccountModel = modelName && (rejectedModels.has(modelName) ||
+    initialCatalog?.ok && initialCatalog.catalogAvailable === true && !initialCatalog.retryable &&
+    Array.isArray(initialCatalog.models) && !nativeModels.some(row => row.id === modelName));
   const accountThinking = (name, effort) => require('./codex-thinking').profile(name, effort, nativeModels);
   if (opts.taskRef) {
     const bound = taskBindings.bind(opts.taskRef, opts.taskTitle);
@@ -639,7 +676,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return capability;
   }
   if (initialPolicy || requestOnly && !resumeNative) accessControl = await checkAccess(initialPolicy);
-  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   // A bare wire id in an account-only archive belongs to the same CLI account.
   // An empty legacy choice stays unselected until the catalog confirms a model.
   if (allowHistoricalModel && modelName && accountModel && runtimeSpec.vendorModels && !selectionProviderId &&
@@ -653,7 +689,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const catalog = await accountCatalog(false, ref.id);
     const row = ref.id ? catalog.models?.find(item => item.id === ref.id) : catalog.defaultModel;
     if (!catalog.ok || (ref.id ? !row : !catalog.nativeDefaultAvailable))
-      return { ok: false, reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
+      return { ok: false, missing: Boolean(ref.id && catalog.ok && catalog.catalogAvailable && !catalog.retryable && Array.isArray(catalog.models) && !row),
+        reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
     return { ok: true, model: { id: name, label: row?.label || '厂商账号默认模型', vendorAccount: true,
       reasoningLevels: row?.reasoningLevels || [], defaultReasoning: row?.defaultReasoning || '',
       ...(row?.levelsKnown === false || !Array.isArray(row?.reasoningLevels) ? { levelsKnown: false } : {}) } };
@@ -678,32 +715,22 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const historicalVendor = modelChoice.parseVendorModelRef(modelName);
   if (!prepared?.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {
     prepared = { ok: true, model: { id: modelName, label: historicalVendor.id || '厂商账号默认模型',
-      vendorAccount: true, unavailable: true } };
+      vendorAccount: true, unavailable: true, ...(prepared?.missing ? { missing: true } : {}) } };
   }
-  // A Runner archive can outlive the model catalog just like a native Pi archive.
-  // Historical model names are hints, not a reason to make the whole conversation
-  // unreadable. Retry only resumed conversations with the current default; new
-  // chats keep an explicit model failure visible so a typo is not silently changed.
-  const canRecoverStaleModel = allowHistoricalModel && !modelName.startsWith('local:') && !modelName.startsWith(modelChoice.VENDOR_PREFIX) &&
-    !selectionProviderId && !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  const returnedModel = String(prepared?.model?.selectionName || prepared?.model?.id || '').trim();
-  const returnedDifferentModel = Boolean(prepared?.ok && modelName && returnedModel && returnedModel !== modelName);
-  if (opts.startDeviceSegment && returnedDifferentModel && !prepared.model.localOnly &&
-      !require('../../core/model-choice').imageChoice(modelName)) {
+  // Keep the unavailable account choice visible until an explicit replacement.
+  // An unavailable catalog alone does not establish that a model was removed.
+  if (allowHistoricalModel && adapterId === 'codex' && absentAccountModel) {
+    prepared = { ok: true, model: { id: modelName, label: modelName, unavailable: true, missing: true } };
+  }
+  if (allowHistoricalModel && !modelName && !accountModel && !selectionProviderId && !prepared?.ok &&
+      !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE') {
+    const fallback = await models.fetchModel(identity, '', undefined, undefined, false, adapterId,
+      { app, allowLocal: true, ignoreAgentPreference: true, allowHistorical: true });
+    if (fallback?.ok && fallback.model) prepared = fallback;
+  }
+  if (prepared?.ok && (allowHistoricalModel || opts.startDeviceSegment) &&
+      !selectionModule.matchesRestoredModel(modelName, selectionProviderId, prepared.model)) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '当前账号无法使用所选模型，请重新选择模型后发送');
-  }
-  let resetSavedModel = false;
-  if (canRecoverStaleModel && (!prepared?.ok || returnedDifferentModel)) {
-    const fallback = accountModel
-      ? { ok: true, model: { id: nativeModels[0]?.id || '', name: nativeModels[0]?.label || displayName, baseUrl: '', key: '' } }
-      : await models.fetchModel(identity, '', undefined, undefined, false, adapterId,
-        { app, allowLocal: true, ignoreAgentPreference: true,
-          allowHistorical: allowHistoricalModel });
-    if (fallback?.ok && fallback.model) {
-      modelName = '';
-      prepared = fallback;
-      resetSavedModel = true;
-    }
   }
   if (!prepared || !prepared.ok || !prepared.model) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE',
@@ -713,19 +740,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
   if (prepared.model.localOnly) modelName = require('../pi-session/local-model-runtime-privacy.cjs').reference(prepared.model);
   else if (!modelName) modelName = prepared.model.id;
   let selectedThinkingModel = prepared.model;
-  const initialThinking = thinkingFor(modelName,
-    resumedRef && savedSelection.name === modelName && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
-      : opts.reasoningEffort || opts.thinkingLevel || (savedSelection.name === modelName ? savedSelection.reasoningEffort : ''), prepared.model);
-  if (explicitModel || resetSavedModel || modelName && savedSelection.name !== modelName) {
-    const keepSavedEffort = modelName && savedSelection.name === modelName &&
+  const sameRoute = savedSelection.name === modelName && (savedSelection.providerId || '') === selectionProviderId;
+  const savedEffort = sameRoute ? savedSelection.reasoningEffort : undefined;
+  const initialThinking = thinkingFor(modelName, resumedRef && typeof savedEffort === 'string'
+    ? savedEffort : opts.reasoningEffort || opts.thinkingLevel || savedEffort || '', prepared.model);
+  if (!prepared.model.unavailable && (explicitModel || modelName && !sameRoute)) {
+    const keepSavedEffort = modelName && sameRoute &&
       (initialCatalog?.ok === false || initialCatalog?.catalogAvailable === false);
-    try { modelPreference.write(modelName, keepSavedEffort ? savedSelection.reasoningEffort : initialThinking?.level, selectionProviderId); }
-    catch (error) {
-      // Clearing a retired historical choice is a best-effort repair. A
-      // filesystem/AV lock must not turn a recoverable conversation into an
-      // open failure; new explicit choices still retain their strict error.
-      if (!resetSavedModel) throw error;
-    }
+    modelPreference.write(modelName, keepSavedEffort ? savedSelection.reasoningEffort : initialThinking?.level, selectionProviderId);
   }
 
   const listeners = new Set();
@@ -826,9 +848,16 @@ async function createRunnerHandle(request, defaults, initialSession) {
 
   const taskMessages = require('../conversation/task-message-stream.cjs').create(state,
     row => taskJournal.append(state.seq, row));
+  let pendingAppDraft = null;
   async function restoreTaskOutput(through) {
     await taskJournal.restore(through, row => {
       if (row.kind === 'plugin-selection') state.activePluginIds = _pluginIds(row.pluginIds);
+      else if (row.kind === 'app-draft') {
+        const checks = Array.isArray(row.checks) ? row.checks.slice(-64).filter(pair => Array.isArray(pair) &&
+          typeof pair[0] === 'string' && pair[0] && pair[0].length <= 4096 &&
+          typeof pair[1] === 'string' && /^[a-f0-9]{64}$/.test(pair[1])) : [];
+        pendingAppDraft = row.required === true || checks.length ? { ...row, checks } : null;
+      }
       else if (row.kind === 'tool') chatEvents.apply(state, row.event);
       else if (row.kind === 'message') state.messages.push(taskOutputJournal.message(row));
     });
@@ -836,7 +865,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   await restoreTaskOutput(0);
 
   let generationGateActive = 0;
-  let pausedPreparation = null;
+  let pausedPreparation = null, builderGoal = null;
   const resumedUser = Symbol('already displayed goal request');
   function emit(kind, detail) {
     if (generationGateActive && kind === 'settled') kind = 'changed';
@@ -934,6 +963,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
 
   const messageStream = require('./runner-messages').create(state, redact);
+  let harnessDiagnostic = null;
   const toolsByCall = new Map();
   let legacyToolTurn = 0;
   function toolCallKey(item) {
@@ -988,7 +1018,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (kind === 'say') {
       const fatal = _fatalHarnessText(text);
       if (fatal) {
-        state.runtimeError = fatal;
+        harnessDiagnostic = { reason: fatal, from: state.messages.length };
         state.statusText = fatal;
         return;
       }
@@ -1023,6 +1053,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
     }
     if (kind === 'user') {
       if (!rawText) return;
+      // The journal is replayed at its native cursor. Only the matching echo
+      // can follow a pause recorded before Runner published that user event.
+      if (!item.submissionId || pendingAppDraft?.submissionId !== item.submissionId) pendingAppDraft = null;
       // Restore the first user title before publishing the resumed history.
       state.title = state.title || require('../pi-session/history-state').messageTitle({ messages: [{ role: 'user', text: rawText }] });
       messageStream.finish();
@@ -1465,9 +1498,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
         data.failureKind === 'tool_cleanup_deadline' && data.error === TOOL_CLEANUP_STOPPED;
       const stopped = state.status === 'aborted' && (!data.failureKind || toolCleanupStopped);
       const goalPaused = state.goalPaused && observedGoal && (!data.error || data.failureKind === 'task_goal');
+      if (harnessDiagnostic && ['done', 'completed'].includes(data.status) && !data.error && !data.failureKind &&
+          answeredAfterDiagnostic(state.messages, harnessDiagnostic.from, messageStream)) {
+        if (state.statusText === harnessDiagnostic.reason) state.statusText = '';
+        harnessDiagnostic = null;
+      }
       if (goalPaused) {
         state.status = 'idle';
         state.runtimeError = '';
+        harnessDiagnostic = null;
         state.statusText = state.goalLimit.reason;
       } else if (data.error && !stopped) {
         const rejected = rejectedAccountModel(adapterId, data);
@@ -1486,6 +1525,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       } else if (stopped) {
         if (toolCleanupStopped) {
           state.runtimeError = '';
+          harnessDiagnostic = null;
           state.completion = { reason: 'cancelled' };
         }
         state.statusText = toolCleanupStopped ? TOOL_CLEANUP_STOPPED : '已停止';
@@ -1495,9 +1535,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
         state.statusText = state.queuePosition > 0
           ? '\u6392\u961f\u4e2d \u00b7 \u7b2c ' + state.queuePosition + ' \u9879'
           : '\u6392\u961f\u4e2d';
-      } else if (state.runtimeError && state.status !== 'streaming') {
+      } else if ((state.runtimeError || harnessDiagnostic) && state.status !== 'streaming') {
         state.status = 'unreachable';
-        state.statusText = state.runtimeError;
+        state.statusText = state.runtimeError || harnessDiagnostic.reason;
       } else if (observedGoal?.reason) {
         state.statusText = observedGoal.reason;
       }
@@ -1641,6 +1681,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.queuePosition = 0;
     state.turnEndedAt = 0;
     state.runtimeError = '';
+    harnessDiagnostic = null;
     state.protocolIssue = null;
     state.reconnectSince = 0;
     state.reconnectAttempts = 0;
@@ -1650,7 +1691,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+      agentContract.originalRequest(text, next.inputPreparation),
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
@@ -1777,6 +1818,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.turnEndedAt = 0;
     emit('started');
     state.runtimeError = '';
+    harnessDiagnostic = null;
     state.protocolIssue = null;
     state.reconnectSince = 0;
     state.reconnectAttempts = 0;
@@ -1805,7 +1847,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+        agentContract.originalRequest(text, next.inputPreparation),
         ...(opts.contextPrompts || []),
         taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,
@@ -1887,7 +1929,31 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const account = require('../device-auth-request').accountScopeKey(identity);
     const stopped = () => Boolean(state.disposed || state.cancelRequested || state.goalPaused || stopRequested() || cancellation !== observationCancellation);
     const samePolicy = () => (state.nextAccessPolicy || state.accessPolicy)?.revision === revision;
-    const repairAllowed = () => samePolicy() && !state.accessChangePending;
+    // Internal goal continuation has no plugin selection of its own. Retain
+    // the original builder's validation scope, never its execution grants.
+    let selectedPluginIds = pluginTurn.requestedIds(options);
+    let logicalOwner = null;
+    if (!turn && options.taskGoalControl === 'continue') {
+      logicalOwner = builderGoal;
+      if (!logicalOwner && resumeNative && !state.turnSerial && state.goalVisible) {
+        // Only the latest native user event can narrow static checks. Neither
+        // its execution grants nor its remaining repair budget survived restart.
+        const last = state.messages.findLast(row => row.role === 'user');
+        const builders = last?.runnerPersisted ? _pluginIds(last.plugins).filter(id =>
+          id === creation.BUILDER_ID || id === creation.APP_DEVELOPER_ID) : [];
+        if (builders.length === 1 && state.activePluginIds.includes(builders[0])) {
+          selectedPluginIds = builders;
+          logicalOwner = { revision, validationOnly: true };
+          if (builders[0] === creation.APP_DEVELOPER_ID && pendingAppDraft &&
+              (!pendingAppDraft.submissionId || pendingAppDraft.submissionId === last.submissionId)) {
+            logicalOwner.requireAppDraft = pendingAppDraft.required === true;
+            logicalOwner.resumeAppChecks = pendingAppDraft.checks;
+          }
+        }
+      }
+    } else if (state.goalVisible && creation.packageAuthor(selectedPluginIds)) logicalOwner = { revision };
+    const repairAllowed = () => samePolicy() && !state.accessChangePending && (!logicalOwner || logicalOwner.revision === revision);
+    const pauseConfirmed = () => Boolean(logicalOwner && state.goalPaused && !state.disposed && !stopRequested() && repairAllowed());
     const checkFailure = (error, beforeAdmission = false) => {
       // A late worker rejection belongs to its original turn, never a newer
       // stop, access revision or account/owner. Preserve their control state.
@@ -1921,13 +1987,15 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // A live change may release a pending tool in this very turn. Keep
       // the native result, but never start an implicit repair under a new policy.
       gate = await pluginGeneration.begin({ handle, app, identity, cancelled: stopped, repairAllowed,
-        selectedPluginIds: pluginTurn.requestedIds(options),
+        selectedPluginIds, logicalOwner, pauseConfirmed, requireAppDraft: logicalOwner?.requireAppDraft,
+        resumeAppChecks: logicalOwner?.resumeAppChecks,
         // The gate compares content revisions against its pre-dispatch baseline.
         // Filesystem clocks can lag the conversation clock, so time filtering
         // here could let a newly generated invalid draft bypass validation.
         // Public output snapshots retain their conversation ownership boundary.
         outputSnapshot: () => outputs.scanAsync(outputRoot(), 0, state.startedAt),
-        repair: prompt => continueTurn(prompt, [], { ...options, promptText: prompt, recordUser: false }, true),
+        repair: logicalOwner?.validationOnly ? undefined :
+          prompt => continueTurn(prompt, [], { ...options, promptText: prompt, recordUser: false }, true),
         changed() {
           const phase = pluginGeneration.records(handle).find(row => ['checking', 'repairing'].includes(row.state))?.state;
           if (phase && !stopped() && samePolicy()) {
@@ -1978,6 +2046,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.manualStopRequested) releaseManualStop();
       return { ...result, snapshot: _snapshot(state) };
     }
+    builderGoal = logicalOwner;
     generationGateActive++; state.pluginGenerationActive = generationGateActive;
     let native;
     try { native = send(text, attachments, options); }
@@ -1985,8 +2054,30 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return Promise.resolve(native).then(async result => {
       // Catch only host validation failures here; native send failures retain
       // their existing admission/recovery and queue semantics.
-      try { result = await gate.finish(result); }
+      try {
+        result = await gate.finish(result);
+        // Persist only a changed obligation for this user turn. A cold resume
+        // can validate the delivery but must never recover a repair grant.
+        if (logicalOwner && (pauseConfirmed() || (result?.ok && !stopped() && repairAllowed())) &&
+            handle.deliveryOwner === owner && require('../device-auth-request').accountScopeKey(identity) === account) {
+          const paused = pauseConfirmed();
+          const required = paused && gate.requiresAppDraft();
+          const checks = paused ? gate.pendingAppChecks() : [];
+          if (required !== Boolean(logicalOwner.requireAppDraft) ||
+              JSON.stringify(checks) !== JSON.stringify(logicalOwner.resumeAppChecks || [])) {
+            const user = turn?.runnerUserMessage || state.messages.findLast(row => row.role === 'user');
+            const receipt = { kind: 'app-draft', required, checks, submissionId: user?.submissionId || '' };
+            taskJournal.append(state.seq, receipt);
+            pendingAppDraft = required || checks.length ? receipt : null;
+            logicalOwner.requireAppDraft = required;
+            logicalOwner.resumeAppChecks = checks;
+          }
+        }
+      }
       catch (error) { return checkFailure(error); }
+      if (logicalOwner?.validationOnly && result?.failureKind === 'plugin-validation') {
+        result = { ...result, reason: '请在当前会话发送新消息，要求补全或修复安装包。' + result.reason };
+      }
       if (['plugin-validation', 'plugin-repair'].includes(result?.failureKind)) {
         state.status = 'unreachable'; state.statusText = result.reason;
         state.completion = { reason: 'error', error: result.reason };
@@ -2109,23 +2200,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
           ? _nativeExecution(adapterId, { modelName: state.model.id, reasoningEffort: effort })
           : { ...(effort ? { reasoningEffort: effort } : {}) };
         skillSelectionFailure = null;
-        const materialUnderstanding = next.attachments?.length
-          ? conversationInputPreparation.prepareSync({
-            text: Object.prototype.hasOwnProperty.call(next.options.inputPreparation || {}, 'userText')
-              ? next.options.inputPreparation.userText : next.text,
-            files: next.attachments, fallback: Boolean(next.options.inputPreparation?.fallback),
-          }) : { eligible: false, prompt: '' };
-        const preparedOptions = materialUnderstanding.eligible && materialUnderstanding.prompt
-          ? { ...next.options, materialUnderstandingPrompt: materialUnderstanding.prompt }
-          : next.options;
         const selectedImage = creation.selected(next.options.pluginIds) ? null
           : require('./image-generation-grant.cjs').selected(state, opts, next);
-        // Preserve the synchronous start/cancel contract of ordinary turns.
-        if (!selectedImage && !pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
-          appendUser(next.text, next.attachments, [], preparedOptions.sentAt, preparedOptions.submissionId);
+        // Keep plain text synchronous. All attachments share the same asynchronous reader.
+        if (!selectedImage && !next.attachments?.length && !pluginTurn.needsPreparation(opts, next.options, next.text)) {
+          appendUser(next.text, next.attachments, [], next.options.sentAt, next.options.submissionId);
           emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
           return sendWithGenerationGate(state.started ? continueTurn : dispatch,
-            next.text, next.attachments, preparedOptions, () => next.stopRequested);
+            next.text, next.attachments, next.options, () => next.stopRequested);
         }
         return sendWithPlugins(selectedImage);
       };
@@ -2238,6 +2320,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
     get taskIds() { return taskBindings.view().taskIds; },
     get taskBindings() { return taskBindings.view().taskBindings; },
     get activeTaskId() { return taskBindings.view().activeTaskId; },
+    get pendingPluginRevisions() {
+      return (pendingAppDraft?.checks || []).map(([relative, revision]) => [relative, revision, 'app']);
+    },
     bindTask(id, title) {
       const result = taskBindings.bind(id, title);
       if (result.ok) emit('task-bound', { taskId: id });
@@ -2469,7 +2554,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
         if (selectedThinkingModel.unavailable && modelName === selectedThinkingModel.id && !options?.controlled)
-          return { accepted: false, result: { ok: false, reason: '此账号模型当前不可用，请登录后重新选择模型' } };
+          return { accepted: false, result: { ok: false, reason: adapterId === 'codex' ? ACCOUNT_MODEL_UNAVAILABLE : '此账号模型当前不可用，请登录后重新选择模型' } };
         if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
           reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };
         if (rejectedModels.has(modelName)) return { accepted: false, result: { ok: false, reason: ACCOUNT_MODEL_UNAVAILABLE } };
@@ -2530,7 +2615,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
         requestId: value.requestId, policyRevision: value.policyRevision, decision: value.decision,
         ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) });
       const result = reply?.data || reply;
-      if (reply?.ok === false || result?.ok === false) return { ok: false, reason: result?.error || reply?.error || '权限确认失败，请重试' };
+      if (reply?.ok === false || result?.ok === false) {
+        const code = result?.code || reply?.code;
+        if (question && code === 'PERMISSION_REQUEST_EXPIRED')
+          return { ok: false, reason: '这条问题已失效，请使用当前会话中的问题。' };
+        if (question && code === 'PERMISSION_POLICY_CHANGED')
+          return { ok: false, reason: '权限状态已变化，请重新选择' };
+        return { ok: false, reason: result?.error || reply?.error || (question ? '提交回答失败，请重试' : '权限确认失败，请重试') };
+      }
       let savedLocally = false;
       if (key && result?.ok === true && !revoking.has(key)) {
         // The Runner already accepted this choice. An unavailable local index leaves the
@@ -2893,7 +2985,7 @@ function createRunnerRuntimeAdapter(options) {
     async resumeSession(request) {
       let options = _legacyOptions(request);
       const resumePath = String(options.resumePath || '');
-      let initialSession = null;
+      let initialSession = null, pendingSession = null;
       if (resumePath && (options.verifyLegacySegment || options.nativeSessionStarted === false)) {
         // Controlled task output does not prove that this native segment was
         // dispatched. Verify both the archive and durable admission journal;
@@ -2932,16 +3024,16 @@ function createRunnerRuntimeAdapter(options) {
         if (probe?.ok && probe.data?.ok !== false && Array.isArray(probe.data?.items)) initialSession = probe;
       }
       if (resumePath && !initialSession) {
-        // Check immediately available credential errors, but never wait for a
-        // long-polling job.session response before creating the handle. The
-        // normal polling loop remains authoritative for delayed responses.
+        // Chats with a picker choice need not wait for a history poll. Reuse
+        // the pending probe only when the journal must supply the choice.
         const probe = Promise.resolve().then(() => runtime.rpc('job.session',
           { ref: resumePath, since: 0, limit: 1 }, 15000));
         const result = await Promise.race([
           probe.then(value => ({ settled: true, value }), error => ({ settled: true, error })),
           new Promise(resolve => setTimeout(() => resolve({ settled: false }), 0)),
         ]);
-        if (result.settled) {
+        if (!result.settled) pendingSession = probe;
+        else {
           // A credential probe can return only status/authorization metadata.
           // Reuse it as a history page only when it actually contains items;
           // otherwise the normal full poll must still restore the conversation.
@@ -2954,7 +3046,7 @@ function createRunnerRuntimeAdapter(options) {
           }
         }
       }
-      const handle = await createRunnerHandle(request, defaults, initialSession);
+      const handle = await createRunnerHandle(request, defaults, initialSession, pendingSession);
       return wrapRunnerSession(handle, request, { ok: true, resumed: true }, runtimeSpec);
     },
     async historyEntry(id, { strict = false, metadataOnly = false } = {}) {

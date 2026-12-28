@@ -84,45 +84,37 @@ test('a continuous push stream cannot postpone the pending discovery timer', asy
   assert.ok(calls >= 2); poller.stop();
 });
 
-test('legacy presence polling budgets request duration inside the 20-second interval', async () => {
-  const time = clock(); const starts = [];
-  const poller = createPoller({ ...time, random: () => 1, maxStartGapMs: () => 20000,
-    tick: () => { starts.push(time.now()); return new Promise(resolve => time.setTimeout(() => resolve({ state: 'idle' }), 12000)); } });
-  poller.start(); await time.advance(120000);
-  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] <= 20000);
-  poller.stop();
-});
-
 test('only authenticated, same-account/device/Hub push wakes native discovery', async () => {
   const time = clock(), discovery = createDiscovery(time);
   let current = identity(), wakes = 0;
   const sent = [], socket = { readyState: 1, send: value => sent.push(JSON.parse(value)) };
-  const remove = discovery.register('personal-relay', () => wakes++);
+  const remove = discovery.register('remote-screen', () => wakes++);
   const connection = discovery.attach(socket, current, async () => current);
   assert.equal(discovery.confirmed(current), false);
   connection.message({ type: 'ready' }); await flush();
-  assert.deepEqual(sent[0], { t: 'native-discovery', protocol: 1, topics: ['personal-relay'] });
+  assert.deepEqual(sent[0], { t: 'native-discovery', protocol: 1, topics: ['remote-screen'] });
   connection.message({ type: 'native-discovery-ready', protocol: 1 }); await flush();
   assert.equal(discovery.confirmed(current), true);
   assert.equal(discovery.confirmed(identity('bob')), false);
   assert.equal(discovery.confirmed(identity('alice', 'http://other')), false);
   assert.equal(discovery.confirmed(identity('alice', 'http://hub', 'other-pc')), false);
-  connection.message({ type: 'native-discovery', topic: 'personal-relay' }); await flush();
-  assert.equal(wakes, 1);
   connection.message({ type: 'native-discovery', topic: 'remote-screen' }); await flush();
   assert.equal(wakes, 1);
-  current = identity('bob');
   connection.message({ type: 'native-discovery', topic: 'personal-relay' }); await flush();
+  assert.equal(discovery.confirmed(current, 'personal-relay'), false);
+  assert.equal(wakes, 1);
+  current = identity('bob');
+  connection.message({ type: 'native-discovery', topic: 'remote-screen' }); await flush();
   // One lifecycle wake discovers the new identity, not the old-account event.
   assert.equal(wakes, 2); assert.equal(discovery.confirmed(current), false);
-  connection.message({ type: 'native-discovery', topic: 'personal-relay' }); await flush();
+  connection.message({ type: 'native-discovery', topic: 'remote-screen' }); await flush();
   assert.equal(wakes, 2); remove(); connection.close();
 });
 
 test('a missed WS heartbeat confirmation promptly restores HTTP discovery', async () => {
   const time = clock(), discovery = createDiscovery(time), id = identity();
   let wakes = 0, sends = 0;
-  const remove = discovery.register('personal-relay', () => wakes++);
+  const remove = discovery.register('remote-screen', () => wakes++);
   const connection = discovery.attach({ readyState: 1, send() { sends++; } }, id, async () => id);
   connection.message({ type: 'ready' }); await flush();
   connection.message({ type: 'native-discovery-ready', protocol: 1 }); await flush();
@@ -149,13 +141,12 @@ test('old Hubs never confirm the new protocol and socket replacement fences late
 test('v2 topics never contaminate legacy heartbeats and require an explicit topic acknowledgement', async () => {
   const time = clock(), discovery = createDiscovery(time), id = identity();
   const sent = [], events = [];
-  discovery.register('personal-relay', () => {});
   discovery.register('remote-screen', () => {});
   discovery.register('automation-inbox', value => events.push(value));
   const connection = discovery.attach({ readyState: 1, send: raw => sent.push(JSON.parse(raw)) }, id, async () => id);
   connection.message({ type: 'ready' }); await flush();
   assert.deepEqual(sent, [
-    { t: 'native-discovery', protocol: 1, topics: ['personal-relay', 'remote-screen'] },
+    { t: 'native-discovery', protocol: 1, topics: ['remote-screen'] },
     { t: 'native-discovery', protocol: 2, topics: ['automation-inbox'] },
   ]);
   connection.message({ type: 'native-discovery-ready', protocol: 1 }); await flush();

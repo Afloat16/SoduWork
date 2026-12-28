@@ -96,14 +96,14 @@ try{
    const text=[...p.querySelectorAll('*')].filter(e=>e.checkVisibility()&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim()));
    return{width:innerWidth,panel:[p.clientWidth,p.scrollWidth],radius:getComputedStyle(p).borderRadius,head:head.getBoundingClientRect().height,
     tiny:text.filter(e=>parseFloat(getComputedStyle(e).fontSize)<12).map(e=>e.className),
-    groups:[...p.querySelectorAll(':scope > .set-group')].map(e=>({w:e.clientWidth,scroll:e.scrollWidth})),errors:window.testErrors};});
+    groups:[...p.querySelectorAll(':scope > .set-body > .set-group')].map(e=>({w:e.clientWidth,scroll:e.scrollWidth})),errors:window.testErrors};});
   check(m.panel[1]<=m.panel[0]+1,label+' no horizontal overflow: '+JSON.stringify(m));
-  check(m.groups.every(g=>g.scroll<=g.w+1),label+' cards fit columns');
+  check(m.groups.length>0&&m.groups.every(g=>g.scroll<=g.w+1),label+' cards fit columns');
   check(!m.tiny.length,label+' text >=12px: '+m.tiny.join(','));
   check(!m.errors.length,label+' no runtime errors: '+m.errors.join(','));
   check(m.head>=40,label+' visible title area');return m;
  }
- await layout('desktop');await page.run(()=>document.querySelector('#settingsPanel').scrollTop=0);await shot('01-settings-desktop');
+ await layout('desktop');await page.run(()=>document.querySelector('#settingsPanel .set-body').scrollTop=0);await shot('01-settings-desktop');
  await page.run(()=>document.getElementById('workRootSave').focus());
  await hover('#workRootOpen');
  await page.waitFor(()=>{
@@ -141,7 +141,9 @@ try{
  await page.run(()=>{const root=document.documentElement;delete root.dataset.theme;delete root.dataset.character;});
  check(await page.run(()=>!testCalls.some(call=>call[0]==='toast')),'desktop flags change silently');
  check(await page.run(()=>!document.querySelector('#remindSeg')&&cfg.remind==='light'),'legacy reminder preference stays intact');
- check(!panel.includes('id="fontSeg"') && desk.includes('id="skinCatalog"'),'appearance owns display controls');
+ check(panel.includes('id="scaleSeg"') && panel.includes('id="fontSeg"') &&
+   desk.includes('id="skinCatalog"') && desk.includes('id="visualStyleSeg"') &&
+   desk.includes('id="titlebarMotion"'),'display controls are split between general settings and appearance');
  check(await page.run(()=>!document.querySelector('[data-hub-env],#hubUrlInput,#hubUrlSave')),'retired environment controls are absent');
  await shot('02-settings-current-controls');
  await click('#clientUpdateAction');check(await page.run(()=>testCalls.includes('checkUpdate')),'update callback');
@@ -153,7 +155,7 @@ try{
   await page.run(size=>applyFontScale(size),font);
   await pause(200); // Wait for the theme color transition before comparing computed colors.
   check(await page.run(()=>getComputedStyle(document.querySelector('#dockVisibleChk')).backgroundColor===getComputedStyle(document.querySelector('#petVisibleChk')).backgroundColor),'switches share a theme: '+name);
-  await layout(name);await page.run(()=>document.querySelector('#settingsPanel').scrollTop=0);await shot('03-'+name);
+  await layout(name);await page.run(()=>document.querySelector('#settingsPanel .set-body').scrollTop=0);await shot('03-'+name);
  }
  await page.run(()=>document.querySelector('#workRootOpen').focus());
  for(const type of ['keyDown','keyUp'])await page.call('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});

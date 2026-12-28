@@ -115,11 +115,34 @@ test('slow metadata falls back to indexed labels and the next click shares the s
   const reads = t.mock.method(pi, 'readSummary', () => waiting);
   const page = { modelName: 'known', modelLabel: 'Known label', modelProviderId: 'archive' };
   const fallback = { modelSelection: { name: 'known', providerId: 'archive', model: { id: 'known', label: 'Known label' } } };
+  const pending = [];
+  const open = () => readLabels(app, row, page, complete => pending.push(complete));
   try {
-    assert.deepEqual(await readLabels(app, row, page), fallback);
-    assert.deepEqual(await readLabels(app, row, page), fallback);
+    assert.deepEqual(await open(), fallback);
+    assert.deepEqual(await open(), fallback);
+    assert.equal(pending.length, 2);
     assert.equal(reads.mock.callCount(), 1);
-  } finally { release(null); }
+  } finally { release(null); await Promise.all(pending); }
+});
+
+test('a stalled archive cannot hold the second label request forever', async t => {
+  const { app, archive } = fixture(t);
+  const row = archive('stalled', [custom('choice', null, 'soduwork.model.selection', { name: 'recovered' })]);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  let started, pending;
+  const reading = new Promise(resolve => { started = resolve; });
+  t.mock.method(require('../main/pi-session/archive-history'), 'readSummary', () => {
+    started();
+    return new Promise(() => {});
+  }, { times: 1 });
+  const initial = readLabels(app, row, { previewAccessMode: 'readonly' }, done => { pending = done; });
+  await reading;
+  t.mock.timers.tick(25);
+  assert.deepEqual(await initial, { previewAccessMode: 'readonly' });
+  assert.ok(pending);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await pending, { previewAccessMode: 'readonly' });
+  assert.equal((await readLabels(app, row)).modelSelection.name, 'recovered');
 });
 
 test('a changed Pi archive invalidates only its own cached badge', async t => {

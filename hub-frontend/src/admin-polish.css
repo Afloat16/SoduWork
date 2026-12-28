@@ -25,8 +25,26 @@
 .select-menu-searchable .select-menu-option { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .select-menu-searchable .select-menu-option small { color: var(--ink-3); font-size: 12px; line-height: 1.5; }
 .select-menu-empty { padding: 20px 12px; text-align: center; color: var(--ink-3); }
-.modal.org-editor { min-height: min(440px, calc(100dvh - var(--dialog-gutter) * 2)); }
+.modal.org-editor { min-height: 0; }
 .modal.org-editor > .modal-body { flex: 1 1 auto; justify-content: flex-start; }
+.modal.org-editor .admin-filter-field {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  width: 100%;
+  margin: 0;
+}
+.modal.org-editor .admin-filter-field > span {
+  color: var(--ink-2);
+  font-size: max(var(--font-min-readable, 14.5px), 12px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.modal.org-editor .admin-filter-field > .f-sel { width: 100%; min-width: 0; }
+@media (max-width: 480px) {
+  .modal.org-editor .admin-filter-field { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+}
 
 
 .app > .public-skip { background: var(--surface); color: var(--ink); }

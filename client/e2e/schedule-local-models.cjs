@@ -71,7 +71,8 @@ if (typeof electron === 'string') {
     await js('schSave.click();void 0;');
     for (let i = 0; i < 200; i++) {
       const saved = requests.filter(row => row.method === (updated ? 'PUT' : 'POST') && /^\/api\/v1\/schedules(?:\/[^/]+)?$/.test(row.path));
-      if (saved.length > count && await js('!document.querySelector("#schEditorLayer.show")')) return saved.at(-1);
+      // Saving closes the sheet before the background roster and model refresh finishes.
+      if (saved.length > count && await js('!document.querySelector("#schEditorLayer.show") && !_schLoading && !_schAgentLoading')) return saved.at(-1);
       await new Promise(resolve => setTimeout(resolve, 30));
     }
     throw Error('Save did not complete: ' + await js('window.notice'));
@@ -92,6 +93,7 @@ if (typeof electron === 'string') {
         assert.equal(raw.includes('local:model-'), false, 'Hub must never receive an opaque local model reference');
         assert.equal(raw.includes(privateModelName), false, 'Hub must never receive the private model name');
         assert.equal(raw.includes('unavailable:'), false, 'UI placeholders must never enter Hub requests');
+        if (route === '/api/v1/schedules/desktop-targets' && request.method === 'GET') return reply({ items: [] });
         if (route === '/api/v1/my-models') return reply({ providers: [{ id: 'fixture-managed', name: 'Managed' }],
           usable: catalogScenario.startsWith('local') ? [] : [managedModel], myModels: [], mediaUsable: {}, defaultModels: {},
           defaultModelErrors: catalogScenario.endsWith('no-default') || catalogScenario === 'hub-only'
@@ -158,8 +160,9 @@ if (typeof electron === 'string') {
     await until('window.fixtureReady && !!document.querySelector("#schPanel.show")');
     await newEditor();
     report.options = await js('[...schModel.options].map(o=>({value:o.value,label:o.textContent}))');
-    assert.ok(report.options.some(row => row.value === ref && row.label.includes(modelLabel) && row.label.includes('本机')));
-    assert.ok(report.options.some(row => row.label === 's1'));
+    assert.deepEqual(report.options.filter(row => row.value === ref), [{ value: ref, label: modelLabel }]);
+    assert.deepEqual(report.options.filter(row => row.value === managedModel.name),
+      [{ value: managedModel.name, label: managedModel.label }]);
     assert.equal(await js('schWho.value'), 'runner:' + currentDevice + ':pi');
     assert.equal(await js(`[...schWho.options].some(option => option.value.includes(${JSON.stringify(otherDevice)}))`), false,
       'a mixed older Hub roster must not offer another installation on the same account');
@@ -179,7 +182,7 @@ if (typeof electron === 'string') {
       await js(`schModel.value=${JSON.stringify(ref)};schModel.dispatchEvent(new Event('change',{bubbles:true}));
         schTitle.value=${JSON.stringify('Synthetic local automation ')}+${JSON.stringify(cli)};
         schNote.value='Synthetic validation only';schModel.scrollIntoView({block:'center'});void 0;`);
-      assert.match(await js('schModel.selectedOptions[0].textContent'), new RegExp(modelLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+      assert.equal(await js('schModel.selectedOptions[0].textContent'), modelLabel, cli);
       if (cli === 'pi') {
         await new Promise(resolve => setTimeout(resolve, 100));
         fs.writeFileSync(path.join(output, 'schedule-local-model-selected.png'), (await win.webContents.capturePage()).toPNG());
@@ -230,13 +233,20 @@ if (typeof electron === 'string') {
     mark('Deleting a model selects the first usable replacement and saves the displayed effective model');
     for (const scenario of ['hub-only', 'local-only', 'local-no-default']) {
       catalogScenario = scenario;
-      if (scenario !== 'hub-only') ref = store.save({ models: [
-        { providerId: 'fixture-local', name: privateModelName, label: modelLabel },
-      ] }).usable[0].name;
+      const display = scenario === 'hub-only' ? managedModel.label : scenario === 'local-only' ? privateModelName : modelLabel;
+      if (scenario !== 'hub-only') {
+        const [row] = store.save({ models: [
+          { providerId: 'fixture-local', name: privateModelName, label: scenario === 'local-only' ? '' : modelLabel },
+        ] }).usable;
+        assert.equal(row.label, display, scenario + ' stored label');
+        ref = row.name;
+      }
       options.modelOptions = scenario === 'hub-only' ? [managedModel] : [];
       options.defaultModel = scenario === 'local-only' ? '' : 'unavailable:default';
       await newEditor(); await chooseAgent('qwen');
       const expected = scenario === 'hub-only' ? managedModel.name : ref;
+      assert.equal(await js('SoduWorkAPI.myModels().then(c=>c.usable[0].label)'), display, scenario + ' catalog label');
+      assert.equal(await js('schModel.selectedOptions[0].textContent'), display, scenario);
       assert.equal(await js('schModel.value'), expected, scenario + ' must choose its only usable model');
       assert.equal(await js('[...schModel.options].some(o=>o.value.startsWith("unavailable:"))'), false);
       await js(`schTitle.value=${JSON.stringify('Single model ')}+${JSON.stringify(scenario)};schNote.value='Synthetic validation only';void 0;`);

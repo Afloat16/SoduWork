@@ -57,25 +57,33 @@ module.exports = async function ({js, click, type, navigate, until, report, win,
     await js('fixtureFailures.delete("mateMessages");void 0;'); await click('[data-notice-retry]');
     await until('!document.querySelector("[data-notice-retry]")');
   });
-  await scenario('aidesk', 'refresh and management navigation', async () => {
-    await click('#dkRefresh'); await until('!document.querySelector("#dkRefresh").disabled');
-    await click('#dkAgentManage'); await until('WorkspaceHost.view==="agents"');
-  });
-  await scenario('briefs', 'daily/weekly, date shift, failure retry', async () => {
-    await click('[data-period=weekly]'); await click('[data-shift="-1"]'); await click('[data-current]');
-    await js('fixtureFailures.add("getWorkReports");void 0;'); await click('[data-period=daily]');
-    await until('document.querySelector("#briefPanel [data-retry]")');
-    await js('fixtureFailures.delete("getWorkReports");void 0;'); await click('#briefPanel [data-retry]');
-    await until('!document.querySelector("#briefPanel [data-retry]")');
-  });
-  await scenario('team', 'member overview, tasks tab and failure retry', async () => {
-    await js('fixtureData.getTeam={assigned:true,orgName:"Audit org",canManage:true,members:[{userId:"audit-member",name:"Audit Member",doing:1,todo:2,done:3,cap:4}],week:{labels:[],done:[]}};openTeamPanel({entry:"team",tab:1});void 0;');
-    await until('document.querySelector("#teamBody").textContent.includes("Audit Member")');
-    await click('#teamTabs [data-tab="0"]'); await click('#teamTabs [data-tab="1"]');
-    await js('fixtureFailures.add("getTeam");openTeamPanel({entry:"team",tab:1});void 0;');
-    await until('document.querySelector("[data-team-retry]")');
-    await js('fixtureFailures.delete("getTeam");void 0;'); await click('[data-team-retry]');
-    await until('document.querySelector("#teamBody").textContent.includes("Audit Member")');
+  await scenario('inbox', 'load error, retry, scoped assignment and claim', async () => {
+    await js(`fixtureData.getTeamInbox = {
+      items: [{id:'audit-assign', title:'Delegated work'}, {id:'audit-claim', title:'My work'}],
+      members: [{userId:'audit-member', name:'Audit Member', hasBox:true},
+        {userId:'no-box', name:'Unavailable Member', hasBox:false}]
+    }; fixtureFailures.add('getTeamInbox'); openInboxPanel(); void 0;`);
+    try {
+      await until('document.querySelector("#inboxBody [role=alert] #ibRetry")?.checkVisibility()');
+      assert.equal(await js('document.querySelector("#inboxBody .ib-empty, #inboxBody .ib-card")'), null);
+    } finally {
+      await js('fixtureFailures.delete("getTeamInbox"); void 0;');
+    }
+    await click('#ibRetry');
+    await until('document.querySelector("#inboxBody [data-assign=audit-assign]")');
+    assert.equal(await js('document.querySelector("#inboxBody [role=alert], #ibRetry")'), null);
+    assert.deepEqual(await js('Array.from(document.querySelector("[data-assign=audit-assign]").options, option => option.value)'), ['', 'audit-member']);
+    await js(`{
+      const select = document.querySelector('[data-assign=audit-assign]');
+      select.value = 'audit-member';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    } void 0;`);
+    await until('!document.querySelector("#inboxBody [data-assign=audit-assign]")');
+    assert.deepEqual(await js('fixtureCalls.find(row => row.key === "assignInboxTask")?.args'), ['audit-assign', 'audit-member']);
+    await click('#inboxBody [data-claim=audit-claim]');
+    await until('document.querySelector("#inboxBody .ib-empty")');
+    assert.deepEqual(await js('fixtureCalls.find(row => row.key === "claimInboxTask")?.args'), ['audit-claim']);
+    await js('fixtureData.getTeamInbox = {items: [], members: []}; void 0;');
   });
   await scenario('memory', 'personal document editing and revisit', async () => {
     await until('document.querySelector("[data-personal-content]")');
@@ -146,7 +154,7 @@ module.exports = async function ({js, click, type, navigate, until, report, win,
   });
   report.responsive = [];
   win.setContentSize(820, 620); await delay(100);
-  for (const view of ['history','skills','schedules','library','notices','briefs','team','usage','agents','models','cloud','codeacct','archive','settings','shortcuts']) {
+  for (const view of ['history','skills','schedules','library','notices','inbox','usage','agents','models','cloud','codeacct','archive','settings','shortcuts']) {
     try {
       await navigate(view);
       const metrics = await js('({width:innerWidth,overflow:document.documentElement.scrollWidth>innerWidth+1})');

@@ -231,6 +231,20 @@
     const subject = path || pick(args, ['pattern', 'query', 'dir']) || item.name || '';
     return compact((labels[kind] || '\u6267\u884c') + (subject ? ' ' + baseName(subject) : ''), 44);
   }
+  const BATCH_INTENTS = Object.freeze({
+    write: { running: '正在写入文件', done: '已写入文件' },
+    edit: { running: '正在修改文件', done: '已修改文件' },
+    read: { running: '正在读取内容', done: '已读取内容' },
+    delete: { running: '正在删除文件', done: '已删除文件' },
+    search: { running: '正在搜索内容', done: '已完成搜索' },
+    list: { running: '正在查看目录', done: '已查看目录' },
+  });
+  function batchSubject(tool) {
+    const args = (tool && tool.args && typeof tool.args === 'object') ? tool.args : {};
+    const path = filePath(args);
+    if (path) return baseName(path);
+    return compact(pick(args, ['pattern', 'query', 'dir']), 28);
+  }
   function unexecuted(item) {
     return item?.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
   }
@@ -251,6 +265,10 @@
     const current = running[running.length - 1] || items[items.length - 1] || null;
     const state = running.length ? 'running' : errors.length ? 'error' : cancelled.length === items.length && items.length ? 'cancelled' : 'done';
     const commandsOnly = items.length > 0 && items.every(item => isCommandTool(item) && render(item)?.commandOnly);
+    const kinds = new Set(items.map(toolKind));
+    const intent = kinds.size === 1 ? BATCH_INTENTS[[...kinds][0]] : null;
+    const subjects = [...new Set(items.map(batchSubject).filter(Boolean))];
+    const subjectDetail = subjects.length > 3 ? subjects.slice(0, 2).join('、') + '、等' : subjects.join('、');
     return {
       total: items.length,
       complete,
@@ -258,14 +276,15 @@
       state,
       commandsOnly,
       title: running.length
-        ? (commandsOnly ? '正在运行命令' : '正在执行操作')
+        ? (commandsOnly ? '正在运行命令' : intent ? intent.running : '正在执行操作')
         : errors.length
           ? (commandsOnly ? '命令执行有异常' : '执行有异常')
           : cancelled.length === items.length && items.length
             ? (reasons.size === 1 ? cancellationTitle(cancelled[0]) : '操作未执行')
-          : (commandsOnly ? '运行了命令' : '完成了操作'),
+          : (commandsOnly ? '运行了命令' : intent ? intent.done : '完成了操作'),
       detail: running.length ? conciseTool(current)
-        : (errors.length ? errors.length + ' 项异常' : cancelled.length && cancelled.length < items.length ? '部分操作未执行' : ''),
+        : (errors.length ? errors.length + ' 项异常' : cancelled.length && cancelled.length < items.length ? '部分操作未执行' :
+          !commandsOnly && subjectDetail ? subjectDetail : ''),
     };
   }
   function batchHtml(input, key, open, itemHtml) {
@@ -370,31 +389,7 @@
 
 
   function diffHtml(oldText, newText, name) {
-    const D = global.Diff;
-    const H = global.Diff2Html;
-    const file = name || 'file';
-    if (D && D.createTwoFilesPatch && H && H.html) {
-      const patch = D.createTwoFilesPatch(file, file,
-        String(oldText || ''), String(newText || ''), '', '', { context: 3 });
-      return H.html(patch, {
-        drawFileList: false,
-        outputFormat: 'line-by-line',
-        matching: 'lines',
-        renderNothingWhenEmpty: false,
-      });
-    }
-    if (!D || !D.diffLines) return '<div class="nd-none">（这台机器上没装 diff 库，看不了改动）</div>';
-    const rows = [];
-    D.diffLines(String(oldText || ''), String(newText || '')).forEach((p) => {
-      const lines = p.value.split(String.fromCharCode(10));
-      if (lines.length && lines[lines.length - 1] === '') lines.pop();
-      lines.forEach((ln) => {
-        const cls = p.added ? ' add' : p.removed ? ' del' : '';
-        const sign = p.added ? '+' : p.removed ? '-' : ' ';
-        rows.push('<div class="nd-l' + cls + '"><i>' + sign + '</i><span>' + esc(ln) + '</span></div>');
-      });
-    });
-    return '<div class="nd">' + rows.join('') + '</div>';
+    return global.ChatDiff.html(oldText, newText, name);
   }
   function setupCard(t) {
     const action = t.args?.action;
@@ -442,6 +437,12 @@
       };
     }
     if (t.name === 'soduwork_agent_setup') return setupCard(t);
+    if (/^(?:ask_user_question|AskUserQuestion)$/i.test(t.name || '')) {
+      // Keep the trace compact without copying the answer into the transcript.
+      const label = t.state === 'running' ? '等待回答' : t.isError ? '提问未完成' : '已提问';
+      return { title: global.SoduWorkI18n?.translateText?.(label) || label,
+        sub: '', summaryOnly: true, body: '', tip: '' };
+    }
     // Conversation command cards show status only, without expandable command/receipt details or hover payloads.
     // Avoid reading potentially large result/partial payloads here; execution records retain them intact.
     if (isCommandTool(t)) {
@@ -549,6 +550,7 @@
     // settling, so busy alone must not clear this state.
     const stopping = state === 'requested';
     const chat = root.closest?.('.nchat') || root;
+    const relocating = chat.dataset?.workspaceRelocation === 'true';
     const textContinuation = root.dataset?.historyContinuation === 'true' ||
       root.dataset?.remoteWorkflow === 'true' || chat.dataset?.workflowContinuation === 'true';
     const canStop = !textContinuation && (stoppable === undefined ? Boolean(busy) : Boolean(stoppable));
@@ -563,13 +565,14 @@
     const showStop = Boolean(canStop || stopping);
     const transient = Boolean(sending || stopping || waiting);
     const modelBlocked = !showStop && !textContinuation && root.dataset?.modelCatalogBlocked === 'true';
-    const title = stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
+    const title = relocating ? global.SoduWorkI18n?.translateText?.('请先重新定位工作目录') || '请先重新定位工作目录' :
+      stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
       showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason :
       waiting ? '等待首条消息，编辑可取消排队' : submission === 'follow-up' ? '排队发送' : '\u53d1\u9001';
     send.classList.toggle('stop', showStop && !transient);
     send.classList.toggle('stop-pending', transient);
     const input = root.querySelector('#nchatInput');
-    send.disabled = transient || modelBlocked || input?.disabled === true ||
+    send.disabled = relocating || transient || modelBlocked || input?.disabled === true ||
       (textContinuation && !String(input?.value || '').trim());
     send.setAttribute('aria-busy', String(transient));
     send.title = title;
@@ -871,7 +874,7 @@
     if (!kind || !kind.side || typeof document === 'undefined') return false;
     /*
      * Route all write/edit cards through the shared workbench. If no indexed output exists,
-     * supply bounded tool text as a temporary change hint so tabs, CodeMirror, and Diff2Html
+     * supply bounded tool text as a temporary change hint so tabs, CodeMirror, and Pierre Diffs
      * remain consistent.
      */
     const args = (t && typeof t === 'object' && t.args && typeof t.args === 'object') ? t.args : {};
@@ -897,7 +900,7 @@
       action: oldText ? 'modified' : 'created',
       before: { text: bounded(oldText) }, after: { text: bounded(newText) },
     } : null;
-    return ChatWorkbench.openPath(sidePath, change ? { change, size: newText.length } : null);
+    return ChatWorkbench.openPath(sidePath, change ? { change, size: newText.length, toolId: t.id } : null);
   }
   function displayTools(snap) {
     const tools = snap?.tools || [], ids = new Set(tools.map(row => row.id));

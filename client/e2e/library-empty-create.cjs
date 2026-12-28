@@ -31,7 +31,9 @@ if (typeof electron === 'string') {
   fs.mkdirSync(output, { recursive: true });
   const report = { ok: false, boundary: 'Production library renderer, CSS and native Electron mouse/key input. In-memory storage API, conversation handoff and file picker boundary; no live Hub or model.', cases: [], errors: [] };
   let win;
-  const js = code => win.webContents.executeJavaScript(code, true);
+  const js = code => win.webContents.executeJavaScript(code, true).catch(error => {
+    throw new Error(code.slice(0, 100) + ': ' + error.message, { cause: error });
+  });
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function until(code) {
     for (let i = 0; i < 80; i++) { if (await js(code)) return; await wait(25); }
@@ -86,7 +88,7 @@ if (typeof electron === 'string') {
       assert.equal(handoff.view, 'create'); assert.equal(handoff.payload.newSession, true);
       assert.ok(handoff.payload.prefill && handoff.payload.contextPrompts.length === 1);
       const previous = await js(`fixture.expected[${JSON.stringify(kind)}] || null`);
-      if (previous) assert.deepEqual(handoff, previous, 'Both menus use the same creation handoff');
+      if (previous) assert.deepEqual(handoff, previous, 'All scopes use the same creation handoff');
       else await js(`fixture.expected[${JSON.stringify(kind)}] = ${JSON.stringify(handoff)}; void 0;`);
     }
     await menuCreate(menu, 'folder');
@@ -169,6 +171,10 @@ if (typeof electron === 'string') {
     win.webContents.on('console-message', (_event, level, message) => { if (level >= 3) report.errors.push(message); });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }));
     await win.loadFile(path.join(__dirname, 'fixtures/library.html'));
+    await js(`const base = document.createElement('base'); base.href = new URL('../../', location.href).href;
+      document.head.append(base); void 0;`);
+    for (const file of ['workspace-chat-history.js', 'workspace-sidebar-state.js', 'workspace-first-sends.js', 'workspace-chat-list.js', 'workspace-shell.js'])
+      await js(fs.readFileSync(path.join(client, 'components/workspace', file), 'utf8') + '\nvoid 0;');
     await js(`window.fixture = { documents: [], folders: [], uploads: [], handoffs: [], expected: {}, pickerCalls: 0, showFolder: false };
       window.WorkspaceHost = { open: (view, payload) => fixture.handoffs.push({ view, payload }) };
       window.SoduWorkAPI = {
@@ -189,35 +195,61 @@ if (typeof electron === 'string') {
     }); void 0;`);
     // Native pointerdown followed by pointerup catches dismissal-before-click;
     // element.click() alone cannot reproduce this regression.
-    await checkActions('empty-create', 'local');
-    await checkActions('create', 'local');
-    for (const theme of ['azure', 'ruby', 'steady', 'warm', 'minimal']) {
-      await js(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; void 0;`);
-      const colors = await js(`(() => { const button = document.querySelector('[data-library-menu-toggle="empty-create"]');
-        return { foreground: getComputedStyle(button).color, chevron: getComputedStyle(button.querySelector('svg')).color }; })()`);
-      assert.equal(colors.chevron, colors.foreground, `${theme}: chevron inherits the primary foreground`);
-      assert.equal(colors.foreground, 'rgb(255, 255, 255)');
-      await click('[data-library-menu-toggle="empty-create"]');
-      await until('!document.querySelector("[data-library-menu=empty-create]").hidden');
-      const menuColors = await js(`(() => { const row = document.querySelector('[data-library-menu="empty-create"] button');
-        const header = document.querySelector('[data-library-menu="create"] button');
-        return { row: getComputedStyle(row).color, label: getComputedStyle(row.querySelector('span')).color,
-          header: getComputedStyle(header.querySelector('span')).color, icon: getComputedStyle(row.querySelector('svg')).color }; })()`);
-      assert.equal(menuColors.label, menuColors.row, theme + ': menu labels do not inherit empty-state muted color');
-      assert.equal(menuColors.label, menuColors.header, theme + ': menu label matches toolbar menu');
-      assert.equal(menuColors.icon, menuColors.row, theme + ': menu glyph follows menu text');
-      await snapshot('empty-menu-' + theme);
+    async function checkRoot(storage) {
+      for (const scope of ['recommended', 'all']) {
+        await click(`[data-library-scope="${scope}"]`); await loaded();
+        assert.equal(await js('document.querySelectorAll("[data-library-menu-toggle=create]").length'), 1);
+        assert.equal(await js('document.querySelector("[data-library-menu-toggle=empty-create], [data-library-menu=empty-create]")'), null);
+        await checkActions('create', storage);
+      }
+    }
+    await checkRoot('local');
+    for (const [theme, character] of [['azure'], ['ruby', 'bear'], ['steady'], ['warm'], ['minimal'],
+      ['vivid', 'soduwork'], ['vivid', 'bear'], ['vivid', 'box'], ['vivid', 'diamond'], ['jade'], ['signature', 'soduwork']]) {
+      const name = [theme, character].filter(Boolean).join('-');
+      await js(`Object.assign(document.documentElement.dataset, ${JSON.stringify({theme, character: character || ''})}); void 0;`);
+      await click('[data-library-menu-toggle=create]');
+      await until('!document.querySelector("[data-library-menu=create]").hidden && document.querySelector(".library-menu-label img").naturalWidth > 0');
+      const colors = await js(`(() => {
+        const button = document.querySelector('[data-library-menu-toggle=create]');
+        const menu = document.querySelector('[data-library-menu=create]');
+        const ref = document.createElement('span');
+        document.body.append(ref);
+        const color = value => { ref.style.color = value; return getComputedStyle(ref).color; };
+        const result = {
+          foreground: getComputedStyle(button).color, chevron: getComputedStyle(button.querySelector('svg')).color,
+          primary: color('var(--action-on-primary, #fff)'), ink: color('var(--ink)'), icon: color('var(--ink-3)'),
+          upload: color('color-mix(in srgb,var(--accent) 48%,var(--ink))'),
+          tiles: [...menu.querySelectorAll('button')].map(row => ({
+            kind: row.dataset.libraryCreateKind, row: getComputedStyle(row).color,
+            label: getComputedStyle(row.querySelector('span:last-child')).color,
+            icon: getComputedStyle(row.querySelector('svg.library-create-art')).color,
+            visible: row.checkVisibility() && row.getBoundingClientRect().right <= innerWidth
+          }))
+        };
+        ref.remove(); return result;
+      })()`);
+      assert.equal(colors.chevron, colors.foreground, name);
+      assert.equal(colors.foreground, colors.primary, name);
+      assert.equal(colors.tiles.length, 5);
+      for (const tile of colors.tiles) {
+        assert.ok(tile.visible, name + ': ' + tile.kind);
+        assert.equal(tile.label, tile.row, name + ': label follows the tile');
+        assert.equal(tile.row, tile.kind === 'upload' ? colors.upload : colors.ink, name + ': ' + tile.kind);
+        assert.equal(tile.icon, colors.icon, name + ': themed icon');
+      }
+      await snapshot('empty-menu-' + name);
       await click('[data-library-title]');
-      assert.equal(await js('document.querySelector("[data-library-menu=empty-create]").hidden'), true);
-      await click('[data-library-menu-toggle="empty-create"]');
+      assert.equal(await js('document.querySelector("[data-library-menu=create]").hidden'), true);
+      await click('[data-library-menu-toggle=create]');
+      await until('document.querySelector("[data-library-menu-toggle=create]").getAttribute("aria-expanded") === "true"');
       for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Escape' });
-      await until('document.querySelector("[data-library-menu=empty-create]").hidden');
-      assert.equal(await js('document.querySelector("[data-library-menu-toggle=empty-create]").getAttribute("aria-expanded")'), 'false');
-      report.cases.push(theme + ': white primary chevron, neutral menu, outside click and Escape close correctly');
+      await until('document.querySelector("[data-library-menu=create]").hidden');
+      assert.equal(await js('document.querySelector("[data-library-menu-toggle=create]").getAttribute("aria-expanded")'), 'false');
+      report.cases.push(name + ': themed toolbar, five tiles, outside click and Escape');
     }
     await click('[data-library-storage=remote]'); await loaded();
-    await checkActions('empty-create', 'nfs');
-    await checkActions('create', 'nfs');
+    await checkRoot('nfs');
     await js('fixture.showFolder = true; void 0;');
     await click('[data-library-scope=all]'); await loaded();
     await enter('[data-library-search]', '现有文件夹');

@@ -57,6 +57,8 @@ if (typeof electron === 'string') {
     identity = { hub: base, clientId: 'device-alice', session: tokens.alice };
     for (let index = 0; index < 13; index++) await request('/skills/create', {
       name: 'fixture-' + index, description: 'Existing trusted fixture', instructions: 'Read fixture data only.' });
+    require('../main/personal-skill-ipc.cjs').install({ app, ipcMain, identityOf: () => identity,
+      trusted: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame });
     require('../main/pi-session/environment-ipc').install({ app, ipcMain, session: {}, identityOf: async () => identity,
       capabilityGrantsOf: () => [], _skillDirs: () => [], workDir: () => root, _saveConf() {}, _conf: () => ({}) });
     ipcMain.handle('skill-fixture-auth', () => ({ ok: true, stored: true, clientId: identity.clientId,
@@ -79,6 +81,7 @@ if (typeof electron === 'string') {
     });
     const preload = path.join(root, 'preload.cjs');
     fs.writeFileSync(preload, `const{contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('soduWorkAPI',{
+      personalSkill: (action, input, owner) => ipcRenderer.invoke('personal-skill', action, input, owner),
       deviceAuthBootstrap:()=>ipcRenderer.invoke('skill-fixture-auth'),conversationSession:{
       capabilities:o=>ipcRenderer.invoke('conversation-capabilities',o)},sendFixture:t=>ipcRenderer.invoke('skill-fixture-send',t)});`);
     win = new BrowserWindow({ show: false, width: 1100, height: 800,
@@ -116,12 +119,16 @@ if (typeof electron === 'string') {
     report.cases.push('Both already-mounted production loaders initially expose thirteen trusted installed skills');
     const importVersion = async version => {
       await js(`(async()=>{const body=await(await fetch(${JSON.stringify(base + '/fixture/package?version=' + version)})).blob();
-        await SoduWorkAPI.importMySkill(new File([body],'weekly-business.skill'));})()`);
+        const file = new File([body],'weekly-business.skill');
+        const review = await SoduWorkAPI.preflightMySkill(file);
+        const local = await SoduWorkAPI.mySkills({strict:true, deviceOnly:true});
+        const previous = local.skills.find(row => row.name === review.skill.name);
+        await SoduWorkAPI.importMySkill(file, review.skill.checksum, previous?.checksum);})()`);
       await until(() => js(`document.querySelectorAll('#newHost [data-skill-name]').length===14&&
         document.querySelectorAll('#chatHost [data-skill-name]').length===14`), 'both catalog invalidations');
     };
     await importVersion('v1');
-    assert.equal((await request('/capabilities')).skills.length, 14);
+    assert.equal((await request('/capabilities')).skills.length, 13, 'The Hub must not receive local packages');
     report.cases.push('Actual personal package import refreshes both mounted menus to fourteen without restarting');
     for (const prefix of ['new', 'chat']) {
       report.stage = 'choose-' + prefix;
@@ -137,7 +144,7 @@ if (typeof electron === 'string') {
     const updated = await js(`soduWorkAPI.sendFixture({...ComposeSkills.submission('Use latest',chatPicker.selected()),version:'v2'})`);
     assert.equal(updated.version, 'v2'); assert.deepEqual(await js('chatPicker.selected()'), ['weekly-business']);
     report.cases.push('Reimport keeps explicit chips and execution reads the newer immutable package and references');
-    await js(`(async()=>{const d=await SoduWorkAPI.skillDetails('weekly-business');await SoduWorkAPI.deleteMySkill('weekly-business',d.checksum)})()`);
+    await js(`(async()=>{const d=await SoduWorkAPI.skillDetails('weekly-business',true);await SoduWorkAPI.deleteMySkill('weekly-business',d.checksum,true)})()`);
     await until(() => js(`!document.querySelector('#chatHost [data-skill-name="weekly-business"]')`), 'deleted skill removed');
     const stale = await js(`soduWorkAPI.sendFixture({...ComposeSkills.submission('Stale chip',chatPicker.selected()),version:'v2'})`);
     assert.equal(stale.ok, false, 'A retained draft chip must fail fresh authorization after deletion');

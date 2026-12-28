@@ -24,7 +24,7 @@ if (typeof electron === 'string') {
   app.disableHardwareAcceleration();
   app.on('window-all-closed', () => {});
   const report = { ok: false, boundary: 'Isolated Electron and real loopback HTTP; synthetic admin identity and data; no business services or paid models.' };
-  let win, server, sync;
+  let win, server;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const js = code => win.webContents.executeJavaScript(code, true);
   async function until(code, timeout = 10000) {
@@ -46,37 +46,32 @@ if (typeof electron === 'string') {
   }
   async function pressure() {
     const { createWorker } = require('../main/conversation/account-sync-store');
-    const actor = require('../tests/helpers/platform-session-fixture.cjs').identity();
-    const file = path.join(profile, 'outbox.json');
-    let store = createWorker(file);
-    const options = { app: {}, store, identityOf: () => actor, fetch: async () => { throw Error('isolated offline'); } };
-    sync = require('../main/conversation/account-sync').create(options);
-    const lag = monitorEventLoopDelay({ resolution: 10 }); lag.enable();
+    const file = path.join(profile, 'directory.json');
+    const store = createWorker(file);
+    const lag = monitorEventLoopDelay({ resolution: 10 });
     const started = performance.now();
-    const sources = Array.from({ length: 500 }, (_, index) => ({ sessionId: 'load-' + index,
-      snapshot: () => ({ messages: [{ id: 'message', role: 'user', text: 'x'.repeat(200000), createdAt: 1 }] }) }));
-    for (const source of sources) sync.bind(source, actor);
-    assert.equal((await sync.flush()).pending, 500);
-    assert.ok(sources.every(source => source.accountSync.state !== 'synced'));
-    const elapsedMs = performance.now() - started;
-    lag.disable();
-    report.queue = { sources: 500, textBytes: 100000000, elapsedMs: Math.round(elapsedMs),
-      eventLoopP99Ms: +(lag.percentile(99) / 1e6).toFixed(2), eventLoopMaxMs: +(lag.max / 1e6).toFixed(2) };
-    assert.ok(report.queue.eventLoopP99Ms < 150, 'Main-process p99 must stay below the 150 ms stress budget');
-    assert.ok(report.queue.eventLoopMaxMs < 500, 'Main-process stalls must stay below 500 ms');
-    await sync.close(); sync = null;
-    store = createWorker(file);
+    const pages = 50, pageSize = 100;
+    lag.enable();
     try {
-      assert.equal((await store.pending()).length, 500);
-      const batch = await store.batch({ ...actor, ownerKey: require('../main/device-auth-request').accountScopeKey(actor) });
-      assert.ok(Buffer.byteLength(JSON.stringify(batch)) < 17 * 1024 * 1024);
-      for (let revision = 2; revision <= 21; revision++) {
-        const next = { ...batch[0], id: 'updated-' + revision, body: { ...batch[0].body, sourceRevision: revision } };
-        await store.enqueue(next);
+      for (let page = 0; page < pages; page++) {
+        const items = Array.from({ length: pageSize }, (_, index) => {
+          const revision = page * pageSize + index + 1;
+          return { id: 'history-' + revision, title: 'Synthetic ' + revision, revision };
+        });
+        await store.saveDirectory('fixture', items, items.at(-1).revision);
       }
-      assert.equal((await store.pending()).length, 500, 'Complete snapshots compact only their own source');
-      report.queue.restartPending = 500; report.queue.coalescedUpdates = 20;
-    } finally { await store.close(); }
+    } finally { await store.close(); lag.disable(); }
+    report.directory = { rows: pages * pageSize, elapsedMs: Math.round(performance.now() - started),
+      eventLoopP99Ms: +(lag.percentile(99) / 1e6).toFixed(2), eventLoopMaxMs: +(lag.max / 1e6).toFixed(2) };
+    assert.ok(report.directory.eventLoopP99Ms < 150, 'Main-process p99 must stay below the 150 ms stress budget');
+    assert.ok(report.directory.eventLoopMaxMs < 500, 'Main-process stalls must stay below 500 ms');
+    const reopened = createWorker(file);
+    try {
+      const directory = await reopened.directory('fixture');
+      assert.equal(directory.cursor, report.directory.rows);
+      assert.equal(directory.items.length, report.directory.rows);
+      assert.equal((await reopened.directory('different-account')).items.length, 0);
+    } finally { await reopened.close(); }
   }
   async function browser() {
     const dist = path.resolve(client, '../hub-frontend/dist');
@@ -153,7 +148,6 @@ if (typeof electron === 'string') {
       }
     }
     finally {
-      await sync?.close();
       if (win && !win.isDestroyed()) { await win.webContents.session.closeAllConnections(); win.destroy(); }
       server?.closeAllConnections(); server?.close();
       fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2));

@@ -8,6 +8,7 @@ const http = require('node:http')
 const assert = require('node:assert/strict')
 const { checkAdminLayout } = require('./helpers/admin-layout-browser.cjs')
 const { checkAdminNavigation } = require('./helpers/admin-navigation-browser.cjs')
+const { checkAdminMotion } = require('./helpers/admin-motion-browser.cjs')
 const { checkOrgTreeSearch } = require('./helpers/org-tree-search-browser.cjs')
 const { checkInsightsUsage, checkInsightsMetricDefinitions } = require('./helpers/insights-usage-browser.cjs')
 const { checkGovernanceOverview } = require('./helpers/governance-overview-browser.cjs')
@@ -61,6 +62,8 @@ const fixtures = {
   '/admin/mail-deliveries': { items: [] },
   '/admin/account-privacy-requests': { items: [] },
   '/admin/account-legal': { canEdit: true },
+  '/admin/legal-documents/privacy': { revision: 0, currentLocales: [], history: [],
+    draft: { version: '', action: 'notice', defaultLocale: '', format: 'text', translations: {} } },
   '/admin/legal-documents/terms': { revision: 1, currentLocales: [], history: [],
     draft: { version: '', action: 'notice', defaultLocale: '', format: 'text', translations: {} } },
   '/admin/projects': projects,
@@ -131,6 +134,27 @@ async function screenshot(name) {
 }
 
 async function responsiveLayout(name, dialog = false) {
+  if (!dialog) {
+    // Resize in place: a fixed-width inner page can pass a mobile overflow check
+    // and still drift away from the top bar on a wider monitor.
+    win.setContentSize(2560, 960)
+    await waitFor('innerWidth >= 2300', 'wide admin viewport')
+    await sleep(140)
+    const frame = await js(`(() => {
+      const bounds = e => e.getBoundingClientRect()
+      const main = bounds(document.querySelector('.main'))
+      const page = document.querySelector('main.content')
+      const title = bounds(document.querySelector('.page-title'))
+      const tools = bounds(document.querySelector('.top-actions'))
+      const rows = [...page.querySelectorAll(':scope > *, .cr-head, .cr-empty, .cr-attempts, .idp-row, .idp-empty, .rc-sources, .user-status-summary, .plugin-catalog-action-row')]
+        .filter(e => e.offsetWidth && getComputedStyle(e).position !== 'fixed')
+        .map(e => [e.className, bounds(e).left - title.left, bounds(e).right - tools.right])
+      return { left: title.left - main.left, right: main.right - tools.right, rows }
+    })()`)
+    const insets = [frame.left, frame.right].every(n => n >= 16 && n <= 33)
+    const aligned = frame.rows.length > 0 && frame.rows.every(([, l, r]) => Math.abs(l) <= 1 && Math.abs(r) <= 1)
+    results.push({ name: name + ' wide page shares both header edges', ok: insets && aligned, frame })
+  }
   win.setSize(390, 640); await sleep(180)
   const geometry = await js(`(()=>{
     for(const a of document.getAnimations())if(a.effect?.getComputedTiming().iterations!==Infinity)a.finish();
@@ -174,7 +198,7 @@ app.whenReady().then(async () => {
     const relative = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1))
     const file = path.resolve(root, 'dist', relative)
     if (!file.startsWith(path.resolve(root, 'dist') + path.sep) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return }
-    const mime = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream'
+    const mime = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : file.endsWith('.svg') ? 'image/svg+xml' : 'application/octet-stream'
     let body = fs.readFileSync(file)
     if (relative === 'index.html') {
       const seed = url.searchParams.get('guest') ? "localStorage.removeItem('soduwork_hub_admin_token');localStorage.removeItem('soduwork_hub_admin_user');" : `localStorage.setItem('soduwork_hub_admin_token','isolated-fixture');localStorage.setItem('soduwork_hub_admin_user',${JSON.stringify(JSON.stringify(user))});sessionStorage.setItem('soduwork-hub-screen',${JSON.stringify(url.searchParams.get('screen') || 'projects')});`
@@ -193,7 +217,9 @@ app.whenReady().then(async () => {
   const overviewInsightsOnly = process.env.SODUWORK_GOVERNANCE_INSIGHTS_ONLY === '1'
   const catalogUsageOnly = process.env.SODUWORK_CATALOG_USAGE_ONLY === '1'
   const capabilityOnly = process.env.SODUWORK_CAPABILITY_ONLY === '1'
-  if (governanceOnly || insightsOnly || overviewInsightsOnly || catalogUsageOnly || capabilityOnly) {
+  const motionOnly = process.env.SODUWORK_ADMIN_MOTION_ONLY === '1'
+  if (governanceOnly || insightsOnly || overviewInsightsOnly || catalogUsageOnly || capabilityOnly || motionOnly) {
+    if (motionOnly) await checkAdminMotion({ win, js, waitFor, origin, results })
     if (governanceOnly || overviewInsightsOnly) await checkGovernanceOverview({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, requests, results })
     if (insightsOnly || overviewInsightsOnly) await checkInsightsMetricDefinitions({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, results })
     if (catalogUsageOnly) await checkCatalogUsage({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, results })
@@ -252,6 +278,7 @@ app.whenReady().then(async () => {
   await checkDepartmentSelect({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, results })
   await checkAdminLayout({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, requests, results })
   await checkAdminNavigation({ win, js, waitFor, sleep, changeLocale, origin, results })
+  await checkAdminMotion({ win, js, waitFor, origin, results })
   win.setSize(1280, 900)
   await win.loadURL(origin + '/#/work-catalog')
   await waitFor('location.hash === "#/overview" && document.querySelector(".app")?.dataset.screen === "overview"', 'retired catalog bookmark')

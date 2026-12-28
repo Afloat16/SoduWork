@@ -1,8 +1,73 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), vm = require('node:vm');
 const titles = require('../main/conversation/titles');
 const { openReply } = require('../main/pi-session/open-reply');
+
+const runPrompt = '【执行已有自动化的本轮工作】\n这条自动化已由 SoduWork 保存，现在是一次实际运行。\n\n' +
+  '【已保存的工作说明】\n每日  热搜\n\n仅列出前十条\n\n自动化触发时间：2026-11-26 10:20:45（北京时间）';
+const runTitle = '自动化 · 每日 热搜 · 2026-11-26 10:20';
+const staleTitle = runPrompt.replace(/\s+/g, ' ').slice(0, 40);
+
+test('only a complete automation dispatch recovers the Hub title and original time zone', () => {
+  const { title, repairPersistedTitle } = require('../main/pi-session/session-helpers');
+  const long = runPrompt.replace('每日  热搜', '🌏'.repeat(200)).replace('北京时间', 'UTC-04:00').replaceAll('\n', '\r\n');
+  const expected = '自动化 · ' + '🌏'.repeat(175) + ' · 2026-11-26 10:20';
+  assert.equal(title({ firstMessage: long }), expected);
+  assert.equal(repairPersistedTitle(staleTitle, long), expected);
+  assert.equal(repairPersistedTitle('Manual', runPrompt), 'Manual');
+  for (const text of [runPrompt.split('自动化触发时间：')[0], runPrompt + '\nExplain this template', 'Example: ' + runPrompt]) {
+    assert.equal(title({ firstMessage: text }), text.replace(/\s+/g, ' ').slice(0, 40));
+  }
+});
+
+test('Pi automation keeps the scheduled title after closing the session, rescanning and reopening', { timeout: 30000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-run-title-'));
+  const app = { getPath: () => root };
+  const f = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { agentDir: path.join(root, 'pi-agent') });
+  t.after(async () => { await f.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  await f.open({ resumePath: undefined, sessionTitle: runTitle });
+  assert.equal((await f.handle.send(runPrompt, [], { source: 'automation' })).ok, true);
+  assert.equal(f.handle.historyRow().title, runTitle);
+  const id = f.handle.sessionId, resumePath = f.handle.resumeLocation();
+  f.handle.close();
+  const inventory = await require('../main/pi-session/session').history(app, 10);
+  assert.equal(inventory.chats.find(item => item.id === id)?.title, runTitle);
+  await f.open({ resumePath, sessionTitle: staleTitle });
+  assert.equal(openReply(app, f.handle).title, runTitle);
+  assert.equal(f.handle.snapshot().messages[0].text, runPrompt);
+  titles.save(app, id, 'Custom name');
+  assert.equal(openReply(app, f.handle).title, 'Custom name');
+});
+
+test('legacy SQLite automation titles recover on first paint without opening an archive or changing a rename', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-run-history-'));
+  const app = { getPath: () => root }, event = { sender: new EventEmitter() };
+  const store = require('../main/conversation/replica-store.cjs').createWorker(path.join(root, 'history.sqlite'));
+  t.after(async () => { event.sender.emit('destroyed'); await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const messages = [{ role: 'user', text: runPrompt }, { role: 'assistant', text: 'Done' }];
+  const reads = [];
+  const reader = require('../main/conversation/desktop-history-reader.cjs').create({ app, store, session: {}, trusted: () => true,
+    native: { read: async ({ row }) => { reads.push(row.id); return { snapshot: { messages } }; } } });
+  for (const id of ['snapshot', 'transcript']) {
+    const [row] = await store.register([{ id, adapterId: 'pi', title: staleTitle }]);
+    const guard = { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' };
+    if (id === 'snapshot') await store.saveDeviceHistory(id, { snapshot: { messages, tools: [] }, coverage: { complete: true } }, guard);
+    else await store.saveConversationTranscript(id, messages, guard);
+  }
+  assert.deepEqual((await reader.list(event, {})).chats.map(row => row.title), [runTitle, runTitle]);
+  for (const id of ['snapshot', 'transcript', 'snapshot']) assert.equal((await reader.request(event, id)).title, runTitle);
+  titles.save(app, 'snapshot', 'Custom name');
+  assert.equal((await reader.list(event, {})).chats.find(item => item.id === 'snapshot').title, 'Custom name');
+  assert.equal((await reader.request(event, 'snapshot')).title, 'Custom name');
+  assert.equal((await store.get('snapshot')).title, staleTitle, 'reading a title must not rewrite the catalog');
+  await store.register([{ id: 'archive', adapterId: 'pi', title: staleTitle, count: 2 }]);
+  await reader.list(event, {});
+  assert.deepEqual(reads, [], 'listing must not open archives');
+  assert.equal((await reader.request(event, 'archive')).title, runTitle);
+  assert.deepEqual(reads, ['archive']);
+});
 
 test('assigned requirements replace empty automatic titles before send, after binding and on reopen', { timeout:30000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-assigned-title-'));

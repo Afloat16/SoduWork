@@ -46,7 +46,7 @@ function fixture(parse) {
     SoduWorkAPI: {
       parseTaskText: async (...args) => { requests.push(args); return parse(...args); },
       taskExecutionOptions: async body => { executionRequests.push(body); return { substrates: [], workflows: [], repos: [] }; },
-      listTeammates: async () => ({ mates: [] }), workCatalog: async () => ({ scenarios: [] }),
+      listTeammates: async () => ({ mates: [] }),
     },
   };
   ctx.window = ctx;

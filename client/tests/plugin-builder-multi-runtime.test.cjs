@@ -144,8 +144,11 @@ test('the builder reply example exposes only the installable draft without proje
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-builder-delivery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, builder = personal.get(app, personal.BUILDER_ID);
-  assert.equal(builder.version, '1.4.8');
-  assert.match(builder.localDraft.instructions, /source\.type=package.*entry=ui\/index\.html/);
+  assert.equal(builder.version, '1.4.9');
+  assert.match(builder.localDraft.instructions, /template 仅限 method、connector、workflow.*顶层 inputs.*label.*required/);
+  assert.match(builder.localDraft.instructions, /所有底座.*客户端.*AskUserQuestion.*逐项询问缺失参数.*已有答案不重复询问/);
+  assert.match(builder.localDraft.instructions, /无需底座提供同名工具.*mcpServers、skills 或 runtimeCapabilities/);
+  assert.doesNotMatch(builder.localDraft.instructions, /source\.type=package|workspace\.navigation|appWindow|workflow\/app/);
   const instructions = builder.localDraft.instructions;
   const parseLine = prefix => {
     const line = instructions.split('\n').find(value => value.startsWith(prefix));
@@ -224,8 +227,11 @@ test('a large runtime catalog reaches a normal authoring turn without truncating
 
   const appDeveloper = require('../main/app-developer-plugin.cjs').body(app);
   const packagedGuide = appDeveloper.resources.find(item => item.path === 'references/developer/plugin-development.md');
-  assert.equal(Buffer.from(packagedGuide.content, 'base64').toString('utf8'), body.instructions);
-  assert.equal(appDeveloper.resources.find(item => item.path === routeResource).content, fs.readFileSync(routeFile, 'utf8'));
+  const appInstructions = Buffer.from(packagedGuide.content, 'base64').toString('utf8');
+  assert.match(appInstructions, /template 必须为 app/);
+  assert.ok(appInstructions.includes(builder.packagedUiExample));
+  assert.doesNotMatch(appInstructions, /template 仅限|最小双底座流程示例|AskUserQuestion/);
+  assert.ok(!appDeveloper.resources.some(item => item.path === routeResource));
 });
 
 test('the shipped builder separates select labels from values and checks the final on-disk revision', () => {

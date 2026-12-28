@@ -310,6 +310,43 @@ async def batch_user_audits(client, actor, headers):
     return {("POST", path)}
 
 
+async def work_catalog_audits(client, actor, headers):
+    """Verify service-owned audits through HTTP and a fresh database session."""
+    source, target = "org-security-a", "org-security-a-child"
+    pid, sid = "audit-position", "audit-scenario"
+    async with SessionLocal() as session:
+        session.add_all([
+            models.Position(id=pid, name="Analyst", org_id=source),
+            models.WorkScenario(id=sid, key="audit-review", name="Review",
+                                org_id=source, position_ids=[pid]),
+        ])
+        await session.commit()
+
+    # Move the scenario before its profile so the reference remains visible.
+    verified = set()
+    moves = (
+        ("POST", "/api/v1/admin/orgs/{oid}/scenario-references/move",
+         {"scenarioId": sid, "targetOrgId": target}, models.WorkScenario, sid,
+         "work_scenario.update", "work_scenario"),
+        ("PATCH", "/api/v1/admin/positions/{pid}", {"orgId": target}, models.Position, pid,
+         "profession.update", "position"),
+    )
+    for method, route, body, model, row_id, action, kind in moves:
+        response = await client.request(method, route.format(oid=source, pid=pid), headers=headers, json=body)
+        async with SessionLocal() as session:
+            moved = await session.get(model, row_id)
+            logs = (await session.scalars(select(models.AuditLog).where(
+                models.AuditLog.target_id == row_id))).all()
+        audited = (response.status_code == 200 and moved is not None and moved.org_id == target
+                   and len(logs) == 1 and logs[0].actor_id == actor
+                   and logs[0].action == action and logs[0].target_type == kind
+                   and logs[0].detail.get("orgFrom") == source and logs[0].detail.get("orgTo") == target)
+        check(f"{action} commits the move and one attributed audit", audited, response.status_code)
+        if audited:
+            verified.add((method, route))
+    return verified
+
+
 async def catalog_batch_audits(client, actor, headers):
     """Only credit routes whose HTTP mutations and per-target audits actually persist."""
     cases = (
@@ -740,6 +777,7 @@ async def main() -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://soduwork.test") as client:
         verified.update(await device_pairing_audits(client, super_user.id, super_headers, ordinary.id, outsider.id))
         verified.update(await catalog_batch_audits(client, super_user.id, super_headers))
+        verified.update(await work_catalog_audits(client, super_user.id, super_headers))
     audit_contract(verified)
 
 

@@ -161,6 +161,61 @@ function save(app, row, previousPrefix, validate, admit) {
   });
 }
 async function flush(app, id) { await writes.get(location(app, id)); }
+
+// Ownership checks must verify every manifest, including aliases in other
+// conversations. Move large legacy transcripts out of that hot path once.
+async function compactHistory(app, { budgetMs = Infinity } = {}) {
+  const locked = () => app.hasSingleInstanceLock?.() === true && process.env.SODUWORK_DISABLE_INCREMENTAL_SEGMENTS !== '1';
+  if (!locked()) return 0;
+  const dir = root(app), maxBytes = 64 * 1024 * 1024;
+  const names = await fsp.readdir(dir).catch(() => []);
+  // Electron may still be initializing when the directory read is queued.
+  // Count only work after it returns and prioritize bytes saved per scan.
+  const deadline = performance.now() + budgetMs, candidates = [];
+  for (const name of names) {
+    if (!locked() || performance.now() >= deadline) break;
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const file = path.join(dir, name);
+    const stat = await fsp.lstat(file).catch(() => null);
+    if (stat?.isFile() && stat.size >= archivedPrefix.SPLIT_BYTES && stat.size <= maxBytes)
+      candidates.push({ file, size: stat.size });
+  }
+  let changed = 0;
+  for (const { file } of candidates.sort((a, b) => b.size - a.size)) {
+    if (!locked() || performance.now() >= deadline) break;
+    if (writes.has(file)) continue;
+    await enqueue(file, async () => {
+      const original = await metadataSnapshot.readAsync(dir, file, { maxBytes, singleLink: true });
+      const row = JSON.parse(original.bytes);
+      if (row?.version !== 1 || Object.hasOwn(row, 'prefixParts') || typeof row.id !== 'string' || !row.id ||
+          location(app, row.id) !== file || !row.active?.adapterId || !row.active?.sessionId ||
+          !Array.isArray(row.segments) || row.segments.length > MAX_SEGMENTS ||
+          !original.bytes.equals(Buffer.from(JSON.stringify(row)))) return;
+      const split = await archivedPrefix.splitLegacy(file, row);
+      if (!split) return;
+      const { header } = split;
+      const bytes = JSON.stringify(header), temporary = file + '.' + crypto.randomUUID() + '.tmp';
+      const revision = crypto.createHash('sha256').update(bytes).digest('hex');
+      try {
+        await fsp.writeFile(temporary, bytes, { mode: 0o600, flag: 'wx', flush: true });
+        // No await between checking the original and atomic publication. A
+        // busy file, changed owner or failed rename leaves the original intact.
+        if (!locked() || metadataSnapshot.digest(dir, temporary).revision !== revision || !split.intact()) return;
+        const latest = metadataSnapshot.digest(dir, file, maxBytes);
+        if (latest.revision !== original.revision || latest.stat.nlink !== 1n) return;
+        fs.renameSync(temporary, file);
+        // Continuation readers use object identity to detect concurrent edits.
+        const cached = cache.get(file), held = cached?.reference?.deref();
+        if (held && cached.revision === original.revision) {
+          archivedPrefix.remember(held.prefix, file, held.owner, header.prefixParts);
+          cached.revision = revision;
+        } else forgetCachedRecord(file);
+        changed++;
+      } finally { await fsp.unlink(temporary).catch(() => {}); }
+    }).catch(() => {}); // An unreadable or read-only backup must not block other chats.
+  }
+  return changed;
+}
 // Account IDs are unique within a Hub. Older shared segments have no Hub
 // stamp, so they can supply history but cannot restore an execution context.
 function matchesExecution(row, owner, hub) {
@@ -274,4 +329,4 @@ function brief(snapshot) {
     'Verify current files when needed; this bounded transcript may omit older details.\n' +
     excerpt + '\nRecent operations:\n' + tools.join('\n').slice(-6000) + '\n[End handover]';
 }
-module.exports = { read, snapshot, save, flush, assertOwner, matchesExecution, list, identities, manifestIdentity, row, modelChoice, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };
+module.exports = { read, snapshot, save, flush, compactHistory, assertOwner, matchesExecution, list, identities, manifestIdentity, row, modelChoice, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };

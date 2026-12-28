@@ -3,10 +3,7 @@ import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { Loading, ErrorState, Icon, toast } from '../ui.jsx'
 
-/*
- * Retain organization defaults for reports and compatibility execution without maintaining
- * a second model catalog.
- */
+// Organization defaults for legacy execution.
 export default function LlmSettings({ onDirtyChange, onSavingChange }) {
   useLocale();
   const [d, setD] = useState(null)
@@ -53,7 +50,7 @@ export default function LlmSettings({ onDirtyChange, onSavingChange }) {
   return (
     <div className="card" style={{ border: 0, boxShadow: 'none', padding: 0 }}>
       {error && <ErrorState msg={error.message} onRetry={load} />}
-      <div className="muted" style={{ marginBottom: 14, lineHeight: 1.7 }}>{tx("此设置用于日报总结和旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}</div>
+      <div className="muted" style={{ marginBottom: 14, lineHeight: 1.7 }}>{tx("此设置用于旧版执行。新需求和 Runner 使用的模型请在模型目录中添加。")}</div>
       <div><label className="f-lbl">{tx("接口地址（含 /v1）")}</label>
         <input className="f-in" disabled={locked} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://ai-gateway.example.com/v1" /></div>
       <div style={{ marginTop: 12 }}><label className="f-lbl">{tx("模型名")}</label>

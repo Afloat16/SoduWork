@@ -23,7 +23,7 @@ html[data-desk-panel="workspace"] body{
 
 /* Allow text selection in workspace content while keeping controls and navigation unselectable. */
 html[data-desk-panel="workspace"] :is(
-  #aiDeskPanel,#historyBoard,#teamPanel,#schPanel,#skPanel,#capPanel,#mdPanel,#agPanel,
+  #historyBoard,#inboxPanel,#schPanel,#skPanel,#capPanel,#mdPanel,#agPanel,
   #caPanel,#noticePanel,#skinManager,#settingsPanel,#composePanel
 ){-webkit-user-select:text;user-select:text}
 html[data-desk-panel="workspace"] :is(button,input,textarea,select,label,summary,.ws-nav,.ws-list){
@@ -34,7 +34,7 @@ html[data-desk-panel="workspace"] :is(input,textarea,select,[contenteditable="tr
 
 /* Use one consistent page heading per window. */
 html[data-desk-panel="workspace"] :is(
-  #aiDeskPanel>.dk-head,#historyBoard>.hb-head,#teamPanel>.tp-head,
+  #historyBoard>.hb-head,#inboxPanel>.tp-head,
   #schPanel>.sch-head,#skPanel>.sch-head,#capPanel>.sch-head,#mdPanel>.sch-head,#agPanel>.sch-head,
   #caPanel>.sch-head,#noticePanel>.np-head,#skinManager>.sm-head
 ){
@@ -43,16 +43,16 @@ html[data-desk-panel="workspace"] :is(
   box-shadow:none;color:var(--ux-ink)
 }
 html[data-desk-panel="workspace"] :is(
-  .dk-head-title,.hb-title,.ap-head-copy>b,.tp-head-title,.sch-h-title,.np-title,.sm-title
+  .hb-title,.ap-head-copy>b,.sch-h-title,.np-title,.sm-title
 ){
   font-family:var(--font-display);font-size:var(--ui-font-22, 22px);font-weight:650;
   line-height:1.25;letter-spacing:-.025em;color:var(--ux-ink)
 }
 html[data-desk-panel="workspace"] :is(
-  .dk-head-sub,.ap-head-copy>small,.tp-head-sub,.sch-h-sub,.np-sub,.sm-sub
+  .ap-head-copy>small,.sch-h-sub,.np-sub,.sm-sub
 ){font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.45;color:var(--ux-muted)}
 html[data-desk-panel="workspace"] :is(
-  .dk-head-kicker,.ap-head-copy>span,.tp-head-kicker,.sch-h-kicker
+  .ap-head-copy>span,.sch-h-kicker
 ){
   font-family:var(--font-latin);font-size:max(var(--font-min-readable, 14.5px), 10.5px);font-weight:650;
   letter-spacing:.12em;color:color-mix(in srgb,var(--accent) 72%,var(--ux-muted))
@@ -60,11 +60,11 @@ html[data-desk-panel="workspace"] :is(
 
 /* Keep control hit regions stable with visible focus and no hover displacement. */
 html[data-desk-panel="workspace"] :is(
-  .btn-mini,.dk-head button,.ap-icon-btn,.ap-tabs button,.tp-tabs button,
+  .btn-mini,.ap-icon-btn,.ap-tabs button,
   .sch-head button,.np-head button,.sm-head button
 ){font-family:var(--font-ui);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:550}
 html[data-desk-panel="workspace"] :is(
-  .btn-mini,.dk-head button,.ap-icon-btn,.sch-head button,.np-head button,.sm-head button
+  .btn-mini,.ap-icon-btn,.sch-head button,.np-head button,.sm-head button
 ){min-height:36px;border-radius:10px}
 html[data-desk-panel="workspace"] :is(button,input,textarea,select,summary):focus-visible{
   /* Neutral keyboard focus keeps the workspace calm and avoids a blue glow
@@ -118,7 +118,7 @@ html[data-desk-panel="workspace"] .cp-box>textarea{min-height:112px;padding:19px
 
 @media(max-width:920px){
   html[data-desk-panel="workspace"] :is(
-    #aiDeskPanel>.dk-head,#historyBoard>.hb-head,#teamPanel>.tp-head,
+    #historyBoard>.hb-head,#inboxPanel>.tp-head,
     #schPanel>.sch-head,#skPanel>.sch-head,#capPanel>.sch-head,#mdPanel>.sch-head,#agPanel>.sch-head,
     #caPanel>.sch-head,#noticePanel>.np-head,#skinManager>.sm-head
   ){min-height:72px;padding:12px 15px}

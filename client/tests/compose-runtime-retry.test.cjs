@@ -43,7 +43,10 @@ function fixture(first, options = {}) {
     return elements.get(selector);
   };
   const root = { querySelector: element, querySelectorAll: () => [] };
-  const api = { runtimes: async () => {
+  const api = { onRuntimesChanged(handler) {
+    listeners.set('runtimesChanged', handler);
+    return () => listeners.delete('runtimesChanged');
+  }, runtimes: async () => {
     const reply = await (++calls === 1 ? first() : { ok: true, runtimes: fullCatalog });
     return options.project === false ? reply : healthProject(reply);
   },
@@ -53,11 +56,15 @@ function fixture(first, options = {}) {
     setTimeout(fn) { const id = {}; timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); } };
   if (options.clock) Object.assign(ctx, { setTimeout: options.clock.setTimeout, clearTimeout: options.clock.clearTimeout });
   ctx.window = ctx;
+  if (options.shared) {
+    ctx.soduWorkAPI = {conversationSession:api};
+    vm.runInNewContext(fs.readFileSync(require.resolve('../components/panels/chat-runtime-picker.js'), 'utf8'), ctx);
+  }
   vm.runInNewContext(source, ctx);
   const bind = () => ctx.ComposeRuntime.bind(root, { api: () => api, refresh: () => { refreshes++; },
     allowAccess: options.allowAccess }); bind();
   return { api, context: ctx, runtime: ctx.ComposeRuntime, calls: () => calls, refreshes: () => refreshes,
-    bind, click: () => handlers.get('#cpRuntime:click')(),
+    bind, notify: () => listeners.get('runtimesChanged')?.(), click: () => handlers.get('#cpRuntime:click')(),
     more: () => handlers.get('#cpRuntimeMore:click')({stopPropagation() {}}),
     owner(value, event = true) { owner = value; if (event) listeners.get('soduwork-data-scope-changed')?.(); },
     goalButton: () => element('#cpIntentMenu'),
@@ -237,6 +244,21 @@ test('an incomplete health projection cannot remove the resident Pi entry', asyn
   assert.equal(Array.from(f.runtime.catalog(), row => row.id).join(','), 'pi,opencode');
 });
 
+test('new and existing chat share a verified inventory and one reload after a configuration change', async () => {
+  const f = fixture(() => ({ok:true,runtimes:fullCatalog}), {shared:true});
+  const picker = f.context.ChatRuntimePicker;
+  await Promise.all([f.runtime.ready(), picker.localInventory(f.api)]); await flush();
+  assert.equal(f.calls(), 1);
+  f.click(); await flush(); assert.equal(f.calls(), 1);
+  f.notify();
+  await picker.localInventory(f.api); await flush();
+  assert.equal(f.calls(), 2);
+  assert.equal(f.runtime.catalog().length, fullCatalog.length);
+  f.owner('other-owner'); await flush();
+  await picker.localInventory(f.api); await flush();
+  assert.equal(f.calls(), 3);
+});
+
 test('a fresh local catalog reopens without full discovery and never grants permission to a selected runtime', async () => {
   const accessControl = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['full'] };
   const rows = fullCatalog.map(row => ({ ...row, availability: { ok: true, accessControl } }));
@@ -254,11 +276,11 @@ test('a fresh local catalog reopens without full discovery and never grants perm
   assert.equal(f.runtime.value(), 'pi');
 });
 
-test('an expired host projection is refreshed and account changes remove old choices synchronously', async () => {
+test('idle time reuses the verified local projection and account changes remove old choices synchronously', async () => {
   const f = fixture(() => ({ ok: true, runtimes: fullCatalog, checkedAt: Date.now() - 31000 }));
   await f.runtime.ready(); await flush();
   f.click(); await flush();
-  assert.equal(f.calls(), 2);
+  assert.equal(f.calls(), 1);
   assert.equal(f.runtime.catalog().length, fullCatalog.length);
   const next = deferred();
   f.api.runtimes = () => next.promise;
@@ -269,13 +291,14 @@ test('an expired host projection is refreshed and account changes remove old cho
 });
 
 for (const failed of ['rejection', 'invalid', 'empty']) {
-  test(`failed ${failed} catalog is retried on reopen, coalesces concurrent loads and rediscovers on later opens`, async () => {
+  test(`failed ${failed} catalog retries on reopen, coalesces concurrent loads and rediscovers on configuration change`, async () => {
     const f = fixture(() => { if (failed === 'rejection') throw Error('startup IPC failed');
       return failed === 'invalid' ? { ok: false, runtimes: fullCatalog } : { ok: true, runtimes: [] }; });
     await f.runtime.ready(); assert.equal(f.runtime.catalog().length, 1);
     f.click(); f.click(); f.bind(); await f.runtime.ready(); await flush();
     assert.equal(f.calls(), 2); assert.equal(f.runtime.catalog().length, 6);
-    f.click(); f.bind(); await f.runtime.ready(); assert.equal(f.calls(), 3, 'reopening discovers external installations');
+    f.click(); f.bind(); await f.runtime.ready(); assert.equal(f.calls(), 2, 'a successful retry is reused');
+    f.notify(); await f.runtime.ready(); await flush(); assert.equal(f.calls(), 3, 'configuration changes refresh discovery');
   });
 }
 
@@ -396,7 +419,7 @@ test('cloud selection exposes the actual paused/offline diagnosis and an absent 
   assert.doesNotMatch(f.runtime.availability().reason, /Error invoking|No handler/);
 });
 test('a timed-out catalog releases its pending slot and a late result cannot replace the recovered catalog', async () => {
-  const old = deferred(), f = fixture(() => old.promise); await flush(); f.expire(); await flush();
+  const old = deferred(), f = fixture(() => old.promise, {shared:true}); await flush(); f.expire(); await flush();
   assert.equal(f.runtime.catalog().length, 1); f.click(); await flush();
   assert.equal(f.calls(), 2); assert.equal(f.runtime.catalog().length, 6);
   old.resolve({ ok: true, runtimes: [{ id: 'obsolete' }] }); await flush();
@@ -486,7 +509,7 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
 });
 
 test('a timed-out inventory cannot fill a newer pending retry with its stale success', async () => {
-  const old = deferred(), fresh = deferred(), f = fixture(() => old.promise);
+  const old = deferred(), fresh = deferred(), f = fixture(() => old.promise, {shared:true});
   await flush(); f.expire(); await flush();
   f.api.runtimes = () => fresh.promise;
   f.bind(); await flush();

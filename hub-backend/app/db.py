@@ -111,6 +111,7 @@ _WANT_COLUMNS = {
     "library_item": [("purge_attempts", "INTEGER"), ("purge_failure_token", "VARCHAR(36)")],
     "model_def": [("advertised_ctx_window", "INTEGER")],
     "ai_usage_event": [("reported_chat_session_id", "VARCHAR(180)")],
+    "conversation_handoff": [("history_hidden", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "attachment": [
         # Associate new evidence with its execution and workflow node while retaining legacy compatibility.
         ("role", "VARCHAR(24) DEFAULT 'input'"),
@@ -140,6 +141,10 @@ _WANT_COLUMNS = {
     "automation_plugin_catalog_policy": [
         ("cover_url", "VARCHAR(2048) NOT NULL DEFAULT ''"),
         ("cover_image", "TEXT"),
+    ],
+    "automation_plugin_publisher_key": [
+        ("owner_user_id", "VARCHAR(36)"),
+        ("signer_kind", "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
     ],
     "automation_plugin_installation": [
         # Version-bound, non-secret employee preferences and real probe state.
@@ -342,6 +347,9 @@ def _ensure_columns(conn) -> None:
     conn.execute(text("UPDATE position SET data_source = 'business' WHERE is_system IS TRUE AND data_source = 'legacy'"))
     conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_client_auth_state ON client (auth_state)"))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_plugin_publisher_owner_org "
+        "ON automation_plugin_publisher_key (owner_user_id, org_id)"))
     conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_daily_report_period_type "
         "ON daily_report (period_type)"))

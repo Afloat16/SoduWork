@@ -125,18 +125,19 @@ export default function McpServers({ templates = [] }) {
       </div>
 
       {templates.length > 0 && (
-        <details className="cap-admin-templates" open={!rows.length}>
+        <details className="cap-admin-templates" open>
           <summary className="cap-admin-section-title">
             <Icon name="chevron" aria-hidden="true" />
             <b>{tx("从可信模板接入")}</b>
             <em>{templates.length}{tx(" 项推荐")}</em>
           </summary>
           <div className="cap-template-search">
+              <span>{tx("模板仅供配置，不会自动授权。请先验证工具清单，再按需启用。")}</span>
             <FilterInput type="search" placeholder={tx("搜索连接器模板")} value={templateQuery}
               onChange={event => setTemplateQuery(event.target.value)} />
             {needle && <span role="status">{visibleTemplates.length ? visibleTemplates.length + tx(" 项") : tx("没有匹配的结果")}</span>}
           </div>
-          <div className="cap-admin-template-grid">
+          <div className="cap-admin-template-grid" tabIndex={0} role="region" aria-label={tx("推荐连接器")}>
             {visibleTemplates.map((item) => {
               const connected = rows.some((row) => row.templateKey === item.key || row.name === item.template?.name)
               const risk = item.risk === 'read' ? tx("只读") : item.risk === 'network' ? tx("需联网") : tx("可写入")

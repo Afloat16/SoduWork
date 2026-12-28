@@ -1,0 +1,33 @@
+/* The native overlay uses this element's bounds for input. Keep the bounds
+   stable even as focus or hover moves between the two rows. */
+.ctx-menu.companion-context {
+  z-index: 10080;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 0;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  transition: none;
+  transform: none;
+}
+.companion-context .ctx-item {
+  justify-content: flex-start;
+  min-width: min(150px, 100%);
+  padding: 9px 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.companion-context .ctx-item .ico {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.75;
+  opacity: .84;
+}
+.companion-context .ctx-item:is(:hover, :focus-visible) {
+  background: var(--action-subtle, var(--accent-soft));
+  color: var(--accent);
+  outline-offset: -2px;
+}
+.companion-context .ctx-item:active { transform: none; }

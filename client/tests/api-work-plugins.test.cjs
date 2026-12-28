@@ -58,6 +58,135 @@ test('plugin methods read the current native bridge and task queue after initial
   assert.equal(calls.length, 1, 'resuming continues through the shared Hub transport');
 });
 
+test('enterprise drafts pin their fetched source version before editing, including frozen media results', async () => {
+  const f = runtime();
+  const snapshot = { pluginId: 'source', versionId: 'original', draft: { sourcePluginId: 'source' } };
+  f.answer(async () => Response.json(snapshot));
+  const ordinary = await f.api.enterprisePluginDraft('source');
+  assert.equal(ordinary.draft.baseVersionId, 'original');
+  assert.match(f.calls[0].url, /\/plugins\/source\/draft$/);
+  await assert.rejects(f.api.enterprisePluginDraft('other'), /版本已变化/);
+
+  const media = Object.freeze({ ...snapshot, draft: Object.freeze({ ...snapshot.draft,
+    template: 'app', sharedMedia: { video: {} } }) });
+  f.answer(async () => Response.json(media));
+  let hydrated = media;
+  f.window.soduWorkAPI = { personalPlugins: { editMedia: async (pluginId, versionId) => {
+    assert.equal(pluginId, 'source');
+    assert.equal(versionId, 'original');
+    return hydrated;
+  } } };
+  assert.equal((await f.api.enterprisePluginDraft('source')).draft.baseVersionId, 'original');
+  assert.equal(media.draft.baseVersionId, undefined);
+  hydrated = { ...media, versionId: 'concurrent' };
+  await assert.rejects(f.api.enterprisePluginDraft('source'), /版本已变化/);
+  hydrated = { ...media, draft: { ...media.draft, sourcePluginId: 'other' } };
+  await assert.rejects(f.api.enterprisePluginDraft('source'), /版本已变化/);
+  f.window.soduWorkAPI.personalPlugins.editMedia = async () => {
+    f.api.setHubEnvironment('development', 'http://127.0.0.1:34567');
+    return media;
+  };
+  await assert.rejects(f.api.enterprisePluginDraft('source'), error => error.code === 'STALE_TASK_SCOPE');
+});
+
+test('publisher enrollment lookup is scoped to the current session and optional source', async () => {
+  const f = runtime();
+  const profile = { publisherId: 'account', orgId: 'team', keys: [] };
+  f.answer(async () => Response.json(profile));
+  assert.deepEqual(structuredClone(await f.api.pluginPublisherIdentity('original:1/2')), profile);
+  assert.match(f.calls[0].url, /\/plugins\/publisher-identity\?sourcePluginId=original%3A1%2F2$/);
+  assert.equal(f.calls[0].options.cache, 'no-store');
+  assert.equal(f.calls[0].options.body, undefined);
+  f.answer(async () => new Response('', { status: 404 }));
+  assert.equal(await f.api.pluginPublisherIdentity(), null);
+  assert.match(f.calls[1].url, /\/plugins\/publisher-identity$/);
+  f.answer(async () => new Response('', { status: 403 }));
+  await assert.rejects(f.api.pluginPublisherIdentity(), error => error.status === 403);
+  const scope = f.api.taskStorageKey('ops');
+  let finish;
+  f.answer(() => new Promise(resolve => { finish = resolve; }));
+  const pending = f.api.pluginPublisherIdentity('source', scope);
+  f.api.setHubEnvironment('development', 'http://127.0.0.1:34567');
+  finish(Response.json(profile));
+  await assert.rejects(pending, error => error.code === 'STALE_TASK_SCOPE');
+  await assert.rejects(f.api.pluginPublisherIdentity('source', scope), error => error.code === 'STALE_TASK_SCOPE');
+  assert.equal(f.calls.length, 4);
+});
+
+test('both review requests pin the original revision outside the signed draft only for derived plugins', async () => {
+  for (const [sourcePluginId, original, expected] of [
+    ['source', 'edited-from', 'edited-from'], ['source', undefined, 'at-open'], [undefined, 'unrelated', undefined],
+  ]) {
+    const f = runtime();
+    const draft = { key: 'example', sourcePluginId, baseVersionId: original };
+    const publisher = { keyId: 'device', publicKey: 'public' };
+    f.window.soduWorkAPI = { personalPlugins: {
+      publisherIdentity: async () => assert.fail('must sign with the previewed key'),
+      signPayload: async () => ({ publisher, signature: { keyId: 'device', signature: 'signed' } }),
+    } };
+    const scope = f.api.taskStorageKey('ops');
+    const signed = await f.api.signPersonalPluginDraft(draft, publisher.keyId, scope, 'at-open');
+    await f.api.publishPersonalPlugin(draft, 'organization', [], [], signed.signature, signed.identity, scope, 'at-open');
+    assert.equal(f.calls.length, 2);
+    for (const call of f.calls) {
+      const body = JSON.parse(call.options.body);
+      assert.equal(body.baseVersionId, expected);
+      assert.equal(body.draft.sourcePluginId, sourcePluginId);
+      assert.ok(!('baseVersionId' in body.draft));
+    }
+    assert.equal(draft.baseVersionId, original);
+  }
+});
+
+test('review uploads only the public key returned with the signature, never a cached fingerprint', async () => {
+  const f = runtime();
+  const draft = { key: 'replacement-device', version: '1.0.1', sourcePluginId: 'original' };
+  const publisher = { keyId: 'new-device', publicKey: 'current-public-key' };
+  const signature = { keyId: publisher.keyId, signature: 'current-signature' };
+  const stale = { ...publisher, publicKey: 'old-public-key', fingerprint: 'old-fingerprint' };
+  f.window.soduWorkAPI = { personalPlugins: {
+    publisherIdentity: async () => ({ identity: stale }),
+    signPayload: async payload => {
+      assert.equal(payload.keyId, publisher.keyId);
+      return { publisher, signature };
+    },
+  } };
+  f.answer(async () => Response.json({ payload: { keyId: publisher.keyId } }));
+  const signed = await f.api.signPersonalPluginDraft(draft);
+  assert.deepEqual(signed.identity, publisher);
+  await f.api.publishPersonalPlugin(draft, 'organization', [], [], signed.signature,
+    { ...signed.identity, fingerprint: stale.fingerprint, createdAt: 'yesterday' });
+  assert.equal(f.calls.length, 2);
+  assert.match(f.calls[1].url, /plugins\/personal-publish$/);
+  const body = JSON.parse(f.calls[1].options.body);
+  assert.deepEqual(body.publisher, publisher);
+  assert.deepEqual(body.signature, signature);
+  assert.deepEqual(body.draft, draft);
+  await assert.rejects(f.api.publishPersonalPlugin(draft, 'organization', [], [], signature,
+    { ...publisher, keyId: 'other' }), /不一致/);
+  assert.equal(f.calls.length, 2);
+});
+
+test('switching Hub while reading the publisher or signing cannot send the draft to a different account', async () => {
+  for (const phase of ['identity', 'signature']) {
+    const f = runtime();
+    const publisher = { keyId: 'device', publicKey: 'public' };
+    const switchHub = () => f.api.setHubEnvironment('development', 'http://127.0.0.1:34567');
+    f.window.soduWorkAPI = { personalPlugins: {
+      publisherIdentity: async () => {
+        if (phase === 'identity') switchHub();
+        return { identity: publisher };
+      },
+      signPayload: async () => {
+        switchHub();
+        return { publisher, signature: { keyId: publisher.keyId, signature: 'signed' } };
+      },
+    } };
+    await assert.rejects(f.api.signPersonalPluginDraft({ key: 'private-draft' }), e => e.code === 'STALE_TASK_SCOPE');
+    assert.equal(f.calls.length, phase === 'identity' ? 0 : 1);
+  }
+});
+
 test('a plugin mutation cannot publish invalidation after the shared Hub scope changes', async () => {
   const f = runtime();
   let finish;

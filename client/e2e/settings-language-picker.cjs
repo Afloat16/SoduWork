@@ -33,7 +33,7 @@ if (typeof electron === 'string') {
     const point = await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});
       if(!e)throw Error('Missing control: '+${JSON.stringify(selector)});
       const r=e.getBoundingClientRect(),p={x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};
-      if(!e.contains(document.elementFromPoint(p.x,p.y)))throw Error('Control is covered: '+${JSON.stringify(selector)}+' at '+JSON.stringify(p)+' scroll '+document.querySelector('#settingsPanel').scrollTop);
+      if(!e.contains(document.elementFromPoint(p.x,p.y)))throw Error('Control is covered: '+${JSON.stringify(selector)}+' at '+JSON.stringify(p)+' scroll '+document.querySelector('#settingsPanel .set-body').scrollTop);
       return p;})()`);
     for (const type of ['mousePressed', 'mouseReleased']) await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type, ...point, button:'left', clickCount:1});
     await delay(35);
@@ -176,9 +176,9 @@ if (typeof electron === 'string') {
     for (const [width,height,zoom] of [[820,650,1],[1100,820,1.25]]) {
       win.setSize(width,height);win.webContents.setZoomFactor(zoom);await delay(100);
       await open(); await checkMenu();
-      await js(`document.querySelector('#settingsPanel').scrollTop+=30;void 0;`);await delay(80);
+      await js(`document.querySelector('#settingsPanel .set-body').scrollTop+=30;void 0;`);await delay(80);
       await checkMenu();await shot('language-menu-'+width+'-'+zoom);
-      await js(`document.querySelector('#settingsPanel').scrollTop=document.querySelector('#settingsPanel').scrollHeight;void 0;`);await delay(80);
+      await js(`document.querySelector('#settingsPanel .set-body').scrollTop=document.querySelector('#settingsPanel .set-body').scrollHeight;void 0;`);await delay(80);
       assert.equal(await js(`!!document.querySelector('.fwd-select-popup')`), false);
       await open();await key('Escape');
     }

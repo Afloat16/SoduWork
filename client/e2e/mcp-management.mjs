@@ -127,6 +127,24 @@ app.whenReady().then(async () => {
   await shot(alice,'02-personal-test');
   await click(alice,'#capMcpSave');
   await alice.waitFor(()=>document.querySelector('#capModalLayer').hidden);
+  // Save the same local connection from the editor immediately after each directory edit.
+  const row = '[data-connection-key="personal:' + imported.id + '"]';
+  for (const [field, value] of [['tags', 'work'], ['name', 'business-local']]) {
+    await click(alice, row + ' summary');
+    await click(alice, row + ' [data-edit-connection-' + field + ']');
+    await alice.run(({field, value}) => {
+      const input = document.querySelector('[data-connection-' + field + ']');
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, {field, value});
+    await click(alice, '[data-' + field + '-save]');
+    await alice.waitFor(() => document.querySelector('#capModalLayer').hidden);
+    await click(alice, row + ' .connector-manage');
+    await click(alice, '#capMcpSave');
+    await alice.waitFor(() => document.querySelector('#capModalLayer').hidden, null, 30000);
+    const current = service.list(actor).find(item => item.id === imported.id);
+    check('editor save preserves local ' + field, field === 'tags' ? current.tags.includes(value) : current.name === value);
+  }
   const saved = service.list(actor, true).find(row => row.id === imported.id);
   check('saving enables the same connector for conversation use', saved?.enabled === true);
   check('the conversation catalog omits private settings', !JSON.stringify(saved).includes(importedUrl) &&

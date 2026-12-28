@@ -101,23 +101,12 @@ async def main() -> None:
             session, hu.id, preferred_client_id=peer_box.id)
         check("explicit cross-person device choice fails closed", cross is None, cross)
 
-        self_created = await team.create_team_task(
-            session, manager_box,
-            {"title": "Manager self task", "assigneeUserId": manager.id,
-             "projectId": project.id})
-        check("creator can assign a task to self",
-              self_created.get("ok") and self_created.get("created") == 1
-              and self_created["tasks"][0]["ownerClientId"] == manager_box.id,
-              self_created)
-
-        created = await team.create_team_task(
+        created = await team.create_assigned_task(
             session, manager_box,
             {"title": "SoduWork production issue", "assigneeUserId": hu.id,
              "projectId": project.id})
-        check("assigning one person creates exactly one task even with two devices",
-              created.get("ok") and created.get("created") == 1
-              and created.get("assignees") == 1, created)
-        task_id = created["tasks"][0]["id"]
+        check("assignment succeeds when the recipient has two devices", created.get("ok"), created)
+        task_id = created["task"]["id"]
         task = await session.get(models.Task, task_id)
         check("SoduWork task belongs to Hu and his configured current device",
               task is not None and task.assignee_user_id == hu.id
@@ -125,10 +114,9 @@ async def main() -> None:
               {"assignee": getattr(task, "assignee_user_id", None),
                "device": getattr(task, "owner_client_id", None)})
 
-        moved = await team.reassign_team_task(
-            session, manager_box, task_id, peer.id)
+        moved = await team.handoff_my_task(session, hu_current, task_id, peer.id)
         task = await session.get(models.Task, task_id)
-        check("reassignment moves ownership to the target person's device",
+        check("handoff moves ownership to the target person's device",
               moved.get("ok") and task.assignee_user_id == peer.id
               and task.owner_client_id == peer_box.id, moved)
 

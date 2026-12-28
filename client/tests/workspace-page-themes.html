@@ -30,8 +30,6 @@
 <link rel="stylesheet" href="../components/panels/task-trace-rail-view.css">
 <link rel="stylesheet" href="../components/panels/task-evolution-view.css">
 <link rel="stylesheet" href="../components/panels/panels-desk-session.css">
-<link rel="stylesheet" href="../components/panels/panels-aidesk-control.css">
-<link rel="stylesheet" href="../components/panels/panels-aidesk-office.css">
 <link rel="stylesheet" href="../components/panels/panels.css">
 <link rel="stylesheet" href="../components/panels/panels-forward-plugin.css">
 <link rel="stylesheet" href="../components/panels/panels-chat.css">
@@ -39,12 +37,9 @@
 <link rel="stylesheet" href="../components/panels/chat-plugin-mention.css">
 <link rel="stylesheet" href="../components/panels/plugin-input-sheet.css">
 <link rel="stylesheet" href="../components/panels/console.css">
-<link rel="stylesheet" href="../components/panels/console-multi.css">
 <link rel="stylesheet" href="../components/workspace/workspace-shell.css">
 <link rel="stylesheet" href="../components/workspace/workspace-page-layout.css">
 <link rel="stylesheet" href="../components/skin-manager/skin-manager.css">
-<link rel="stylesheet" href="../components/team/team.css">
-<link rel="stylesheet" href="../components/reports/work-briefs.css">
 <link rel="stylesheet" href="../components/gantt/gantt.css">
 <link rel="stylesheet" href="../vendor/xterm/xterm.css">
 <link rel="stylesheet" href="../theme/cursor.css">
@@ -64,7 +59,6 @@
 #fixtureNav p{font-size:12px;color:var(--ink-3);line-height:1.6;margin-bottom:28px}
 #fixtureNav button{display:block;width:100%;text-align:left;padding:11px 12px;margin:4px 0;border:0;border-radius:9px;background:transparent;color:var(--ink-2);font:14px var(--font-ui)}
 #fixtureNav button.active{background:var(--accent-soft);color:var(--accent)}
-#fixtureContent{position:absolute;inset:10px 10px 10px 220px;border:1px solid var(--line);border-radius:18px;overflow:hidden}
 </style>
 <script>
 window.fixtureErrors=[];window.fixtureCalls=[];
@@ -87,15 +81,12 @@ window.TaskExecutionJourney={
 };
 window.petSay=s=>fixtureCalls.push(['notice',s]);
 window.expandForOverlay=()=>{};window.shrinkFromOverlay=()=>{};window.makeDraggable=()=>{};
-window._dkView='overview';window._dkBoardShellHtml=()=>'';window._dkUnmountTaskFlow=()=>{};
 window.SoduWorkAPI={
  getTask:async id=>structuredClone(tasks.find(t=>t.id===id)),listAttachments:async()=>[],
  hubConfig:()=>({environment:'development'}),getProjects:async()=>[{id:'demo',name:'客户体验'}],
  listSchedules:async()=>[],listAIAgents:async()=>({agents:[]}),listRepos:async()=>[],
  capabilityCatalog:async()=>({skills:[],mcpTemplates:[],summary:{}}),
  myMcpServers:async()=>({company:[],personal:[],enabledCompany:[]}),
- getWorkReports:async()=>({period:{start:'2026-09-07',end:'2026-09-07',label:'今天'},mine:{hasMaterial:false},capability:{canManage:false}}),
- generateWorkReports:async()=>{fixtureCalls.push(['generate-brief']);return{}}
 };
 // Controller boundaries are mocked; each actual page creates and binds its own DOM.
 window.SoduWorkSkillCatalogSync={runtimeApi:()=>null,runtimeMap:()=>new Map(),create:()=>({sync(){},stop(){},state:()=>({}),refresh:async()=>({})})};
@@ -121,7 +112,6 @@ hasCompleteCatalog:()=>true,revision:()=>0,hasPendingReview:()=>false,render:roo
 <script src="../components/panels/plugin-presentation.js"></script>
 <script src="../components/panels/capability-art.js"></script>
 <script src="../components/panels/panels-capabilities.js"></script>
-<script src="../components/reports/work-briefs.js"></script>
 <link rel="stylesheet" href="../components/panels/automation-surface.css">
 <link rel="stylesheet" href="../theme/box-theme.css">
 <link rel="stylesheet" href="../components/requirements/requirements-board.css">
@@ -129,27 +119,14 @@ hasCompleteCatalog:()=>true,revision:()=>0,hasPendingReview:()=>false,render:roo
 </head><body>
 <nav id="fixtureNav"><b>SoduWork</b><p>标题与皮肤验收<br>仅使用本地演示数据</p>
 <button data-test-view="schedules">自动化 · 参考</button>
-<button data-test-view="history">需求池</button><button data-test-view="briefs">简报</button><button data-test-view="skills">插件</button></nav>
-<script>document.getElementById('fixtureNav').insertAdjacentHTML('beforeend','<button data-test-view="aidesk">AI 团队</button>');</script>
-<div id="fixtureContent"></div>
+<button data-test-view="history">需求池</button><button data-test-view="skills">插件</button></nav>
 <script>
-// Only the data/office body boundary is mocked; production openAIDesk creates
-// the header, binds refresh/management and controls the loading button state.
-window._loadDesks=async function(){
- fixtureCalls.push(['desk-refresh']);
- if(window.holdDeskRefresh)await new Promise(resolve=>{window.finishDeskRefresh=resolve});
- document.getElementById('dkSub').textContent='1 条运行中 · 2 条需要处理';
- const live=document.getElementById('dkLiveStatus');live.classList.add('is-live');live.querySelector('b').textContent='LIVE';
-};
 window.fixtureOpen=function(view){
- const ids={history:'historyBoard',briefs:'briefPanel',schedules:'schPanel',skills:'capPanel',aidesk:'aiDeskPanel'};
- const open={history:openTaskCenter,briefs:openBriefsPanel,schedules:openSchedulePanel,skills:openCapabilityPanel,aidesk:openAIDesk};
- if(document.getElementById('aiDeskPanel'))closeAIDesk();
+ const ids={history:'historyBoard',schedules:'schPanel',skills:'capPanel'};
+ const open={history:openTaskCenter,schedules:openSchedulePanel,skills:openCapabilityPanel};
  document.documentElement.dataset.workspaceView=view;
  for(const id of new Set(Object.values(ids)))document.getElementById(id)?.style.setProperty('display','none','important');
- document.getElementById('fixtureContent').style.display=view==='briefs'?'block':'none';
  open[view]();
- if(view==='briefs')document.getElementById('fixtureContent').appendChild(document.getElementById('briefPanel'));
  document.getElementById(ids[view]).style.setProperty('display','flex','important');
  document.querySelectorAll('[data-test-view]').forEach(b=>b.classList.toggle('active',b.dataset.testView===view));
 };

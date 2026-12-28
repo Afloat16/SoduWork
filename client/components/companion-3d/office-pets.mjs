@@ -2,9 +2,10 @@
 import * as T from './vendor/three.module.min.mjs'
 import { batch, box, cord, joint, loft } from './tianqing/Body.mjs'
 import { makeHamsterHead } from './hamster-face.mjs'
-import { uniform, limb } from './office-pet-body.mjs'
+import { hamsterBody, limb } from './office-pet-body.mjs'
 import { oval, teal } from './office-pet-face.mjs'
 import { pointerPitch } from './tianqing/PetMotion.mjs'
+import { bentCoat, brushJoints, plush } from './plush-coat.mjs'
 
 const { sin, cos, max, abs } = Math
 const { damp, lerp } = T.MathUtils
@@ -49,7 +50,7 @@ export class Hamster {
     root.userData.compact=compact
     root.scale.setScalar(.002)
     const body=this.body=joint(root,0,0)
-    uniform(body)
+    const coat=hamsterBody(body)
     const {head,attachFace}=makeHamsterHead(body)
     this.head=head
     this.limbs=[-1,1].map(s=>limb(body,s))
@@ -57,8 +58,12 @@ export class Hamster {
     this.page=report(body)
     const material = new T.MeshStandardMaterial({vertexColors:true,roughness:.78,side:T.DoubleSide})
     batch(root,material)
-    for (const {arm} of this.limbs) {
-      arm.material=material
+    const fur=plush(material.clone())
+    const forelegs=bentCoat(material)
+    brushJoints(fur,coat)
+    for (const {arm,hip,hand} of this.limbs) {
+      arm.material=forelegs
+      brushJoints(fur,hip,hand)
       body.add(arm)
     }
     this.express=attachFace()
@@ -89,7 +94,7 @@ export class Hamster {
     const ease=fold*(.93+.07*breath)
     // Once seated, the hamster props a cheek on one paw. Let the paw
     // relax back into the lap on sleep or when following a wide gaze.
-    const cradle=sitPose*sitPose*(1-sleep)*(1-.46*abs(x))
+    const cradle=sitPose*sitPose*(1-sleep)*(1-.46*abs(x)-.12*max(0,y))
     const turn=-.18*fold-.35*work
     // Lower the pelvis first, shift weight and soften the shoulders as the
     // paws come to rest. The lower belly keeps contact with the floor.
@@ -97,9 +102,9 @@ export class Hamster {
       9-25*fold+46*lift+68*jump+ready*max(0,-step)*8,0)
     this.body.scale.set(1+.073*fold,1-.192*fold-.025*settle,1+.053*fold)
     this.body.rotation.y=turn+.08*x*(1-work)+.017*sin(t)*(1-work)
-    this.head.scale.set(1-.041*ease,1+.165*fold,1)
+    this.head.scale.set(1.02-.05*ease,1.02+.174*fold,.96)
     this.head.position.set(-6*ease-14*cradle,
-      691+4*breath-4*sleep+12*ease+work*2*type,37+9*fold+6*sleep)
+      581+4*breath-4*sleep+3*ease+work*2*type,26+8*fold+6*sleep)
     const follow = (1-work)*(1-sleep)
     this.head.rotation.set(damp(this.head.rotation.x,-.142*y-pointerPitch(lookY, follow, .085)+.265*sleep+.015*breath+.087*settle+.026*ease,11,dt),
       damp(this.head.rotation.y,.244*x+.13*follow*lookX+.024*sin(t*1.6)-.3*turn+.035*ease,10,dt),
@@ -114,44 +119,48 @@ export class Hamster {
     for(const {side,hand,leg,hip,bend} of this.limbs) {
       const left=side<0
       const greeting=left?smile:cheer
-      const salute=ready*(left?.5+.5*sin(t*3.1):0)*(1-smile)
+      const salute=ready*(left?.5+.5*sin(t*3.1):0)*(1-smile)*(1-lift)
       const sign=left?wave:0
       const liftHand=max(.76*lift,greeting)
       const raise=liftHand*(1-work)
       const beat=sin(t*13)*greeting
-      const shoulder=264
-      const shoulderY=311+3*breath
-      const baseX=shoulder+12+5*breath
-      const prop=left?cradle:0
-      const elbowX=lerp(shoulder,225,sitPose)+prop*24
-      const handX=lerp(baseX,left?59:75,sitPose)+prop*144
-      const handY=lerp(207,left?189:155,sitPose)+5*breath+prop*(321+6*breath)
+      const baseX=126+4*breath
+      const prop=left?cradle*(1-raise):0
+      const elbowX=lerp(214,193,sitPose)+prop*32
+      const handX=lerp(baseX,left?62:78,sitPose)+prop*148
+      const handY=lerp(205,left?180:159,sitPose)+5*breath+prop*(190+6*breath)
 
       const workElbow=234
       const workHeight=263+side*10*type
       const tipX=119+11*sin(6*t+side)
       const tipY=149+27*(1+side*type)
       const tipZ=327+11*cos(4*t+side)
+      // Turn the fingers up and wave from the wrist, keeping the elbow beside the bib.
+      const raisedX=lerp(223,203,cheer)+13*beat
+      const raisedY=lerp(357,338,cheer)-72*lift+12*beat
       bend(
-        side*lerp(elbowX+raise*(84+15*beat)+12*salute,workElbow,work),
-        lerp(shoulderY-33*sitPose+prop*40+138*raise+39*salute,workHeight,work),
-        lerp(91+70*sitPose+prop*43+33*raise+30*salute,183,work),
-        side*lerp(lerp(handX,333+35*beat,raise)+22*salute,tipX,work),
-        lerp(lerp(handY,573-84*lift+17*beat,raise)+118*salute,tipY,work),
-        lerp(lerp(88,236,sitPose)+prop*8+164*raise+107*salute,tipZ,work))
+        side*lerp(elbowX+raise*(14+6*beat)+12*salute,workElbow,work),
+        lerp(245+3*breath-25*sitPose+prop*48+39*raise+34*salute,workHeight,work),
+        lerp(168+12*sitPose+prop*33+28*raise+14*salute,183,work),
+        side*lerp(lerp(handX,raisedX,raise)+22*salute,tipX,work),
+        lerp(lerp(handY,raisedY,raise)+79*salute,tipY,work),
+        lerp(lerp(212,234,sitPose)+prop*48+35*raise+16*salute,tipZ,work))
+      // Rotate in the same direction as the cheek prop to avoid a full spin on wake.
       hand.rotation.set(lerp(-.34*sitPose,-.35,work), -side*.27*sitPose,
-        side*lerp(-.18-1.03*sitPose-1.75*prop+.48*raise+beat*.16,-.06,work))
+        side*lerp(-.96-.22*sitPose-1.75*prop-2.78*raise+beat*.24,-.06,work))
       hip.visible=sitPose>.01
       hip.scale.setScalar(max(.01,sitPose))
-      hip.position.set(side*176,107,100)
-      leg.position.set(side*(160+8*fold),39+25*fold,85+(left?128:142)*fold)
+      hip.position.set(side*149,107,94)
+      leg.position.set(side*(128+13*fold-30*work),39+25*fold+17*work,83+(left?128:142)*fold-12*work)
       leg.rotation.set(-.43*fold+.48*lift+ready*side*.22*step-.46*jump,side*(.37+.13*fold),side*.06)
       if(left) {
         this.page.visible=sign>.035
-        this.page.scale.setScalar(max(.001,sign))
+        this.page.scale.setScalar(max(.001,.86*sign))
         this.page.position.copy(hand.position)
-        this.page.position.y+=68
-        this.page.position.z+=42
+        // Anchor the back of the report to the palm as the paper unfolds.
+        this.page.position.x-=10*sign
+        this.page.position.y+=62*sign
+        this.page.position.z+=44+6*this.page.scale.z
         this.page.rotation.z=.22+.08*sin(t*4)
       }
     }

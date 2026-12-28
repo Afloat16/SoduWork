@@ -132,7 +132,7 @@ function matchesInput(file, input) {
 
 function fileChangeFor(file) {
       if (file?.archivedReadOnly || file?.versionId) return null;
-      if (!file || file.readSnapshot) return null;
+      if (!file || file.readSnapshot) return file?.readSnapshot?.change || null;
       if (file.change && typeof file.change === 'object') return file.change;
       const changes = ctx.WB.fileChanges && Array.isArray(ctx.WB.fileChanges.files) ? ctx.WB.fileChanges.files : [];
       return changes.find(change => ctx.links.workspaceFileTarget(change.path, [file],
@@ -211,12 +211,17 @@ function restoreFileView(tab) {
       saved.scroll.forEach(({ selector, top, left }) => {
         const node = ctx.WB.root?.querySelector(selector);
         if (node) { node.scrollTop = top; node.scrollLeft = left; }
+        else if (selector === '.ncw-diff-body') {
+          // The offline viewer loads asynchronously on the first comparison.
+          const diff = ctx.WB.root?.querySelector('sw-code-diff');
+          if (diff) diff.initialScroll = { top, left };
+        }
       });
       delete tab.identityView;
     }
 
 function canEditFile(file) {
-      if (!file && !ctx.WB?.historyPreview && !file.archivedReadOnly || file.readSnapshot || file.taskId || !(file.path || file.relative)) return false;
+      if (!file || ctx.WB?.historyPreview || file.archivedReadOnly || file.readSnapshot || file.taskId || !(file.path || file.relative)) return false;
       // Markdown preview can return only a prefix of a large file. Its source
       // remains readable, but must not overwrite the full document with that prefix.
       return !(ctx.WB.previewTooBig && ctx.WB.previewKey === previewKey(file) && ctx.previewKind(file) === 'markdown');
@@ -319,15 +324,16 @@ function diffTexts(file) {
     }
 
 function codeModeToolbar(tab, libraryButton) {
-      if (tab.file?.readSnapshot) return '<div class="ncw-code-modebar" data-read-snapshot>' +
-        '<span data-user-content>' + ctx.esc(tab.label) + '</span><span>读取时快照</span>' +
-        (tab.kind === 'image' ? '' : '<button type="button" data-wb-code-copy title="复制读取时快照">复制</button>') + '</div>';
       const change = fileChangeFor(tab.file);
       const diff = change ? '<button type="button" data-wb-code-view="diff" aria-pressed="' + (tab.view === 'diff') + '">' +
         '<span aria-hidden="true">↔</span><span>Diff</span></button>' : '';
+      const views = '<button type="button" data-wb-code-view="code" aria-pressed="' + (tab.view === 'code') + '">源码</button>' + diff;
+      if (tab.file?.readSnapshot) return '<div class="ncw-code-modebar" data-read-snapshot>' +
+        '<span data-user-content>' + ctx.esc(tab.label) + '</span>' + (change ? '<span>修改时快照</span>' + views : '<span>读取时快照</span>') +
+        (tab.kind === 'image' ? '' : '<button type="button" data-wb-code-copy title="复制快照">复制</button>') + '</div>';
       const draft = fileDraft(tab.file);
       return ctx.info.documentToolbar(tab, libraryButton, false, fileLocation(tab)) + '<div class="ncw-code-modebar" role="toolbar" aria-label="代码查看方式">' +
-        '<button type="button" data-wb-code-view="code" aria-pressed="' + (tab.view === 'code') + '">源码</button>' + diff +
+        views +
         '<button type="button" data-wb-code-copy title="复制当前文件">复制</button>' +
         '<button type="button" data-wb-code-save' + (draft && !draft.saved && !tab.saving ? '' : ' disabled') + (canEditFile(tab.file) ? '' : ' hidden') + ' title="保存到当前工作区">保存</button></div>';
     }
@@ -341,24 +347,14 @@ function diffBody(tab) {
       const data = diffTexts(tab.file);
       if (!data) return '<div class="ncw-diff-empty">这份文件还没有可比较的变更记录。</div>';
       if (data.unavailable) return '<div class="ncw-diff-empty">文件较大或为二进制文件，暂不生成文本 Diff。</div>';
-      const D = global.Diff;
-      const H = global.Diff2Html;
-      let body = '';
-      if (D && D.createTwoFilesPatch && H && H.html) {
-        const patch = D.createTwoFilesPatch(tab.label, tab.label, data.before, data.after, '', '', { context: 3 });
-        body = H.html(patch, { drawFileList: false, outputFormat: 'line-by-line', matching: 'lines', renderNothingWhenEmpty: false });
-      } else if (global.ChatTools?.diffHtml) body = global.ChatTools.diffHtml(data.before, data.after, tab.label);
-      else body = '<pre class="ncw-diff-raw">' + ctx.esc(data.after) + '</pre>';
-      const add = data.action === 'created' ? 1 : data.after.split('\n').length;
-      const del = data.action === 'deleted' ? 1 : data.before.split('\n').length;
-      return '<div class="ncw-diff-surface"><div class="ncw-diff-summary"><b>' + ctx.esc(tab.label) + '</b>' +
-        '<span class="ncw-change-badge">' + ctx.esc(data.action === 'created' ? '新增' : data.action === 'deleted' ? '删除' : '修改') + '</span>' +
-        '<span class="add">+' + add + '</span><span class="del">-' + del + '</span></div>' +
-        '<div class="ncw-diff-body">' + body + '</div></div>';
+      return '<div class="ncw-diff-surface">' +
+        global.ChatDiff.html(data.before, data.after, tab.label, data.action) + '</div>';
     }
 
 function tabBody(tab) {
       if (!tab) return '';
+      if (tab.kind === 'pending-output' && tab.pendingOutput?.failed)
+        return '<div class="ncw-empty" role="status">无法读取历史成果，请重新点击文件链接重试。</div>';
       if (tab.kind === 'pending-output') return !tab.replyRequest && ctx.context().outputsReady
         ? '<div class="ncw-empty" role="status">这条会话中没有可打开的对应文件</div>'
         : '<div class="ncw-loading" role="status"><span></span>正在准备预览…</div>';
@@ -550,7 +546,7 @@ function bindWorkbench(root, getContext) {
         if (hit.hasAttribute('data-wb-code-view')) {
           const tab = ctx.activeTab();
           const view = hit.dataset.wbCodeView;
-          if (!tab || tab.file?.readSnapshot || !hasSourceViews(tab)) return;
+          if (!tab || (tab.file?.readSnapshot && !tab.file.readSnapshot.change) || !hasSourceViews(tab)) return;
           if (view !== 'code' && view !== 'diff') return;
           tab.autoPreview = false;
           tab.view = view;

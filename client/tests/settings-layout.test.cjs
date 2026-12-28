@@ -13,10 +13,16 @@ test('settings styles load once after workspace chrome', () => {
 });
 test('settings cards share one column and keep the existing controls', () => {
   assert.doesNotMatch(html, /set-half|set-third/);
-  assert.match(css, /#settingsPanel > \.set-group\s*\{[^}]*width: min\(100%, var\(--settings-form-width\)\)/);
+  assert.match(css, /#settingsPanel \.set-body > \.set-group\s*\{[^}]*width: min\(100%, var\(--settings-form-width\)\)/);
+  const settings = html.slice(html.indexOf('id="settingsPanel"'), html.indexOf('id="companionsPanel"'));
   const appearance = html.slice(html.indexOf('id="skinBody"'), html.indexOf('id="skinCatalog"'));
-  assert.match(appearance, /id="scaleSeg"/);
-  assert.match(appearance, /id="fontSeg"/);
+  assert.match(settings, /id="scaleSeg"/);
+  assert.match(settings, /id="fontSeg"/);
+  assert.doesNotMatch(appearance, /id="scaleSeg"/);
+  assert.doesNotMatch(appearance, /id="fontSeg"/);
+  assert.match(html, /id="visualStyleSeg"/);
+  assert.match(html, /id="titlebarMotion"/);
+  assert.match(css, /#settingsPanel \.display-settings \{[^}]*border-color: var\(--settings-line\); background: var\(--settings-paper\);/);
   assert.equal(html.match(/role="switch"/g).length >= 3, true);
   assert.doesNotMatch(css, /nth-of-type/);
   for (const id of ['boxNameSave', 'workRootSave', 'fontSeg', 'scaleSeg', 'clientUpdateAction']) {

@@ -24,17 +24,14 @@
     cloudEnvironments: {environments: [], permissions: {canCreate: true}},
     listLibrary: {items: [], folders: [], total: 0},
     getLibraryStorageStatus: {local: {available: true}, minio: {configured: true, available: true}},
-    getTeamCapability: {canManage: true, teamModuleVisible: true, assigned: true, meId: 'fixture-user', meName: 'Fixture User'},
-    getTeam: {members: [], canManage: true, organizations: [], orgs: []},
-    getTeamTasks: {tasks: [], members: []},
-    getTeamInbox: {items: []},
+    getTeamCapability: {canManage: true, assigned: true, meId: 'fixture-user', meName: 'Fixture User'},
+    getTeamInbox: {items: [], members: []},
     getProjects: [], getTasks: [], listRepos: [], listTeammates: [],
     listSchedules: [], listScheduleTemplates: [], listScheduleRuns: [],
     mateMessages: {items: []},
     pluginAudienceCandidates: {users: [], teams: []},
     teamMates: [], myUsage: {days: 30, summary: {}, bySource: [], byAgent: [], trend: [], recent: [], quality: {}},
-    getWorkReports: {period: {label: 'Today', isCurrent: true}, capability: {canManage: true}, personal: {hasMaterial: false}, team: {}},
-    getConfig: {}, getAiDesks: {desks: [], tasks: []}, aiDesks: {desks: [], tasks: []},
+    getConfig: {},
   };
   global.fixtureData = rows;
   global.fixtureApiCall = async (key, ...args) => {
@@ -44,7 +41,7 @@
     if (key === 'getTasks') return plain(fixtureTasks);
     if (key === 'getTask') return plain(fixtureTasks.find(t => t.id === args[0]) || null);
     if (key in rows) return plain(rows[key]);
-    return {ok: true, items: [], skills: [], enabled: [], schedules: [], runs: [], agents: [], desks: []};
+    return {ok: true, items: [], skills: [], enabled: [], schedules: [], runs: [], agents: []};
   };
   global.fixtureInstallApi = () => {
     const clientAuthSnapshot = () => ({state: 'active', user: {id: 'fixture-user'}});

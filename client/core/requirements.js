@@ -199,7 +199,7 @@
     if (approvalActionable(task, context)) return true;
     if (task.canClaim === true) return true;
     if (stage(task) === 'delivered' || task.canViewExecution === false) return false;
-    if (canSubmitReview(task) || canResumeRework(task)) return true;
+    if (canCompleteReviewed(task) || canSubmitReview(task) || canResumeRework(task)) return true;
     if (task.needsMe === true) return true;
     if (!roles(task).some(role => ['executor', 'assignee'].includes(role))) return false;
     if (issueBlocked(task)) return true;
@@ -254,6 +254,7 @@
     if (task.canClaim === true) return {text: ['github', 'github_issue'].includes(String(task.repositoryIssue?.provider || task.origin || '').toLowerCase()) ?
       '当前团队成员可认领，认领后自动移到待开始，可安排执行' : '仓库成员可认领，认领后自动移到待开始，可安排执行',
       action: '查看并认领', icon: 'confirm', attention: true};
+    if (canCompleteReviewed(task)) return {text:'成果已验收，可以办结需求', action:'办结需求', icon:'complete'};
     const delivery = deliveryProgress(task, context);
     if (delivery?.blocked || (delivery && !pending && !canResumeRework(task) && !canSubmitReview(task)))
       return {text:delivery.guidance || delivery.reason || delivery.text, action:'查看详情', icon:delivery.blocked ? 'attention' : 'confirm', attention:delivery.blocked};
@@ -276,6 +277,7 @@
     }
     if (phase === 'reviewing') return { text: '已提交验收，等待验收人处理', action: '查看交付', icon: 'confirm' };
     if (canResumeRework(task)) return { text: '按验收意见继续修改', action: '继续修正', icon: 'edit', attention: true };
+    if (reviewedOfficeTurn(task)) return { text: '查看成果与验收记录', action: '查看详情', icon: 'confirm' };
     if (canSubmitReview(task)) return task.reviewSubmission?.ok === false
       ? {text:'请先确定验收人', action:'查看详情', icon:'attention', attention:true}
       : { text: '本轮执行已结束，可提交验收', action: '查看并提交', icon: 'confirm', attention: true };
@@ -307,8 +309,30 @@
     return Boolean(task && (typeof task[field] === 'boolean' ? task[field] : task.canEditRequirement === true));
   }
   function canManageMaterials(task) { return capability(task, 'canManageRequirementMaterials'); }
+  // The board list has no artifact version. Only the detail response can
+  // authorize completion, but the same accepted turn needs no second review.
+  function reviewedOfficeTurn(task) {
+    const routing = task?.workRouting, turn = routing?.conversationTurn;
+    // A subsequent manual turn can keep the prior review timestamp until
+    // submission. Honor the detail response's current submission capability.
+    return task?.reviewedAt && task.status === 'doing' && !task.actualEnd &&
+      !Object.hasOwn(task, 'reviewSubmission') && routing?.executionSubmissionMode !== 'manual' &&
+      routing?.outputContract?.kind === 'office-artifact' && !routing.reworkPending &&
+      turn?.executor === 'native' && turn.state === 'completed';
+  }
+  function canCompleteReviewed(task) {
+    return Boolean(task?.reviewedOfficeArtifactId && task.reviewedAt && task.status === 'doing' &&
+      task.canContinueExecution === true && task.canViewExecution !== false && !task.readOnly &&
+      stage(task) === 'delivering' && !task.maintenanceBlocked && !task.workRouting?.reworkPending &&
+      !executionActive(task));
+  }
+  function awaitsMerge(task) {
+    const kind = task.workRouting?.outputContract?.kind;
+    return Boolean(task.issueDeliveryAwaitingMerge || task.repoId || kind === 'repository-change' ||
+      (task.projectId && kind !== 'office-artifact'));
+  }
   function canSubmitReview(task) {
-    return Boolean(task && task.canSubmitReview === true && task.status === 'doing' &&
+    return Boolean(task && !reviewedOfficeTurn(task) && !canCompleteReviewed(task) && task.canSubmitReview === true && task.status === 'doing' &&
       stage(task) === 'delivering' && !issueBlocked(task) && !task.archivedAt && !task.maintenanceBlocked &&
       !executionActive(task));
   }
@@ -411,6 +435,6 @@
   }
   return { lanes, columns, priorities, sorts, defaults, viewSettings, kinds, scopes, scopeDescriptions, scopeOptions, normalizeScope, content, displayNote, stage, column,
     day, timeInfo, dateTimestamp, overdue, blocked, deliveryProgress, roles, approval, canReview, approvalActionable, waitingOn, actionable, inScope, isRequirement, select, owner, nextStep,
-    canEdit, canEditProject, canManageMaterials, canSubmitReview, canManageAutomation, canTriage, executing, maintenance,
+    canEdit, canEditProject, canManageMaterials, canCompleteReviewed, awaitsMerge, canSubmitReview, canManageAutomation, canTriage, executing, maintenance,
     canArchive, canDelete, canOpenConversation, executionConversationLabel, editPatch, stagePatch, resolveStageMove };
 });

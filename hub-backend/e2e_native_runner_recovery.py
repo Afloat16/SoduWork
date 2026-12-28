@@ -26,7 +26,7 @@ async def run(root):
     settings = config.Settings(_env_file=None,
         database_url="sqlite+aiosqlite:///" + (root / "fixture.db").as_posix(),
         auth_secret="isolated-native-runner-recovery-signing-key", cluster_redis_url="",
-        report_auto=False, repository_sync_interval_seconds=0)
+        repository_sync_interval_seconds=0)
     config.get_settings = lambda: settings
 
     from fastapi import FastAPI

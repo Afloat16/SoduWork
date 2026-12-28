@@ -433,6 +433,91 @@ test('opening a historical image by its ordinary ID avoids loading the entire ou
   assert.equal((await runtime.action(session, 'historical', artifactId, 'image-full', {})).ok, false);
 });
 
+test('inline thumbnails reuse only resized pixels after verifying the current file and scope', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-thumbnails-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'shot.png');
+  fs.writeFileSync(file, 'pixel-a');
+  let authorized = true, decodes = 0, opaque = true, width = 1920;
+  const session = { cwd, sessionId: 'first', historyArtifacts: {
+    authorize() { if (!authorized) throw Error('unauthorized'); },
+    findImage: artifactId => ({ artifactId, path: file }), verify: () => true,
+  } };
+  const nativeImage = { createFromBuffer(bytes) {
+    decodes++;
+    return {
+      isEmpty: () => false, getSize: () => ({ width, height: 1080 }),
+      resize(options) {
+        assert.equal(options.width, 720);
+        return { toBitmap: () => Buffer.from([1, 2, 3, opaque ? 255 : 0]),
+          toJPEG: () => Buffer.from('jpeg:' + bytes), toPNG: () => Buffer.from('png:' + bytes) };
+      },
+    };
+  } };
+  const read = (mode = 'image') => runtime.action(session, 'ref', 'shot', mode, { nativeImage });
+  const preview = await read();
+  assert.equal(preview.mimeType, 'image/jpeg');
+  assert.equal(Buffer.from(preview.data, 'base64').toString(), 'jpeg:pixel-a');
+  assert.deepEqual(await read(), preview);
+  assert.equal(Buffer.from((await read('image-full')).data, 'base64').toString(), 'pixel-a');
+  assert.equal(decodes, 1);
+  authorized = false;
+  await assert.rejects(read(), /unauthorized/);
+  authorized = true;
+  session.sessionId = 'second';
+  await read();
+  assert.equal(decodes, 2, 'another session cannot inherit a cached preview');
+  opaque = false;
+  fs.writeFileSync(file, 'pixel-b');
+  const changed = await read();
+  assert.equal(changed.mimeType, 'image/png');
+  assert.equal(Buffer.from(changed.data, 'base64').toString(), 'png:pixel-b');
+  width = 50000;
+  fs.writeFileSync(file, 'pixel-c');
+  assert.equal((await read()).ok, false, 'the pixel limit still applies');
+});
+
+test('a gallery drops bytes if the owner or file changes during an asynchronous read', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-gallery-read-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'shot.png');
+  fs.writeFileSync(file, 'before');
+  const session = { cwd, deliveryOwner: 'first', historyArtifacts: {
+    authorize() {}, findImage: artifactId => ({ artifactId, path: file }), verify: () => true,
+  } };
+  const open = fs.promises.open;
+  let change;
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    const fd = await open(...args);
+    if (args[0] === file) {
+      const read = fd.read.bind(fd);
+      fd.read = async (...args) => { const result = await read(...args); change(); return result; };
+    }
+    return fd;
+  });
+  const preview = () => runtime.action(session, 'ref', 'shot', 'image', {});
+  change = () => { session.deliveryOwner = 'second'; };
+  await assert.rejects(preview(), { code: 'ARTIFACT_SOURCE_CHANGED' });
+  change = () => fs.appendFileSync(file, 'new');
+  await assert.rejects(preview(), /成果文件已改变/);
+});
+
+test('inline animated images and small PNGs keep their original bytes', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-inline-media-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
+  const session = { cwd, historyArtifacts: {
+    authorize() {}, findImage: artifactId => ({ artifactId, path: path.join(cwd, artifactId) }), verify: () => true,
+  } };
+  const nativeImage = { createFromBuffer() { assert.fail('unnecessary main process decode'); } };
+  for (const [name, bytes] of [['one.gif', Buffer.from('GIF89a')], ['two.webp', Buffer.from('RIFF')], ['three.png', png]]) {
+    fs.writeFileSync(path.join(cwd, name), bytes);
+    const reply = await runtime.action(session, 'ref', name, 'image', { nativeImage });
+    assert.equal(reply.mimeType, 'image/' + name.split('.')[1]);
+    assert.deepEqual(Buffer.from(reply.data, 'base64'), bytes);
+  }
+});
+
 test('the image index still rejects unlisted, deleted and out-of-workspace files', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-image-boundary-'));
   try {
@@ -596,6 +681,54 @@ test('snapshot-only readers keep previously issued single links and exclude repl
   assert.equal((await group([ids[0]])).items[0].artifactId, ids[0]);
   assert.deepEqual((await group(ids.slice(1))).items.map(row => row.artifactId), ids.slice(1));
   await assert.rejects(group([ids[0], ids[1]]), /原件不可用/);
+});
+
+test('only a backup made inside the final delivery turn is folded into its card', async () => {
+  const receipt = { sessionId: 'chat', adapterId: 'pi' };
+  const page = { artifactId: 'art_site', relative: 'site.html', kind: 'website', primary: true, path: 'site.html' };
+  const draft = { ...page, versionId: 'a'.repeat(64), versionHash: '1'.repeat(64), at: 120,
+    historicalSource: receipt, historicalVersion: ['1', '1', '10', '140000000', '140000000'] };
+  const stamp = ['1', '2', '10', '210000000', '210000000'];
+  const final = { ...page, versionId: 'b'.repeat(64), versionHash: '2'.repeat(64), at: 180,
+    historicalSource: { ...receipt, completedTurn: true }, historicalVersion: stamp, currentStamps: [[], stamp] };
+  const user = { role: 'user', sentAt: 100 }, reply = { role: 'assistant', completedAt: 200 };
+  const state = { messages: [user, reply] };
+  const handle = { snapshot: () => state, historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  const reader = row => ({ authorize() {}, snapshot: () => ({ items: [row] }), verify: () => true });
+  const early = { turnId: 'pi-archive:early', reader: reader(draft) };
+  const last = { turnId: 'retry', userMessageIndex: 0, reader: reader(final) };
+  runtime.bindTurnArchives(handle, () => [last, early]);
+  const ids = async () => (await runtime.viewSnapshotAsync(handle)).items.map(file => file.versionId);
+  assert.deepEqual(await ids(), [final.versionId]);
+  const old = await runtime.resolveVersionGroup(handle, ['version:' + draft.versionId]);
+  assert.equal(old.items[0].versionHash, draft.versionHash);
+  draft.versionHash = final.versionHash;
+  assert.deepEqual(await ids(), [final.versionId], 'identical rewrite with a new mtime');
+  const both = [final.versionId, draft.versionId];
+  state.history = { truncated: true };
+  assert.deepEqual(await ids(), both);
+  delete state.history;
+  user.sentAt = 150;
+  assert.deepEqual(await ids(), both, 'previous turn with the same name and bytes');
+  user.sentAt = 100;
+  final.historicalSource.failedTurn = true;
+  assert.deepEqual(await ids(), both);
+  delete final.historicalSource.failedTurn;
+  final.historicalSource.adapterId = 'codex';
+  assert.deepEqual(await ids(), both, 'independent execution segment');
+  receipt.adapterId = 'codex';
+  early.turnId = 'legacy-archive:early';
+  assert.deepEqual(await ids(), [final.versionId]);
+  final.currentStamps = [['1', '4', '10', '180000000', '180000000'], ['1', '5', '10', '310000000', '310000000']];
+  assert.deepEqual(await ids(), [final.versionId], 'unchanged final copied into a new archive');
+  last.userMessageIndex = 2;
+  const previous = { role: 'assistant', completedAt: 90 };
+  state.messages.unshift({ role: 'user', sentAt: 50 }, previous);
+  assert.deepEqual(await ids(), [final.versionId], 'disjoint requests');
+  previous.completedAt = 150;
+  assert.deepEqual(await ids(), both, 'queued request overlaps the previous delivery');
+  delete previous.completedAt;
+  assert.deepEqual(await ids(), both, 'unknown end of previous request');
 });
 
 function frozenWireFixture(turnId, versionHash, authorize = () => {}) {

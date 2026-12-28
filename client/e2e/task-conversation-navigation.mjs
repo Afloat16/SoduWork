@@ -17,8 +17,8 @@ async function click(selector){
 async function shot(name){const s=await p.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(dir,name+'.png'),Buffer.from(s.data,'base64'));}
 async function sameChat(label){await p.waitFor(id=>WorkspaceHost.view==='create'&&NativeChat.sessionInfo().sessionId===id,chatId,30000);
   const state=await p.run(id=>({rows:document.querySelectorAll('.ws-chat[data-chat-id="'+id+'"]').length,
-    legacy:!!document.querySelector('#aiDeskPanel.show .dks-conversation'),ids:NativeChat.sessionInfo().taskIds}),chatId);
-  assert.equal(state.rows,1);assert.equal(state.legacy,false);assert.ok(state.ids.includes(taskId));checks.push(label);
+    ids:NativeChat.sessionInfo().taskIds}),chatId);
+  assert.equal(state.rows,1);assert.ok(state.ids.includes(taskId));checks.push(label);
 }
 async function openTaskJourney(){
  await click('.ws-nav-item[data-view="history"]');
@@ -28,7 +28,6 @@ async function openTaskJourney(){
   const scope=document.querySelector('[data-rq-scope="all"]');
   if(scope?.getClientRects().length)scope.click();
   else{const select=document.querySelector('#rqScope');select.value='all';select.dispatchEvent(new Event('change',{bubbles:true}));}
-  const kind=document.querySelector('#rqKind');kind.value='';kind.dispatchEvent(new Event('change',{bubbles:true}));
   const input=document.querySelector('#hbSearch');input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));
  },title);
  const selector='.rq-card[data-hbid="'+taskId+'"] [data-rq-open]';
@@ -38,8 +37,6 @@ async function openTaskJourney(){
  await click(selector);
  const actual=await p.waitFor(()=>{const root=document.querySelector('.rq-detail');return root?.querySelector('[name="title"]')?.value||root?.querySelector('h3[data-user-content]')?.textContent.trim();},null,30000);
  assert.equal(actual,title,'The requirement summary must match the chosen task');
- await click('.rq-detail [data-rq-journey]');
- await p.waitFor(()=>!document.querySelector('.rq-detail-backdrop'),null,10000);
 }
 try{
  fs.mkdirSync(dir,{recursive:true});await p.call('Page.reload',{ignoreCache:true});
@@ -47,13 +44,13 @@ try{
  assert.equal(await p.run(()=>NativeChat.isBusy()),false);
  await p.call('Emulation.setDeviceMetricsOverride',{width:1680,height:1050,deviceScaleFactor:1,mobile:false});
  const baseline=(await p.run(()=>soduWorkAPI.conversationSession.history())).chats.map(x=>x.id);
- assert.equal(await p.run(()=>!!document.querySelector('.ws-nav-item[data-view="aidesk"]')),false);
- await p.run(()=>WorkspaceHost.open('aidesk'));await click('[data-office-enter-task="'+taskId+'"]');
- await sameChat('AI workbench task card -> exact existing ordinary chat after source restart');await shot('navigation-01-workbench-chat');
  await openTaskJourney();
- await click('#aisGo');await sameChat('Requirement pool -> requirement summary -> task details -> existing conversation');
+ await click('.rq-detail [data-rq-chat]');await sameChat('Requirement pool -> task details -> existing conversation');
+ await shot('navigation-01-requirement-chat');
  await openTaskJourney();
- await click('#detailPanel [data-tfd-action="live"]');await sameChat('Task execution journey -> ordinary conversation, not legacy console');
+ await click('.rq-detail [data-rq-execution] summary');
+ await click('.rq-detail [data-tfd-open="ai-sessions"] summary');
+ await click('.rq-detail [data-tfd-action="live"]');await sameChat('Task execution journey -> existing conversation');
  await click('.ws-chat[data-chat-id="'+chatId+'"]');await sameChat('Left recent-chat entry is the same conversation, single click');
  await click('.ws-nav-item[data-view="history"]');await click('#hbApprovalInbox');
  await p.waitFor(()=>document.querySelector('#taskApprovalInbox:popover-open .task-confirmation-row'),null,20000);

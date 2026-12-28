@@ -170,9 +170,8 @@ function _schNormalizeLocalModelOptions(result) {
     const name = String(raw.name || raw.id || '').trim();
     if (!/^local:model-[a-f0-9]{32}$/.test(name) || seen.has(name)) return;
     seen.add(name);
-    const label = String(raw.label || raw.modelName || name).trim();
-    const provider = String(raw.providerName || '').trim();
-    out.push({ name, label: [label, provider, '本机'].filter(Boolean).join(' · '), localOnly: true });
+    const label = String(raw.label || '').trim() || String(raw.modelName || '').trim() || name;
+    out.push({ name, label, localOnly: true });
   });
   return out;
 }

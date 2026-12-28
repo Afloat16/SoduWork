@@ -7,11 +7,11 @@ if (typeof electron === 'string') {
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
   const child = require('node:child_process').spawnSync(electron, [__filename, ...process.argv.slice(2)], {
-    env, windowsHide: true, stdio: 'inherit', timeout: 45000,
+    env, stdio: 'inherit', timeout: 45000,
   });
   process.exit(child.status ?? 1);
 }
-const { app, BrowserWindow, ipcMain, screen, globalShortcut, Notification, powerMonitor, nativeImage } = electron;
+const { app, BrowserWindow, ipcMain, screen, Notification, powerMonitor, nativeImage } = electron;
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -104,9 +104,10 @@ app.whenReady().then(async () => {
   fs.copyFileSync(path.resolve(__dirname, '../preload.js'), path.join(root, 'preload.js'));
   fs.writeFileSync(path.join(root, 'index.html'), rendererHTML());
   controller = require('../main/desktop-overlay.cjs').create({ app, BrowserWindow, ipcMain, screen: fixtureScreen,
-    globalShortcut, Notification, powerMonitor, getRendererRoot: () => root,
+    globalShortcut: { register: () => true, unregister() {} }, Notification, powerMonitor, getRendererRoot: () => root,
     getIcon: () => nativeImage.createEmpty(), translate: value => value,
     getWorkWindows: () => [target, overlapWindow].filter(Boolean) });
+  controller.start();
   overlay = controller.createWindow();
   await new Promise(resolve => overlay.webContents.once('did-finish-load', resolve));
   const js = code => overlay.webContents.executeJavaScript(code);
@@ -136,6 +137,10 @@ app.whenReady().then(async () => {
   await delay(3300);
   const point = await js(`(()=>{const r=document.getElementById('edgeDock').getBoundingClientRect();
     return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  const rail = await js(`(()=>{const [a,b]=Array.from(document.querySelectorAll('#edgeDock .ed-view'),
+    el=>el.getBoundingClientRect());
+    return {x:a.x+a.width/2,button:a.y+a.height/2,gap:(a.bottom+b.top)/2,spacing:b.top-a.bottom}})()`);
+  assert.ok(rail.spacing >= 2, 'exercise a real gap between adjacent rail buttons');
   const ringPoint = await js(`(()=>{const r=document.querySelector('.ring-btn').getBoundingClientRect();
     return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
   assert.equal(await js('isPointInteractive(' + ringPoint.x + ',' + ringPoint.y + ')'), false,
@@ -166,8 +171,17 @@ app.whenReady().then(async () => {
     const onBlur = () => blurStates.push({ focusable: overlay.isFocusable(), visible: overlay.isVisible() });
     overlay.on('blur', onBlur);
     cursor = { x: bounds.x + 600, y: bounds.y + 300 };
-    target.show(); target.focus();
-    cursor = { x: bounds.x + point.x, y: bounds.y + point.y };
+    target.show();
+    await delay(80);
+    target.focus();
+    await until(() => {
+      report.handoff = { visible: target.isVisible(), minimized: target.isMinimized(), focused: target.isFocused(),
+        overlayFocused: overlay.isFocused(), overlayFocusable: overlay.isFocusable() };
+      return report.handoff.visible && report.handoff.focused && !report.handoff.overlayFocusable;
+    }, 'the work window receives keyboard focus before moving back to the rail');
+    // Continue sampling the center for paint stability. For hit-testing the
+    // exact controls have priority, while the space between them must yield.
+    cursor = { x: bounds.x + rail.x, y: bounds.y + rail.button };
     /* Use a deterministic visible work-window adapter for the first-click guard. Native
        focus is exercised by the composer window below, while this adapter avoids depending
        on the desktop session's window manager to keep a hidden fixture foregrounded. */
@@ -177,8 +191,12 @@ app.whenReady().then(async () => {
       isMinimized: () => false,
       getBounds: () => ({ x: cursor.x - 40, y: cursor.y - 40, width: 80, height: 80 }),
     };
+    await until(async () => !(await js('soduWorkAPI.getOverlayShape()')).awaitingShape &&
+      overlay.isFocusable(), 'exact rail button remains interactive above the work window');
+    assert.equal(target.isFocused(), true, 'a rail button hover preserves the focused editor');
+    cursor = { x: bounds.x + rail.x, y: bounds.y + rail.gap };
     await until(() => overlay.isFocusable() === false,
-      'overlapping work window takes the pet hit region');
+      'overlapping work window takes the gap between rail buttons');
     report.workWindowOverlapVerified = true;
     /* Continue the native region probe from a transparent gap; the overlap assertion above
        already verifies that the work window wins while the cursor is over the dock. */

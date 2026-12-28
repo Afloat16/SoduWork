@@ -20,18 +20,27 @@
         typeof item.name === 'string' && item.name.trim() && item.name.length <= 4000 &&
         ['allow_once', 'reject_once'].includes(item.kind)) &&
         new Set(request.options.map(item => item.optionId)).size === request.options.length ? request.options : [];
-      const button = (decision, label, optionId) => '<button type="button" class="nask-btn" data-ui-answer="permission"' +
+      const button = (decision, label, optionId, index) => '<button type="button" class="' +
+        (optionId === undefined ? 'sw-btn' : 'nask-btn') + '" data-ui-answer="permission"' +
+        (index < 9 ? ' aria-keyshortcuts="' + (index + 1) + '"' : '') +
         ' data-ui-value="' + decision + '" data-permission-request="' + esc(request.requestId) +
         '" data-permission-revision="' + Number(request.policyRevision) + '"' +
         (optionId === undefined ? '' : ' data-permission-option="' + esc(optionId) + '" data-user-content') + '>' + label + '</button>';
-      return '<section class="access-request access-question" role="dialog" aria-modal="true" aria-label="' + attribute('请选择') +
-        '" data-permission-ref="' + esc(options.ref || '') + '"><header class="access-head" aria-live="polite">' +
-        '<div><b>' + text('请选择') + '</b></div><span class="access-count" role="status"></span></header>' +
-        '<div class="access-body"><p class="access-target" data-user-content>' + esc(request.title || '') + '</p>' +
+      // ACP answers immediately with the selected opaque ID. Only offer
+      // choices supplied by the runtime, and keep cancellation separate.
+      const choice = (item, index) => button('answer',
+        '<span class="ask-option-key" aria-hidden="true">' + (index + 1) + '</span>' +
+        '<span class="ask-option-label" data-user-content>' + esc(item.name) + '</span>' +
+        '<span class="ask-option-arrow" aria-hidden="true">→</span>', item.optionId, index);
+      return '<section class="access-request access-question ask-panel" role="dialog" aria-modal="true" aria-label="' + attribute('请选择') +
+        '" data-permission-ref="' + esc(options.ref || '') + '"><div class="access-body">' +
+        '<span class="access-count ask-count" role="status" hidden></span>' +
+        '<div class="access-target" aria-live="polite">' +
+        (request.title ? '<span data-user-content>' + esc(request.title) + '</span>' : text('请选择')) + '</div>' +
         '<div class="nask-btns access-question-options" role="group" aria-label="' + attribute('请选择') + '">' +
-        (request.reviewable === false ? [] : choices).map(item => button('answer', esc(item.name), item.optionId)).join('') + '</div></div>' +
-        '<footer><div class="nask-btns">' + button('deny', text('取消')) +
-        '</div><p class="access-error" role="alert" hidden></p></footer></section>';
+        (request.reviewable === false ? [] : choices).map(choice).join('') + '</div></div>' +
+        '<footer><p class="access-error" role="alert" hidden></p><div class="ask-actions">' +
+        button('deny', text('取消')) + '</div></footer></section>';
     }
     const titles = { 'file.read': '允许读取文件？', 'file.write': '允许修改文件？', 'command.execute': '允许运行命令？', 'tool.execute': '允许使用此工具？' };
     const targetLabels = { 'file.read': '文件位置', 'file.write': '文件位置', 'command.execute': '将运行的命令' };
@@ -93,6 +102,34 @@
       (allowSession ? button('session', '本会话允许') : '') + '</div>' +
       '<p class="access-error" role="alert" hidden></p></footer></section>';
   }
+  function questionKey(event) {
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const panel = event.target.closest('.access-question');
+    if (!panel || panel.hidden || panel.dataset.answerPending === 'true') return;
+    const choices = [...panel.querySelectorAll('[data-ui-value="answer"]:enabled')];
+    const down = event.key === 'ArrowDown';
+    if ((down || event.key === 'ArrowUp') && choices.length) {
+      event.preventDefault();
+      const i = choices.indexOf(event.target);
+      const index = i < 0 ? (down ? 0 : choices.length - 1) : (i + (down ? 1 : -1) + choices.length) % choices.length;
+      choices[index].parentNode.dataset.keyboard = '';
+      choices.forEach((button, n) => { button.tabIndex = n === index ? 0 : -1; });
+      choices[index].focus();
+      return;
+    }
+    const button = event.key === 'Escape' ? panel.querySelector('[data-ui-value="deny"]:enabled')
+      : /^[1-9]$/.test(event.key) && choices[Number(event.key) - 1];
+    if (!button) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) button.click();
+  }
+  function localizeCount(count) {
+    const extra = Number(count.dataset.count);
+    count.title = global.SoduWorkI18n?.t?.('还有 {count} 项待确认', undefined, { count: extra }) || '还有 ' + extra + ' 项待确认';
+    count.setAttribute('aria-label', count.title);
+  }
   function sync(el, ref, snapshot, escape, onAnswer) {
     if (!el) return;
     const requests = Array.isArray(snapshot?.pendingPermissions) ? snapshot.pendingPermissions
@@ -120,20 +157,35 @@
         if (!layer.isConnected) return;
         const r = composer.getBoundingClientRect(), d = dock.getBoundingClientRect();
         const top = Math.max(8, el.getBoundingClientRect().top + 8);
-        const width = Math.max(0, Math.min(r.width - 16, global.innerWidth - 24));
+        const question = layer.querySelector('.access-question');
+        const gap = question ? 32 : 10;
+        const width = Math.max(0, Math.min(question ? r.width : r.width - 16, global.innerWidth - 24));
         const left = Math.max(12, Math.min(r.left + (r.width - width) / 2, global.innerWidth - width - 12));
         layer.style.width = width + 'px';
         layer.style.left = (left - d.left) + 'px';
         layer.style.right = 'auto';
-        layer.style.bottom = (d.bottom - r.top + 10) + 'px';
-        layer.style.maxHeight = Math.max(40, Math.min(440, r.top - top - 10)) + 'px';
+        layer.style.bottom = (d.bottom - r.top + gap) + 'px';
+        layer.style.maxHeight = Math.max(40, Math.min(440, r.top - top - gap)) + 'px';
       };
       state = { layer, dock, life, position, key: '', onAnswer, inertBefore: new Map(), guard: null };
+      layer.addEventListener('keydown', questionKey, { signal: life.signal });
+      layer.addEventListener('pointermove', event => {
+        const group = event.target.closest('.access-question-options');
+        if (group) delete group.dataset.keyboard;
+      }, { signal: life.signal });
       layer.addEventListener('click', event => {
         const button = event.target.closest('[data-ui-answer="permission"]');
         if (button && !button.disabled) { event.stopPropagation(); state.onAnswer?.(button); }
       }, { signal: life.signal });
       global.addEventListener('resize', position, { signal: life.signal });
+      global.addEventListener('soduwork-locale-change', () => {
+        const question = layer.querySelector('.access-question');
+        if (!question) return;
+        const label = global.SoduWorkI18n?.t?.('请选择') || '请选择';
+        question.setAttribute('aria-label', label);
+        question.querySelector('.access-question-options').setAttribute('aria-label', label);
+        localizeCount(question.querySelector('.access-count'));
+      }, { signal: life.signal });
       if (global.ResizeObserver) {
         state.observer = new ResizeObserver(position); state.observer.observe(composer); state.observer.observe(dock);
       }
@@ -147,7 +199,7 @@
     // cleared by the authoritative snapshot.
     const focusables = () => [...state.layer.querySelectorAll(
       'button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex]:not([tabindex="-1"])'
-    )].filter(node => node.checkVisibility?.() !== false && !node.closest('[hidden]'));
+    )].filter(node => node.tabIndex !== -1 && node.checkVisibility?.() !== false && !node.closest('[hidden]'));
     const focusDialog = () => {
       const active = document.activeElement;
       if (state.layer.contains(active)) return;
@@ -212,9 +264,8 @@
     count.hidden = extra <= 0;
     if (count.dataset.count !== String(extra)) {
       count.textContent = '+' + extra;
-      count.title = '还有 ' + extra + ' 项待确认';
-      count.setAttribute('aria-label', count.title);
       count.dataset.count = String(extra);
+      localizeCount(count);
     }
     state.position();
   }
@@ -248,6 +299,8 @@
     if (response.decision === 'answer') response.optionId = button.dataset.permissionOption;
     const buttons = [...card.querySelectorAll('[data-ui-answer]')];
     const error = card.querySelector('.access-error');
+    const question = card.classList?.contains('access-question');
+    const failed = question ? '提交回答失败，请重试' : '权限确认失败，请重试';
     const timeout = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : ANSWER_TIMEOUT_MS;
     card.dataset.answerPending = 'true'; card.setAttribute('aria-busy', 'true');
     buttons.forEach(item => { item.disabled = true; }); if (error) error.hidden = true;
@@ -259,13 +312,14 @@
       if (accepted) card.hidden = true;
       else if (error && !result?.cancelled && !result?.canceled) {
         error.hidden = false;
-        const message = result?.ok ? '新权限将在下一轮生效。' : result?.reason || '权限确认失败，请重试';
+        const message = result?.ok && !question ? '新权限将在下一轮生效。' : result?.reason || failed;
         error.textContent = global.SoduWorkI18n?.t?.(message) || message;
         error.classList.toggle('access-feedback', result?.ok === true);
       }
-      return result || { ok: false, reason: '权限确认失败，请重试' };
+      return result || { ok: false, reason: failed };
     } catch (failure) {
-      const message = failure?.code === 'APPROVAL_TIMEOUT' ? '权限确认超时，请重试' : '权限确认失败，请重试';
+      const message = failure?.code === 'APPROVAL_TIMEOUT'
+        ? (question ? '提交回答超时，请重试' : '权限确认超时，请重试') : failed;
       if (error) {
         error.hidden = false; error.classList.toggle('access-feedback', false);
         error.textContent = global.SoduWorkI18n?.t?.(message) || message;
@@ -275,6 +329,7 @@
       if (!accepted && card.isConnected) {
         card.dataset.answerPending = 'false'; card.setAttribute('aria-busy', 'false');
         buttons.forEach(item => { item.disabled = false; });
+        if (question && !card.contains?.(document.activeElement)) button.focus?.({ preventScroll: true });
       }
     }
   }

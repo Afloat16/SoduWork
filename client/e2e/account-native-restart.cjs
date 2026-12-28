@@ -74,6 +74,9 @@ async function child(stage, root, endpoint) {
       },
     },
     _cloudHandoff: { observe() {} },
+    firstTurnTitle: require('../main/conversation/first-turn-title').create({
+      app, identityOf: async () => actor, isCurrent: handle => bridge.get(handle.ref) === handle,
+    }),
     memories: { context: async () => ({}),
       async attach(handle, auth, _memory, _warnings, options) {
         const memory = require('../main/conversation/session-memory');

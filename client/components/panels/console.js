@@ -137,8 +137,7 @@ function closeConsole() {
 }
 
 function _conTaskTitle() {
-  const t = (_deskData.tasks || []).find(x => x.id === _con.tid) ||
-    (typeof tasks !== 'undefined' ? tasks.find(x => x.id === _con.tid) : null);
+  const t = typeof tasks !== 'undefined' ? tasks.find(x => x.id === _con.tid) : null;
   return (t && t.title) || (_con.cur && _con.cur.title) || '';
 }
 

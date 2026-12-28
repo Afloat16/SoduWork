@@ -95,12 +95,12 @@ function collect(dir, since, depth, out, changed, root = dir, verifyBefore = sin
   return out;
 }
 
-async function collectAsync(dir, since, depth, out, changed, root = dir, verifyBefore = since) {
+async function collectAsync(dir, since, depth, out, changed, root = dir, verifyBefore = since, include) {
   if (depth > MAX_DEPTH || out.length >= SCAN_CAP) return out;
   let entries;
   try { entries = await fileIO(() => fs.promises.readdir(dir, { withFileTypes: true })); }
   catch (_) { return out; }
-  const files = entries.filter(ent => ent.isFile() && !_skip(ent.name));
+  const files = entries.filter(ent => ent.isFile() && !_skip(ent.name) && (!include || include(ent.name)));
   for (let offset = 0; offset < files.length && out.length < SCAN_CAP; offset += IO_LIMIT) {
     const batch = await Promise.all(files.slice(offset, offset + IO_LIMIT).map(async ent => {
       const full = path.join(dir, ent.name);
@@ -124,7 +124,7 @@ async function collectAsync(dir, since, depth, out, changed, root = dir, verifyB
   for (const ent of entries) {
     if (out.length >= SCAN_CAP) break;
     if (!ent.isDirectory() || _skip(ent.name) || SKIP_DIRS.has(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
-    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root, verifyBefore);
+    await collectAsync(path.join(dir, ent.name), since, depth + 1, out, changed, root, verifyBefore, include);
   }
   return out;
 }
@@ -293,4 +293,9 @@ function navigation(cwd, raw) {
   return { kind: 'blocked' };
 }
 
-module.exports = { captureSnapshot: read => taskCapture.run(true, read), fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, withVerifiedJournal, inside, navigation, _collect: collect };
+// A resumed workspace can have more old files than the display limit.
+function appPagesSince(cwd, since) {
+  return collectAsync(cwd, since, 0, [], undefined, cwd, since, name => /\.html?$/i.test(name));
+}
+
+module.exports = { appPagesSince, captureSnapshot: read => taskCapture.run(true, read), fileIO, inventoryAsync: (cwd, since) => collectAsync(cwd, since, 0, []), list, scan, scanAsync, withVerifiedJournal, inside, navigation, _collect: collect };

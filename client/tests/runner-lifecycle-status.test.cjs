@@ -55,6 +55,7 @@ async function fixture(t, options = {}) {
     setTimeout: fn => { timers.push(fn); return fn; }, clearTimeout() {},
     require(name) {
       if (name === './runner-process-lifecycle.cjs') return { supervise: () => ({ stop: async () => {} }) };
+      if (name === 'fs' && options.io) return { ...fs, ...options.io };
       if (name === 'fs' && options.missingPython) return { ...fs,
         existsSync: file => /[\\/]\.venv[\\/](?:Scripts[\\/]python\.exe|bin[\\/]python)$/.test(file)
           ? false : fs.existsSync(file) };
@@ -330,6 +331,74 @@ test('unchanged secure identity and configuration keep the current Runner', asyn
   assert.equal(f.status().connected, false);
   assert.equal(f.status().error, authError);
   assert.equal(f.timers.length, 0);
+});
+
+test('stable Runner heartbeats validate once without writing, replacing or restarting', async t => {
+  const io = { readFileSync: t.mock.fn(fs.readFileSync), writeFileSync: t.mock.fn(fs.writeFileSync),
+    renameSync: t.mock.fn(fs.renameSync), openSync: t.mock.fn(fs.openSync) };
+  const f = await fixture(t, { io });
+  assert.equal(io.writeFileSync.mock.callCount(), 1);
+  for (const fn of Object.values(io)) fn.mock.resetCalls();
+  for (let i = 0; i < 20; i++) assert.equal((await f.configure()).ok, true);
+  assert.equal(io.readFileSync.mock.callCount(), 20, 'check the current file on each sync');
+  assert.equal(io.openSync.mock.callCount(), 0, 'no extra file opens');
+  assert.equal(io.writeFileSync.mock.callCount(), 0);
+  assert.equal(io.renameSync.mock.callCount(), 0);
+  assert.equal(f.children.length, 1);
+  f.setSecret('');
+  assert.equal((await f.configure()).ok, false, 'a matching public configuration cannot bypass validation');
+  f.setSecret('fixture-rotated-secret');
+  assert.equal((await f.configure()).ok, true);
+  assert.equal(f.children.length, 2);
+  assert.equal(io.writeFileSync.mock.callCount(), 0, 'rotating a private key does not rewrite public settings');
+});
+
+test('Runner heartbeats repair missing, corrupt and legacy files even when memory is current', async t => {
+  const io = { writeFileSync: t.mock.fn(fs.writeFileSync) };
+  const f = await fixture(t, { io });
+  const file = path.join(f.root, 'runner', 'config.json'), expected = f.configText();
+  const saved = JSON.parse(expected);
+  for (const broken of [null, '{', JSON.stringify({ ...saved, secret: 'obsolete' }),
+    JSON.stringify({ ...saved, capabilityGrantVersion: 1, capabilityGrants: [...saved.capabilityGrants, 'office'] })]) {
+    if (broken === null) fs.unlinkSync(file);
+    else fs.writeFileSync(file, broken);
+    io.writeFileSync.mock.resetCalls();
+    assert.equal((await f.configure()).ok, true);
+    assert.equal(f.configText(), expected);
+    assert.equal((await f.configure()).ok, true);
+    assert.equal(io.writeFileSync.mock.callCount(), 1, 'repair only once');
+  }
+  assert.equal(f.children.length, 1);
+});
+
+test('a matching Runner file is replaced if shared or too permissive', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.root, 'runner', 'config.json'), expected = f.configText();
+  fs.linkSync(file, file + '.shared');
+  assert.equal((await f.configure()).ok, true);
+  assert.equal(fs.statSync(file).nlink, 1);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(file, 0o644);
+    assert.equal((await f.configure()).ok, true);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+  assert.equal(f.configText(), expected);
+  assert.equal(f.children.length, 1);
+});
+
+test('Runner config copy fallback repairs a shared file without writing through the link', async t => {
+  const io = { renameSync: () => { throw Object.assign(new Error('fixture'), { code: 'EXDEV' }); },
+    copyFileSync: t.mock.fn(fs.copyFileSync) };
+  const f = await fixture(t, { io });
+  const file = path.join(f.root, 'runner', 'config.json'), expected = f.configText();
+  fs.linkSync(file, file + '.shared');
+  fs.writeFileSync(file, '{');
+  assert.equal((await f.configure()).ok, true);
+  assert.equal((await f.configure()).ok, true);
+  assert.equal(f.configText(), expected);
+  assert.equal(fs.readFileSync(file + '.shared', 'utf8'), '{');
+  assert.equal(io.copyFileSync.mock.callCount(), 2, 'initial write and one repair');
+  assert.equal(fs.readdirSync(path.dirname(file)).some(name => name.includes('.next')), false);
 });
 
 test('startup from existing public configuration tracks the launched secure identity', async t => {

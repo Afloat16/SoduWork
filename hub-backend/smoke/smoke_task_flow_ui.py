@@ -31,9 +31,7 @@ details = read(CLIENT / "components/panels/task-trace-execution-details.js")
 execution_details = read(CLIENT / "components/panels/task-trace-execution-details.js")
 trace_css = read(CLIENT / "components/panels/task-trace-view.css")
 requirement = read(CLIENT / "components/requirements/requirements-detail.js")
-desk = read(CLIENT / "components/panels/panels-desk.js")
 detail = read(CLIENT / "components/panels/panels-detail.js")
-office = read(CLIENT / "components/panels/panels-aidesk-office.js")
 approvals = read(CLIENT / "components/panels/task-trace-approval.js")
 approval_inbox = read(CLIENT / "components/panels/task-approval-inbox.js")
 chat = read(CLIENT / "components/panels/panels-chat.js") + read(CLIENT / "components/panels/chat-message-renderer.js")
@@ -48,7 +46,6 @@ task_api = read(ROOT / "hub-backend/app/api/tasks.py")
 task_dispatch = read(ROOT / "hub-backend/app/services/task_dispatch.py")
 trace_api = read(ROOT / "hub-backend/app/api/trace.py")
 rework_service = read(ROOT / "hub-backend/app/services/task_rework.py")
-aidesk_service = read(ROOT / "hub-backend/app/services/aidesk_view.py")
 
 chk("统一组件暴露任务执行链路接口，并保留旧名兼容",
     "window.TaskExecutionJourney = api" in trace and "window.TaskFlowDetail = api" in trace
@@ -62,19 +59,9 @@ chk("需求详情按执行权限展开共享证据，折叠时释放订阅；决
          in re.sub(r"\s+", "", requirement))
     and "!opts.suppressRetry && card.canRetry" in trace
     and "TaskExecutionJourney?.unmount(journey)" in requirement)
-chk("AI 办公区进入统一任务会话，不再另造半屏详情",
-    "openTaskConversation(focusTaskId" in desk
-    and "openTaskConversation(b.getAttribute('data-office-enter-task')" in office
-    and "TaskExecutionJourney.mount" not in desk)
-chk("AI 办公区摘要直接消费服务端阶段，完整进度由统一链路呈现",
-    "const phase = String((t || {}).phase || 'running')" in office
-    and "const phase = _dkOfficePhase(t)" in office
-    and "flow.waitingOn" in office and "flow.error || t.lastAction" in office
-    and "execution_contract.run_progress(projection)" in aidesk_service
-    and "execution_contract.workflow_office_phase(" in aidesk_service
-    and "execution_contract.direct_office_phase(" in aidesk_service
-    and "def _flow_phase(" not in aidesk_service
-    and "def _direct_phase(" not in aidesk_service)
+chk("实时任务进入统一任务会话",
+    "if (action === 'live')" in trace
+    and "openTaskConversation(taskId, '', {source: 'task-live', navigation: true})" in trace)
 chk("审批在原对话内呈现，复用统一审批和证据组件",
     "ChatAcceptanceResults.create(ctx" in chat
     and "TaskTraceApproval.html(entry.trace.approvals" in acceptance_results
@@ -151,10 +138,8 @@ chk("旧任务详情和重复历史会话入口已移除",
     all(not (CLIENT / ("components/panels/" + name)).exists() for name in
         ("panels-thread.js", "panels-journey.js", "task-detail-support.js"))
     and 'data-rq-chat' in requirement and "source: 'requirement', navigation: true" in requirement)
-chk("全链路携带审批定位，AI 办公区进入承载审批的原任务会话",
-    "openApprovalsEntry(approvalFocus(trace, taskId))" in trace
-    and "openTaskConversation(b.getAttribute('data-office-enter-task'), '', {source:'ai-workbench',navigation:true})" in office
-    and "openTaskConversation(focusTaskId, '', {source: 'task-live', navigation: true})" in desk)
+chk("全链路携带审批定位",
+    "openApprovalsEntry(approvalFocus(trace, taskId))" in trace)
 chk("待确认入口定位需求验收卡，跨设备无需本机会话存档",
     "const taskId = String(row.dataset.confirmationTask || '')" in approval_inbox
     and "global.RequirementsDetail.open(taskId)" in approval_inbox

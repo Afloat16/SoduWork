@@ -61,6 +61,40 @@ test('Runner waits through pending enrollment and starts automatically on first 
   assert.equal(f.calls.filter(call => call === 'runner').length, 1);
 });
 
+test('sidebar polls only read the enterprise catalog for a configured app placement', async () => {
+  const f = fixture(), win = f.context.window;
+  let items = [], catalogs = 0;
+  win.addEventListener = () => {};
+  f.context.document = { hidden: false, getElementById: () => null };
+  win.SoduWorkAPI = {
+    sidebarRecommendations: async () => ({ items }),
+    pluginCatalog: async () => { catalogs++; return { items: [] }; }
+  };
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/workspace/workspace-apps.js'), 'utf8'), f.context);
+  for (let i = 0; i < 5; i++) await win.WorkspaceSidebarApps.refresh();
+  assert.equal(catalogs, 0);
+  items = [{ surface: 'sidebar', kind: 'app', targetId: 'fixture' }];
+  await win.WorkspaceSidebarApps.refresh();
+  assert.equal(catalogs, 1);
+});
+
+test('parallel task readers share one live request, then refresh and recover from errors', async () => {
+  const f = fixture();
+  await f.api.registerClient();
+  let count = 0;
+  f.context.fetch = async () => {
+    const id = ++count;
+    if (id === 2) throw Error('offline');
+    return { ok: true, status: 200, text: async () => JSON.stringify([{ id }]) };
+  };
+  const [one, two] = await Promise.all([f.api.getTasksSnapshot(), f.api.getTasksSnapshot()]);
+  assert.equal(count, 1);
+  one.items[0].id = 99;
+  assert.equal(two.items[0].id, 1);
+  assert.equal((await f.api.getTasksSnapshot()).online, false);
+  assert.equal((await f.api.getTasksSnapshot()).items[0].id, 3);
+});
+
 test('pending sidebar readers share one bootstrap, stop all business HTTP, and resume once after login', async () => {
   const f = fixture(), listeners = new Map(), intervals = new Map(); let nextInterval = 0, bootstraps = 0;
   const win = f.context.window;
@@ -79,19 +113,19 @@ test('pending sidebar readers share one bootstrap, stop all business HTTP, and r
   assert.equal(bootstraps, 1); assert.equal(f.requests.length, 0); assert.equal(intervals.size, 0);
   const before = f.api.online;
   await assert.rejects(f.api.im.create({}), { code: 'CLIENT_AUTH_REQUIRED' });
-  await assert.rejects(f.api.setTeamTaskStatus('task-1', 'done'), { code: 'CLIENT_AUTH_REQUIRED' });
+  await assert.rejects(f.api.assignInboxTask('task-1', 'member-1'), { code: 'CLIENT_AUTH_REQUIRED' });
   assert.equal(f.api.online, before, 'local admission failure is not a Hub outage');
   await f.api.clientAuthPolicy(); assert.equal(f.requests.length, 1, 'public login policy remains accessible');
   await f.api.clientLogin({ account: 'fixture-bob' }); await flush();
-  assert.equal(f.requests.length, 3, 'one sidebar read and one catalog read after login');
+  assert.equal(f.requests.length, 2, 'one sidebar read and no catalog for empty recommendations');
   assert.equal(intervals.size, 1);
   f.bridge.deviceAuthBootstrap = async () => identity('bob');
   for (let i = 0; i < 10; i++) await f.api.registerClient();
-  await flush(); assert.equal(f.requests.length, 3, 'session refresh cannot feed back into sidebar reads');
+  await flush(); assert.equal(f.requests.length, 2, 'session refresh cannot feed back into sidebar reads');
   await f.api.clientLogout(); await flush();
   assert.equal(intervals.size, 0);
   await assert.rejects(f.api.myModels(), { code: 'CLIENT_AUTH_REQUIRED' });
-  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests.length, 2);
 });
 
 test('logout aborts an in-flight protected request and rejects its stale response without an offline event', async () => {

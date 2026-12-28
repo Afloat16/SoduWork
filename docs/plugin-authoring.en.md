@@ -28,11 +28,21 @@ The management UI handles candidate import, quarantine, evaluation, review, publ
 
 An author may explicitly upload a personal plugin for all organization members or selected members. Hub repeats preflight and creates an immutable candidate in quarantine. Uploading does not alter the personal copy. First publication from a client signs the package with an Ed25519 key held in system secure storage. A candidate public key may verify that package without becoming trusted. Administrators must compare Key ID and SHA-256 fingerprints, register the publisher explicitly, then independently review and enable the version.
 
+### Publisher identity and version checks
+
+The Hub account identifies the publisher of a personal submission. Each desktop installation uses a separate signing key for that account and Hub. A reviewer registers the verified key for the submitting account in the source plugin's trust scope. Revoking one registration leaves other keys and already approved versions intact. Migration `0105_plugin_publisher_owner` keeps existing registrations unassigned. The administrator who registered a historical key may differ from its owner.
+
+Use `GET /api/v1/plugins/publisher-identity` with the authenticated device session. For updates, supply `sourcePluginId`. The Hub checks edit permission and returns the account's key IDs, fingerprints, registration states and current editable version. Private keys stay on the device. The profile reports `cloudSigning: false`. A mobile client connected to a desktop can use that desktop's signing flow. A cloud service would require separate authorization before it could sign. A login alone does not authorize cloud signing.
+
+When updating an existing plugin or app, keep the `versionId` returned with the editable draft. Send it as `baseVersionId` alongside the draft when preparing a signature and submitting for review, or in the upload metadata for shared media. If the source changes, the Hub returns HTTP 409. Reload the source and reconcile edits before signing again. Older clients can omit the field. The stored package supplies the published source and resources. Unsaved work and local app data stay on the originating device.
+
 My submissions retains each submitted version and its review history when a newer version is submitted. Each record opens that exact version, including its earlier review decisions and feedback. Unpublishing a listed plugin sends an in-app notice to its publishers and accounts with an active installation. Revoking a version notifies its publishers and accounts with that version installed. Notices are saved with the change and remain available after reconnecting; retrying an unchanged operation does not send another notice. Plugin notices follow the recipient's account and company scope.
 
 - Personal identity is `local:<uuid>`, stored in the current client profile.
 - Package definitions contain no passwords, tokens, private keys, or API keys. Organization credentials use Secret References.
-- Version audiences are immutable and restricted to active accounts in the organization. Runtime checks repeat visibility validation.
+- In the Hub, **Use and edit permissions** applies to plugins and apps. Set each permission separately. Company access includes active members across departments in the same company. Selecting people grants access by account, even after an internal transfer. Selecting a team includes its current members and descendant departments.
+- Inherit uses the published version's audience for use and the original author and plugin administrators for editing. Denial removes the corresponding member permission. Administrators retain their management scope. A grant to edit does not grant permission to use the app or run project workflows. Submitted changes still require review.
+- Saved rules apply to existing installations on the next permission check. Use the department path to distinguish people or teams with the same name. Moving to a different company or deactivating an account ends employee access.
 - Discoverability, personal installation, and organization execution binding are separate decisions.
 - Organization installation state follows the user's account across clients and pins the accepted version. A new version needs explicit upgrade acceptance.
 - Personal disabling/deletion does not remove a published version. Tasks and organization automations remain governed by bindings.

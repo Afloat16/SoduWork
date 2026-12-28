@@ -14,13 +14,12 @@ const checks = [];
 const fixtureIds = ['normal', 'task', 'running', 'waiting', 'failed'].map(x => 'sidebar-layout-' + x);
 const geometry = async () => page.run(() => [...document.querySelectorAll('.ws-chat')].map(b => {
   const title = b.querySelector('.ws-chat-title');
-  const agent = b.querySelector('.ws-chat-runtime');
   const rect = b.getBoundingClientRect();
-  const tr = title.getBoundingClientRect(), ar = agent.getBoundingClientRect();
+  const tr = title.getBoundingClientRect();
   return { id: b.dataset.chatId, task: b.dataset.taskSession,
-    left: tr.left - rect.left, right: rect.right - ar.right, gap: ar.left - tr.right,
+    left: tr.left - rect.left, right: rect.right - tr.right,
     width: tr.width, height: rect.height, font: getComputedStyle(title).fontSize,
-    agentFont: getComputedStyle(agent).fontSize,
+    icons: b.querySelectorAll('[data-agent-brand]').length,
     dot: getComputedStyle(b.querySelector('.st-chat')).display,
     actions: getComputedStyle(b.parentElement.querySelector('.ws-chat-actions')).opacity,
     x: rect.x, y: rect.y, rowWidth: rect.width };
@@ -44,9 +43,9 @@ try {
   await page.run(() => document.documentElement.style.setProperty('--ws-side-w', '280px'));
   await move(600, 100);
   const initial = await geometry();
-  assert.ok(initial.every(r => r.font === '14px' && r.agentFont === '13px'));
+  assert.ok(initial.every(r => parseFloat(r.font) >= 13 && r.icons === 0));
   assert.equal(await page.run(() => document.querySelectorAll('.ws-chat-task').length), 0);
-  checks.push('Actual history: title 14px, Agent 13px, no collaboration icons');
+  checks.push('Actual history uses readable titles without runtime or collaboration icons');
   await screenshot('01-recent-chats');
 
   // Actual single-click navigation: no message is sent and no history is deleted.
@@ -83,13 +82,13 @@ try {
   assert.equal(ordinary.dot, 'none');
   assert.equal(task.dot, 'none');
   assert.ok(wide.slice().filter(r => fixtureIds.slice(2).includes(r.id)).every(r => r.dot === 'block'));
-  assert.ok(wide.every(r => r.height === 38 && r.right <= 11 && Math.abs(r.gap - 8) < .01), JSON.stringify(wide));
+  assert.ok(wide.every(r => r.height === 32 && r.right <= 11 && r.icons === 0), JSON.stringify(wide));
   assert.ok(ordinary.left <= 11 && ordinary.width > 210);
-  checks.push('Ordinary/task alignment, live status indicators, compact gaps and fixed row height');
+  checks.push('Ordinary/task alignment, live status indicators, full title width and fixed row height');
   await screenshot('02-conversation-states');
 
   const order = await page.run(() => [...document.querySelectorAll('.ws-chat')].map(b => b.dataset.chatId));
-  await move(ordinary.x + 50, ordinary.y + 19);
+  await move(ordinary.x + 50, ordinary.y + ordinary.height / 2);
   const hovered = (await geometry()).find(r => r.id === ordinary.id);
   assert.equal(hovered.actions, '1');
   assert.equal(hovered.width, ordinary.width);
@@ -114,9 +113,9 @@ try {
 
   await page.run(() => { document.activeElement?.blur(); document.documentElement.style.setProperty('--ws-side-w','220px'); });
   const narrow = (await geometry()).filter(r => fixtureIds.includes(r.id));
-  assert.ok(narrow.every(r => r.width > 65 && r.right <= 11 && Math.abs(r.gap - 8) < .01));
+  assert.ok(narrow.every(r => r.width > 65 && r.right <= 11 && r.icons === 0));
   await screenshot('04-narrow-sidebar');
-  checks.push('220px sidebar retains titles and Agent labels without overflow');
+  checks.push('220px sidebar uses the available width for titles without overflow');
   const errors = page.takeRuntimeErrors();
   assert.deepEqual(errors, []);
   await fs.writeFile(path.join(outputDir,'report.json'), JSON.stringify({ checks, initial, wide, narrow, errors },null,2));

@@ -12,9 +12,10 @@ function makeElement() {
     dataset: {}, style: {}, children: [],
     ownerDocument: null,
     setAttribute() {}, getAttribute() { return ''; }, removeAttribute() {},
-    addEventListener() {}, removeEventListener() {},
-    append() {}, appendChild() {}, insertBefore() {}, removeChild() {},
-    replaceChildren() {},
+    addEventListener(name, fn) { this[name] = fn; }, removeEventListener() {},
+    append(...nodes) { this.children.push(...nodes); }, appendChild(node) { this.children.push(node); },
+    insertBefore(node) { this.children.unshift(node); }, removeChild() {},
+    replaceChildren() { this.children = []; },
     contains() { return true; },
     remove() {}, focus() {},
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -202,4 +203,228 @@ test('a pending restored catalog reconciles the latest draft without reviving pr
   assert.equal(api.selected()[0].name, 'Current plugin');
   assert.deepEqual(api.draft()[0].inputValues, { retained: 'current value' });
   api.destroy();
+});
+
+function questionPicker(extra = {}) {
+  const events = new Map(), prompts = [], sent = [];
+  const editor = Object.assign(makeElement(), {
+    value: '', dispatchEvent() {},
+    ownerDocument: { defaultView: {
+      addEventListener(name, listener) { events.set(name, listener); },
+      removeEventListener(name) { events.delete(name); },
+      SoduWorkQuestions: { askUserQuestion(options) {
+        prompts.push(options);
+        return { close: () => options.onCancel() };
+      } },
+    } },
+  });
+  const item = { pluginId: 'local:report', name: 'Report', personal: true, version: '1.0',
+    inputs: [{ key: 'week', type: 'text', label: 'Week', required: true }] };
+  const api = mention.create({ input: editor, host,
+    catalog: async () => ({ items: [item, { ...item, builtIn: true, pluginId: 'local:creator' }] }),
+    submitPlugin: () => sent.push(true), ...extra });
+  const select = (id = item.pluginId) => api.select(id, () => true, { keepText: true });
+  return { api, select, editor, events, item, prompts, sent };
+}
+
+test('the scoped DSH chip shows details in its own chat or the starter drawer without sending or clearing text', async () => {
+  const choice = { pluginId: 'local:soduwork-dsh-scope-test', name: 'DSH · Notes', personal: true, builtIn: true };
+  const myHost = makeElement();
+  const { api, select, editor, sent } = questionPicker({ host: myHost, catalog: () => ({ items: [choice] }) });
+  const target = editor.ownerDocument.defaultView;
+  const calls = [];
+  target.ChatWorkbench = { openDshExtension(item, anchor) {
+    assert.equal(anchor, editor);
+    calls.push(item.pluginId);
+    return calls.length === 1;
+  } };
+  target.SoduWorkCapabilities = { openDshExtensions(id) { calls.push('drawer:' + id); } };
+  editor.value = 'Keep draft';
+  await select(choice.pluginId);
+  const chip = myHost.children[0].children[0];
+  const details = chip.children.find(node => node.className.includes('nplugin-extension'));
+  assert.ok(details);
+  details.click();
+  details.click();
+  assert.deepEqual(calls, [choice.pluginId, choice.pluginId, 'drawer:' + choice.pluginId]);
+  assert.equal(editor.value, 'Keep draft');
+  assert.equal(api.selected().length, 1);
+  chip.children.at(-1).click({ stopPropagation() {} });
+  assert.equal(api.selected().length, 0);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('stopped and restored DSH scopes block delivery until explicitly reselected, even when general DSH is available', async () => {
+  const old = { pluginId: 'local:soduwork-dsh-scope-first', name: 'DSH · Notes', personal: true, builtIn: true };
+  const next = { ...old, pluginId: 'local:soduwork-dsh-scope-next' };
+  const general = { ...old, pluginId: 'local:soduwork-dsh-tools', name: 'DSH' };
+  for (const restored of [true, false]) {
+    let items = [old, general];
+    const myHost = makeElement();
+    const { api, select, events, editor } = questionPicker({ host: myHost, catalog: () => ({ personalComplete: true, items }) });
+    editor.value = 'Preserve this draft';
+    if (!restored) await select(old.pluginId);
+    items = [next, general];
+    if (restored) api.restore([old]);
+    else events.get('soduwork:plugins-changed')({ detail: { dshChanged: true } });
+    await assert.rejects(api.resolve('conversation'), /所选 DSH 扩展已停止或重新运行/);
+    assert.deepEqual(api.draft().map(row => row.pluginId), [old.pluginId]);
+    const chip = myHost.children[0].children[0];
+    assert.ok(!chip.children.some(node => node.className.includes('nplugin-extension')));
+    assert.equal(editor.value, 'Preserve this draft');
+    await select(next.pluginId);
+    assert.deepEqual((await api.resolve('conversation')).items.map(row => row.pluginId), [next.pluginId]);
+    events.get('soduwork-data-scope-changed')();
+    assert.equal(api.selected().length, 0);
+    assert.equal(myHost.children[0].children.length, 0);
+    api.destroy();
+  }
+});
+
+const nextTick = () => new Promise(resolve => setImmediate(resolve));
+
+test('selection, reselection and draft restore never ask questions or send a turn', async () => {
+  const { api, select, editor, prompts, sent } = questionPicker();
+  assert.equal(api.pluginOnlyText(), '');
+  await select('local:creator');
+  assert.equal(api.pluginOnlyText(), '');
+  api.clear();
+  await select();
+  assert.ok(api.pluginOnlyText());
+  await select();
+  const draft = api.draft();
+  api.clear();
+  api.restore(draft);
+  await nextTick();
+  assert.equal(prompts.length, 0);
+  assert.equal(api.focusPendingQuestions(), false);
+  assert.equal(editor.value, '');
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('inline installation leaves the composer ready for text without starting a question', async () => {
+  const plugin = { pluginId: 'shared', name: 'Shared', installed: false, organizationWide: true,
+    conversationUse: { available: false, code: 'install_required' },
+    inputs: [{ key: 'week', type: 'text', required: true }] };
+  const { api, select, editor, prompts, sent } = questionPicker({ catalog: () => ({ items: [plugin] }) });
+  const target = editor.ownerDocument.defaultView;
+  let install;
+  target.PluginUIHost = { mount() {} };
+  target.SoduWorkPluginInstallSetup = { openInline(_item, options) { install = options; return {}; } };
+  editor.value = 'Draft in progress';
+  await select(plugin.pluginId);
+  plugin.installed = true;
+  plugin.conversationUse = { available: true, code: 'ready' };
+  await install.reload();
+  await install.onInstalled(plugin);
+  assert.equal(api.selected()[0].pluginId, plugin.pluginId);
+  assert.equal(editor.value, 'Draft in progress');
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('a pending catalog load cannot ask about a replacement draft', async () => {
+  let finish;
+  const { api, prompts, item } = questionPicker({ catalog: () => new Promise(resolve => { finish = resolve; }) });
+  api.restore([{ pluginId: 'local:first' }]);
+  const waiting = api.resolve('chat', '', 'Make a report');
+  await nextTick();
+  api.restore([item]);
+  finish({ items: [item] });
+  assert.equal(await waiting, null);
+  assert.deepEqual(prompts, []);
+  assert.equal(api.selected()[0].pluginId, item.pluginId);
+  api.destroy();
+});
+
+test('a complete message, saved inputs and defaults skip questions, including optional fields', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs.push({ key: 'storyText', type: 'textarea', label: '故事文本', required: true },
+    { key: 'format', type: 'text', label: 'Format', required: true, default: 'short' },
+    { key: 'note', type: 'text', label: 'Note' });
+  await select();
+  api.restore([{ ...item, inputValues: { week: 'next week' } }]);
+  editor.value = 'Two children discover a hidden library.';
+  const turn = await api.resolve('chat');
+  assert.equal(turn.text, editor.value);
+  assert.deepEqual(turn.items[0].inputValues, { storyText: editor.value, format: 'short', week: 'next week' });
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('only Send asks for missing required fields and accepts a single answer for the pending turn', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs.push({ key: 'storyText', type: 'textarea', label: '故事文本', required: true },
+    { key: 'note', type: 'text', label: 'Note' });
+  await select();
+  editor.value = 'Two children discover a hidden library.';
+  assert.equal(prompts.length, 0);
+  const waiting = api.resolve('chat');
+  await nextTick();
+  assert.equal(api.focusPendingQuestions(), true);
+  assert.equal(await api.resolve('chat'), null);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(prompts[0].questions.map(field => field.key), ['week']);
+  assert.equal(prompts[0].anchor, host);
+  prompts[0].onAnswer({ week: 'last week', note: 'not asked', storyText: 'not asked' });
+  prompts[0].onAnswer({ week: 'duplicate' });
+  const turn = await waiting;
+  assert.equal(turn.text, editor.value);
+  assert.deepEqual(turn.items[0].inputValues, { week: 'last week', storyText: editor.value });
+  assert.deepEqual(api.draft()[0].inputValues, { week: 'last week' });
+  assert.equal(api.focusPendingQuestions(), false);
+  assert.equal(sent.length, 0);
+  api.destroy();
+});
+
+test('generated text cannot fill in for the story and cancelling leaves the draft editable', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs = [{ key: 'storyText', type: 'textarea', label: '故事文本', required: true }];
+  await select();
+  const prefix = '请使用「Report」完成下面的工作：\n\n';
+  const skillTurn = api.resolve('chat', '', '#example', { inputText: '' });
+  await nextTick();
+  assert.equal(prompts[0].questions[0].key, 'storyText');
+  prompts[0].onCancel();
+  assert.equal(await skillTurn, null);
+  editor.value = prefix;
+  const oldTrial = api.resolve('chat');
+  await nextTick();
+  prompts[1].onCancel();
+  assert.equal(await oldTrial, null);
+  assert.equal(editor.value, prefix);
+  editor.value += 'A fox in the forest.';
+  const turn = await api.resolve('chat');
+  assert.equal(turn.text, editor.value);
+  assert.equal(turn.items[0].inputValues.storyText, 'A fox in the forest.');
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('cancelling, changing scope or removing the plugin settles pending sends and ignores late submissions', async () => {
+  for (const action of ['cancel', 'view', 'account', 'remove', 'destroy']) {
+    let view = 0;
+    const { api, editor, select, prompts, sent, item, events } = questionPicker({ questionScope: () => view });
+    editor.value = 'Keep this draft';
+    await select();
+    const waiting = api.resolve('chat');
+    await nextTick();
+    if (action === 'cancel') prompts[0].onCancel();
+    if (action === 'view') view++;
+    if (action === 'account') events.get('soduwork-data-scope-changed')();
+    if (action === 'remove') events.get('soduwork:plugins-changed')({ detail: { removed: true, pluginId: item.pluginId } });
+    if (action === 'destroy') api.destroy();
+    prompts[0].onAnswer({ week: 'stale value' });
+    assert.equal(await waiting, null, action);
+    assert.equal(sent.length, 0);
+    assert.equal(editor.value, 'Keep this draft');
+    assert.doesNotMatch(JSON.stringify(api.draft()), /stale value/);
+    api.destroy();
+  }
 });

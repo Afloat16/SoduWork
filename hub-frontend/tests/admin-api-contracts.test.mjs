@@ -295,7 +295,7 @@ test('department and role deletion errors use the selected locale and preserve u
   t.after(() => setLocale(previous))
   const cases = [
     [f.api.deleteOrg, 'org.delete.has_positions', '该部门下还有职业画像，请先转移或删除这些职业画像。', 'Move or delete the professional profiles in this department before deleting it.'],
-    [f.api.deleteOrg, 'org.delete.has_scenarios', '该部门下还有工作场景，请先转移或删除这些工作场景。', 'Move or delete the work scenarios in this department before deleting it.'],
+    [f.api.deleteOrg, 'org.delete.has_scenarios', '请先迁移该部门关联的历史工作场景，再删除部门。', 'Move the existing work scenarios before deleting this department.'],
     [f.api.deleteOrg, 'org.delete.has_children', '该部门下还有子部门，请先删除或移动子部门后再删除该部门', 'This department still has subdepartments. Move or delete them before deleting this department.'],
     [f.api.deleteRole, 'role.delete.in_use', '仍有用户在用该角色', 'This role is still assigned to users.'],
   ]

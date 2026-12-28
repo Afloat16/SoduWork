@@ -85,7 +85,9 @@
       return;
     }
     var account = loginAccount(value);
-    if (account && (remember === true || storedLoginAccount() !== '')) writeLocal(loginAccountKey(), account);
+    // A successful sign-in replaces the old checkbox preference. Passive
+    // registration only calls this helper for profiles with no stored key.
+    if (account) writeLocal(loginAccountKey(), account);
   }
   function normalizeHub(raw) {
     var value = String(raw || '').trim();
@@ -521,6 +523,7 @@
     }
     if (!requestsAllowed()) throw authRequired();
   }
+  var taskListFlight = null;
   async function hubFetch(url, options, onSend) {
     var requestHub = base(), path = String(url).slice((requestHub + '/api/v1').length).split('?')[0];
     if (publicRequest(path)) return fetch(url, options);
@@ -537,6 +540,7 @@
     try {
       onSend?.();
       var response = await fetch(url, Object.assign({}, options, { headers: headers, signal: signal }));
+      if (response.ok && options?.method && options.method !== 'GET') taskListFlight = null;
       if (lifetime?.aborted) {
         await response.body?.cancel?.().catch(function () {});
         throw staleTaskScope();
@@ -929,12 +933,11 @@
     if (owner !== taskStorageKey('ops')) throw staleTaskScope();
   }
 
-  async function uploadFile(path, file, retried, metadata, requestScope) {
+  async function uploadFile(path, file, retried, metadata) {
     if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     var form = new FormData();
     form.append('file', file);
     if (metadata && metadata.purpose === 'requirement_input') {
@@ -953,11 +956,10 @@
     } catch (error) { markFromError(error); throw error; }
     mark(true);
     var txt = await res.text();
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     assertRequestAuth(auth, false);
     if (res.status === 401 && !retried) {
       try {
-        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata, requestScope);
+        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata);
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       /* As in jfetch, preserve the original 401 after refresh failure without forcing reauthentication. */
       throw httpError(res, txt);
@@ -995,6 +997,41 @@
   var _skillScopeEpoch = 0;
   global.addEventListener?.('soduwork-data-scope-changed', function () { _skillScopeEpoch++; });
   function skillMutationScope() { return { key: taskStorageKey('ops'), epoch: _skillScopeEpoch }; }
+  function checkSkillScope(scope, current) {
+    if (!_clientUser?.id || scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch ||
+        current && !current()) throw staleTaskScope();
+  }
+  async function personalSkill(action, input = {}, scope = skillMutationScope(), file, current) {
+    const invoke = global.soduWorkAPI?.personalSkill;
+    if (!invoke) throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装技能。');
+    checkSkillScope(scope, current);
+    if (file) {
+      if (file.size > 10 * 1024 * 1024) throw Error('技能包为空或超过 10MB');
+      input = { ...input, filename: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+      checkSkillScope(scope, current);
+    }
+    const result = await invoke(action, input, { clientId: device(), hub: base(), uid: _clientUser.id });
+    checkSkillScope(scope, current);
+    return result;
+  }
+  async function mergedSkills(remote, scope) {
+    if (!global.soduWorkAPI?.personalSkill) return remote;
+    const local = await personalSkill('list', {}, scope);
+    const rows = remote.skills || [];
+    const reserved = new Set([...(remote.revoked || []), ...rows.filter(row =>
+      row.builtIn || ['builtin', 'company'].includes(row.sourceKey) || row.scope !== 'personal').map(row => row.name)]);
+    const personal = local.skills.filter(row => !reserved.has(row.name));
+    if (!personal.length) return remote;
+    const names = new Set(personal.map(row => row.name));
+    // A local replacement hides the old Hub personal entry on this device only.
+    // Preserve its saved setting when editing unrelated Hub skills.
+    const hidden = new Set(rows.filter(row => row.enabled && names.has(row.name)).map(row => row.name));
+    const skills = [
+      ...personal.map(row => ({ ...row, shadowedHubEnabled: hidden.has(row.name) })),
+      ...rows.filter(row => !names.has(row.name)),
+    ];
+    return { ...remote, skills, enabled: skills.filter(row => row.enabled).map(row => row.name) };
+  }
   function skillsChanged(scope) {
     // A completed mutation for an old account must not invalidate the current
     // account's picker or cause a stale catalog to be published into it.
@@ -1513,24 +1550,27 @@
     connectHub: connectHub,
     normalizeHub: normalizeHub,
     taskStorageKey: taskStorageKey,
-    async reportFirstChatReadiness(scope, runtimeReady, modelReady) {
-      if (!hasValidDeviceSession() || !_clientUser || scope !== taskStorageKey('ops')) return false;
-      await jfetch('/first-chat-readiness', { method: 'PUT', taskScope: scope, sessionRead: true,
-        body: JSON.stringify({ runtimeReady, modelReady }) });
-      return true;
-    },
     adoptVerifiedTaskOperations: adoptVerifiedTaskOperations,
 
     /*
      * Return startup data with its provenance. Task views accept current Hub state; network
      * failure yields an explicit offline state, never cached data presented as live.
      */
-    async getTasksSnapshot() {
-      var requestHub = base();
+    async getTasksSnapshot({ fresh = false } = {}) {
+      var requestHub = base(), scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var flight = taskListFlight;
+      var joined = !fresh && flight && flight.scope === scope && flight.epoch === epoch && flight.hub === requestHub;
+      if (!joined) {
+        flight = { scope, epoch, hub: requestHub, promise: jfetch('/tasks') };
+        taskListFlight = flight;
+      }
       try {
-        var t = await jfetch('/tasks');
+        var t = await flight.promise;
         /* Discard late responses from the previous environment after an endpoint switch. */
-        if (requestHub !== base()) return { items: [], online: false, stale: true, hub: requestHub };
+        if (requestHub !== base() || scope !== taskStorageKey('ops') || epoch !== _registrationEpoch)
+          return { items: [], online: false, stale: true, hub: requestHub };
+        // Sharing the request must not give independent editing surfaces mutable aliases.
+        if (joined && t) t = typeof structuredClone === 'function' ? structuredClone(t) : JSON.parse(JSON.stringify(t));
         mark(true);
         return { items: t || [], online: true, hub: requestHub };
       }
@@ -1541,6 +1581,8 @@
         /* Only the current Hub supplies live tasks; compatibility caches must not appear as current server data. */
         return { items: [], online: false, hub: requestHub,
           error: String(e && e.message || e || '后台不可达') };
+      } finally {
+        if (taskListFlight === flight) taskListFlight = null;
       }
     },
     async getTasks() {
@@ -1576,6 +1618,11 @@
       mark(true);
       return task;
     },
+    async completeReviewedTask(taskId, artifactVersionId) {
+      return jfetch('/tasks/' + encodeURIComponent(taskId) + '/complete-reviewed', {
+        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({ artifactVersionId })
+      });
+    },
     async prepareRequirementExecution(taskId) {
       var requestHub = base(), scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var task = await jfetch('/tasks/' + encodeURIComponent(taskId) + '/prepare-execution', {method: 'POST', body: '{}'});
@@ -1594,18 +1641,7 @@
       catch (e) { markFromError(e); return lsCfg(); }
     },
 
-    /*
-     * Fetch the device department's team overview. Return null on failure so team.js can
-     * display its offline fallback.
-     */
-    async getTeam() {
-      try { var t = await jfetch('/team'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /*
-     * Probe assigned, canManage, orgName, and meName to control team navigation. On failure,
-     * return null and hide the entry until the next probe.
-     */
+    /* Resolve the bound user, permissions and inbox count for this device. */
     async getTeamCapability() {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       if (_teamCapabilityFlight && _teamCapabilityFlight.scope === scope && _teamCapabilityFlight.epoch === epoch) return _teamCapabilityFlight.promise;
@@ -1621,46 +1657,6 @@
       try { return await flight.promise; }
       finally { if (_teamCapabilityFlight === flight) _teamCapabilityFlight = null; }
     },
-    /* Return the team board's canManage, tasks, and members; return null on failure. */
-    async getTeamTasks() {
-      try { var t = await jfetch('/team/tasks'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /* Let a team manager update a member's task status, including acceptance; propagate backend rejection details. */
-    async setTeamTaskStatus(tid, status) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/status'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ status: status }) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Reassign a task to another team member's SoduWork; propagate backend rejection details. */
-    async reassignTeamTask(tid, assigneeUserId) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/reassign'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ assigneeUserId: assigneeUserId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Send a manager's reminder from the desktop pet; the recipient sees a bubble and attention animation. */
-    async nudgeTeamTask(tid, note) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/nudge'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ note: note || '' }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text(); var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Assign tasks using title, assigneeUserIds/assigneeUserId, priority, due, tags, and note; propagate backend error details. */
-    async createTeamTask(body) {
-      var res = await hubFetch(apiUrl('/team/tasks'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body || {}), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw httpError(res, txt); }
-      mark(true); return parseJSON(txt);
-    },
-
     /* Atomic coworker assignment: create on the recipient device, never create locally then hand off. */
     async createAssignedTask(body) {
       var result, requestScope = taskStorageKey('ops');
@@ -1690,25 +1686,6 @@
       if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id.trim() ||
           typeof row.name !== 'string')) throw new Error('项目列表响应不完整，请重试');
       return rows;
-    },
-
-    /* Personal and team daily/weekly reports, with client reading and confirmation. */
-    async getWorkReports(period, anchor, scope, orgId) {
-      var q = new URLSearchParams({
-        period: period || 'daily', anchor: anchor || '', scope: scope || 'mine'
-      });
-      if (orgId) q.set('orgId', orgId);
-      return await jfetch('/reports?' + q.toString());
-    },
-    async generateWorkReports(body) {
-      return await jfetch('/reports/generate', {
-        method: 'POST', body: JSON.stringify(body || {})
-      });
-    },
-    async confirmTeamReport(reportId, note) {
-      return await jfetch('/reports/team/' + encodeURIComponent(reportId) + '/confirm', {
-        method: 'POST', body: JSON.stringify({ note: note || '' })
-      });
     },
 
     /* Task collaboration: comments and mentions. */
@@ -1769,8 +1746,28 @@
     /* Team inbox: enqueue, claim, and return tasks. */
     /* Return unclaimed inbox items with assignment and organization metadata; return null on failure. */
     async getTeamInbox() {
-      try { var r = await jfetch('/team/inbox'); mark(true); return r; }
+      const scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      const current = () => scope === taskStorageKey('ops') && epoch === _registrationEpoch;
+      let inbox;
+      try { inbox = await jfetch('/team/inbox', { taskScope: scope }); mark(true); }
       catch (e) { markFromError(e); return null; }
+      if (!current()) return null;
+      // Older Hubs omit members. An explicit empty list is an authoritative scope decision.
+      if (!inbox || Object.hasOwn(inbox, 'members') || inbox.ok === false ||
+          !Array.isArray(inbox.items) || !inbox.items.some(item => item?.id && !item.repositoryIssue)) return inbox;
+      let members = [];
+      try {
+        const capability = await SoduWorkAPI.getTeamCapability();
+        if (!current()) return null;
+        if (capability?.canManage === true && capability.ok !== false) {
+          const roster = await jfetch('/team/tasks', { taskScope: scope });
+          if (roster?.canManage === true && roster.ok !== false && Array.isArray(roster.members)) {
+            members = roster.members.filter(m => m?.hasBox === true && typeof m.userId === 'string' && m.userId)
+              .map(m => ({ userId: m.userId, name: m.name, hasBox: true }));
+          }
+        }
+      } catch (_) { /* Roster failures must leave inbox items claimable. */ }
+      return current() ? { ...inbox, members } : null;
     },
     /* Claim a task for this SoduWork instance; HTTP 409 means another member already claimed it. */
     async claimInboxTask(tid) {
@@ -1812,9 +1809,11 @@
     },
     /* Let a manager assign an inbox task directly; 403 means unauthorized and 409 means already claimed. */
     async assignInboxTask(tid, userId) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var res = await hubFetch(apiUrl('/team/inbox/' + encodeURIComponent(tid) + '/assign'),
         { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ userId: userId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
       var txt = await res.text();
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
       var data = parseJSON(txt);
       if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
       mark(true); return acceptTaskResult(data, 'self');
@@ -1958,7 +1957,9 @@
         localDefaults = defaults.value;
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
-      localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
+      localCatalog = projectLocalModelCatalog(localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} });
+      // The live composer can verify a device choice even if the Hub read stalls.
+      if (forSelection) options.onLocalCatalog?.(localCatalogUnavailable ? null : localCatalog);
       var r, managedCatalogUnavailable = false, managedCatalogStale = false;
       let recoverRead = options?.refreshManaged && options?.recoverManagedFailure;
       try {
@@ -1998,7 +1999,6 @@
         catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
         assertModelScope();
       }
-      localCatalog = projectLocalModelCatalog(localCatalog);
       var managedProviders = (r.providers || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.id))
         .map(row => ({ ...row, localOnly: false }));
       var managedModels = rows => (rows || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.providerId) &&
@@ -2651,35 +2651,72 @@
     },
     async mySkills(options) {
       var strict = options?.strict === true, scope = skillMutationScope();
+      if (options?.deviceOnly) return personalSkill('list', { verifyName: options.verifyName }, scope);
       try {
         var v = await jfetch('/skills', strict ? { taskScope: scope.key } : undefined);
         if (strict && (scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch)) throw staleTaskScope();
         if (strict && (!v || !Array.isArray(v.skills))) throw new Error('技能目录响应无效，请刷新后重试');
-        mark(true); return v || { skills: [] };
+        mark(true); return mergedSkills(v || { skills: [] }, scope);
       } catch (e) { markFromError(e); if (strict) throw e; return { skills: [] }; }
     },
-    async setMySkills(names) {
-      var scope = skillMutationScope();
-      var r = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: names || [] }) });
-      mark(true); skillsChanged(scope); return r;
+    async setMySkills(names, rows) {
+      const scope = skillMutationScope();
+      const selected = new Set(names || []);
+      if (!rows && global.soduWorkAPI?.personalSkill) throw Error('请刷新技能目录后重试');
+      const local = (rows || []).filter(row => row.deviceOnly);
+      const remote = (rows || []).filter(row => !row.deviceOnly);
+      const changed = row => Boolean(row.enabled) !== selected.has(row.name);
+      // Never derive the Hub payload by subtracting a fresh local directory.
+      // A removal or account switch could otherwise disclose a stale local name.
+      const remoteNames = rows ? remote.filter(row => selected.has(row.name)).map(row => row.name) : [...(names || [])];
+      const hidden = new Set(local.filter(row => row.shadowedHubEnabled).map(row => row.name));
+      remoteNames.push(...hidden);
+      let result = { enabled: remoteNames };
+      if (!rows || remote.some(changed)) {
+        result = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: remoteNames }) });
+        mark(true);
+      }
+      if (local.length) {
+        const localNames = local.filter(row => selected.has(row.name)).map(row => row.name);
+        if (local.some(changed)) await personalSkill('enable', {
+          names: localNames, visibleNames: local.map(row => row.name),
+        }, scope);
+        const visibleRemote = (result.enabled || remoteNames).filter(name => !hidden.has(name));
+        result = { ...result, enabled: [...visibleRemote, ...localNames] };
+      }
+      skillsChanged(scope); return result;
     },
     async refreshMySkills(options) {
       var scope = skillMutationScope();
       var r = await jfetch('/skills/refresh', { method: 'POST', taskScope: scope.key, body: '{}' });
       mark(true); if (options?.notify !== false) skillsChanged(scope);
-      return r || { skills: [], mcpTemplates: [], summary: {} };
+      return mergedSkills(r || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async capabilityCatalog() {
-      var r = await jfetch('/capabilities');
-      mark(true); return r || { skills: [], mcpTemplates: [], summary: {} };
+      const scope = skillMutationScope();
+      let remote;
+      try {
+        remote = await jfetch('/capabilities', { taskScope: scope.key });
+        mark(true);
+      } catch (error) {
+        if (!global.soduWorkAPI?.personalSkill || error?.status || error?.code === 'STALE_TASK_SCOPE') throw error;
+        const local = await personalSkill('list', {}, scope);
+        if (!local.skills.length) throw error;
+        return { ...local, mcpTemplates: [], summary: {}, companyUnavailable: true };
+      }
+      return mergedSkills(remote || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async createMySkill(body) {
       var scope = skillMutationScope();
-      var r = await jfetch('/skills/create', { method: 'POST', taskScope: scope.key, body: JSON.stringify(body || {}) });
-      mark(true); skillsChanged(scope); return r;
+      const r = await personalSkill('create', body, scope);
+      skillsChanged(scope); return r;
     },
-    async deleteMySkill(name, checksum) {
+    async deleteMySkill(name, checksum, deviceOnly) {
       var scope = skillMutationScope();
+      if (deviceOnly) {
+        const result = await personalSkill('remove', { name, checksum }, scope);
+        skillsChanged(scope); return result;
+      }
       var r = await jfetch('/skills/' + encodeURIComponent(name), {
         method: 'DELETE', taskScope: scope.key, body: JSON.stringify({ checksum: checksum }) });
       mark(true); skillsChanged(scope); return r;
@@ -2689,37 +2726,41 @@
       var r = await remoteChange('/mcp-servers/' + encodeURIComponent(id), { method: 'DELETE' });
       mark(true); return r;
     },
-    async preflightMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/preflight', file, false, null, scope.key);
-      mark(true); return r;
+    preflightMySkill(file) {
+      return personalSkill('preflight', {}, skillMutationScope(), file);
     },
     localSkillPreview(name, sourceKey) {
       const bridge = global.soduWorkAPI?.conversationSession;
       return bridge?.localSkillPreview ? bridge.localSkillPreview(name, sourceKey) :
         Promise.resolve({ ok: false, code: 'LOCAL_SKILL_PREVIEW_UNSUPPORTED' });
     },
-    skillDetails(name) { return jfetch('/skills/' + encodeURIComponent(name) + '/details'); },
-    skillContent(name, checksum, path, offset) {
+    skillDetails(name, deviceOnly) {
+      return deviceOnly ? personalSkill('details', { name }) : jfetch('/skills/' + encodeURIComponent(name) + '/details');
+    },
+    skillContent(name, checksum, path, offset, deviceOnly) {
+      if (deviceOnly) return personalSkill('content', { name, checksum, path, offset });
       return jfetch('/skills/' + encodeURIComponent(name) + '/content?' +
         new URLSearchParams({ checksum, path, offset: offset || 0 }));
     },
-    previewSkillContent(file, path, offset) {
-      var scope = skillMutationScope();
-      return uploadFile('/skills/preflight/content?' +
-        new URLSearchParams({ path, offset: offset || 0 }), file, false, null, scope.key);
+    previewSkillContent(file, path, offset, isCurrent) {
+      return personalSkill('preview', { path, offset }, skillMutationScope(), file, isCurrent);
     },
     shareSkill(name, body) {
       return jfetch('/skills/' + encodeURIComponent(name) + '/share', {
         method: 'POST', body: JSON.stringify(body) });
     },
-    async downloadSkill(name, checksum, path) {
-      await jfetch('/skills/' + encodeURIComponent(name) + '/details');
-      var url = '/skills/' + encodeURIComponent(name) + '/download?' +
-        new URLSearchParams({ checksum, path: path || '' });
-      var res = await _fetch(url, {}, 60000);
-      if (!res.ok) throw httpError(res, await res.text());
-      var blob = await res.blob();
+    async downloadSkill(name, checksum, path, deviceOnly) {
+      let blob;
+      if (deviceOnly) {
+        blob = new Blob([await personalSkill('download', { name, checksum, path })]);
+      } else {
+        await jfetch('/skills/' + encodeURIComponent(name) + '/details');
+        const url = '/skills/' + encodeURIComponent(name) + '/download?' +
+          new URLSearchParams({ checksum, path: path || '' });
+        const res = await _fetch(url, {}, 60000);
+        if (!res.ok) throw httpError(res, await res.text());
+        blob = await res.blob();
+      }
       var link = document.createElement('a');
       var objectUrl = URL.createObjectURL(blob);
       link.href = objectUrl;
@@ -2727,10 +2768,10 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
     },
-    async importMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/import', file, false, null, scope.key);
-      mark(true); skillsChanged(scope); return r;
+    async importMySkill(file, checksum, previous = '') {
+      const scope = skillMutationScope();
+      const result = await personalSkill('install', { checksum, previous }, scope, file);
+      skillsChanged(scope); return result;
     },
     async exportMyMcp(ids) {
       if (!ids?.length || !ids.every(legacyConnector)) {
@@ -3173,38 +3214,6 @@
         var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-raw');
         mark(true); return r || { ok: false, text: '' };
       } catch (e) { markFromError(e); return { ok: false, text: '', error: '拿不到（后台没连上）' }; }
-    },
-
-    /*
-     * Fetch the agent workbench overview from local tables in one request; load live events
-     * and outputs only when opening a station.
-     */
-    async aiDesks() {
-      try {
-        var r = await jfetch('/ai-desks');
-        mark(true); return r || { desks: [] };
-      } catch (e) { markFromError(e); return { desks: [], offline: true, reason: '后台没连上' }; }
-    },
-    async aiDeskCleanupAbnormal() {
-      var r = await jfetch('/ai-desks/cleanup-abnormal', { method: 'POST', body: '{}' });
-      mark(true); return r || { ok: true, cleaned: [], skipped: [] };
-    },
-
-    /*
-     * Paginate agent task history. scope selects done (default), live, or all.
-     */
-    async aiAgentTasks(agent, opts) {
-      opts = opts || {};
-      var q = '?agent=' + encodeURIComponent(agent || '') +
-        '&scope=' + (opts.scope || 'done') +
-        '&offset=' + (opts.offset || 0) + '&limit=' + (opts.limit || 20);
-      try {
-        var r = await jfetch('/ai-agent-tasks' + q);
-        mark(true); return r || { items: [], total: 0, hasMore: false };
-      } catch (e) {
-        markFromError(e);
-        return { items: [], total: 0, hasMore: false, offline: true };
-      }
     },
 
     /*
@@ -4117,8 +4126,7 @@
       return loginAccount(storedLoginAccount());
     },
     loginPreferences() {
-      // A manual sign-in requires fresh consent to restore this account on restart.
-      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: false };
+      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: true };
     },
     im: {
       catalog: opts => jfetch('/im', Object.assign({cache: 'no-store'}, opts)),

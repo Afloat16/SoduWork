@@ -22,17 +22,19 @@
     catalog.set(item.id, Object.freeze(item));
   }
 
-  // Original IDs are migration keys, not references to the current color palette.
-  for (const [id, name] of [
-    ['soduwork-logo', 'SoduWork'], ['bear-vivid', '玻璃球'], ['box-biz', '五彩盒子'],
-    ['diamond-ice', '冰晶'], ['bear-ruby', '朱砂红'], ['jade-orb', '青玉']
-  ]) register({ id, name });
+  // Keep the brand and multicolor artwork shared with their existing sources.
+  register({ id: 'soduwork-logo', name: 'SoduWork' });
+  register({ id: 'box-biz', name: '五彩盒子' });
+  for (const [id, name] of [['mint-mailbox', '薄荷邮盒'], ['moonlight-box', '月光宝盒']]) {
+    register({ id, name, character: 'box', portrait: base + id + '.png' });
+  }
 
   // The picker uses short local clips rendered from the rigs. Only the
   // selection and the active overlay ever allocate WebGL contexts.
   for (const [id, name, group, width] of [
     ['soduwork-signature', '背包海獭', 'animal', 144],
-    ['red-panda', '围巾小熊猫', 'animal', 136],
+    // Keep the original ID so saved and synced selections follow Pudding Tabby.
+    ['red-panda', '布丁橘猫', 'animal', 136],
     ['basketball-chick', '灌篮仔', 'animal', 136],
     ['office-hamster', '加班仓鼠', 'animal', 144],
     ['tianqing', '天青', 'assistant', 96],
@@ -54,6 +56,8 @@
 
   // Resolve retired choices locally without rewriting a synced preference.
   const replacements = new Map([
+    ['bear-vivid', 'soduwork-logo'], ['diamond-ice', 'soduwork-logo'],
+    ['bear-ruby', 'soduwork-logo'], ['jade-orb', 'soduwork-logo'],
     ['penguin', 'soduwork-signature'], ['floating-boy', 'yaochuan'], ['floating-girl', 'tianqing'],
     ['fairy', 'tianqing'], ['robot', 'yaochuan'], ['headset', 'tianqing'], ['space-bot', 'yaochuan']
   ]);

@@ -2,14 +2,15 @@
 <link rel="stylesheet" href="../../theme/variables.css">
 <link rel="stylesheet" href="../../components/panels/panels-chat.css">
 <link rel="stylesheet" href="../../components/panels/code-workbench.css">
+<link rel="stylesheet" href="../../theme/buttons.css">
+<link rel="stylesheet" href="../../components/panels/chat-diff.css">
 <link rel="stylesheet" href="../../vendor/codemirror/codemirror.css">
 <style>body{margin:0}#cpChat{height:100vh}.nchat-scroll{height:calc(100vh - 170px)}.nchat{height:100%}</style>
 <div id="cpChat"></div>
 <script src="../../vendor/markdown/marked.umd.js"></script>
 <script src="../../vendor/markdown/purify.min.js"></script>
 <script src="../../vendor/markdown/highlight.min.js"></script>
-<script src="../../vendor/markdown/diff.min.js"></script>
-<script src="../../vendor/markdown/diff2html.min.js"></script>
+<script src="../../components/panels/chat-diff.js"></script>
 <script src="../../vendor/codemirror/codemirror.js"></script>
 <script src="../../vendor/codemirror/mode/javascript/javascript.js"></script>
 <script src="../../components/panels/chat-thinking-collapse.js"></script>
@@ -40,9 +41,9 @@ window.ctx={_ref:'detail-fixture',_viewEpoch:1,_sessionOptions:{},_collabTasks:n
 const bindings=ChatComposerBindings.create(ctx);ctx._mount=bindings._mount;ctx._mount();
 window.renderer=ChatMessageRenderer.create(ctx);ctx._render=renderer._render;
 window.metrics={highlight:0,diff:0,rebuilds:0};
-const highlight=hljs.highlight, diff=Diff.createTwoFilesPatch, patch=ChatTools.patchList;
+const highlight=hljs.highlight, diff=ChatDiff.html, patch=ChatTools.patchList;
 hljs.highlight=(...args)=>{metrics.highlight++;return highlight(...args)};
-Diff.createTwoFilesPatch=(...args)=>{metrics.diff++;return diff(...args)};
+ChatDiff.html=(...args)=>{metrics.diff++;return diff(...args)};
 ChatTools.patchList=(...args)=>{metrics.rebuilds++;return patch(...args)};
 window.showSnapshot=snapshot=>{ctx._snap=snapshot;renderer._render();};
 </script>

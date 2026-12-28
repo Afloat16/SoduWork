@@ -176,11 +176,19 @@ module.exports = async ({ win, js, click, wait, key, fill, shot, mark, opened, o
     }
     if (enabled('delivery')) {
       const box = scope + ' .ndelivery';
+      assert.equal(await js(`document.querySelectorAll('${box} .ndelivery-files [data-delivery-export-version],${box} .ndelivery-more').length`), 0);
+      // The member rows only preview. Verify their archived bytes through
+      // the same save API still used by the separate file workbench.
       const prefix = label + '-export-';
       for (const name of ['tone.mp3', 'orbit.mp4', 'proof.pdf']) {
         const filename = path.join(root, prefix + name);
         electron.dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename });
-        await press(box + ' [data-delivery-export-version][title$="' + name + '"]');
+        const saved = await js(`(() => {
+          const member = document.querySelector(${JSON.stringify(row(name))});
+          const ref = window.LocalChatFork?.pageFor(member)?.ref || NativeChat.sessionInfo().ref;
+          return soduWorkAPI.conversationSession.saveDelivery(ref, [member.dataset.openApp]);
+        })()`);
+        assert.ok(saved.ok, label + ' save ' + name + ': ' + saved.reason);
         for (let i = 0; i < 80 && fs.statSync(filename, { throwIfNoEntry: false })?.size !== fs.statSync(media(name)).size; ++i) await delay(100);
         assert.equal(hash(filename), hash(media(name)), label + ' export ' + name);
         mark(label + ' exported exact ' + name);

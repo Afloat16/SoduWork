@@ -51,7 +51,11 @@ function reviewState(version) {
   return { state: 'waiting', title: tx("等待企业审核"), detail: tx("版本仍在隔离区，不会对员工生效") }
 }
 
-function audienceText(version, audienceData) {
+export function audienceText(version, audienceData, useMode) {
+  if (useMode === 'none') return tx('已禁止成员使用')
+  if (useMode === 'users') return tx('指定人员')
+  if (useMode === 'org_units') return tx('指定团队 / 部门')
+  if (useMode === 'organization') return tx('全公司成员')
   if (version.visibility === 'users') {
     const count = audienceData && !audienceData.loading && !audienceData.error
       ? (audienceData.items || []).length : version.audienceCount || 0
@@ -65,13 +69,13 @@ function audienceText(version, audienceData) {
   return tx("全公司成员")
 }
 
-export function buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight = false }) {
+export function buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight = false, useMode }) {
   const policy = plugin.catalogPolicy || { installation: 'available' }
   const approved = plugin.enabled !== false && version.trustState === 'approved' && version.enabled
   const bindings = (plugin.bindings || []).filter((item) =>
     item.enabled && item.versionId === version.id)
-  const catalogOpen = approved && policy.installation !== 'not_available'
-  const taskOpen = approved && bindings.length > 0
+  const catalogOpen = approved && policy.installation !== 'not_available' && useMode !== 'none'
+  const taskOpen = approved && bindings.length > 0 && useMode !== 'none'
   const source = sourceState(version)
   const quality = qualityState(version, evaluationData)
   const review = reviewState(version)
@@ -106,7 +110,7 @@ export function buildPluginDistributionState({ plugin, version, evaluationData, 
     source,
     quality,
     review,
-    next,
-    audience: audienceText(version, audienceData),
+    next: approved && useMode === 'none' ? tx('已禁止成员使用') : next,
+    audience: audienceText(version, audienceData, useMode),
   }
 }

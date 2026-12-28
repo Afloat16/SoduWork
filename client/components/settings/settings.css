@@ -27,6 +27,7 @@
   overflow-anchor: none;
 }
 #settingsPanel:not(.show) { display: none !important; }
+#settingsPanel > .set-body { display: contents; }
 #settingsPanel > h3 { display: none; }
 #settingsPanel > .set-page-head {
   grid-column: 1 / -1;
@@ -62,7 +63,7 @@
 }
 #settingsPanel .set-page-main-title { grid-column: 1; font: 680 var(--ui-font-20, 20px)/1.25 var(--font-display, sans-serif); letter-spacing: -.02em; }
 #settingsPanel .set-page-sub { color: var(--settings-muted); font: 400 var(--settings-text)/1.5 var(--font-ui, sans-serif); }
-#settingsPanel > .set-group {
+#settingsPanel .set-body > .set-group {
   grid-column: 1 / -1;
   min-width: 0;
   margin: 0;
@@ -73,14 +74,14 @@
   background: var(--settings-paper);
   box-shadow: none;
 }
-#settingsPanel > .set-group .k {
+#settingsPanel .set-body > .set-group .k {
   margin: 0 0 12px;
   color: var(--ink, #172235);
   font: 600 var(--settings-label)/1.45 var(--font-ui, sans-serif);
   letter-spacing: 0;
 }
 #settingsPanel .set-kline { align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 10px; }
-#settingsPanel > .client-update-card .set-kline .k { margin: 0; }
+#settingsPanel .set-body > .client-update-card .set-kline .k { margin: 0; }
 #settingsPanel .set-note { margin-top: 10px; color: var(--settings-muted); font-size: var(--ui-font-13, 13px); line-height: 1.55; overflow-wrap: anywhere; }
 #settingsPanel .set-note.is-error { color: var(--s-critical, #c64151); }
 #settingsPanel .hub-row { display: flex; align-items: stretch; gap: 10px; min-width: 0; }
@@ -195,7 +196,7 @@
 .client-update-blockers button:hover{color:var(--accent);border-color:var(--accent)}
 .client-update-blockers p{margin:5px 0 0;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.6}
 #settingsPanel .soduwork-account-name { font-size: var(--settings-label); }
-#settingsPanel .soduwork-account-avatar { width: 42px; height: 42px; border-radius: 50%; color: var(--settings-accent); background: color-mix(in srgb, var(--settings-accent) 8%, var(--settings-paper)); font-size: var(--ui-font-18, 18px); overflow: hidden; }
+#settingsPanel .soduwork-account-avatar { --avatar-logo-rim: var(--ink-3); box-sizing: border-box; width: 42px; height: 42px; border-radius: 50%; color: var(--avatar-logo-rim); background: var(--action-subtle, var(--accent-soft)); border: 1px solid var(--avatar-logo-rim); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bg-0) 72%, transparent), inset 0 -3px 5px color-mix(in srgb, var(--accent) 14%, transparent); font-size: var(--ui-font-18, 18px); overflow: hidden; }
 #settingsPanel .soduwork-account-person { gap: 12px; min-width: 0; }
 #settingsPanel .soduwork-account-person > span:nth-child(2) { min-width: 0; }
 #settingsPanel :is(.soduwork-account-name, .soduwork-account-id) { overflow-wrap: anywhere; }
@@ -205,12 +206,24 @@ html[data-desk-panel="workspace"] #settingsPanel {
   --settings-gutter: max(28px, calc((100vw - var(--ws-main-left, var(--ws-side-w, 220px)) - 12px - 1360px) / 2)) !important;
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) !important;
-  padding: 0 var(--settings-gutter) 32px !important;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  padding: 0 var(--settings-gutter) !important;
   min-height: 0 !important;
   border: 1px solid var(--settings-line) !important;
   background: var(--ws-main-bg,var(--settings-canvas)) !important;
   box-shadow: none !important;
-  overflow-y: auto !important;
+  overflow: hidden !important;
+}
+html[data-desk-panel="workspace"] #settingsPanel > .set-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  overflow: auto;
+  overflow-anchor: none;
+  margin-inline: calc(-1 * var(--settings-gutter));
+  padding: 16px var(--settings-gutter) 32px;
 }
 html[data-desk-panel="workspace"] #settingsPanel:not(.show) { display: none !important; }
 html[data-desk-panel="workspace"] #settingsPanel > .set-page-head {
@@ -259,7 +272,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-sub 
   font: 400 var(--settings-text)/1.5 var(--font-ui, sans-serif) !important;
   white-space: normal !important;
 }
-html[data-desk-panel="workspace"] #settingsPanel > .set-group {
+html[data-desk-panel="workspace"] #settingsPanel .set-body > .set-group {
   width: min(100%, var(--settings-form-width)) !important;
   max-width: none !important;
   justify-self: center;
@@ -309,6 +322,10 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-group {
   color: var(--ink); font-size: var(--settings-text); box-sizing: border-box;
 }
 #settingsPanel .desktop-entries { display: flex; flex-direction: column; }
+#settingsPanel .display-settings { border-color: var(--settings-line); background: var(--settings-paper); }
+#settingsPanel .display-setting-row { min-height: 64px; }
+#settingsPanel .display-setting-row .seg { flex: none; min-width: 132px; }
+#settingsPanel .display-setting-row .seg button { min-width: 34px; }
 #settingsPanel .pref-switch { flex: 1; min-height: 52px; padding-block: 12px; }
 #settingsPanel .pref-row:last-child:not(.pref-switch) { padding-bottom: 0; }
 #settingsPanel .pref-row > div:first-child { min-width: 0; flex: 1 1 150px; }

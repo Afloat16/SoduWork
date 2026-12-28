@@ -9,21 +9,12 @@ const reply = (data, status = 200) => ({ ok: status >= 200 && status < 300, stat
 
 function fixture(t, options = {}) {
   let current = identity(), offline = false, nextRevision = 2;
-  const rows = new Map(), queued = new Map(), checkpoints = new Map(), directory = new Map();
+  const rows = new Map(), directory = new Map();
   const requests = [], changes = [];
   const initial = { id: 'acct-1', sourceSessionId: 'native-1', sourceClientId: 'other-device',
     title: 'Saved conversation', revision: 1, lifecycleRevision: 0, archived: false, deleted: false };
   if (options.initial !== false) rows.set(initial.id, { ...initial, ...options.item });
   const store = {
-    jobs: () => clone([...queued.values()]), pending: () => clone([...queued.values()]),
-    session: key => clone(checkpoints.get(key)), setSession: (key, value) => checkpoints.set(key, clone(value)),
-    enqueue: job => queued.set(job.id, clone(job)), fail() {},
-    ack(id, receipt) {
-      const job = queued.get(id);
-      for (const [key, value] of checkpoints) if (value.sourceSessionId === job.body.sourceSessionId)
-        checkpoints.set(key, { ...value, conversationId: receipt.conversationId });
-      queued.delete(id);
-    },
     directory: key => clone(directory.get(key) || { cursor: 0, items: [] }),
     saveDirectory(key, items, cursor) {
       const previous = directory.get(key) || { cursor: 0, items: [] };
@@ -38,12 +29,6 @@ function fixture(t, options = {}) {
     if (offline) throw Error('offline');
     const override = await options.intercept?.(call, { rows, current });
     if (override) return override;
-    if (url.endsWith('/sync')) {
-      const item = { ...initial, sourceSessionId: body.sourceSessionId, sourceClientId: actor.clientId,
-        revision: nextRevision++ };
-      rows.set(item.id, item);
-      return reply({ ok: true, conversationId: item.id, sourceRevision: body.sourceRevision });
-    }
     if (url.endsWith('/lifecycle')) {
       const id = decodeURIComponent(url.split('/').at(-2)), old = rows.get(id);
       if (!old || old.revision !== body.expectedRevision) return reply({ detail: 'revision conflict' }, 409);
@@ -65,7 +50,7 @@ function fixture(t, options = {}) {
     ...(options.resolveNativeSource ? { resolveNativeSource: options.resolveNativeSource } : {}) });
   sync.onChange((id, row, presence) => changes.push({ id, row, presence }));
   t.after(() => sync.close());
-  return { sync, store, rows, queued, checkpoints, directory, requests, changes,
+  return { sync, store, rows, directory, requests, changes,
     offline(value) { offline = value; }, switch(value) { current = value; } };
 }
 
@@ -107,58 +92,6 @@ test('network failure and revision conflict never publish optimistic lifecycle s
   assert.equal((await f.sync.setLifecycle('acct-1', 'delete')).ok, false);
   assert.equal(f.rows.get('acct-1').deleted, false);
   assert.equal(f.changes.length, 0);
-});
-
-test('pending native upload is read-only during resolution and flushed before lifecycle changes', async t => {
-  const f = fixture(t, { initial: false });
-  f.sync.bind({ sessionId: 'native-1', snapshot: () => ({ messages: [{ role: 'user', text: 'fixture' }] }) }, identity());
-  const target = await f.sync.resolveLifecycle('native-1');
-  assert.equal(target.pending, true);
-  assert.equal(target.found, true);
-  assert.equal(f.requests.filter(item => item.method === 'POST').length, 0);
-  const result = await f.sync.setLifecycle('native-1', 'archive');
-  assert.equal(result.ok, true);
-  assert.ok(result.aliasIds.includes('native-1'));
-  assert.deepEqual(f.requests.filter(item => item.method === 'POST').map(item => item.url.split('/').at(-1)), ['sync', 'lifecycle']);
-  assert.equal(f.queued.size, 0);
-  assert.equal(f.rows.get('acct-1').archived, true);
-});
-
-test('failed pending upload prevents local-only success and keeps the durable upload for retry', async t => {
-  const f = fixture(t, { initial: false });
-  f.sync.bind({ sessionId: 'native-1', snapshot: () => ({ messages: [{ role: 'user', text: 'fixture' }] }) }, identity());
-  f.offline(true);
-  const result = await f.sync.setLifecycle('native-1', 'delete');
-  assert.equal(result.ok, false);
-  assert.equal(result.localOnly, undefined);
-  assert.equal(f.queued.size, 1);
-  assert.equal(f.requests.some(item => item.url.endsWith('/lifecycle')), false);
-});
-
-test('a persisted pending upload is flushed before deletion without a live native handle', async t => {
-  const f = fixture(t, { initial: false });
-  f.queued.set('pending', { id: 'pending', hub: identity().hub, clientId: identity().clientId,
-    ownerKey: require('../device-auth-request').accountScopeKey(identity()),
-    body: { sourceSessionId: 'native-1', sourceEpoch: 'native-1:desktop', sourceRevision: 1,
-      state: 'completed', messages: [{ role: 'assistant', text: 'Recovered final answer' }] } });
-  const target = await f.sync.resolveLifecycle('native-1');
-  assert.equal(target.pending, true);
-  const result = await f.sync.setLifecycle('native-1', 'delete');
-  assert.equal(result.ok, true);
-  assert.equal(result.deleted, true);
-  assert.equal(result.localOnly, undefined);
-  assert.equal(f.queued.size, 0);
-  assert.deepEqual(f.requests.filter(item => item.method === 'POST').map(item => item.url.split('/').at(-1)), ['sync', 'lifecycle']);
-});
-
-test('an ACK resolves directly when the directory page has not caught up yet', async t => {
-  const f = fixture(t, { initial: false, intercept: call => call.url.includes('?after=')
-    ? reply({ items: [], cursor: 0, hasMore: false }) : null });
-  f.sync.bind({ sessionId: 'native-1', snapshot: () => ({ messages: [{ role: 'user', text: 'fixture' }] }) }, identity());
-  const result = await f.sync.setLifecycle('native-1', 'archive');
-  assert.equal(result.ok, true);
-  assert.ok(f.requests.some(item => item.url.endsWith('/acct-1/source')));
-  assert.equal(f.rows.get('acct-1').archived, true);
 });
 
 test('untracked old native histories are explicitly local-only after a successful directory lookup', async t => {

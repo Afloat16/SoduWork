@@ -329,6 +329,15 @@
     if (permissions?.canUse !== true) throw new Error('你没有这个插件的使用权限，或权限已被管理员收回');
   }
 
+  // Native bridge requests carry only the installed ID. Recover the enterprise
+  // source from the installation, never from page-supplied request parameters.
+  async function assertInstalledUse(pluginId) {
+    if (!pluginId.startsWith('local:')) return assertUse(pluginId);
+    const result = await global.SoduWorkAPI.personalPlugin(pluginId);
+    if (!result?.plugin?.enabled) throw new Error('即用已停用或卸载');
+    return assertUse(result.plugin.sourcePluginId || pluginId);
+  }
+
   function inScope(item, context) {
     if (item.personal || item.organizationWide) return true;
     const task = context && context.task || {};
@@ -345,6 +354,8 @@
     const id = text(raw.id, 80);
     const slot = text(raw.slot, 60);
     if (!id || !slot || !kind) return null;
+    const pluginId = text(item && item.pluginId || raw.pluginId, 120);
+    const sourcePluginId = pluginId.startsWith('local:') && text(item ? item.sourcePluginId : raw.sourcePluginId, 120);
     const bridge = source.bridge && typeof source.bridge === 'object' ? source.bridge : null;
     const bridgeCapabilities = bridge && Array.isArray(bridge.capabilities)
       ? bridge.capabilities.map(value => text(value, 80)).filter(Boolean).slice(0, 16)
@@ -356,7 +367,7 @@
         openMode: source.openMode === 'external' ? 'external' : 'workspace',
         /* Preserve declared bridge capabilities as metadata only. */
         ...(bridgeCapabilities ? { bridge: { capabilities: bridgeCapabilities } } : {}) },
-      pluginId: text(item && item.pluginId || raw.pluginId, 120), pluginName: text(item && item.name || raw.pluginName, 100),
+      pluginId, ...(sourcePluginId ? { sourcePluginId } : {}), pluginName: text(item && item.name || raw.pluginName, 100),
       setupConfig: item && item.setupConfig && typeof item.setupConfig === 'object'
         ? item.setupConfig : raw.setupConfig || {},
       appWindow: item && item.appWindow != null ? item.appWindow : raw.appWindow,
@@ -455,13 +466,14 @@
     shell.append(toolbar, status, canvas); container.replaceChildren(shell);
 
     let stopped = false;
+    const accessId = contribution.sourcePluginId || contribution.pluginId;
     const authorized = async action => {
-      const request = accessVersion(contribution.pluginId);
+      const request = accessVersion(accessId);
       try {
-        await assertUse(contribution.pluginId);
+        await assertUse(accessId);
         if (!stopped) return await action();
       } catch (error) {
-        if (!stopped && request === accessVersion(contribution.pluginId)) {
+        if (!stopped && request === accessVersion(accessId)) {
           status.hidden = false; status.classList.add('has-error'); status.textContent = error.message;
           preview.destroy(tabId);
         }
@@ -504,10 +516,11 @@
   async function openContribution(contribution, context) {
     contribution = normalizedContribution(contribution, context && context.item) || contribution;
     if (!contribution) throw new Error('插件页面不存在');
-    await assertUse(contribution.pluginId);
+    const accessId = contribution.sourcePluginId || contribution.pluginId;
+    await assertUse(accessId);
     if (contribution.source.kind === 'builtin') {
       const result = await invoke(contribution.source.actionId, context || {});
-      if (current) activeContribution = { pluginId: contribution.pluginId, handle: current };
+      if (current) activeContribution = { pluginId: accessId, handle: current };
       return result;
     }
     const packaged = contribution.source.kind === 'package';
@@ -556,7 +569,7 @@
     const body = node('div', 'pui-dialog-web'); handle.content.append(body);
     surface = externalSurface(body, contribution, context || {},
       'plugin-' + Date.now().toString(36));
-    activeContribution = { pluginId: contribution.pluginId, handle };
+    activeContribution = { pluginId: accessId, handle };
     return handle;
   }
 
@@ -619,7 +632,7 @@
 
   global.PluginUIHost = {
     registerAction, actions, commandFromText, commandFromSelection, captureBindingContext, invoke, mount, closeCurrent, checkpointCurrent,
-    contributions, openContribution, assertUse,
+    contributions, openContribution, assertUse: assertInstalledUse, turnPrompt,
     invalidateCatalog, resolveUrl, catalogPresentation, bindCatalogDetail,
     MAX_SIDEBAR_APPS,
     unregisterAction: id => registry.delete(String(id || '')),

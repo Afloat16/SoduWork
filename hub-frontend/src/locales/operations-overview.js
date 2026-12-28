@@ -6,10 +6,6 @@
 // translation pass. The native file-picker captions of the client release upload
 // dialog live here too because they are the same class of host-locale leakage.
 const failureCopy = [
-  ['关闭闪动', 'Off', 'オフ', '끄기'],
-  ['轻柔', 'Gentle', '弱', '약하게'],
-  ['明显', 'Prominent', '強', '강하게'],
-  ['有待办或进行中的需求时，桌宠会闪动。轻柔闪动较慢，明显闪动较快。关闭可停止闪动，到点提醒仍会触发。', 'The desktop pet pulses when there are pending or in-progress issues. Gentle pulses slowly and Prominent pulses faster. Off stops the pulse. Scheduled reminders still fire.', '未着手または進行中の課題があると、デスクトップペットが点滅します。「弱」ではゆっくり、「強」では速く点滅します。オフにすると点滅は止まります。設定時刻の通知は届きます。', '대기 중이거나 진행 중인 이슈가 있으면 데스크톱 펫이 깜박입니다. 약하게는 천천히, 강하게는 빠르게 깜박입니다. 끄면 깜박임이 멈추며 예약된 알림은 계속 울립니다.'],
   ["只需上传安装包，后台自动解析版本与平台、签名并登记。新登记的安装包默认停用，确认后再启用。", "Upload only the installer. The server reads its version and platform, signs it and registers it. New releases stay disabled until you enable them.", "インストーラーだけをアップロードしてください。サーバーがバージョンとプラットフォームを解析し、署名して登録します。新規登録は確認後に有効化してください。", "설치 파일만 업로드하세요. 서버가 버전과 플랫폼을 분석하고 서명하여 등록합니다. 새 배포는 확인 후 활성화하세요."],
   ["发布通道", "Release channel", "リリースチャンネル", "배포 채널"],
   ["使用当前环境默认通道", "Environment default", "環境の既定値", "환경 기본값"],

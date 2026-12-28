@@ -5,16 +5,65 @@ and a deterministic remote file provider. No business DB or model is contacted.
 """
 import unittest
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from handoff_test_support import HandoffFixture
 from app import db, models
-from app.automation_models import ExecutionSession
+from app.automation_models import ExecutionEvent, ExecutionSession
 from app.services import (ai_exec, artifact_ingest, code_delivery,
                           execution_sessions, execution_settlement,
                           project_context, storage, tasks)
-from sqlalchemy import select
+from sqlalchemy import event, insert, select
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+
+class TaskSessionEventTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        async with engine.begin() as conn:
+            for table in (ExecutionSession.__table__, ExecutionEvent.__table__):
+                await conn.run_sync(table.create)
+            await conn.execute(insert(ExecutionSession), [
+                dict(id=ref, ref=ref, task_id=task, started_at=start + timedelta(days=day))
+                for day, (ref, task) in enumerate([
+                    ("empty", "task"), ("older", "task"), ("busy", "task"), ("solo", "other")])
+            ])
+            # The older session has a late low sequence number and tied timestamps.
+            await conn.execute(insert(ExecutionEvent), [
+                dict(session_id=ref, seq=seq, at=start + timedelta(seconds=stamp), text=str(seq))
+                for ref, stamps in [("busy", range(10, 30)), ("older", [1, 4, 2, 2]), ("solo", range(800))]
+                for seq, stamp in enumerate(stamps, 1)
+            ])
+        self.session = AsyncSession(engine)
+        self.addAsyncCleanup(self.session.close)
+        self.loaded, self.queries = [], []
+        event.listen(self.session.sync_session, "loaded_as_persistent",
+                     lambda _, row: self.loaded.append(row.seq) if isinstance(row, ExecutionEvent) else None)
+        event.listen(self.session.sync_session, "do_orm_execute", self.queries.append)
+
+    async def test_small_task_materializes_only_the_requested_event_window(self):
+        result = await execution_sessions.list_task(self.session, "other")
+        self.assertEqual(len(self.queries), 2)
+        self.assertEqual(len(self.loaded), 160)
+        self.assertFalse(result["truncated"])
+        self.assertEqual([e["seq"] for e in result["sessions"][0]["items"]], list(range(641, 801)))
+
+    async def test_recent_events_are_bounded_per_session_before_loading_bodies(self):
+        result = await execution_sessions.list_task(self.session, "task", limit=2, event_limit=2)
+        self.assertEqual(len(self.queries), 2)
+        self.assertEqual(len(self.loaded), 4)
+        self.assertTrue(result["truncated"])
+        self.assertEqual([(row["ref"], [e["seq"] for e in row["items"]]) for row in result["sessions"]],
+                         [("busy", [19, 20]), ("older", [4, 2])])
+
+    async def test_status_only_skips_the_event_query(self):
+        result = await execution_sessions.list_task(self.session, "task", event_limit=0)
+        self.assertEqual(len(self.queries), 1)
+        self.assertEqual([row["items"] for row in result["sessions"]], [[], [], []])
 
 
 class ExecutionSessionRoundsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
@@ -90,7 +139,6 @@ class ExecutionSessionRoundsTests(HandoffFixture, unittest.IsolatedAsyncioTestCa
                 "pluginId":"local:summary","name":"Summary","version":"1","scopeLabel":"本人电脑"}])
 
     async def test_local_turn_heartbeat_archives_only_at_runner_and_can_be_replayed(self):
-        from app.automation_models import ExecutionEvent
         from app.services import runner_hub, endpoint_events
         from app.services.runner_content_store import Store
         await self.seed(state="running")

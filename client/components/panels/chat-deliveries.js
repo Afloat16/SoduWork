@@ -112,7 +112,7 @@
       .filter(node => node.closest('.nmsg.ai,[data-task-stream]') === message && !node.closest('.nacceptance-result,.noutput-gallery'))
       .forEach(node => message.insertBefore(node, card));
   }
-  function fileList(doc, rows, originalOf) {
+  function fileList(doc, rows, originalOf, { bundle = false } = {}) {
     // Packages stay ahead of their members, including asynchronously inspected manifests.
     const isArchive = file => file.kind === 'archive' || /\.zip$/i.test(String(file.path || file.relative || file.name || ''));
     rows = rows.slice().sort((left, right) => Number(isArchive(right)) - Number(isArchive(left)));
@@ -127,24 +127,32 @@
         else link.className = 'ndelivery-supporting';
         const name = doc.createElement('span'), amount = doc.createElement('small');
         name.setAttribute('data-user-content', '');
-        name.textContent = row.relative || row.name || row.path || '';
+        const path = String(row.relative || row.name || row.path || '');
+        if (bundle && typeof global._fileIcon === 'function') {
+          const glyph = doc.createElement('span');
+          glyph.className = 'ndelivery-member-icon';
+          glyph.setAttribute('aria-hidden', 'true');
+          glyph.innerHTML = global._fileIcon(path, row.contentType);
+          link.appendChild(glyph);
+        }
+        const start = bundle ? Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1 : 0;
+        if (start) {
+          const directory = doc.createElement('span');
+          directory.className = 'ndelivery-directory';
+          directory.textContent = path.slice(0, start);
+          name.appendChild(directory);
+          name.appendChild(doc.createTextNode(path.slice(start)));
+        } else name.textContent = path;
         amount.textContent = size(row.size);
         link.appendChild(name); link.appendChild(amount); li.appendChild(link);
-        if (original?.versionId) {
-          const save = doc.createElement('button');
-          save.type = 'button'; save.dataset.deliveryExportVersion = key(original);
-          save.className = 'ndelivery-action ndelivery-file-export';
-          save.title = tx('导出') + ' · ' + name.textContent;
-          save.setAttribute('aria-label', save.title);
-          save.innerHTML = exportIcon;
-          li.appendChild(save);
-        }
         ul.appendChild(li);
       }
       return ul;
     };
-    container.appendChild(list(rows.slice(0, 3)));
-    if (rows.length > 3) {
+    // The package summary toggles its entire manifest. Loose history files
+    // still use the three-item preview and separate disclosure.
+    container.appendChild(list(bundle ? rows : rows.slice(0, 3)));
+    if (!bundle && rows.length > 3) {
       const more = doc.createElement('details'), summary = doc.createElement('summary');
       more.className = 'ndelivery-more';
       for (const [className, label] of [['nfiles-expand-label', '更多'], ['nfiles-collapse-label', '收起']]) {
@@ -487,7 +495,7 @@
       '<details class="ndelivery-files" open><summary data-delivery-count>' + count + ' ' + text.files + '</summary><div data-delivery-file-list></div></details>' +
       '<footer><span data-delivery-status role="status">' + text.preparing + '</span></footer>');
     card.dataset.delivery = id; card.dataset.chatNode = 'delivery:' + id;
-    card.querySelector('[data-delivery-file-list]').replaceWith(fileList(doc, available, file => file));
+    card.querySelector('[data-delivery-file-list]').replaceWith(fileList(doc, available, file => file, { bundle: count > 1 }));
     paint(card, group);
     return card;
   }
@@ -534,7 +542,12 @@
       // One verified version is sufficient for its own title and file actions.
       // Bundles must still belong to a single recorded turn.
       const turn = owner !== root && owner.dataset.deliveryTurn;
-      const frozen = rows.filter(file => file.versionId && (rows.length === 1 || turn && file.turnId === turn));
+      // Current-turn backup IDs were matched against the completed journal's
+      // path and content hash. They share this delivery even before replay
+      // attaches the native turn ID to their independent archive receipts.
+      const backed = !snapshot.localReplica && owner !== root && owner.dataset.deliveryCurrent === 'true' && !owner.dataset.deliveryRestored
+        ? new Set((owner.dataset.deliveryArchiveIds || '').split(' ')) : new Set();
+      const frozen = rows.filter(file => file.versionId && (rows.length === 1 || turn && file.turnId === turn || backed.has(key(file))));
       if (frozen.length) {
         mount(deliveryCard(doc, frozen, ref, snapshot));
         rows = rows.filter(file => !frozen.includes(file));
@@ -547,6 +560,7 @@
         const id = key(file);
         const card = deliverySection(doc, '<header>' + deliveryHeading([file], false) +
           '<div class="ndelivery-actions">' + action('data-delivery-export-version="' + esc(id) + '"', tx('导出'), exportIcon) + '</div></header>');
+        card.dataset.historyFile = id;
         if (canPreviewFile(file)) card.dataset.previewFile = '';
         mount(card, 'history-file:' + id);
       }
@@ -643,6 +657,7 @@
     }
     const rows = result?.files || job?.manifest?.files || group.package?.files;
     const count = rows?.length || group.files.length;
+    card.classList.toggle('ndelivery-package', count > 1);
     const archive = card.querySelector('.ndelivery-actions [data-delivery-archive]');
     if (archive) archive.hidden = count < 2 && !/\.zip$/i.test(group.files[0]?.name || '');
     const format = card.querySelector('[data-delivery-format]');
@@ -684,21 +699,13 @@
     if (rows?.length > 1) {
       card.querySelector('[data-delivery-count]').textContent = rows.length + ' ' + text.files + ' · ' + text.structure;
       const previous = details.querySelector('[data-delivery-file-list]');
-      const next = fileList(card.ownerDocument, rows, row => group.files.find(f => (f.relative || f.name) === row.path));
-      if (previous.querySelector('.ndelivery-more')?.open) next.querySelector('.ndelivery-more')?.setAttribute('open', '');
+      const next = fileList(card.ownerDocument, rows, row => group.files.find(f => (f.relative || f.name) === row.path), { bundle: true });
       if (previous.isEqualNode(next)) return;
       const focused = card.ownerDocument.activeElement;
-      let target;
-      if (previous.contains(focused)) {
-        if (focused.matches('summary')) target = next.querySelector('.ndelivery-more > summary');
-        else {
-          const action = focused.hasAttribute('data-delivery-export-version') ? 'data-delivery-export-version' : 'data-open-app';
-          const id = focused.getAttribute(action);
-          if (id) target = next.querySelector('[' + action + '="' + CSS.escape(id) + '"]');
-        }
-      }
+      const id = previous.contains(focused) && focused.dataset.openApp;
+      const target = id && next.querySelector('[data-open-app="' + CSS.escape(id) + '"]');
       previous.replaceWith(next);
-      if (target?.checkVisibility({ checkVisibilityCSS: true }) && card.ownerDocument.activeElement === card.ownerDocument.body) {
+      if (target && target.checkVisibility({ checkVisibilityCSS: true }) && card.ownerDocument.activeElement === card.ownerDocument.body) {
         target.focus({ preventScroll: true });
       }
     }

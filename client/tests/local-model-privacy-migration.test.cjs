@@ -74,8 +74,8 @@ test('history labels read a legacy vault without migrating it and respect local 
   store.save({ models: [model, image] });
   assert.equal(store.get(legacy).historyChoiceName, '');
   assert.equal(store.get(oldImage).historyChoiceName, '');
-  assert.deepEqual(store.historyModel(legacy), { label: '原本地模型已删除或不可用', unavailable: true });
-  assert.deepEqual(store.historyModel('image::device:private::' + ref), missingImage);
+  assert.deepEqual(store.historyModel(legacy), { label: '原本地模型已删除或不可用', unavailable: true, missing: true });
+  assert.deepEqual(store.historyModel('image::device:private::' + ref), { ...missingImage, missing: true });
   f.safeStorage.decryptString = () => { throw Error('locked'); };
   assert.deepEqual(store.historyModel(legacy), { label: '本地模型配置无法读取' });
   assert.equal(store.historyModel(model.name), null);

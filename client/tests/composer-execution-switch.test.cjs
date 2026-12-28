@@ -131,24 +131,23 @@ function composeFixture(){
   changeOwner(){owner='bob'},leave(){current=false},start:options=>window.ComposeExecution.start({text:'draft',attachments:[],isCurrent:()=>current,...options})};
 }
 
-test('remote conversation bar identifies downloaded results without relabeling the cache as an execution workspace',()=>{
+test('the chat header receives the remote results location without changing the cache identity',()=>{
  const root=element(),workspace={dir:'C:/profile/cloud-results/private-hash',name:'private-hash'};
- const ctx={document:{getElementById:id=>root.querySelector('#'+id)},global:{ChatChrome:{setWorkspace(){}}},
+ let header;
+ const ctx={document:{getElementById:id=>root.querySelector('#'+id)},global:{ChatChrome:{setWorkspace(value){header=value}}},
   _wd:workspace,_snap:{cloudHandoff:{phase:'committed',target:{runnerKind:'cloud'}}},_mode:'full',
   _sessionCaps:[],_composerControls:null};
  ctx.ChatChrome=ctx.global.ChatChrome;
  const source=read('panels-chat.js'),start=source.indexOf('  function _paintBar()');
  vm.runInNewContext(source.slice(start,source.indexOf('  function _thinkingStatusHtml',start))+'\n_paintBar();',ctx);
- assert.equal(root.querySelector('#nchatWdName').textContent,'云端成果');
- assert.equal(root.querySelector('#nchatWd').title,workspace.dir);
- assert.doesNotMatch(root.querySelector('#nchatWd').title,/AI 就在/);
+ assert.equal(header.name,'云端成果');
+ assert.equal(header.dir,workspace.dir);
  assert.equal(workspace.name,'private-hash','display changes cannot mutate the output cache identity');
  ctx._snap.cloudHandoff.target.runnerKind='work-computer';ctx._paintBar();
- assert.equal(root.querySelector('#nchatWdName').textContent,'电脑成果');
+ assert.equal(header.name,'电脑成果');
+ assert.equal(header.dir,workspace.dir);
  ctx._snap={};ctx._paintBar();
- assert.equal(root.querySelector('#nchatWdName').textContent,'private-hash');
- assert.equal(root.querySelector('#nchatWd').title,workspace.dir);
- assert.doesNotMatch(root.querySelector('#nchatWd').title,/点击打开/);
+ assert.deepEqual(header,workspace);
 });
 test('new drafts default local; a pending cloud check cannot switch back after the user selects local',async()=>{
  const f=composeFixture(),wait=deferred();assert.equal(f.window.ComposeExecution.value(),'local');f.runtime.refreshAccess=()=>wait.promise;

@@ -24,7 +24,7 @@ function fixture() {
     setPetPos: (x, y) => calls.positions.push([x, y]),
     requestAnimationFrame: cb => { const id = ++nextFrame; frames.set(id, cb); return id; },
     cancelAnimationFrame: id => frames.delete(id),
-    Date, Math,
+    Date, Math, bubbleEventId: '',
   };
   const source = fs.readFileSync(path.join(__dirname, '../components/pet/pet-ui.js'), 'utf8');
   const begin = source.indexOf('/* Dragging. */');
@@ -85,22 +85,23 @@ test('left clicks on dynamic companions always belong to interactions, even for 
   const release = (type = 'pointerup') => f.handlers.get(type)(f.event(10, 10, { type, buttons: 0 }));
   press(); release(); press();
   assert.deepEqual(feedback, ['click'], 'the first response is immediate');
-  release(); f.sandbox._onPetDblClick(f.event(10, 10));
+  release();
+  assert.equal(f.sandbox._onPetDblClick, undefined);
   assert.deepEqual(feedback, ['click', 'click']);
   feedback.length = 0;
   press({ target: { closest: selector => selector.includes('#petRing') } }); release();
   press(); release('pointercancel');
   press(); f.handlers.get('pointermove')(f.event(25, 25)); release();
-  f.sandbox._onPetDblClick(f.event(25, 25));
   assert.deepEqual(feedback, ['pickup', 'drop']);
 });
 
-test('right click and unread badge use the notification route independently of taps, ring and dragging', () => {
+test('right click opens the menu and only the unread badge opens notifications outside a drag', () => {
   const f = fixture(), feedback = [];
   f.sandbox.openNoticeEntry = () => feedback.push('notifications');
   f.sandbox.cfg = {};
   f.sandbox.CompanionRegistry = { current: () => ({ renderer: 'illustration' }) };
   f.sandbox.CompanionHost = { click() { feedback.push('click'); }, drag() {} };
+  f.sandbox.CompanionMenu = { open: () => feedback.push('menu') };
   const right = options => f.sandbox._onPetContextMenu(f.event(10, 10, {
     buttons: 0, button: 2, stopPropagation() {}, ...options
   }));
@@ -110,7 +111,7 @@ test('right click and unread badge use the notification route independently of t
   f.sandbox._onPetPointerDown(f.event(10, 10, { target: badge }));
   assert.equal(f.handlers.size, 0);
   activate(1); activate(2); activate(0);
-  assert.deepEqual(feedback, ['notifications', 'notifications', 'notifications']);
+  assert.deepEqual(feedback, ['menu', 'notifications', 'notifications']);
   feedback.length = 0;
   badge.hidden = true;
   activate(1);
@@ -124,21 +125,77 @@ test('right click and unread badge use the notification route independently of t
   assert.deepEqual(feedback, []);
 });
 
-test('static orbs retain double click, ignoring badge and ring actions and post-drag events', () => {
+test('macOS Control-click opens the menu without arming a pet drag or a reaction', () => {
+  const f = fixture();
+  f.sandbox.navigator = { platform: 'MacIntel' };
+  let opened = 0;
+  f.sandbox.CompanionMenu = { open: () => opened++ };
+  const event = f.event(10, 10, { ctrlKey: true, stopPropagation() {} });
+  f.sandbox._onPetPointerDown(event);
+  f.sandbox._onPetContextMenu(event);
+  assert.equal(f.handlers.size, 0);
+  assert.equal(opened, 1);
+});
+
+test('static orbs ignore double clicks and keep the badge route separate from drag and ring actions', () => {
   const f = fixture();
   let opened = 0;
   f.sandbox.openNoticePanel = () => opened++;
   f.sandbox.cfg = {};
   f.sandbox.CompanionRegistry = { current: () => ({ renderer: 'static' }) };
-  const dbl = selector => f.sandbox._onPetDblClick(f.event(10, 10, { target: { closest: s => selector && s.includes(selector) } }));
-  dbl();
-  assert.equal(opened, 1);
-  dbl('#petUnreadBadge'); dbl('#petRing');
+  for (const selector of ['', '', '#petRing']) {
+    f.sandbox._onPetPointerDown(f.event(10, 10, { target: { closest: s => selector && s.includes(selector) } }));
+    f.handlers.get('pointerup')(f.event(10, 10, { type: 'pointerup', buttons: 0 }));
+  }
+  assert.equal(f.sandbox._onPetDblClick, undefined);
   f.sandbox._onPetPointerDown(f.event(10, 10));
   f.handlers.get('pointermove')(f.event(25, 25));
   f.handlers.get('pointerup')(f.event(25, 25, { type: 'pointerup', buttons: 0 }));
-  dbl();
+  assert.equal(opened, 0);
+  f.sandbox._onPetBadgeClick({ currentTarget: { hidden: false }, detail: 1, stopPropagation() {} });
   assert.equal(opened, 1);
+});
+
+test('the question mark opens the pressed decision, never a replacement, a notice or a pet gesture', () => {
+  const f = fixture(), opened = [];
+  let action = { kind: 'review', id: 'A' };
+  f.sandbox.CompanionActivity = { action: () => action };
+  f.sandbox.openNoticeEntry = () => assert.fail('unexpected notification list');
+  f.sandbox.CompanionHost = { click: () => assert.fail('unexpected gesture') };
+  f.sandbox.WinSync = { routeToWorkWindow: (panel, extra) => {
+    opened.push([panel, extra.requirementId, extra.focusApproval]); return true;
+  } };
+  f.sandbox.openPiChatEntry = id => opened.push(['chat', id]);
+  const target = { hidden: false, closest: s => s.includes('#petActionBadge') };
+  const press = () => f.sandbox._onPetPointerDown(f.event(10, 10, { target }));
+  const click = detail => f.sandbox._onPetActionClick({ currentTarget: target, detail, stopPropagation() {} });
+  press();
+  assert.equal(f.handlers.size, 0);
+  click(1);
+  press(); click(2);
+  press(); action = { kind: 'review', id: 'B' }; click(1);
+  press(); action = null; click(1);
+  action = { kind: 'chat', id: 'chat-A' }; click(0);
+  target.hidden = true; click(0);
+  assert.deepEqual(opened, [['history', 'A', true], ['chat', 'chat-A']]);
+});
+
+test('the question mark cancels a replaced review on the same task and forwards a stable review identity', () => {
+  const f = fixture(), opened = [];
+  let action = { kind: 'review', id: 'A', reviewRequestId: 'r1', reviewArtifactId: 'a1' };
+  f.sandbox.CompanionActivity = { action: () => ({ ...action }) };
+  f.sandbox.WinSync = { routeToWorkWindow: (panel, extra) => {
+    opened.push([panel, { ...extra }]); return true;
+  } };
+  const target = { hidden: false, closest: s => s.includes('#petActionBadge') };
+  for (const update of [{ reviewRequestId: 'r2' }, { reviewArtifactId: 'a2' }, {}]) {
+    f.sandbox._onPetPointerDown(f.event(10, 10, { target }));
+    action = { ...action, ...update };
+    f.sandbox._onPetActionClick({ currentTarget: target, detail: 1, stopPropagation() {} });
+  }
+  assert.deepEqual(opened, [['history', {
+    requirementId: 'A', focusApproval: true, reviewRequestId: 'r2', reviewArtifactId: 'a2',
+  }]]);
 });
 
 test('drag updates immediately and uses the release point even without a final move', () => {

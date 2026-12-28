@@ -10,7 +10,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const skillCache = require('./skill-cache');
 const officeEngine = require('./office-engine');
-const { fetchWithDeviceAuthRetry, accountScopeKey } = require('../device-auth-request');
+const { fetchWithDeviceAuthRetry, accountScopeKey, accountId } = require('../device-auth-request');
 
 const POLICY_TTL = 15000;
 // Local capability probes invoke external runtimes (Node/Python). Cache the
@@ -325,6 +325,53 @@ async function fetchPolicy(identity, timeoutMs = POLICY_TIMEOUT_MS, fetchImpl = 
   }
 }
 
+function personalStore(app, identity) {
+  if (!app?.getPath || !identity?.hub || !identity?.clientId || !accountId(identity)) return;
+  return require('./personal-skills.cjs').create({ app, identity });
+}
+
+// Separate device packages before synchronizing anything. A local version
+// supersedes only the same owner's legacy personal package, never a managed
+// skill, a foundation guide, a connector grant or a revoked name.
+function skillSources(app, identity, policy, selected) {
+  const store = policy.ok && personalStore(app, identity);
+  const revision = store ? store.revision() : '';
+  function devicePackages(index) {
+    const rows = new Map();
+    if (!index) return rows;
+    const reserved = new Set([...CAPABILITY_SKILLS, 'mcp-tools', ...(policy.revoked || [])]);
+    for (const row of policy.skills || []) {
+      if (row.scope !== 'personal' || row.builtIn || row.sourceKey === 'builtin' || row.sourceKey === 'company')
+        reserved.add(row.name);
+    }
+    for (const row of store.runtime(selected)) {
+      if (!reserved.has(row.name)) rows.set(row.name, row);
+    }
+    return rows;
+  }
+  const personal = devicePackages(revision);
+  const hub = personal.size ? { ...policy,
+    skills: (policy.skills || []).filter(row => !personal.has(row.name)),
+    enabled: (policy.enabled || []).filter(name => !personal.has(name)),
+  } : policy;
+  // A managed download can overlap a first local install or an external
+  // edit to an installed file. Only changes affecting this selection matter.
+  function assertCurrent() {
+    if (!store) return personal;
+    const latest = store.revision();
+    if (!personal.size && latest === revision) return personal;
+    const checked = devicePackages(latest);
+    const changed = checked.size !== personal.size || [...personal].some(([name, before]) => {
+      const after = checked.get(name);
+      return !after || before.checksum !== after.checksum || before.enabled !== after.enabled ||
+        before.installed !== after.installed || before.path !== after.path;
+    });
+    if (changed) throw Error('本机技能已变化，请重新选择');
+    return checked;
+  }
+  return { hub, personal, revision, assertCurrent };
+}
+
 async function inspect(options) {
   const input = options || {};
   // Directory discovery and the policy request are independent; await both
@@ -339,6 +386,7 @@ async function inspect(options) {
     enabled: (fetchedPolicy.enabled || []).filter(name => !revoked.has(name)),
   } : fetchedPolicy;
   const opts = { ...input, skillDirs: skillDirsInput };
+  const { hub, personal, revision, assertCurrent } = skillSources(opts.app, opts.identity, policy);
   let runtime = {
     dirs: opts.skillDirs || [],
     contracts: (opts.skillDirs || []).map((dir) => ({
@@ -350,13 +398,14 @@ async function inspect(options) {
   };
   if (opts.app && policy.ok) {
     runtime = await skillCache.ensure({
-      app: opts.app, identity: opts.identity, policy,
-      localDirs: opts.skillDirs || [], names: opts.selectedSkills || [],
+      app: opts.app, identity: opts.identity, policy: hub,
+      localDirs: opts.skillDirs || [], names: (opts.selectedSkills || []).filter(name => !personal.has(name)),
       timeoutMs: opts.syncTimeoutMs, fetchImpl: opts.fetchImpl, allowUnavailableDefaults: true,
     });
   }
   const dirs = _dirMap(runtime.dirs || opts.skillDirs || []);
-  const enabled = new Set(policy.enabled || []);
+  const enabled = new Set(hub.enabled || []);
+  for (const row of personal.values()) if (row.enabled) enabled.add(row.name);
   const deviceGrants = new Set((Array.isArray(opts.deviceGrants) ? opts.deviceGrants : ['browser'])
     .map((item) => String(item || '').trim().toLowerCase()).filter(Boolean));
   const skillDirs = DEFINITIONS.map((definition) => {
@@ -394,10 +443,12 @@ async function inspect(options) {
       reason,
     };
   });
-  const runtimeByName = new Map((runtime.contracts || []).map((item) => [String(item.name || ''), item]));
+  const deviceRows = [...assertCurrent().values()];
+  const contracts = (runtime.contracts || []).concat(deviceRows.filter(row => row.installed && row.path));
+  const runtimeByName = new Map(contracts.map((item) => [String(item.name || ''), item]));
   // Explicit guide selection includes foundation skills. Loading their trusted
   // resources never grants the corresponding browser, computer or office tools.
-  const skillCatalog = (policy.skills || []).map((item) => {
+  const skillCatalog = [...(hub.skills || []), ...deviceRows].map((item) => {
     const name = String(item.name || '');
     const local = runtimeByName.get(name);
     const installed = !!local;
@@ -418,7 +469,8 @@ async function inspect(options) {
   const policyReason = policy.reason || runtime.warning || '';
   return {
     ok: true, policyOk: !!policy.ok, policyReason, items, skillCatalog, businessSkills, policy,
-    runtime: { dirs: runtime.dirs || [], contracts: runtime.contracts || [], warning: runtime.warning || '' },
+    enabledSkills: [...enabled], personalRevision: revision,
+    runtime: { dirs: runtime.dirs || [], contracts, warning: runtime.warning || '' },
   };
 }
 
@@ -429,7 +481,7 @@ async function resolve(options) {
     catalog.items.filter((item) => item.selected).map((item) => item.id));
   const selected = catalog.items.filter((item) =>
     requested.has(item.id) && item.selectable && item.deviceGranted);
-  const personal = new Set((catalog.policy && catalog.policy.enabled) || []);
+  const personal = new Set(catalog.enabledSkills);
   const explicit = new Set(Array.isArray(opts.selectedSkills) ? opts.selectedSkills.map(String) : []);
   const authorizedBusiness = new Set(catalog.businessSkills.map((item) => String(item.name || '')));
   const chosenBusiness = new Set(
@@ -484,7 +536,7 @@ async function resolve(options) {
 }
 
 module.exports = {
-  DEFINITIONS, CAPABILITY_SKILLS, disabledGuides, fetchPolicy, inspect, resolve,
+  DEFINITIONS, CAPABILITY_SKILLS, disabledGuides, fetchPolicy, inspect, resolve, personalStore, skillSources,
   _probe, _probeAsync, _probeCached, _probeCachedAsync, _probeCache, _probePending,
   _browserPath, _versionMajor, _policyCache, _policyPending,
 };

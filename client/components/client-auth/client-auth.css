@@ -419,14 +419,18 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
   font-weight: 500;
 }
 .soduwork-account-avatar {
+  --avatar-logo-rim: var(--ink-3);
+  box-sizing: border-box;
   display: grid;
   width: 36px;
   height: 36px;
   place-items: center;
   border-radius: 50%;
   overflow: hidden;
-  color: #2c70e8;
-  background: #eaf2ff;
+  color: var(--avatar-logo-rim);
+  background: var(--action-subtle,var(--accent-soft));
+  border: 1px solid var(--avatar-logo-rim);
+  box-shadow: inset 0 1px 0 color-mix(in srgb,var(--bg-0) 72%,transparent), inset 0 -3px 5px color-mix(in srgb,var(--accent) 14%,transparent);
   font-size: max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));
   font-weight: 650;
 }

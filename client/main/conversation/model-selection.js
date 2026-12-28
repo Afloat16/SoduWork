@@ -18,6 +18,20 @@ function canonicalName(name, model) {
   return canonical;
 }
 
+// Some older Hubs return a default row on lookup failure. A wire id and a
+// picker alias may differ, but either must identify the requested model.
+function matchesRestoredModel(name, providerId, model) {
+  if (!name) return true;
+  if (typeof model?.id !== 'string' || !model.id.trim()) return false;
+  const image = require('../../core/model-choice').imageChoice(name);
+  const expected = image?.name || name;
+  if (model.localOnly) return expected.startsWith('local:') &&
+    (!localPrivacy.OPAQUE_REFERENCE.test(expected) || expected === (model.modelRef || model.id));
+  if (image) return model.id === image.name && model.providerId === image.providerId;
+  const provider = model.quotaProvider || model.providerId;
+  return (model.id === name || model.selectionName === name) && (!providerId || provider === providerId);
+}
+
 function publicModel(model) {
   const m = model || {};
   const resolved = contextWindow.resolveContextWindow(m);
@@ -26,6 +40,7 @@ function publicModel(model) {
     ...(!m.localOnly && m.selectionName ? { selectionName: m.selectionName } : {}),
     ...(m.localOnly === true ? { localOnly: true } : {}),
     ...(m.vendorAccount && m.unavailable ? { unavailable: true } : {}),
+    ...(m.missing === true ? { unavailable: true, missing: true } : {}),
     ...(m.historicalLocal === true ? { historicalLocal: true, unavailable: true,
       label: '原本地模型已删除或不可用' } : {}),
     ...(m.modality ? { modality: m.modality } : {}),
@@ -43,6 +58,10 @@ function publicModel(model) {
 // Queue only public model/provider identifiers. Credentials are resolved at the turn boundary.
 function create({ name = '', model, providerId = '', resolve, apply, captureThinkingLevel, persist = () => {}, changed = () => {}, generation = () => 0 }) {
   name = canonicalName(name, model);
+  // Missing credentials, locked storage and unsupported capabilities can also
+  // yield a historical placeholder. Only the local definition proves removal.
+  if (model?.historicalLocal && require('../local-model-store.cjs').historyModel(name)?.missing === true)
+    model = { ...model, missing: true };
   // Older Hubs support name-only account admission. Only infer a pinned route
   // from the versioned reply that can also verify it at the next turn.
   const resolvedProvider = row => row?.quotaVersion === 2 ? row.quotaProvider || '' : '';
@@ -60,7 +79,7 @@ function create({ name = '', model, providerId = '', resolve, apply, captureThin
   const providerFor = name => name === selected || name === selectedName() ? selectedRoute() : '';
   const needsApply = (name = selectedName(), provider = providerFor(name)) =>
     (name === selected ? selectedName() : name) !== effectiveName(active, activeModel) ||
-    provider !== activeProvider || generation() !== appliedGeneration || Boolean(activeModel?.vendorAccount && activeModel.unavailable) ||
+    provider !== activeProvider || generation() !== appliedGeneration || activeModel?.unavailable === true ||
     (matchesSelection(name, provider) && (selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
       (activeModel?.runtimeRevision || activeModel?.configRevision));
   return {
@@ -197,4 +216,4 @@ function outputLimit(model) {
   const context = Number(model?.contextWindow);
   return Number.isInteger(context) && context >= 1024 ? Math.min(limit, context) : limit;
 }
-module.exports = { create, publicModel, preference, savedRunnerChoice, piProvider, outputLimit, DEFAULT_OUTPUT_TOKENS };
+module.exports = { create, publicModel, matchesRestoredModel, preference, savedRunnerChoice, piProvider, outputLimit, DEFAULT_OUTPUT_TOKENS };

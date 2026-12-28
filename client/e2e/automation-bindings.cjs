@@ -128,7 +128,12 @@ if (typeof electron === 'string') {
     await until('document.querySelector("#wazProbe").classList.contains("ready")');
     await js(`WorkAutomationSheet.refine('完成标准增加检查日志')`);
     assert.equal(await get('runAt'),'2030-10-20T12:00');
-    await choose('every','daily');await until('calls.probe.at(-1).every==="daily"');
+    await choose('every','daily');
+    await choose('clockHour','12');
+    await choose('clockMinute','0');
+    await until('calls.probe.at(-1).every==="daily"');
+    assert.equal(await js('calls.probe.at(-1).atHour'),12);
+    assert.equal(await js('calls.probe.at(-1).atMinute'),0);
     assert.equal(await js('calls.probe.at(-1).runAt'),null);
     report.cases.push('missing and past dates block creation; editing, refinement and switching recurrence preserve intent');
 

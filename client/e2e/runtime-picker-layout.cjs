@@ -102,6 +102,34 @@ if (typeof electron === 'string') {
     const shot = await win.webContents.debugger.sendCommand('Page.captureScreenshot');
     fs.writeFileSync(path.join(out, name + '.png'), Buffer.from(shot.data, 'base64'));
   }
+  async function checkHistoryOverlap(trigger, popup) {
+    await js(`window.layoutRuntimes=layoutRuntimes.slice(0,3);
+      window.dispatchEvent(new Event('agent-runtimes-changed'));
+      document.querySelector('#nchatList').style.minHeight='200vh';
+      const follow=ChatScrollFollow.create({_ref:state.ref});
+      follow._followLatest(follow._ensureScrollFollow(document.querySelector('main')));`);
+    await settle();
+    const center = await pointAt('#nchatScroll');
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',
+      { type:'mouseWheel', ...center, deltaX:0, deltaY:-360 });
+    const jump = '.nchat-jump-latest';
+    await until(`document.querySelector('${jump}')?.checkVisibility()`);
+    const { x, y } = await pointAt(jump);
+    const hit = selector => js(`document.querySelector('${selector}').contains(document.elementFromPoint(${x},${y}))`);
+    assert.ok(await hit(jump), 'Jump to latest is clickable while reading history');
+    const top = await js("document.querySelector('#nchatScroll').scrollTop");
+    await click(trigger);
+    await until(`document.querySelectorAll('${popup} [data-runtime]').length===3`);
+    await capture('chat-history-picker');
+    assert.ok(await hit(popup), 'The runtime picker must receive clicks over the jump button');
+    await key('Escape');
+    assert.equal(await js("document.querySelector('#nchatScroll').scrollTop"), top);
+    assert.ok(await hit(jump), 'Closing the picker restores the jump button hit target');
+    await click(jump);
+    await until(`document.querySelector('${jump}').hidden`);
+    assert.ok(await js(`(()=>{const s=document.querySelector('#nchatScroll');return s.scrollHeight-s.clientHeight-s.scrollTop<=2})()`));
+    report.checks.push({surface:'chat',case:'runtime picker covers jump to latest while reading history'});
+  }
   async function checkInteraction(surface, trigger, popup) {
     const input = popup + ' .cp-runtime-search input';
     const rows = popup + ' .cp-runtime-row[data-runtime]';
@@ -226,6 +254,7 @@ if (typeof electron === 'string') {
       await until(`document.querySelector(${JSON.stringify(trigger)}).textContent.includes(${JSON.stringify(last.displayName)})`);
       assert.equal(await js('draft.value'),'Unsent draft');
       report.checks.push({surface,case:'resize-open-picker-and-select-last-scrolled-runtime'});
+      if (surface === 'chat') await checkHistoryOverlap(trigger, popup);
       win.setSize(1600,950);await sleep(80);
       await js('window.layoutRuntimes=layoutRuntimes.slice(0,1);window.dispatchEvent(new Event("agent-runtimes-changed"));void 0');
       await click(trigger);await until(`document.querySelector(${JSON.stringify(popup)}).querySelectorAll('[data-runtime]').length===1`);

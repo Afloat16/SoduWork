@@ -119,23 +119,14 @@ test('navigation and chats share the upper scrollport; recent tasks use a siblin
 test('the home rail starts a new conversation and utility pages reclaim the sidebar space', () => {
   assert.match(source, /\['create', '[^']+', 'home'\]/);
   assert.match(source, /const CONVERSATION_KEYS = new Set\(\['create', 'pichat'\]\)/);
-  assert.match(source, /const RAIL_MORE_ITEMS = \[/);
-  assert.match(source, /\['create', '[^']+', 'home'\]/);
-  const more = source.match(/const RAIL_MORE_ITEMS = (\[[\s\S]*?\n  \]);/);
-  assert.ok(more, 'The More menu must retain its explicit entries');
-  const moreItems = vm.runInNewContext(more[1]);
-  assert.deepEqual(Array.from(moreItems, item => item[0]), []);
-  assert.match(source, /const moreMenu = more &&/);
-  assert.match(source, /data-rail-menu="more"/);
-  assert.doesNotMatch(source, /data-rail-menu="collaboration"/);
+  assert.doesNotMatch(source, /data-rail-menu="(?:more|collaboration)"/);
   assert.match(source, /function syncWorkspaceLayout\(key\)/);
   assert.match(shellCss, /\.workspace-shell\{--ws-rail-w:48px/);
   assert.match(shellCss, /\.ws-rail\{[^}]*padding:18px 4px 10px/);
   assert.match(shellCss, /\.ws-rail-button\{[^}]*width:36px;height:36px/);
   assert.match(shellCss, /\.ws-rail-button svg\{width:20px;height:20px/);
-  assert.match(source, /ws-rail-top\">' \+ primary \+ '<div id="wsSidebarApps" class="ws-sidebar-apps"><\/div>' \+ moreMenu/,
-    'administrator app slots follow primary navigation and precede the More menu');
-  assert.match(shellCss, /\.ws-rail-more-wrap\{position:relative/);
+  assert.match(source, /ws-rail-top">' \+ primary \+ '<div id="wsSidebarApps" class="ws-sidebar-apps"><\/div>/,
+    'administrator app slots follow primary navigation');
   /* Keep the active rail state lightweight while preserving a clear selection cue. */
   assert.match(shellCss, /\.ws-rail-button\{[^}]*border-radius:50%/);
   assert.match(shellCss, /\.ws-rail-button\.active\{background:color-mix\(in srgb,var\(--accent\) 8%,var\(--ws-rail-face-hi\)\)/);

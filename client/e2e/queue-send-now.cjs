@@ -8,7 +8,7 @@ if (typeof electron === 'string') {
   require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' })
     .on('exit', code => { process.exitCode = code ?? 1; });
 } else {
-  const { app, BrowserWindow, ipcMain } = electron;
+  const { app, BrowserWindow, ipcMain, net, protocol } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), vm = require('node:vm');
   const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
   const client = path.resolve(__dirname, '..'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-now-ui-'));
@@ -94,16 +94,20 @@ if (typeof electron === 'string') {
     } };
     vm.runInNewContext(snippet, { ipcMain: delayedReceiptIpc, app, path, BrowserWindow, console,
       require: require('node:module').createRequire(path.join(client, 'main/pi-session/ipc.js')),
+      dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
       _cloudHandoff: { guard: () => false }, _uiWindow: require('../main/pi-session/ui-window').create(),
       firstTurnTitle: { prepare: () => null, accepted() {} },
       updateWorkloads: { guard: () => ({ ok: true }) },
       session: { get: ref => handles.get(ref) }, sendIdentityOf: async () => ({}), identityOf: async () => ({}),
-      memories: { assertOwner() {} }, pluginDebug: { guard: () => null }, taskInput: {},
+      memories: { assertOwner() {} }, pluginDebug: { guard: () => null, submitContinuation: () => null }, taskInput: {},
       attachments: require('../main/pi-session/attachments'), workDir: () => path.join(root, 'work'),
       _publish: (_windows, handle, touched) => publish(handle, touched), _scheduleRelease() {},
     });
-    ipcMain.handle('pi-session-open', (_event, options) => {
+    ipcMain.handle('pi-session-open', (event, options) => {
+      assert.equal(event.sender, win.webContents);
+      assert.equal(require('../main/access-control/preferences').isTrusted(event), true);
       const ref = options.chatId, handle = handles.get(ref);
+      handle.attachedWindow = win;
       return { ok: true, ref, sessionId: ref, adapterId: 'pi', displayName: 'Pi', cwd: root,
         model: handle.snapshot().model || { id: 'fixture', label: 'Fixture' }, snapshot: handle.snapshot() };
     });
@@ -117,10 +121,13 @@ if (typeof electron === 'string') {
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_match, attrs, body) => {
       const src = attrs.match(/src=["']([^"']+)/); scripts.push(src ? fs.readFileSync(path.resolve(path.dirname(source), src[1]), 'utf8') : body); return '';
     });
-    const file = path.join(root, 'chat.html');
-    fs.writeFileSync(file, html.replace(/<link\b[^>]*rel="stylesheet"[^>]*>/gi, '')
-      .replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(client + path.sep).href + '">'));
-    await win.loadFile(file);
+    // Exercise the production main-frame and window ownership checks on queue edits.
+    const desktop = path.join(client, 'desk.html'), ownerURL = pathToFileURL(desktop).href;
+    const body = html.replace(/<link\b[^>]*rel="stylesheet"[^>]*>/gi, '');
+    protocol.handle('file', request => request.url === ownerURL
+      ? new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      : net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
+    await win.loadFile(desktop);
     for (const file of ['theme/variables.css', 'components/panels/work-composer.css', 'components/panels/panels-chat.css',
       'components/panels/chat-collaboration.css', 'components/panels/conversation-attachments.css', 'components/panels/agent-brand.css']) {
       await js(`(()=>{const link=document.createElement('link');link.rel='stylesheet';link.href=${JSON.stringify(pathToFileURL(path.join(client, file)).href)};document.head.appendChild(link)})()`);
@@ -216,6 +223,11 @@ async function runNativeSequence({ fixture, handle, win, js, until, click, enter
   const queued = await until(() => handle.snapshot().execution.queue.find(item => item.text === fixture.text.now), 'immediate candidate queued');
   await until(receiptReady, 'send acknowledgement held');
   assert.ok(queued.attachments.includes('note.txt'));
+  const rejected = await js(`soduWorkAPI.piSession.updateQueue('real', ${JSON.stringify(queued.id)}, 'edit', 'Use MySQL host=db.invalid')`);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.notSent, true, 'the private input guard must refuse the edit');
+  assert.doesNotMatch(JSON.stringify(rejected), /db\.invalid/);
+  assert.equal(handle.snapshot().execution.queue.find(item => item.id === queued.id)?.text, fixture.text.now);
   const selector = '[data-queue-action="send-now"][data-queue-id="' + queued.id + '"]';
   await until(`Boolean(document.querySelector(${JSON.stringify(selector)}))&&!document.querySelector(${JSON.stringify(selector)}).disabled`, 'send-now enabled');
   await click('.nqueue-copy[data-queue-id="' + queued.id + '"]');
@@ -243,6 +255,7 @@ async function runNativeSequence({ fixture, handle, win, js, until, click, enter
   const sent = JSON.stringify(nowRequest.body.messages.findLast(item => item.role === 'user').content);
   assert.ok(sent.includes('note.txt'));
   assert.ok(sent.includes(edited));
+  assert.doesNotMatch(sent, /db\.invalid/);
   assert.equal(sent.includes(fixture.text.now), false, 'replaced queue wording must not be reintroduced into the model prompt');
   assert.equal(fs.statSync(fixture.output).mtimeMs, mtime, 'completed tool output must not run again');
   await until('!document.querySelector(' + JSON.stringify(selector) + ')', 'selected row consumed');

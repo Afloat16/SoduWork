@@ -7,19 +7,60 @@ function excerpt(text, words) {
   return (start ? '…' : '') + text.slice(start, start + 360) + (text.length > start + 360 ? '…' : '');
 }
 
+// A word cannot span the space separating a title and a message. Remove
+// terms supplied by the title once instead of concatenating it to every body.
+function remaining(title, words) {
+  if (!words.length) return words;
+  const lower = title.toLocaleLowerCase();
+  return words.filter(word => !lower.includes(word));
+}
+function matches(text, terms) {
+  const lower = String(text).toLocaleLowerCase();
+  return terms.every(term => lower.includes(term));
+}
+
+// One budget per sender for native archive pages and SQLite miss metadata.
+function searchCache(ttl = 5000, maximum = 8 * 1024 * 1024) {
+  const pages = new Map();
+  let owner, bytes = 0;
+  function clear() { pages.clear(); bytes = 0; }
+  function remove(key) {
+    const entry = pages.get(key);
+    if (entry) { bytes -= entry.bytes; pages.delete(key); }
+  }
+  function prepare(actor) {
+    const next = actor && JSON.stringify([actor.owner, actor.identity?.hub || '', actor.identity?.clientId || '', actor.epoch, actor.readScope]);
+    if (owner !== next) { clear(); owner = next; }
+    const now = Date.now();
+    for (const [key, entry] of pages) if (entry.expires <= now) remove(key);
+  }
+  function get(key) {
+    const entry = pages.get(key);
+    if (entry?.expires > Date.now()) return entry.data;
+    if (entry) remove(key);
+  }
+  function set(key, data) {
+    remove(key);
+    const size = Buffer.byteLength(JSON.stringify(data));
+    if (size > maximum) return;
+    while (pages.size && bytes + size > maximum) remove(pages.keys().next().value);
+    pages.set(key, { data, bytes: size, expires: Date.now() + ttl });
+    bytes += size;
+  }
+  return { clear, prepare, get, set, remove };
+}
+
 // Reuse the actor-bound archive reader. Search never receives a renderer path,
 // queries cloud message services, or writes an additional conversation store.
-function create({ app, session, access = accessDefault, read, readIndexed, maxSessions = 500, maxPages = 8, budgetMs = 15000, cacheTtl = 5000, maxCacheBytes = 8 * 1024 * 1024 }) {
-  let epoch = 0, cacheOwner = '', cacheBytes = 0;
-  const pages = new Map(), readable = access.assertReadable || access.assertOwner;
-  function clear() { pages.clear(); cacheBytes = 0; }
+function create({ app, session, access = accessDefault, read, readIndexed, maxSessions = 500, maxPages = 8, budgetMs = 15000,
+  cacheTtl, maxCacheBytes, cache = searchCache(cacheTtl, maxCacheBytes) }) {
+  let epoch = 0;
+  const readable = access.assertReadable || access.assertOwner;
   async function search(rawQuery, scopedRows) {
     const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
     const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
     const ticket = ++epoch, captured = access.actor(app), deadline = Date.now() + budgetMs;
-    const owner = JSON.stringify([captured.owner, captured.identity?.hub || '', captured.identity?.clientId || '', captured.epoch]);
-    if (owner !== cacheOwner) { clear(); cacheOwner = owner; }
-    for (const [key, entry] of pages) if (entry.expires <= Date.now()) { pages.delete(key); cacheBytes -= entry.bytes; }
+    cache.prepare(captured);
     const guard = () => {
       access.assertCurrent(app, captured);
       if (ticket !== epoch) throw Error('SEARCH_CANCELLED');
@@ -37,17 +78,15 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
         return true;
       } catch (_) { return false; }
     }).map(row => titles.decorate(app, row));
-    const hits = [], matches = value => {
-      const lower = value.toLocaleLowerCase();
-      return words.every(word => lower.includes(word));
-    };
+    const hits = [];
     let partial = rows.length > maxSessions, cursor = 0;
     const work = async () => {
       while (cursor < rows.length) {
         const index = cursor++, row = rows[index]; guard();
         const title = String(row.title || row.name || '');
         const hit = { id: row.id, title, at: row.at || row.updatedAt || 0, text: String(row.summary || '').slice(0, 360) };
-        if (!query || matches(title + ' ' + hit.text)) { hits.push(hit); continue; }
+        const terms = remaining(title, words);
+        if (!terms.length || matches(hit.text, terms)) { hits.push(hit); continue; }
         const indexed = readIndexed && (row.deviceHistory || row.cached);
         if (row.cloud || (row.adapterId && row.adapterId !== 'pi' && !indexed)) { partial = true; continue; }
         if (index >= maxSessions) continue;
@@ -59,28 +98,21 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
             const cacheable = !sharedIds.has(row.id) && typeof row.path === 'string' &&
               require('node:path').isAbsolute(row.path) && Number(row.at) > 0 && Number.isSafeInteger(row.count);
             const key = JSON.stringify([row.id, row.path || '', row.at || 0, row.count || 0, offset]);
-            const cached = pages.get(key);
-            let data = cacheable && cached?.expires > Date.now() ? cached.data : null;
+            let data = cacheable && cache.get(key);
             if (!data) {
-              if (cached) { pages.delete(key); cacheBytes -= cached.bytes; }
+              if (!cacheable) cache.remove(key);
               if (indexed) {
                 const result = await readIndexed(row.id, { after: offset, limit: 200 });
                 if (result) data = { ...result, nextOffset: result.nextCursor };
               }
               if (!data) data = await read('conversations.messages', { id: row.id, offset, limit: 400 }, guard);
               guard();
-              const bytes = Buffer.byteLength(JSON.stringify(data));
-              if (cacheable && bytes <= maxCacheBytes) {
-                while (pages.size && cacheBytes + bytes > maxCacheBytes) {
-                  const oldest = pages.keys().next().value; cacheBytes -= pages.get(oldest).bytes; pages.delete(oldest);
-                }
-                pages.set(key, { data, bytes, expires: Date.now() + cacheTtl }); cacheBytes += bytes;
-              }
+              if (cacheable) cache.set(key, data);
             }
             if (data.requiresSegment || data.format !== 'messages') { partial = true; break; }
-            const item = (data.items || []).find(message => matches(title + ' ' + message.text));
-            if (item) {
-              hits.push({ ...hit, text: excerpt(item.text, words), serverMatched: true, messageIndex: offset + data.items.indexOf(item) }); found = true; break;
+            const position = (data.items || []).findIndex(message => matches(message.text, terms));
+            if (position >= 0) {
+              hits.push({ ...hit, text: excerpt(data.items[position].text, words), serverMatched: true, messageIndex: offset + position }); found = true; break;
             }
             if (data.nextOffset == null) { found = true; break; }
             if (!(data.nextOffset > offset)) throw Error('SEARCH_PAGING_STALLED');
@@ -97,11 +129,11 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
       try { readable(app, row.id, captured, checked.get(row.id)); return true; } catch (_) { return false; }
     }), partial: query ? partial : false };
   }
-  return { search, cancel() { epoch++; }, dispose() { epoch++; clear(); } };
+  return { search, cancel() { epoch++; }, dispose() { epoch++; cache.clear(); } };
 }
 // Trusted desktop only. Keep SQLite rows private and use the scoped reader
 // separately for downloaded copies. A local hit never needs a runtime handle.
-function desktopSearch({ app, session, store, access, scoped }) {
+function desktopSearch({ app, session, store, access, scoped, cache }) {
   const { isLocalHistoryRow } = require('./local-history-store.cjs');
   const { visibleDeviceBranch } = require('./requirement-partitions.cjs');
   const titles = require('./titles'), origins = require('./app-origin.cjs');
@@ -192,25 +224,37 @@ function desktopSearch({ app, session, store, access, scoped }) {
     };
     const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
     const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
-    const matches = text => {
-      const lower = text.toLocaleLowerCase();
-      return words.every(word => lower.includes(word));
-    };
     const view = await inventory(guard);
     if (!view.catalogRevision && !view.rows.length && !view.copies.length) return null;
-    const chats = [];
+    // Device rows stay readable offline. Copies still go through the actor-bound
+    // reader, and can never use a local miss to bypass its ownership checks.
+    const actor = view.copies.length ? access.actor(app) : null;
+    cache.prepare(actor);
+    const chats = [], misses = [];
     let partial = view.partial;
     for (const [index, row] of view.rows.entries()) {
       guard();
-      if (matches(row.title)) { chats.push(row); continue; }
+      const terms = remaining(row.title, words);
+      if (!terms.length) { chats.push(row); continue; }
       if (index >= 500) { partial = true; continue; }
       try {
-        let before, revision;
+        const key = 'miss:' + row.id;
+        const old = row.deviceHistory && cache.get(key);
+        // A refined query must imply every previous body term. A title edit
+        // can change which terms the body must supply, even at the same revision.
+        const expected = old && old.terms.every(term => terms.some(word => word.includes(term))) ? old.revision : undefined;
+        let before, revision, complete = row.deviceHistory;
         for (let page = 0; page < 8; page++) {
-          const result = await store.localHistoryWindow(row.id, { limit: 200, before });
+          const result = await store.localHistoryWindow(row.id, { limit: 200, before,
+            ...(page === 0 && expected ? { ifRevision: expected } : {}) });
           guard();
           if (!result || result.row.id !== row.id || revision && revision !== result.pageRevision) throw Error('SEARCH_CHANGED');
           revision = result.pageRevision;
+          if (result.unchanged) {
+            if (page || !expected || revision !== expected) throw Error('SEARCH_CHANGED');
+            break;
+          }
+          if (result.partial || !['transcript', 'snapshot'].includes(result.source)) complete = false;
           let { items, start } = result;
           if (result.source === 'missing' && !result.row.workOnly) {
             const messages = await require('./desktop-history-reader.cjs').readDesktopArchive(app, result.row, guard);
@@ -225,28 +269,32 @@ function desktopSearch({ app, session, store, access, scoped }) {
           for (const [offset, entry] of items.entries()) {
             let item = entry;
             if (item.historyDisplayTruncated) {
+              complete = false;
               const expanded = await store.localHistoryWindow(row.id, { expand: true, before: start + offset + 1, limit: 1 });
               guard();
               if (expanded?.pageRevision !== revision) throw Error('SEARCH_CHANGED');
               item = expanded.items[0];
               partial ||= !!item.historyDisplayTruncated;
             }
-            if (!matches(row.title + ' ' + item.text)) continue;
+            if (!matches(item.text, terms)) continue;
             chats.push({ ...row, messageIndex: start + offset, serverMatched: true, text: excerpt(item.text, words),
               ...(row.deviceHistory && result.source !== 'missing' ? { pageRevision: revision } : {}) });
             found = true;
             break;
           }
-          if (found || !result.start) break;
+          if (found) break;
+          if (!result.start) {
+            if (complete && revision && result.start === 0) misses.push([key, { revision, terms }]);
+            break;
+          }
           if (before !== undefined && result.start >= before) throw Error('SEARCH_PAGING_STALLED');
           before = result.start;
           if (page === 7) partial = true;
         }
       } catch { guard(); partial = true; }
     }
-    // Defer account capture until there is an actual copy to authorize.
-    const actor = view.copies.length ? access.actor(app) : null;
     if (actor?.readScope) {
+      access.assertCurrent(app, actor);
       const other = await scoped.search(query, view.copies);
       access.assertCurrent(app, actor);
       chats.push(...require('./requirement-partitions.cjs').visibleRows(app, other.chats));
@@ -254,6 +302,8 @@ function desktopSearch({ app, session, store, access, scoped }) {
     }
     await confirm(view, guard);
     if (actor?.readScope) access.assertCurrent(app, actor);
+    guard();
+    for (const [key, data] of misses) cache.set(key, data);
     return { ok: true, chats, partial: !!query && partial };
   }
   return { store, search, history, cancel() { epoch++; } };
@@ -292,17 +342,18 @@ function install({ app, ipcMain, BrowserWindow, getRendererRoot }) {
   function serviceFor(event) {
     let service = searches.get(event.sender.id);
     if (!service) {
-      const scoped = create({ app, session: local, access, readIndexed: session.readIndexedHistory, read: require('../app-readonly-history.cjs').create({ app, session: local, access,
+      const cache = searchCache();
+      const scoped = create({ app, session: local, access, cache, readIndexed: session.readIndexedHistory, read: require('../app-readonly-history.cjs').create({ app, session: local, access,
         readCloud: async () => { throw Error('SEARCH_CLOUD_BODY_UNAVAILABLE'); } }) });
-      service = { scoped, cancel() { this.desktop?.cancel(); scoped.cancel(); },
+      service = { scoped, cache, cancel() { this.desktop?.cancel(); scoped.cancel(); },
         dispose() { this.desktop?.cancel(); scoped.dispose(); } };
       searches.set(event.sender.id, service);
       event.sender.once('destroyed', () => { service.dispose(); searches.delete(event.sender.id); });
     }
     const store = session.desktopHistoryStore?.();
     if (service.desktop?.store !== store) {
-      service.desktop?.cancel();
-      service.desktop = store && desktopSearch({ app, session, store, access, scoped: service.scoped });
+      service.dispose();
+      service.desktop = store && desktopSearch({ app, session, store, access, scoped: service.scoped, cache: service.cache });
     }
     return service;
   }

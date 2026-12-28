@@ -43,6 +43,18 @@ test('native personal UI opens offline without enterprise authorization',async()
   await s.host.openContribution(s.item.ui.contributions[0],{item:s.item});
   assert.deepEqual(s.effects,[['action']]);
 });
+test('a local improvement keeps the enterprise use check on external links and bridge calls', async () => {
+  const s = setup();
+  Object.assign(s.item, {personal:true, pluginId:'local:copy', sourcePluginId:'enterprise-ui'});
+  s.api.personalPlugin = async () => ({plugin:s.item});
+  s.setAllowed(false);
+  const [row] = await s.host.contributions('task.detail.tab', {});
+  await assert.rejects(s.host.openContribution(row, {}), /使用权限/);
+  await assert.rejects(s.host.openContribution({id:'web',slot:'workspace.navigation',
+    source:{type:'external',url:'https://example.invalid/',openMode:'external'}}, {item:s.item}), /使用权限/);
+  await assert.rejects(s.host.assertUse('local:copy'), /使用权限/);
+  assert.deepEqual(s.effects, Array.from({length:3}, () => ['authorize','enterprise-ui']));
+});
 test('an identity change during UI authorization prevents opening the old source',async()=>{
   const s=setup();let release;
   s.api.enterprisePluginPermissions=()=>new Promise(resolve=>{release=resolve;});

@@ -315,7 +315,7 @@ html[data-dock-covered] :is(#edgeDock, #dockMore, #dockSkin) { display: none !im
 
 /* Blink animation. */
 .pet .lid{transition:transform .1s ease;transform-box:fill-box;transform-origin:center}
-.pet.blinking .lid{transform:scaleY(.08)}
+.pet-svg.blinking .lid{transform:scaleY(.08)}
 
 /* Right-edge view switcher with a pending-task badge and navigation icons. */
 .edge-dock{
@@ -447,11 +447,8 @@ html[data-dock-covered] :is(#edgeDock, #dockMore, #dockSkin) { display: none !im
 .ed-grip:hover::after{opacity:.9}
 /* Place buttons and separators above the grip so it cannot intercept their clicks. */
 .edge-dock>:not(.ed-grip){position:relative;z-index:3}
-/* Separate view navigation from team entry. */
+/* Separate groups in the desktop menu. */
 .edge-dock .ed-sep{width:18px;height:1px;margin:2px 0;background:var(--line-2);flex-shrink:0}
-/* Use stronger accent styling for feature entry points than for view switches. */
-.edge-dock .ed-team,.edge-dock .ed-inbox,.edge-dock .ed-daily,.edge-dock .ed-all{color:var(--accent)}
-.edge-dock .ed-team:hover,.edge-dock .ed-inbox:hover,.edge-dock .ed-daily:hover,.edge-dock .ed-all:hover{background:var(--accent-soft-2);color:var(--accent)}
 /* Round all corners when floating away from the edge; avoid outer shadows during movement. */
 .edge-dock.floating{
   right:auto;border-radius:14px;border-right:1px solid var(--glass-border);

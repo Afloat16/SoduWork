@@ -656,6 +656,53 @@ test('Codex Harness removes protocol metadata warnings from assistant output', a
   assert.equal(snapshot.messages[1].blocks[0].text, 'SODUWORK_OK');
 });
 
+test('a confirmed Runner answer supersedes an earlier timeout without another user turn', async () => {
+  for (const answer of [
+    [{ kind: 'say', text: 'Plugin created.' }],
+    [{ kind: 'text', streamId: 'answer', done: true, text: 'Plugin created.' }],
+    [{ kind: 'say', streamId: 'answer', delta: true, text: 'Plugin created.' },
+      { kind: 'say', streamId: 'answer', delta: true, done: true, text: '' }],
+    [{ kind: 'text', streamId: 'answer', done: false, text: 'Plugin created.' },
+      { kind: 'usage', usageScope: 'turn', usage: { input: 30, output: 4 } },
+      { kind: 'text', streamId: 'answer', done: true, text: '' }],
+  ]) {
+    const { result, snapshot } = await runScriptedHarnessTurn('', { items: [
+      { seq: 1, kind: 'say', text: 'request timed out' },
+      ...answer.map((item, index) => ({ ...item, seq: index + 2 })),
+    ] });
+    assert.equal(result.ok, true);
+    assert.equal(snapshot.status, 'idle');
+    assert.equal(snapshot.statusText, '');
+    assert.equal(snapshot.messages.at(-1).blocks[0].text, 'Plugin created.');
+  }
+});
+
+test('Runner diagnostics stay failures without a subsequent answer or when the Runner reports failure', async () => {
+  const timeout = { kind: 'say', text: 'request timed out' };
+  const answer = { kind: 'say', text: 'Plugin created.' };
+  const retry = { kind: 'say', streamId: 'last', done: false, text: 'Retrying' };
+  const usage = { kind: 'usage', usageScope: 'turn', usage: { input: 30, output: 0 } };
+  for (const [items, terminal] of [
+    [[answer, timeout], {}],
+    [[timeout, { kind: 'thinking', text: 'Trying again', done: true }], {}],
+    [[timeout, answer, { kind: 'text', streamId: 'last', done: true, text: timeout.text }], {}],
+    [[timeout, answer, retry], {}],
+    [[timeout, retry, usage], {}],
+    [[timeout, answer, retry, usage], {}],
+    [[timeout, answer], { status: 'failed' }],
+    [[timeout, answer], { status: 'done', failureKind: 'execution_incomplete' }],
+    [[timeout, answer], { status: 'done', error: 'Plugin validation failed' }],
+    [[timeout, answer], { status: 'failed', error: 'Plugin validation failed' }],
+  ]) {
+    const { result, snapshot } = await runScriptedHarnessTurn('', {
+      ...terminal, items: items.map((item, index) => ({ ...item, seq: index + 1 })),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(snapshot.status, 'unreachable');
+    assert.equal(result.reason, terminal.error || timeout.text);
+  }
+});
+
 test('Codex Harness reports fatal protocol responses as failures, not assistant answers', async () => {
   const { result, snapshot } = await runScriptedHarnessTurn(
     'unexpected status 405 Method Not Allowed, url: http://model.invalid/v1/responses');

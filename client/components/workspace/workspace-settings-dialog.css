@@ -95,7 +95,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
   background: var(--bg-1) !important;
 }
 /* Match the native scroll gutters on the fixed header and the scrolling body.
-   Archive and Settings scroll the entire panel, so they need only one pair. */
+   Archive and Settings reserve their gutters on the outer panel. */
 #wsSettingsContent > :is(#archivePanel,#settingsPanel),
 #wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.shortcuts-main,.cmem-document-layout),
 #wsSettingsContent > [id]:not(#archivePanel,#settingsPanel) > :is(.ws-page-head,.shortcuts-toolbar) {
@@ -117,7 +117,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
   padding: 0 var(--settings-inset) 24px !important;
   background: transparent;
 }
-#wsSettingsContent #settingsPanel > .set-group {
+#wsSettingsContent #settingsPanel .set-body > .set-group {
   padding: 18px 20px;
   border-radius: 12px;
   background: var(--bg-0);
@@ -290,6 +290,6 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
   #wsSettingsContent #mdPanel .md-addgrid > * { grid-column: 1; }
 }
 @container settings-content (max-width: 680px) {
-  #wsSettingsContent #settingsPanel > .set-group { grid-column: 1 / -1; }
+  #wsSettingsContent #settingsPanel .set-body > .set-group { grid-column: 1 / -1; }
   #wsSettingsContent .archive-history-filters { grid-template-columns: minmax(0, 1fr); }
 }

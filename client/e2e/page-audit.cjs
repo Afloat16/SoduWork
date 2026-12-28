@@ -47,10 +47,9 @@ if (typeof electron === 'string') {
   async function navigate(view) {
     const direct = await js(`!!document.querySelector('.ws-rail [data-rail-view="${view}"]')`);
     if (direct) await click(`[data-rail-view="${view}"]`);
-    else if (['aidesk','briefs','team'].includes(view)) {
-      // Hidden menus do not remove the existing panels or their regression coverage.
-      assert.equal(await js(`document.querySelectorAll('[data-rail-view="${view}"], #wsNav [data-view="${view}"]').length`), 0);
-      await js(`WorkspaceHost.open(${JSON.stringify(view)});void 0;`);
+    else if (view === 'inbox') {
+      // Exercise the inbox route directly when the sidebar has no entry.
+      await js('WorkspaceHost.open("inbox");void 0;');
     } else {
       if (!(await js('document.documentElement.dataset.workspaceLayout==="settings"'))) await click('#wsRailMine');
       await click(`[data-view="${view}"]`);
@@ -601,7 +600,7 @@ if (typeof electron === 'string') {
         return;
       }
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
-        library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
+        library:'libraryPanel',notices:'noticePanel',inbox:'inboxPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',
         codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',companions:'companionsPanel',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
       for (const [view, id] of Object.entries(views)) {

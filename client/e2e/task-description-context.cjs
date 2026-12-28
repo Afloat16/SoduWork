@@ -49,7 +49,7 @@ app.whenReady().then(async()=>{
     window.fixtureSnapshot=()=>({status:'idle',messages:fixtureHistory,tools:[],execution:{running:false,queue:[]}});
     Object.assign(soduWorkAPI.conversationSession,{open:async()=>({ok:true,ref:'fixture:task-description',sessionId:'task-context-fixture',snapshot:fixtureSnapshot(),model:{}}),send:async(...args)=>{fixtureCalls.sent.push(args);return{ok:true}}});
     Object.assign(SoduWorkAPI,{parseTaskText:async(text,model,attachments)=>{fixtureCalls.parsed.push({text,attachments});if(parseFails)throw Error('isolated parse failure');return{title:'修复工作目标分析的缺陷',note:text,assignee:'me',checklist:['回归通过']}},
-      taskExecutionOptions:async body=>{fixtureCalls.options.push(body);return{substrates:[],workflows:[],repos:[]}},listTeammates:async()=>({mates:[]}),workCatalog:async()=>({scenarios:[]})});
+      taskExecutionOptions:async body=>{fixtureCalls.options.push(body);return{substrates:[],workflows:[],repos:[]}},listTeammates:async()=>({mates:[]})});
     window.petSay=()=>{};window.fetch=()=>{throw Error('No network allowed in fixture')};
     document.querySelector('#out').hidden=true;
   `);

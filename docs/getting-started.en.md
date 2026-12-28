@@ -142,9 +142,8 @@ The picker shows local runtimes that are ready and support standard permissions.
 
 ## Start again and stop
 
-- Use the same launcher next time to keep your data and model settings. Select **Remember account** to prefill your account on this device the next time you sign in to the same Hub.
-- Select **Sign in automatically on this device** to resume your session after a normal restart using the device’s encrypted credentials. Your password and verification codes are never saved. After you explicitly sign out, you need to sign in again.
-- Both options start off on a new setup. Devices with credentials saved before the update keep their previous restart behavior until you choose a preference.
+- Use the same launcher next time to keep your data and model settings. The desktop remembers your account for this Hub and automatically signs you back in after a normal restart using encrypted device credentials. It never saves your password or verification codes.
+- If automatic sign-in was off in an earlier version, sign in once after upgrading. To switch accounts, sign out first. The desktop stays signed out across restarts until you sign in again. Future restarts then restore the new account.
 - If you started the Hub in browser-only mode, keep its terminal open. To add the desktop on Windows, open a second terminal in the source directory and run `.\start.cmd --desktop` with the same data directory. If you used `--data-dir` the first time, pass the same path again. The desktop connects to the running Hub. You can reopen the browser management page using the URL in the original terminal.
 - The original Hub launcher prepares and starts the desktop. On Linux, if you plan to add the desktop later, start the Hub from a terminal in your graphical login session.
 - Closing the workspace window leaves the desktop app running. Click its tray icon or rerun the launcher with `--desktop` and the same data directory to reopen the workspace.

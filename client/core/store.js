@@ -36,7 +36,7 @@ function openExternalTask(t){
 const Store={
   _tasks:[],
   /* Preserve existing settings, tolerate malformed startup data, and remove server-owned fields. */
-  _cfg:stripServerOwned(SoduWorkStoreLifecycle.mergeCfg({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
+  _cfg:stripServerOwned(SoduWorkStoreLifecycle.mergeCfg({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',visualStyle:'minimal',titlebarMotion:true,_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
   _syncT:null,_syncC:null,_wsOff:null,_taskRetryT:null,_taskFlushPromise:null,
   _taskInFlight:Object.create(null),
   _taskPriorityFlushPromise:null,
@@ -486,6 +486,13 @@ const Store={
     return canonical;
   },
   /* Merge WebSocket and integration events into local state without echoing them back to the server. */
+  scheduleRecommendationRefresh(){
+    if(this._recommendationTimer)return;
+    this._recommendationTimer=setTimeout(()=>{
+      this._recommendationTimer=null;
+      window.dispatchEvent(new CustomEvent('soduwork-recommendations-changed'));
+    },150);
+  },
   applyServerEvent(ev){
     if(!ev||!ev.type)return;
     if(ev.task && (ev.type==='task.created'||ev.type==='task.updated')) {
@@ -497,6 +504,10 @@ const Store={
       ev=Object.assign({},ev,{task:canonical,saveReceipt:true});
     }
     /* Remote configuration, notification, and command channel. */
+    if(ev.type==='plugins.recommendations'){
+      this.scheduleRecommendationRefresh();
+      return;
+    }
     if(ev.type==='plugins.policy'){
       try{window.dispatchEvent(new CustomEvent('soduwork-plugin-policy',{detail:ev}));}catch(e){}
       return;
@@ -539,7 +550,7 @@ const Store={
       if(window.MateNoticeSync)void MateNoticeSync.present(ev).then(notice=>{if(notice?.isCurrent())this._alertIncoming();}).catch(()=>{});
       return;
     }
-    if(ev.type==='command'){ this._applyCommand(ev.action,ev.payload); return; }
+    if(ev.type==='command'){ this._applyCommand(ev.action); return; }
     if(ev.type==='task.comment'){
       window.dispatchEvent(new CustomEvent('soduwork-requirement-comment', {detail:ev.comment}));
       return;
@@ -680,12 +691,11 @@ const Store={
     if(typeof playOpenBox==='function')playOpenBox();
   },
   /* Remote commands. */
-  _applyCommand(action,payload){
+  _applyCommand(action){
     if(action==='reload'){ if(typeof petSay==='function')petSay('管理员触发了刷新～'); setTimeout(()=>location.reload(),400); }
     else if(action==='toggle-tasks'){ if(typeof _toggleTasks==='function')_toggleTasks(); }
     /* Route settings through Entry into the workspace so the desktop overlay retains its stacking behavior. */
     else if(action==='open-settings'){ if(typeof openSettingsEntry==='function')openSettingsEntry(); }
-    else if(action==='set-skin'){ if(payload&&payload.skinId&&typeof applySkin==='function')applySkin(payload.skinId,{remote:true}); }
     else if(action==='apply-update'){ if(typeof _otaUpdate==='function')_otaUpdate(); }
   }
 };

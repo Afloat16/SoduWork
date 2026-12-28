@@ -135,11 +135,15 @@
   gap: 20px;
 }
 #personalAccountPanel .soduwork-account-avatar {
+  --avatar-logo-rim: var(--ink-3);
+  box-sizing: border-box;
   width: 64px;
   height: 64px;
   border-radius: 50%;
   background: var(--action-subtle,var(--accent-soft));
-  color: var(--accent);
+  color: var(--avatar-logo-rim);
+  border: 1px solid var(--avatar-logo-rim);
+  box-shadow: inset 0 1px 0 color-mix(in srgb,var(--bg-0) 72%,transparent), inset 0 -4px 7px color-mix(in srgb,var(--accent) 14%,transparent);
   font-size: var(--ui-font-30, 30px);
 }
 #personalAccountPanel dl {

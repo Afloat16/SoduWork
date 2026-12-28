@@ -51,3 +51,137 @@ test('media declaration accepts the app sidebar quote-escaped JSON without relax
   assert.equal(media.declaration('{\\"type\\":\\"video\\",\\"items\\":[{\\"url\\":\\"javascript:alert(1)\\"}]}'), null);
   assert.equal(media.declaration('{\\"type\\":'), null);
 });
+const links = require('../components/panels/chat-output-links.js');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const image = { ok: true, mimeType: 'image/png', data: 'AA==' };
+const busy = { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY' };
+const switched = { ok: false, code: 'ARTIFACT_SOURCE_CHANGED' };
+
+function preview(t, read, extra = {}) {
+  const owner = { isConnected: true, dataset: { outputScope: 'chat', outputImage: 'art' } };
+  const listeners = new Map();
+  const mediaNode = {
+    tagName: 'IMG', src: '',
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeAttribute(name) { if (name === 'src') this.src = ''; },
+  };
+  const figure = {
+    isConnected: true, dataset: {}, closest: () => owner,
+    querySelector(selector) {
+      if (selector === 'img,video') return mediaNode;
+      if (selector === '.nmedia-status') return status;
+      if (selector === '.nmedia-retry') return retry;
+      return null;
+    },
+  };
+  const status = { textContent: '', setAttribute() {}, removeAttribute() {} }, retry = { hidden: true, onclick: null };
+  t.after(() => links.resetDecorateCache());
+  const api = { artifactAction: t.mock.fn(read) };
+  links.hydrateImages({ querySelectorAll: () => [figure] }, [{ artifactId: 'art', name: 'art.png', ...extra }], { ref: 'chat', api });
+  return { figure, owner, retry, mediaNode, calls: () => api.artifactAction.mock.callCount(), emit: type => listeners.get(type)() };
+}
+
+test('inline image recovery keeps the card loading and backs off twice before decoding', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const replies = [busy, busy, image];
+  const card = preview(t, async () => replies.shift());
+  await flush();
+  for (const [delay, count] of [[500, 1], [1800, 2]]) {
+    t.mock.timers.tick(delay - 1); await flush();
+    assert.equal(card.calls(), count);
+    assert.equal(card.figure.dataset.mediaState, 'loading');
+    assert.equal(card.retry.hidden, true);
+    t.mock.timers.tick(1); await flush();
+  }
+  assert.equal(card.calls(), 3);
+  assert.equal(card.mediaNode.src, 'data:image/png;base64,AA==');
+  card.emit('load');
+  assert.equal(card.figure.dataset.mediaState, 'ready');
+  t.mock.timers.tick(5000); await flush();
+  assert.equal(card.calls(), 3);
+});
+
+test('permanent failures and decode errors stay available for manual retry without rereading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const failure of [{ ok: false, code: 'ACCESS_DENIED' }, { ok: false }, { ...image, mimeType: 'text/html' }, image]) {
+    const card = preview(t, async () => failure);
+    await flush();
+    if (failure === image) card.emit('error');
+    t.mock.timers.tick(3000); await flush();
+    assert.equal(card.calls(), 1);
+    assert.equal(card.figure.dataset.mediaState, 'error');
+    assert.equal(card.retry.hidden, false);
+  }
+});
+
+test('runtime reauthorization only happens once and shares the inline read limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const changed = preview(t, async () => switched);
+  const replies = [busy, switched];
+  const mixed = preview(t, async () => replies.shift() || busy);
+  await flush();
+  for (let i = 0; i < 4; i++) { t.mock.timers.tick(3000); await flush(); }
+  assert.equal(changed.calls(), 2);
+  assert.equal(mixed.calls(), 3);
+  assert.equal(mixed.retry.hidden, false);
+  mixed.retry.onclick({ preventDefault() {}, stopPropagation() {} }); await flush();
+  assert.equal(mixed.calls(), 4);
+});
+
+test('queued image retries stop on account, version and conversation changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = global.SoduWorkAPI;
+  t.after(() => { global.SoduWorkAPI = previous; });
+  let scope = 'first';
+  global.SoduWorkAPI = { taskStorageKey: () => scope };
+  for (const invalidate of [card => { card.owner.dataset.outputVersion = 'new'; },
+    () => { scope = 'second'; }, () => links.resetDecorateCache(), card => { card.figure.isConnected = false; }]) {
+    const card = preview(t, async () => busy);
+    await flush();
+    invalidate(card);
+    t.mock.timers.tick(500); await flush();
+    assert.equal(card.calls(), 1);
+    assert.equal(card.mediaNode.src, '');
+  }
+});
+
+test('waiting to retry does not hold any of the four visible image slots', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const delayed = Array.from({ length: 4 }, () => preview(t, async () => busy));
+  const next = preview(t, async () => image);
+  await flush();
+  assert.equal(next.mediaNode.src, 'data:image/png;base64,AA==');
+  assert.deepEqual(delayed.map(card => card.calls()), [1, 1, 1, 1]);
+});
+
+test('a transient attachment listing failure refreshes the ticket, but a rejected image is not downloaded again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = { SoduWorkAPI: global.SoduWorkAPI, soduWorkAPI: global.soduWorkAPI };
+  t.after(() => Object.assign(global, previous));
+  let lists = 0;
+  const downloads = [];
+  global.SoduWorkAPI = {
+    listAttachments: async () => {
+      if (++lists === 1) throw Object.assign(Error('Unavailable'), { status: 503 });
+      return [{ id: 'attachment', role: 'output', url: '/attachments/attachment?ticket=' + lists }];
+    },
+    attachmentUrl: row => row.url,
+  };
+  global.soduWorkAPI = { previewAttachment: async row => {
+    downloads.push(row.url);
+    return { ok: false, reason: 'Oversized image' };
+  } };
+  const card = preview(t, async () => image, { taskId: 'task', attachmentId: 'attachment' });
+  await flush();
+  t.mock.timers.tick(500); await flush();
+  t.mock.timers.tick(3000); await flush();
+  assert.deepEqual([lists, downloads, card.calls()], [2, ['/attachments/attachment?ticket=2'], 0]);
+  assert.equal(card.retry.hidden, false);
+  global.SoduWorkAPI.listAttachments = async () => {
+    lists++;
+    throw Object.assign(Error('Rejected'), { status: 503, retryable: false });
+  };
+  card.retry.onclick({ preventDefault() {}, stopPropagation() {} }); await flush();
+  t.mock.timers.tick(3000); await flush();
+  assert.equal(lists, 3);
+});

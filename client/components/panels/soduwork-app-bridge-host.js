@@ -80,11 +80,9 @@
     if (method === 'conversation.open') {
       const api = sessionApi();
       if (!api || typeof api.open !== 'function') return { ok: false, code: 'CONVERSATION_UNAVAILABLE', reason: '当前客户端暂不支持对话能力' };
-      const opened = await api.open({
-        adapterId: 'pi', intent: 'chat', appRequestId: request.id,
-        ...(params.title ? { title: String(params.title) } : {}),
-        ...(params.projectId ? { projectId: String(params.projectId) } : {}),
-      });
+      // The main process resolves the authorized runtime and original fields.
+      const opened = await api.open({ appRequestId: request.id });
+      current();
       if (!opened || opened.ok === false || !opened.ref) return { ok: false, code: 'CONVERSATION_OPEN_FAILED', reason: opened && opened.reason || '无法打开对话' };
       if (conversations.size >= MAX_CONVERSATIONS) conversations.delete(conversations.keys().next().value);
       const id = publicConversationId(request);
@@ -95,16 +93,11 @@
       const record = conversations.get(String(params.conversationId || ''));
       if (!record || record.appKey !== keyOf(request)) return { ok: false, code: 'CONVERSATION_NOT_FOUND', reason: '对话已关闭，请重新打开' };
       const api = sessionApi();
-      /*
-       * Application conversations include the application's plugin for this turn. The plugin ID
-       * is only a lookup key; the main process resolves executable content again when starting
-       * the turn.
-       */
-      const ownPluginId = appId.startsWith('plugin:') ? appId.slice(7).trim() : '';
+      // The pending native grant determines which plugin owns this turn.
       const result = await api.send(record.ref, String(params.text || ''), [], {
         source: 'web-app', appRequestId: request.id,
-        ...(ownPluginId ? { plugins: [{ pluginId: ownPluginId }] } : {}),
       });
+      current();
       return { ok: result?.ok !== false, accepted: result?.accepted !== false, conversationId: params.conversationId };
     }
     if (method === 'requirements.propose') {
@@ -136,7 +129,7 @@
         ok: false, code: 'APP_HOST_ERROR', reason: String(error && error.message || error),
       })).then((result) => host.respond(request && request.id, result));
     });
-    global.addEventListener('soduwork-data-scope-changed', () => conversations.clear());
+    global.addEventListener('soduwork-data-scope-changed', () => { epoch++; conversations.clear(); });
     return true;
   }
 

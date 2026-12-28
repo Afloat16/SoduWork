@@ -46,6 +46,8 @@
     const mid = panelRoot.querySelector('.cp-mid');
     mid?.classList.toggle('is-cloud-compose', cloud);
     const composer = panelRoot.querySelector('.cp-box');
+    const readiness = panelRoot.querySelector('.cp-first-chat-notice');
+    if (readiness) readiness.inert = busy;
     if (composer) {
       composer.inert = busy;
       if (typeof composer.setAttribute === 'function') composer.setAttribute('aria-busy', String(busy));

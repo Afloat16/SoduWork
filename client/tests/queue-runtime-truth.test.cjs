@@ -6,8 +6,21 @@ function fixture(confirmedTask){
  const host={dataset:{},classList:{add(){},toggle(){}}};
  const ctx={_sessionId:'chat',_snap:{status:'idle',execution:{running:false,queue:[],turnQueue:{activeTaskId:'',tasks:[]}}},_localQueue:[],
   _collabEntries:()=>entries,_collabEntryStatus:e=>e.queueState,_collabTasks:new Map(entries.map(e=>[e.taskId,e])),esc:String};
- const queue=sandbox.window.ChatSendQueue.create(ctx);return{ctx,entries,queue,render:()=>{queue._renderQueue({querySelector:()=>host});return host.innerHTML;}};
+ const queue=sandbox.window.ChatSendQueue.create(ctx);return{ctx,entries,queue,window:sandbox.window,render:()=>{queue._renderQueue({querySelector:()=>host});return host.innerHTML;}};
 }
+test('only an accepted model retry records new sidebar activity',async()=>{
+ const f=fixture(), recorded=[];
+ f.window.WorkspaceShell={captureChatSend:id=>()=>recorded.push(id)};
+ let ok=false;
+ f.ctx._api=()=>({updateQueue:async()=>({ok})});
+ f.ctx._render=()=>{};
+ await f.queue._queueAction('retry-model','retry-1');
+ ok=true;
+ await f.queue._queueAction('resume','');
+ assert.deepEqual(recorded,[]);
+ await f.queue._queueAction('retry-model','retry-1');
+ assert.deepEqual(recorded,['chat']);
+});
 test('four associated business tasks do not become pending turns when runtime is idle',()=>{
  const f=fixture(),html=f.render();assert.doesNotMatch(html,/nqueue-progress|执行中|data-queue-action="start"/);
  assert.doesNotMatch(html,/等待确认|data-queue-row=/);
@@ -114,6 +127,31 @@ test('a newer confirmed board projection supersedes a stale conversation receipt
  // Startup can repair a pending assignment without changing the task timestamp.
  Object.assign(f.entries[0].task,{requirementStage:'delivering',updatedAt:20});
  assert.match(f.render(),/待需求验收/);
+});
+test('a local completion without a Hub verdict does not claim that delivery is pending',()=>{
+ const f=fixture();
+ f.ctx._queueHistoryOpen=true;
+ Object.assign(f.entries[0],{passive:true,queueState:'completed',task:{id:'t1',title:'Saved',status:'completed'}});
+ const html=f.render();
+ assert.match(html,/data-task-receipt="t1"/);
+ assert.doesNotMatch(html,/交付待处理|已验收/);
+});
+test('the local history write time is not the business revision of a reviewed task',()=>{
+ const latest={id:'t1',status:'done',requirementStage:'delivered',reviewedAt:20,updatedAt:20};
+ const f=fixture(id=>id==='t1'?latest:null);
+ f.ctx._queueHistoryOpen=true;
+ const entry=f.entries[0];
+ entry.passive=true;
+ entry.queueState='completed';
+ Object.assign(entry.task,{taskId:'t1',status:'completed',updatedAt:Date.now()});
+ assert.match(f.render(),/已验收 · 已办结/);
+ assert.doesNotMatch(f.render(),/交付待处理/);
+ assert.equal(entry.task.reviewedAt,undefined,'the saved execution receipt stays separate');
+ entry.task={...latest,updatedAt:30,workRouting:{}};
+ Object.assign(latest,{updatedAt:25,reviewedAt:null,status:'doing',requirementStage:'reviewing'});
+ assert.match(f.render(),/已验收 · 已办结/,'a newer full Hub detail survives passive restore');
+ Object.assign(latest,{updatedAt:35,reviewRejected:true,requirementStage:'delivering'});
+ assert.match(f.render(),/已打回 · 等待返修/,'a new review round supersedes the old decision');
 });
 test('a retained task association with no active or pending turn does not invent a confirmation',()=>{
  const f=fixture();f.entries[0].queueState='idle';

@@ -196,6 +196,9 @@ function begin(scope, binding, choice, text, followUp = false) {
   const canPage = Boolean(source.offset || source.cursor);
   const firstPage = canPage && !prior && requested?.page === 1;
   const paging = !firstPage && requested;
+  // Chinese time ranges share a classifier with result items. Keep write checks unchanged.
+  if (choice.mode === 'read')
+    text = text.replace(/个(?=(?:月|季度|(?:星期|周)[一二三四五六日天]?|小时|工作日)(?:的|内|初|底|末|以来|至今|有|订单|[\s\p{P}]|$))/gu, ' ');
   let index = ordinal(text);
   const adjacent = text.match(/(上|下)一(?:条|行|封|份|项|个|张|篇)|\b(previous|next) (?:one|row|record|e?mail|message|file|item)\b/i);
   if (adjacent) {

@@ -29,7 +29,7 @@ await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
 const port = probe.address().port;
 await new Promise(resolve => probe.close(resolve));
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-const child = spawn(path.join(client, 'node_modules/electron/dist/electron.exe'),
+const child = spawn(require('electron'),
   [path.join(client, 'e2e/fixtures/plugin-authoring-window.cjs'), profile, controlFile, '--remote-debugging-port=' + port],
   { windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let processLog = '', page;
@@ -175,9 +175,72 @@ try {
     assert.equal(Buffer.from(resource.content, 'base64').toString('utf8'), edited);
     checks.push('The install card reads the edited template and installs its draft version after a later export of the installed version.');
   }
+  if (!expectMissing) {
+    const payload = await page.run(() => {
+      PluginBuilderEntry.openApp('Build a small counter', { storageLocation: 'local', appCategory: 'other' }, 'lite');
+      return window.trial.payload;
+    });
+    assert.equal(payload.pluginId, 'local:app-developer');
+    const cwd = path.join(root, 'app');
+    fs.mkdirSync(cwd);
+    const app = { getPath: () => profile };
+    const handle = { cwd, sessionId: 'app', outputSnapshot: () => outputs.scan(cwd, 0, 0) };
+    const html = path.join(cwd, 'counter.html');
+    fs.writeFileSync(html, '<!doctype html><h1>Initial counter</h1>');
+    setControl({ cwd, sessionId: 'app', since: 0, startedAt: Date.now() - 2000, history: true });
+    async function reopen() {
+      const previous = await page.run(() => window.conversationRenderCount);
+      await click('#reopen');
+      await page.waitFor(count => window.conversationRenderCount > count, previous);
+      return page.run(() => document.querySelectorAll('[data-install-plugin-draft]').length);
+    }
+    assert.equal(await reopen(), 0);
+    const draft = {
+      template: 'app', key: 'sample-counter', name: 'Sample counter', version: '1.0.0',
+      description: 'Display a count', instructions: 'Show the counter in the app window.',
+      appCategory: 'other', jiyong: { version: 1, storage: { location: 'local' } },
+      ui: { contributions: [{ id: 'main', title: 'Counter', slot: 'workspace.navigation',
+        source: { type: 'package', entry: 'ui/index.html' } }] },
+      resources: [{ path: 'ui/index.html', kind: 'ui' }],
+    };
+    let repairs = 0;
+    const turn = await gate.begin({ handle, app, selectedPluginIds: [payload.pluginId], repair: async prompt => {
+      assert.match(prompt, /template=app/);
+      repairs++;
+      fs.mkdirSync(path.join(cwd, 'ui'));
+      fs.copyFileSync(html, path.join(cwd, 'ui/index.html'));
+      fs.writeFileSync(path.join(cwd, 'soduwork-plugin-draft.json'), JSON.stringify(draft));
+      return { ok: true };
+    } });
+    const latest = '<!doctype html><h1>Updated counter</h1><output>42</output>';
+    fs.writeFileSync(html, latest);
+    const result = await turn.finish({ ok: true });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(repairs, 1);
+    assert.equal(fs.readFileSync(html, 'utf8'), latest);
+    setControl({ history: false });
+    assert.equal(await reopen(), 1);
+    setControl({ history: true });
+    assert.equal(await reopen(), 1);
+    await shot('app-reopened');
+    await click('[data-install-plugin-draft]');
+    await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+    const selection = () => personal.catalog(app).find(item => item.key === draft.key);
+    assert.equal(selection(), undefined);
+    await shot('app-install-preview');
+    await click('#capLocalOnly');
+    await page.waitFor(() => document.querySelector('#capLocalTry'), null);
+    assert.equal(selection().template, 'app');
+    const installed = personal.exportDraft(app, selection().pluginId);
+    const entry = installed.resources.find(row => row.path === 'ui/index.html');
+    assert.equal(Buffer.from(entry.content, 'base64').toString('utf8'), latest);
+    installedCount++;
+    await click('#capModalClose');
+    checks.push('App Developer preserves an existing page, packages the revised bytes, restores one card and installs the app only after confirmation.');
+  }
   assert.deepEqual(page.takeRuntimeErrors(), []);
   const report = { ok: true, sourceRoot: client, expectMissing, checks, cases, installedCount,
-    scope: 'Isolated Windows Electron production authoring entry, output scan, generation gate, preload, draft/install IPC and disk. Model file writes are controlled fixtures; no actual model, external authorization or macOS execution.',
+    scope: 'Isolated Electron production authoring entry, output scan, generation gate, preload, draft/install IPC and disk. Model file writes are controlled fixtures; no actual model or external authorization.',
     policy: 'HTML previews are allowed while authoring. A successful authoring completion must provide an installable plugin; both inferred and explicit final HTML outputs are gated.' };
   fs.writeFileSync(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));

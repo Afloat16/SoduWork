@@ -30,7 +30,7 @@ function inspect(root, files, skillRuntimeEntry) {
       pluginKey: skill?.name || '', pluginName: skill?.name || '',
       pluginDeliveryPaths: skill ? skills.deliveryPaths(relative, skill) : [], pluginRevision, pluginManifestDigest: verified?.revision,
       pluginValidation: { relative, revision: pluginRevision, state: diagnostic ? 'invalid' : 'ready', attempt: 0,
-        ...(diagnostic ? { diagnostic } : {}) } });
+        ...(diagnostic ? { diagnostic } : { checksum: skill.checksum }) } });
   }
   return results;
 }

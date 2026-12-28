@@ -11,7 +11,7 @@ html[data-flow-skin="soduwork-signature"]{--flow-art:url("flow/soduwork-signatur
 .wm-flow{
   /* Paint to the viewport edges independently of the OS caption insets. */
   position:fixed;inset:0 0 auto;height:clamp(78px,7.3vw,112px);overflow:clip;
-  -webkit-app-region:initial;pointer-events:none;z-index:-1;opacity:0;
+  -webkit-app-region:initial;pointer-events:none;z-index:-1;opacity:0;transition:opacity .52s ease;
 }
 .wm-flow i{
   position:absolute;inset:0 0 0 auto;width:6%;z-index:1;
@@ -19,7 +19,7 @@ html[data-flow-skin="soduwork-signature"]{--flow-art:url("flow/soduwork-signatur
   background:linear-gradient(to right,transparent,var(--titlebar-base) 88%)
 }
 html[data-flow-visible] .wm-flow{opacity:1}
-html[data-flow-intro][data-flow-running] .wm-flow{transition:opacity 1.55s ease}
+html[data-flow-intro][data-flow-running] .wm-flow{transition:opacity .65s ease}
 html[data-flow-skin] .wm-flow::before,html[data-flow-skin] .wm-flow::after{
   content:"";position:absolute;inset:0 -13%;background:var(--flow-art) center top/100% 200% no-repeat
 }
@@ -46,10 +46,10 @@ html[data-flow-skin="bear-vivid"] .wm-flow::after{
 html[data-flow-skin] .work-composer::after{
   content:"";position:absolute;pointer-events:none;inset:-1px;border-radius:inherit;padding:1px;
   background:var(--flow-ribbon);mask:linear-gradient(currentColor 0 0) content-box,linear-gradient(currentColor 0 0);
-  mask-composite:exclude;opacity:0
+  mask-composite:exclude;opacity:0;transition:opacity .52s ease
 }
 html[data-flow-visible] .work-composer::after{opacity:.64}
-html[data-flow-intro][data-flow-running] .work-composer::after{transition:opacity 1.5s ease}
+html[data-flow-intro][data-flow-running] .work-composer::after{transition:opacity .65s ease}
 html[data-flow-visible] .work-composer .wc-send{--send-ring:var(--flow-ribbon)}
 html[data-flow-visible] .workspace-shell .ws-new-chat .ws-nav-item.sw-btn-primary{
   box-shadow:0 3px 12px color-mix(in srgb,var(--accent) 18%,transparent)

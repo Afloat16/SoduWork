@@ -3,8 +3,12 @@ const fs = require('node:fs/promises'), path = require('node:path'), os = requir
 const { fetchWithDeviceAuthRetry, accountScopeKey, grantLifetime } = require('./device-auth-request');
 const contract = require('../core/plugin-shared-media.cjs');
 
-async function hydrate({ app, identityOf, fetchImpl }, pluginId, versionId) {
-  if (![pluginId, ...(versionId === undefined ? [] : [versionId])].every(id => typeof id === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(id)))
+function validId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(id);
+}
+
+async function hydrate({ app, identityOf, fetchImpl, allowInline = false }, pluginId, versionId) {
+  if (!validId(pluginId) || (versionId !== undefined && !validId(versionId)))
     throw Error('请选择有效的企业插件版本');
   const identity = await identityOf?.(app);
   if (!identity?.hub || !identity.clientId || !identity.session) throw Error('请先登录以编辑企业插件');
@@ -34,13 +38,20 @@ async function hydrate({ app, identityOf, fetchImpl }, pluginId, versionId) {
     parts.push(chunk);
   }
   const result = JSON.parse(Buffer.concat(parts).toString('utf8'));
-  const body = result.draft;
-  if ((versionId && result.versionId !== versionId) || !/^[a-zA-Z0-9_:-]{1,64}$/.test(result.versionId) || result.pluginId !== pluginId || body?.sourcePluginId !== pluginId ||
-      body.template !== 'app') throw Error('企业插件版本已变化，请刷新后重试');
+  const body = result?.draft;
+  if (!validId(result?.versionId) || (versionId && result.versionId !== versionId) ||
+      result.pluginId !== pluginId || body?.sourcePluginId !== pluginId || body.template !== 'app')
+    throw Error('企业插件版本已变化，请刷新后重试');
   versionId = result.versionId;
   require('./personal-plugins').build(body);
   const entries = Object.entries(contract.normalize(body.sharedMedia));
-  if (!entries.length) throw Error('企业插件共享媒体清单已变化');
+  if (!entries.length) {
+    // The app editor also accepts drafts whose resources are entirely inline.
+    // A version-pinned media request must still reject a missing manifest.
+    if (!allowInline) throw Error('企业插件共享媒体清单已变化');
+    await owner();
+    return result;
+  }
   const endpoint = name => '/versions/' + encodeURIComponent(versionId) + '/edit-media/' +
     name.split('/').slice(1).map(encodeURIComponent).join('/');
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-edit-'));

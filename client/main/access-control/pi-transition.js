@@ -2,8 +2,8 @@
 const rules = require('./policy');
 const { install } = require('./pi');
 const PENDING_ENTRY = 'soduwork.access.pending';
-function create({ cwd, pending = null, current, preload = async () => undefined, release = () => {}, prepare, commit, commitPolicy, changed = () => {}, readScope, grantStore, checkWorkspace, rememberDefault = () => {} }) {
-  let nextPolicy = pending, applying = null, loading = null, closed = false, rememberAfterApply = false;
+function create({ cwd, pending = null, current, preload = async () => undefined, release = () => {}, prepare, commit, commitPolicy, changed = () => {}, readScope, grantStore, checkWorkspace }) {
+  let nextPolicy = pending, applying = null, loading = null, closed = false;
   function discardResources() {
     const abandoned = loading; loading = null;
     abandoned?.promise.then(resources => release(resources)).catch(() => {});
@@ -39,12 +39,12 @@ function create({ cwd, pending = null, current, preload = async () => undefined,
       const policy = rules.normalize(value, cwd);
       if (policy.revision !== expectedRevision + 1) throw Error('Invalid access policy revision');
       live.session.sessionManager.appendCustomEntry(PENDING_ENTRY, policy);
-      nextPolicy = policy; rememberAfterApply = true; changed();
+      nextPolicy = policy; changed();
       return { ok: true, effective: 'next-turn' };
     },
     discard() {
       current().session.sessionManager.appendCustomEntry(PENDING_ENTRY, null);
-      nextPolicy = null; rememberAfterApply = false; discardResources(); changed();
+      nextPolicy = null; discardResources(); changed();
     },
     apply() {
       if (applying) return applying;
@@ -68,9 +68,6 @@ function create({ cwd, pending = null, current, preload = async () => undefined,
             nextPolicy = null; loading = null;
           }
           commit({ ...prepared, access, policy });
-          if (rememberAfterApply && nextPolicy === null) {
-            rememberAfterApply = false;
-          }
           try { live.access?.broker.close(); } catch (_) { /* committed policy remains authoritative */ }
           try { live.session.dispose(); } catch (_) { /* do not dispose the replacement on cleanup failure */ }
           changed();

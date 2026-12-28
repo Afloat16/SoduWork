@@ -21,6 +21,7 @@ from .client_updates import canonical_bytes
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
+
     from .. import automation_models as am
 
 
@@ -174,6 +175,8 @@ def key_api(row: am.PluginPublisherKey) -> dict:
     return {
         "id": row.id,
         "orgId": row.org_id,
+        "publisherId": row.owner_user_id or "",
+        "signerKind": row.signer_kind,
         "keyId": row.key_id,
         "publisherName": row.publisher_name,
         "description": row.description or "",
@@ -185,8 +188,35 @@ def key_api(row: am.PluginPublisherKey) -> dict:
     }
 
 
-async def inspect(session: AsyncSession, parsed: dict, org_id: str | None) -> dict:
+async def account_keys(session: AsyncSession, user_id: str, org_id: str | None) -> list[dict]:
+    """Return only this account's registrations, with the same scope precedence as inspect."""
+    from sqlalchemy import ColumnElement, select
+
+    from .. import automation_models as am
+
+    key = am.PluginPublisherKey
+    scope: ColumnElement[bool] = key.org_id.is_(None)
+    if org_id is not None:
+        overrides = select(key.key_id).where(key.org_id == org_id)
+        scope = (key.org_id == org_id) | (scope & key.key_id.not_in(overrides))
+    rows = await session.scalars(select(key).where(
+        key.owner_user_id == user_id, scope
+    ).order_by(key.created_at.desc(), key.id))
+    return [{"keyId": row.key_id, "fingerprint": row.fingerprint,
+             "status": row.status, "signerKind": row.signer_kind} for row in rows]
+
+
+def personal_submitter(version: am.PluginVersion) -> str | None:
+    """The authenticated submitter is distinct from the reviewer who registers a key."""
+    if (version.provenance or {}).get("channel") != "personal-publish":
+        return None
+    return version.created_by or ""
+
+
+async def inspect(session: AsyncSession, parsed: dict, org_id: str | None, *,
+                  personal_user_id: str | None = None) -> dict:
     from sqlalchemy import select
+
     from .. import automation_models as am
 
     envelope = dict(parsed.get("signature") or {})
@@ -210,6 +240,11 @@ async def inspect(session: AsyncSession, parsed: dict, org_id: str | None) -> di
     if row.status != "active":
         return {**base, "state": "revoked-key", "publisherName": row.publisher_name,
                 "fingerprint": row.fingerprint}
+    if personal_user_id is not None:
+        if row.owner_user_id and row.owner_user_id != personal_user_id:
+            raise ValueError("这个发布密钥已绑定其他账号，请使用当前账号的发布身份")
+        if row.signer_kind == "cloud":
+            raise ValueError("云端签名需要单独授权")
     try:
         signature = _decode(envelope.get("signature"), 64, "插件签名")
         public_raw = _decode(row.public_key, 32, "发布者公钥")
@@ -220,7 +255,7 @@ async def inspect(session: AsyncSession, parsed: dict, org_id: str | None) -> di
                 "fingerprint": row.fingerprint}
     return {
         **base, "state": "verified", "publisherName": row.publisher_name,
-        "publisherId": row.id, "publisherType": "trusted-publisher",
+        "publisherId": row.owner_user_id or row.id, "publisherType": "trusted-publisher",
         "fingerprint": row.fingerprint,
     }
 
@@ -240,8 +275,11 @@ def assert_publishable(proof: dict) -> None:
         assert_importable(proof)
 
 
-async def create_key(session: AsyncSession, body: dict, user, org_id: str | None) -> am.PluginPublisherKey:
+async def create_key(session: AsyncSession, body: dict, user, org_id: str | None, *,
+                     owner_user_id: str | None = None, commit: bool = True) -> am.PluginPublisherKey:
     from sqlalchemy import select
+    from sqlalchemy.exc import IntegrityError
+
     from .. import automation_models as am
 
     key_id = str(body.get("keyId") or "").strip()
@@ -252,12 +290,12 @@ async def create_key(session: AsyncSession, body: dict, user, org_id: str | None
     if not publisher:
         raise ValueError("请填写发布者名称")
     public_key, fingerprint = normalize_public_key(str(body.get("publicKey") or ""))
-    scoped = await session.scalar(select(am.PluginPublisherKey.id).where(
+    scoped = select(am.PluginPublisherKey.id).where(
         am.PluginPublisherKey.key_id == key_id,
         (am.PluginPublisherKey.org_id == org_id
          if org_id is not None else am.PluginPublisherKey.org_id.is_(None)),
-    ).limit(1))
-    if scoped:
+    ).limit(1)
+    if await session.scalar(scoped):
         raise ValueError("这个发布者 keyId 已存在；密钥轮换请使用新的 keyId")
     other_public_keys = (await session.scalars(select(am.PluginPublisherKey.public_key).where(
         am.PluginPublisherKey.key_id == key_id,
@@ -266,12 +304,22 @@ async def create_key(session: AsyncSession, body: dict, user, org_id: str | None
         raise ValueError("这个发布者 keyId 已绑定另一把公钥")
     row = am.PluginPublisherKey(
         org_id=org_id, key_id=key_id, publisher_name=publisher,
+        owner_user_id=owner_user_id, signer_kind="device" if owner_user_id else "legacy",
         description=description, public_key=public_key, fingerprint=fingerprint,
         status="active", created_by=str(getattr(user, "id", "") or "")[:64],
     )
     session.add(row)
-    await session.commit()
-    await session.refresh(row)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Different plugins can concurrently register the same device in one organization.
+        await session.rollback()
+        if await session.scalar(scoped):
+            raise ValueError("这个发布者 keyId 已登记，请刷新后重试") from exc
+        raise
+    if commit:
+        await session.commit()
+        await session.refresh(row)
     return row
 
 
@@ -283,13 +331,17 @@ async def register_candidate(session: AsyncSession, version: am.PluginVersion,
     that check against the immutable stored package before creating trust.
     """
     from sqlalchemy import select
-    from .. import automation_models as am
-    from . import plugin_packages
 
+    from .. import automation_models as am
+    from . import plugin_lifecycle_notifications, plugin_packages
+
+    # Serialize the trust decision with withdrawal, review and re-submission.
+    await plugin_lifecycle_notifications.lock_plugin(session, plugin)
+    await session.refresh(version)
     candidate = publisher_candidate(version)
     if not candidate:
         raise ValueError("这个版本没有可登记的发布者公钥")
-    if version.trust_state != "quarantined":
+    if version.plugin_id != plugin.id or version.trust_state != "quarantined":
         raise ValueError("只有隔离待审版本可以登记提交时的发布身份")
     if not version.package_path or not os.path.isfile(version.package_path):
         raise ValueError("插件原始包已缺失，不能核对发布身份")
@@ -298,6 +350,9 @@ async def register_candidate(session: AsyncSession, version: am.PluginVersion,
     if parsed.get("checksum") != version.checksum:
         raise ValueError("插件包内容与不可变版本不一致")
     verified = verify_candidate(parsed, candidate)
+    owner = personal_submitter(version)
+    if owner == "":
+        raise ValueError("缺少原提交账号，不能登记发布身份")
 
     rows = (await session.scalars(select(am.PluginPublisherKey).where(
         am.PluginPublisherKey.key_id == verified["keyId"]
@@ -321,15 +376,15 @@ async def register_candidate(session: AsyncSession, version: am.PluginVersion,
             "description": str(body.get("description") or
                                "由个人插件提交申请，经管理员核对登记"),
             "publicKey": verified["publicKey"],
-        }, user, plugin.org_id)
+        }, user, plugin.org_id, owner_user_id=owner, commit=False)
 
-    proof = await inspect(session, parsed, plugin.org_id)
+    proof = await inspect(session, parsed, plugin.org_id, personal_user_id=owner)
     if proof.get("state") != "verified":
         raise ValueError("发布者登记后仍无法验证插件签名")
     provenance = dict(version.provenance or {})
     provenance.pop("_publisherCandidate", None)
     provenance.update({
-        "publisherId": proof.get("publisherId"),
+        "publisherId": owner or proof.get("publisherId"),
         "publisherName": proof.get("publisherName"),
         "publisherType": proof.get("publisherType"),
         "signatureState": proof.get("state"),

@@ -125,7 +125,7 @@ test('account history canonicalizes both fresh and cached rows while keeping for
   const f = setup(t);
   let calls = 0;
   const sync = require('../main/conversation/account-sync').create({ app: f.app,
-    identityOf: async () => f.identity, store: { jobs: () => [] },
+    identityOf: async () => f.identity,
     resolveNativeSource: (item, identity) => resolve({ ...f, item, identity }),
     fetch: async () => { calls++; return { ok: true, json: async () => ({ items: [f.item,
       { ...f.item, id: 'foreign', sourceClientId: 'other-device', sourceSessionId: 'foreign-native' }], hasMore: false }) }; },
@@ -145,7 +145,7 @@ test('account history keeps another device source independent even when its sour
   const duplicate = { ...f.item, id: 'account-old-device', sourceClientId: 'another-device', title: 'Requirement' };
   let calls = 0;
   const sync = require('../main/conversation/account-sync').create({ app: f.app,
-    identityOf: async () => f.identity, store: { jobs: () => [] },
+    identityOf: async () => f.identity,
     resolveNativeSource: (item, identity) => resolve({ ...f, item, identity }),
     fetch: async () => { calls++; return { ok: true, json: async () => ({ items: [f.item, duplicate], hasMore: false }) }; },
   });
@@ -162,7 +162,7 @@ test('account history keeps another device source independent even when its sour
 test('account directory aliases require the exact source device and never alias foreign native IDs', async t => {
   const f = setup(t);
   const sync = require('../main/conversation/account-sync').create({ app: f.app,
-    identityOf: () => f.identity, store: { jobs: () => [] },
+    identityOf: () => f.identity,
     fetch: async (_identity, url) => ({ ok: true, json: async () => url.includes('/source') ? {} : {
       items: [{ ...f.item, id: 'owned-new', revision: 2 }, { ...f.item, id: 'owned-old', revision: 1 },
         { id: 'foreign', sourceClientId: 'another-device', sourceSessionId: 'foreign-native' }], hasMore: false,
@@ -179,7 +179,7 @@ test('account directory aliases require the exact source device and never alias 
 test('source aliases resolve to the current device account record when Hub has a stale duplicate', async t => {
   const f = setup(t), duplicate = { ...f.item, id: 'account-old-device', sourceClientId: 'another-device' };
   const sync = require('../main/conversation/account-sync').create({ app: f.app,
-    identityOf: async () => f.identity, store: { jobs: () => [] },
+    identityOf: async () => f.identity,
     fetch: async () => ({ ok: true, json: async () => ({ items: [f.item, duplicate], hasMore: false }) }),
   });
   t.after(() => sync.close());

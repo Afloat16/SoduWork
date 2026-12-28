@@ -32,7 +32,8 @@ async def by_plugin(session: AsyncSession, user_id: str,
 async def ensure_defaults(session: AsyncSession, user_id: str,
                           current_versions: dict[str, tuple[str, str]],
                           policies: dict[str, dict],
-                          setup_by_plugin: dict[str, dict] | None = None) -> int:
+                          setup_by_plugin: dict[str, dict] | None = None, *,
+                          existing: dict[str, am.PluginInstallation] | None = None) -> int:
     """Provision an admin default once; never re-enable or auto-upgrade a user row.
 
     A disabled row is an explicit employee choice. A stale row records the
@@ -41,7 +42,8 @@ async def ensure_defaults(session: AsyncSession, user_id: str,
     """
     if not user_id or not current_versions:
         return 0
-    existing = await by_plugin(session, user_id, current_versions)
+    if existing is None:
+        existing = await by_plugin(session, user_id, current_versions)
     schemas = setup_by_plugin or {}
     created = 0
     for plugin_id, (version_id, _version) in current_versions.items():
@@ -75,10 +77,17 @@ async def catalog_states(session: AsyncSession, user_id: str,
     if accepted_ids:
         accepted_versions = {
             row.id: row.version
-            for row in (await session.execute(select(am.PluginVersion).where(
+            for row in (await session.execute(select(am.PluginVersion.id, am.PluginVersion.version).where(
                 am.PluginVersion.id.in_(accepted_ids)
-            ))).scalars().all()
+            ))).all()
         }
+    return display_states(current_versions, rows, accepted_versions)
+
+
+def display_states(current_versions: dict[str, tuple[str, str]],
+                   rows: dict[str, am.PluginInstallation],
+                   accepted_versions: dict[str, str]) -> dict[str, dict]:
+    """Use the same installation snapshot for badges, upgrades and conversation use."""
     states: dict[str, dict] = {}
     for plugin_id, (current_id, current_name) in current_versions.items():
         row = rows.get(plugin_id)

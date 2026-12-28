@@ -1,0 +1,83 @@
+/*
+ * Themed inbox-panel styles with a centered, scale-in layout. Use shared theme tokens and
+ * avoid backdrop-filter.
+ */
+
+.inbox-panel{
+  position:fixed;z-index:65;top:50%;left:50%;
+  width:720px;max-width:calc(100vw - 32px);
+  height:min(720px,calc(100vh - 48px));   /* Use a stable window size with internal scrolling. */
+  border-radius:var(--r-xl);background:var(--bg-0);box-shadow:var(--shadow-xl);
+  opacity:0;pointer-events:none;
+  transform:translate(-50%,-50%) scale(.92);transform-origin:center center;
+  transition:transform .24s var(--ease-out),opacity .18s ease;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.inbox-panel.show{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+
+/*
+ * Maximize within a 20px viewport margin. Explicit dimensions and overrides must supersede
+ * inline positions saved by dragging.
+ */
+.inbox-panel.maximized{left:20px!important;top:20px!important;
+  width:calc(100vw - 40px)!important;height:calc(100vh - 40px)!important;
+  max-width:none;transform:none!important}
+.tp-acts{display:flex;align-items:center;gap:2px}
+.tp-max{background:none;border:none;color:var(--ink-4);font-size:var(--ui-font-15, 15px);line-height:1;padding:5px 8px;border-radius:var(--r-sm)}
+.tp-max:hover{background:var(--bg-2);color:var(--ink-2)}
+
+.tp-head{display:flex;align-items:center;justify-content:space-between;padding:18px 22px 14px;border-bottom:1px solid var(--line-2);flex-shrink:0}
+.tp-title{display:flex;align-items:center;gap:10px;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xl) * var(--font-scale, 1)));font-weight:700;color:var(--ink)}
+.tp-title .ico{width:28px;height:28px;border-radius:var(--r-sm);background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center}
+.tp-title .ico svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.tp-sub{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));color:var(--ink-4);margin-top:3px}
+.tp-close{width:28px;height:28px;border:none;border-radius:var(--r-sm);background:transparent;color:var(--ink-4);font-size:var(--ui-font-15, 15px);display:flex;align-items:center;justify-content:center;transition:background-color .15s,color .15s,transform .12s;flex-shrink:0}
+.tp-close:hover{background:var(--bg-2);color:var(--ink-2);transform:rotate(90deg)}
+
+.tp-body{flex:1;overflow-y:auto;padding:18px 22px 20px;scrollbar-width:thin}
+/*
+ * Limit and center content width in maximized views for readability on wide displays.
+ */
+.inbox-panel.maximized .tp-body>*{max-width:1040px;margin-left:auto;margin-right:auto}
+/* Move the desktop dock aside while the maximized panel occupies its region. */
+body.tp-max-open .edge-dock{opacity:0;pointer-events:none;transition:opacity .15s}
+.tp-body::-webkit-scrollbar{width:5px}
+.tp-body::-webkit-scrollbar-thumb{background:var(--bg-3);border-radius:3px}
+
+.tt-toolrow{display:flex;gap:8px}
+.tt-search{flex:1;min-width:0;box-sizing:border-box;padding:7px 11px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-0);color:var(--ink);font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-family:inherit}
+.tt-search:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+/* Priority and urgency stay distinct from the active skin's primary action. */
+.tt-prio,.ib-flag{font-size:max(var(--font-min-readable, 14.5px), 10.5px);font-weight:800;padding:1px 5px;border-radius:5px;color:var(--ink-1);background:var(--bg-2);flex-shrink:0}
+.tt-prio-high,.ib-flag.imp{background:color-mix(in srgb,var(--s-doing) 28%,var(--bg-0))}
+.tt-prio-critical,.ib-flag.urg{background:color-mix(in srgb,var(--s-urgent,var(--access-risk)) 16%,var(--bg-0));color:var(--s-urgent,var(--access-risk))}
+.tt-due{font-size:max(var(--font-min-readable, 14.5px), 10.5px);color:var(--ink-4);flex-shrink:0}
+/* Centered inbox empty state. */
+.ib-state,.ib-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:64px 20px;text-align:center}
+.ib-empty svg{width:44px;height:44px;fill:none;stroke:var(--ink-5);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;margin-bottom:2px}
+.ib-empty b{font-size:max(var(--font-min-readable, 12px), calc(var(--text-md) * var(--font-scale, 1)));font-weight:700;color:var(--ink-3)}
+.ib-empty span{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));color:var(--ink-4);line-height:1.6}
+.tp-inbox-hint{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));color:var(--ink-3);background:var(--bg-1);border-radius:var(--r-sm);padding:8px 10px;margin-bottom:9px;line-height:1.5}
+.tp-inbox-err{color:var(--s-urgent,var(--access-risk));font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));margin-bottom:8px;min-height:0}
+.tp-inbox-err:empty{display:none}
+.ib-pool{margin-bottom:12px}
+.ib-pool-head{display:flex;align-items:center;gap:7px;margin:0 0 7px;padding-bottom:5px;border-bottom:1px dashed var(--line-2)}
+.ib-pool-name{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:700;color:var(--ink-1)}
+.ib-pool-n{font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:800;color:var(--accent);background:var(--accent-soft);border-radius:9px;padding:0 6px;line-height:16px;min-width:16px;text-align:center}
+.ib-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;align-content:start}
+.ib-card{display:flex;flex-direction:column;background:var(--bg-0);border:1px solid var(--line-2);border-radius:var(--r-sm);padding:9px 10px;box-shadow:var(--shadow-xs)}
+.ib-top{display:flex;align-items:flex-start;gap:6px}
+.ib-title{font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:600;color:var(--ink-1);flex:1;line-height:1.35}
+.ib-meta{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:5px}
+.ib-dom{font-size:max(var(--font-min-readable, 14.5px), 10.5px);font-weight:700;color:var(--accent);background:var(--accent-soft);border-radius:5px;padding:1px 6px}
+.ib-wait{font-size:max(var(--font-min-readable, 14.5px), 10.5px);color:var(--ink-4);margin-left:auto}
+.ib-from{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4);margin-top:5px}
+.ib-act{margin-top:8px;display:flex;align-items:center;gap:7px}
+/* Leader-only assignment selector uses secondary styling; selection assigns immediately. */
+.ib-assign-sel{margin-left:auto;max-width:118px;padding:4px 7px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-0);color:var(--ink-2);font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));font-family:inherit;}
+.ib-assign-sel:disabled{opacity:.55;cursor:default}
+.ib-act .ib-assign-sel + .ib-claim{margin-left:0}
+.ib-claim{margin-left:auto;padding:5px 16px;border:none;border-radius:var(--r-md);background:var(--action-primary,var(--accent));color:var(--action-on-primary,var(--bg-0));font-weight:700;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));font-family:inherit}
+.ib-claim:hover{filter:brightness(1.06)}
+.ib-claim:disabled{opacity:.6;cursor:default}
+.inbox-panel :is(button,select):focus-visible{outline:2px solid var(--accent);outline-offset:2px}

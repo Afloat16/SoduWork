@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createComponentHarness } from './helpers/react-harness.mjs'
-import * as appearance from '../src/client-appearance.js'
 
 const deferred = () => { let resolve; const promise = new Promise(a => { resolve = a }); return { promise, resolve } }
 
@@ -17,7 +16,7 @@ test('device changes and close discard delayed history; hidden views do not poll
       } },
       '../ui.jsx': { Icon: 'Icon', Modal: 'Modal', Confirm: 'Confirm', SelectMenu: 'SelectMenu', toast() {} },
       '../FilterControls.jsx': {}, '../ListPager.jsx': {}, './RunnerBoard.jsx': {}, './ClientAccessPolicy.jsx': {}, './MailSettings.jsx': {},
-      './client-updates.css': {}, './execution-network.css': {}, '../client-appearance.js': appearance,
+      './client-updates.css': {}, './execution-network.css': {},
     },
   })
   page.render(); await page.flush(); assert.deepEqual(requests.map(x => x.id), ['a'])
@@ -51,7 +50,7 @@ test('the device fleet returns to the last available page when polling shrinks t
       } },
       '../ui.jsx': { Icon: 'Icon' }, '../FilterControls.jsx': { FilterInput: 'input', FilterSelect: 'select' },
       '../ListPager.jsx': {}, './RunnerBoard.jsx': {}, './ClientAccessPolicy.jsx': {}, './MailSettings.jsx': {},
-      './client-updates.css': {}, './execution-network.css': {}, '../client-appearance.js': appearance,
+      './client-updates.css': {}, './execution-network.css': {},
     },
   })
   t.after(() => page.unmount())

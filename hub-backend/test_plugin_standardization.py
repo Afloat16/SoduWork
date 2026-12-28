@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import select, func
+from sqlalchemy import event, select, func
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from app.db import Base
 from app import models, automation_models as am
@@ -312,6 +312,29 @@ class InstalledLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def install(self, version):
         return await plugin_installations.install_current(
             self.session, "reader", version.plugin_id, version.id)
+
+    async def test_employee_catalog_reads_each_installation_once_per_refresh(self):
+        version = await self.publish()
+        await self.install(version)
+        reads = []
+
+        @event.listens_for(self.engine.sync_engine, "before_cursor_execute")
+        def observe(conn, cursor, statement, params, context, many):
+            if "FROM automation_plugin_installation" in statement:
+                reads.append(statement)
+
+        async def refresh():
+            reads.clear()
+            result = await plugin_catalog.client_catalog(
+                self.session, "company", user_id="reader", actor_id="reader-device")
+            self.assertEqual(len(reads), 1)
+            return result["items"][0]
+
+        installed = await refresh()
+        self.assertTrue(installed["installed"])
+        self.assertEqual(installed["installedVersion"], version.version)
+        await plugin_installations.uninstall(self.session, "reader", version.plugin_id)
+        self.assertFalse((await refresh())["installed"])
 
     async def test_publish_review_share_install_use_without_binding(self):
         version = await self.publish()

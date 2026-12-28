@@ -71,6 +71,18 @@ async function unpack(file, format, destination, { execute = run, mountRoot = os
   }
   return { app, binary: path.join(app, 'Contents/MacOS', executable), signature };
 }
+
+async function verifyUpdateHelper(bundle, arch, execute = run) {
+  // System temp directories can be aliases. Reject links inside the copied app.
+  const helper = path.join(await fs.realpath(bundle), 'Contents/MacOS/soduwork-update-swap');
+  assert.ok((await fs.lstat(helper)).isFile(), 'The update helper must be a regular file');
+  assert.equal(await fs.realpath(helper), helper, 'The update helper path must not contain symbolic links');
+  await fs.access(helper, fs.constants.X_OK);
+  assert.match(await execute('lipo', ['-archs', helper]), arch === 'x64' ? /x86_64/ : /arm64/,
+    'The update helper must match the target Mac');
+  await execute('codesign', ['--verify', '--strict', helper]);
+}
+
 async function main() {
   assert.equal(process.platform, 'darwin');
   const arch = process.argv?.[2];
@@ -95,6 +107,7 @@ async function main() {
       assert.match(await run('lipo', ['-archs', app.binary]), item.arch === 'x64' ? /x86_64/ : /arm64/);
       assert.match(await run('lipo', ['-archs', path.join(app.app, 'Contents/Resources/runner/soduwork-runner')]),
         item.arch === 'x64' ? /x86_64/ : /arm64/, 'Bundled Runner architecture must match the target Mac');
+      await verifyUpdateHelper(app.app, item.arch);
       async function smoke(label, version, mode, targetProfile = profile) {
         await run(process.execPath, [path.join(__dirname, 'installed-client-smoke.cjs'), app.binary,
           installed, targetProfile, path.join(output, name + '-' + label + '.json'), version, mode]);
@@ -129,5 +142,5 @@ async function main() {
     await contract.acceptance('macos', checks, limitations, arch);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 }
-module.exports = { unpack, validateNotarization };
+module.exports = { unpack, validateNotarization, verifyUpdateHelper };
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

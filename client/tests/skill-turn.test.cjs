@@ -23,6 +23,145 @@ function identity(uid = 'owner', hub = 'https://fixture.invalid') {
   })).toString('base64url') + '.' + '0'.repeat(64) };
 }
 
+function personalFixture(t) {
+  const root = fs.realpathSync(temporary(t)), app = { getPath: () => root }, owner = identity();
+  const store = require('../main/conversation/personal-skills.cjs').create({ app, identity: owner });
+  const name = 'personal-guide';
+  store.createSkill({ name, description: 'Device guide', instructions: 'Read the test guide.' });
+  const [row] = store.runtime();
+  assert.ok(row.path);
+  const legacy = { name, scope: 'personal', checksum: 'old-hub-copy', downloadable: true };
+  return { app, owner, root, store, row, legacy };
+}
+
+test('device skills follow local switches and revocation in open Pi and Runner catalogs without a bundle request', async t => {
+  const { app, owner, store, row, legacy } = personalFixture(t);
+  const capabilities = require('../main/conversation/capabilities');
+  const policy = { ok: true, skills: [legacy], enabled: [row.name], revoked: [] };
+  const calls = [];
+  const resolve = options => capabilities.resolve({ ...options,
+    fetchImpl: async url => { calls.push(url); throw Error('unexpected bundle request'); } });
+  const opening = await resolve({ app, identity: owner, skillDirs: [], deviceGrants: [], policy });
+  assert.deepEqual(opening.skillDirs, [row.path]);
+  assert.deepEqual(opening.optionalSkillDirs, [row.path]);
+  assert.deepEqual(opening.capabilityIds, []);
+  assert.deepEqual(opening.catalog.skillCatalog.map(skill => skill.sourceKey), ['device-personal']);
+  const runner = require('../main/agent-runtime/runner-adapter');
+  assert.deepEqual(runner._skillRows(opening.skillDirs).map(item => item.name), [row.name]);
+  const live = require('../main/conversation/enabled-skill-catalog.cjs').create({
+    app, identity: owner, identityOf: async () => owner, skillDirs: () => [], deviceGrants: () => [],
+    openingGrants: [], opening, fetchPolicy: async () => policy, resolve,
+  });
+  store.setEnabled([]);
+  assert.deepEqual((await live.refresh()).skillDirs, [], 'the legacy Hub preference cannot re-enable a local skill');
+  store.setEnabled([row.name]);
+  assert.deepEqual((await live.refresh()).skillDirs, [row.path]);
+  policy.revoked = [row.name];
+  assert.deepEqual((await live.refresh()).skillDirs, []);
+  assert.equal(live.allowsConnectors(), false);
+  policy.revoked = [];
+  assert.deepEqual((await live.refresh()).skillDirs, [row.path]);
+  fs.writeFileSync(path.join(row.path, 'SKILL.md'), 'changed');
+  assert.deepEqual((await live.refresh()).skillDirs, [], 'the index alone cannot authorize a modified package');
+  assert.deepEqual(calls, []);
+});
+
+test('explicit selection keeps device guides out of Hub sync, preserving order and execution scope', async t => {
+  const { app, owner, root, store, row, legacy } = personalFixture(t);
+  const company = { name: 'company-guide', scope: 'company', downloadable: true, checksum: 'company' };
+  const policy = { ok: true, skills: [legacy, company], enabled: [] };
+  const synced = [];
+  const resolveSkills = skills.resolver({ app, identity: owner, identityOf: async () => owner,
+    fetchPolicy: async () => policy, skillDirs: () => assert.fail('no untrusted skill discovery'),
+    ensure: async args => {
+      synced.push(args.names);
+      assert.deepEqual(args.policy.skills, [company]);
+      return { ok: true, contracts: [{ ...company, installed: true, path: '/company' }] };
+    } });
+  const options = { app, cwd: root, resolveSkills }, turn = { skills: [row.name] };
+  const prepared = await skills.prepare(options, turn);
+  assert.equal(prepared.ok, true, prepared.reason);
+  assert.deepEqual(prepared.dirs, [row.path]);
+  // Windows TEMP can contain a short name. Let the tool policy resolve the native target.
+  const access = rules.create('standard', path.join(root, 'workspace'));
+  const guide = { path: path.join(row.path, 'SKILL.md') };
+  const operation = tool => rules.operation(access, tool, guide, access.workspaceRoot, prepared.readScope);
+  const read = operation('read');
+  assert.equal(read.verdict, 'allow');
+  assert.equal(read.resourceRead, true);
+  assert.equal(operation('write').verdict, 'ask');
+  const runner = await skills.prepareRunner(options, turn, { prepareSkills: (_, request) => request });
+  assert.deepEqual(runner.items, [{ name: row.name, path: row.path }]);
+  assert.deepEqual(synced, []);
+  const mixed = await resolveSkills([company.name, row.name]);
+  assert.deepEqual(mixed.items.map(item => item.checksum), [company.checksum, row.checksum]);
+  assert.deepEqual(synced, [[company.name]]);
+  policy.revoked = [row.name];
+  await assert.rejects(resolveSkills([row.name]), /撤回/);
+  policy.revoked = [];
+  fs.writeFileSync(path.join(row.path, 'SKILL.md'), 'changed');
+  await assert.rejects(resolveSkills([row.name]), /完整安装/);
+  assert.deepEqual(synced, [[company.name]], 'a damaged device skill must not fall back to the legacy version');
+  assert.equal(store.runtime()[0].installed, false);
+});
+
+test('managed, built-in and external skills keep precedence and device packages require the signed-in owner', t => {
+  const { app, owner, row, legacy } = personalFixture(t);
+  const { skillSources } = require('../main/conversation/capabilities');
+  for (const override of [{ scope: 'company' }, { scope: 'local' }, { builtIn: true }, { sourceKey: 'builtin' }]) {
+    const policy = { ok: true, skills: [{ ...legacy, ...override }], enabled: [row.name] };
+    const sources = skillSources(app, owner, policy);
+    assert.equal(sources.personal.size, 0);
+    assert.equal(sources.hub, policy);
+  }
+  for (const who of [undefined, identity('another'), identity('owner', 'https://another.invalid')]) {
+    assert.equal(skillSources(app, who, { ok: true, skills: [] }).personal.size, 0);
+  }
+  assert.equal(skillSources(app, owner, { ok: false, skills: [] }).personal.size, 0);
+});
+
+test('mixed selection rechecks the device package after a pending managed download', async t => {
+  const { app, owner, store, row } = personalFixture(t);
+  const company = { name: 'team-guide', downloadable: true, installed: true, path: '/managed' };
+  const resolve = skills.resolver({ app, identity: owner, identityOf: async () => owner,
+    fetchPolicy: async () => ({ ok: true, skills: [company] }),
+    ensure: async () => {
+      store.remove(row.name, row.checksum);
+      return { ok: true, contracts: [company] };
+    } });
+  await assert.rejects(resolve([row.name, company.name]), /本机技能已变化/);
+});
+
+test('a mixed turn cannot use changed package bytes even when the index is unchanged', async t => {
+  const { app, owner, store, row } = personalFixture(t);
+  const company = { name: 'team-guide', downloadable: true, installed: true, path: '/managed' };
+  const revision = store.revision();
+  const resolve = skills.resolver({ app, identity: owner, identityOf: async () => owner,
+    fetchPolicy: async () => ({ ok: true, skills: [company] }), onResolved: () => assert.fail('Used an unverified package'),
+    ensure: async () => {
+      fs.appendFileSync(path.join(row.path, 'SKILL.md'), '\nChanged while waiting for sync.\n');
+      assert.equal(store.revision(), revision);
+      return { ok: true, contracts: [company] };
+    } });
+  await assert.rejects(resolve([row.name, company.name]), /本机技能已变化/);
+});
+
+test('the first local install during sync only invalidates a selection that it supersedes', async t => {
+  for (const same of [false, true]) {
+    const root = fs.realpathSync(temporary(t)), app = { getPath: () => root }, owner = identity();
+    const store = require('../main/conversation/personal-skills.cjs').create({ app, identity: owner });
+    const remote = { name: 'legacy-guide', scope: 'personal', downloadable: true, installed: true, path: '/legacy' };
+    const resolve = skills.resolver({ app, identity: owner, identityOf: async () => owner,
+      fetchPolicy: async () => ({ ok: true, skills: [remote] }),
+      ensure: async () => {
+        store.createSkill({ name: same ? remote.name : 'other-guide', description: 'New guide', instructions: 'New text.' });
+        return { ok: true, contracts: [remote] };
+      } });
+    if (same) await assert.rejects(resolve([remote.name]), /本机技能已变化/);
+    else assert.deepEqual((await resolve([remote.name])).items, [remote]);
+  }
+});
+
 test('turn skill names are copied independently and renderer paths/objects are rejected', () => {
   const input = ['alpha', 'alpha', 'beta'];
   assert.deepEqual(skills.names(input), ['alpha', 'beta']);
@@ -104,6 +243,7 @@ test('production IPC captures only valid names and publishes a recoverable skill
   const handle = { cwd: root, sessionId: 'fixture', snapshot: () => snapshot,
     submit(text, files, options) { sent.push({ text, files, options }); return { accepted: true, completion: Promise.resolve(skills.failure(Error('revoked'))) }; } };
   const context = { require: createRequire(ipcPath), path, app: { getPath: () => root }, BrowserWindow: {},
+    dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
     _uiWindow: require('../main/pi-session/ui-window').create(),
     _cloudHandoff: { guard: () => null },
     firstTurnTitle: { prepare: () => null, accepted() {} },

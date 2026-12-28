@@ -48,6 +48,20 @@
     state.listeners = [];
   }
 
+  // Transcript rows form a vertical stack. Hidden markers return an empty
+  // rect even between visible rows, so probe back to a real row in this half.
+  function _firstRowAfter(kids, top) {
+    let lo = 0, hi = kids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      let index = mid, rect = kids[index].getBoundingClientRect();
+      while (index > lo && !rect.height) rect = kids[--index].getBoundingClientRect();
+      if (rect.height && rect.bottom > top) hi = index;
+      else lo = mid + 1;
+    }
+    return lo;
+  }
+
   /*
    * Store measured heights near the viewport in contain-intrinsic-size so repeated history
    * browsing keeps scrollHeight stable. Locate the viewport range by binary search to avoid
@@ -61,13 +75,8 @@
     if (!kids || !kids.length || !kids[0].getBoundingClientRect) return;
     const viewport = state.scroll.getBoundingClientRect();
     const minTop = viewport.top - viewport.height, maxBottom = viewport.bottom + viewport.height;
-    let lo = 0, hi = kids.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (kids[mid].getBoundingClientRect().bottom >= minTop) hi = mid - 1; else lo = mid + 1;
-    }
     const measured = [];
-    for (let i = lo; i < kids.length; i++) {
+    for (let i = _firstRowAfter(kids, minTop); i < kids.length; i++) {
       const rect = kids[i].getBoundingClientRect();
       if (rect.top > maxBottom) break;
       if (rect.height < 4) continue;
@@ -326,13 +335,10 @@
     // A live update below a reader browsing an archive page must not scroll it into view.
     if (list.previousElementSibling?.classList.contains('nchat-archive') &&
         list.getBoundingClientRect().top >= viewport.bottom) return null;
-    for (const node of list.children) {
-      const rect = node.getBoundingClientRect();
-      if (rect.height <= 0 || rect.bottom <= viewportTop) continue;
-      return { key: node.getAttribute('data-chat-node') || '', owner: node.dataset?.messageOwner,
-        delta: rect.top - viewportTop, top: scroll.scrollTop };
-    }
-    return null;
+    const node = list.children[_firstRowAfter(list.children, viewportTop)];
+    if (!node) return null;
+    return { key: node.getAttribute('data-chat-node') || '', owner: node.dataset?.messageOwner,
+      delta: node.getBoundingClientRect().top - viewportTop, top: scroll.scrollTop };
   }
   function _restoreReadingAnchor(scroll, list, anchor) {
     if (pendingReadingAnchor?.scroll === scroll && pendingReadingAnchor.list === list &&

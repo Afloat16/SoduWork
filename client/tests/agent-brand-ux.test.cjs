@@ -77,25 +77,8 @@ assert.match(context._agRowHtml(deepseek), /class="ag-ver[^"]*"[^>]*>0\.4\.40<\/
 context.fixtureAgents = [deepseek];
 require('node:vm').runInContext("_agData = { machines: [{ runnerId: 'local', scope: 'current-instance', agents: fixtureAgents }] }; _agOpen = 'local~dsh'", context);
 assert.match(context._agDrawer(), /class="ag-ver">0\.4\.40<\/span>/);
-const aidesk = fs.readFileSync(path.join(__dirname,
-  '../components/panels/panels-aidesk-office.js'), 'utf8');
-const aideskCss = fs.readFileSync(path.join(__dirname,
-  '../components/panels/panels-aidesk-office.css'), 'utf8');
-
 assert.match(agents, /AgentBrand\.html\(a, \{ className: 'ag-agent-brand'/,
   'Agent Management must use the shared commercial identity');
-[
-  'aio-agent-avatar',
-  'aio-work-bot',
-].forEach((slot) => {
-  assert.ok(aidesk.includes("className: '" + slot + "'"),
-    'AI Team is missing the shared brand in ' + slot);
-  assert.ok(aideskCss.includes('.' + slot + '.agent-brand'),
-    'AI Team is missing stable sizing for ' + slot);
-});
-assert.doesNotMatch(aidesk, /_robotSvg\(/,
-  'AI Team must not fall back to decorative robot identities');
-
 for (const htmlName of ['desk.html', 'index.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', htmlName), 'utf8');
   assert.ok(html.indexOf('components/panels/agent-brand.js') <

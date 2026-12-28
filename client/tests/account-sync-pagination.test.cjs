@@ -6,7 +6,7 @@ const { identity } = require('./helpers/platform-session-fixture.cjs');
 function fixture(t, fetch) {
   let current = identity();
   const sync = create({ app: {}, identityOf: () => current, localIdentityOf: () => current,
-    store: { jobs: () => [] }, fetch });
+    fetch });
   t.after(() => sync.close());
   return { sync, actor: value => { current = value; } };
 }

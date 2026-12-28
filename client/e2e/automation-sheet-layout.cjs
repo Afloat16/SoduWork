@@ -61,7 +61,7 @@ if (typeof electron === 'string') {
             locationLabel:'本机 · 测试工作站',onlineSeats:1})),repos:[]}),
         preflightSchedule:async()=>({state:'ready',message:'执行条件已就绪',checks:[{label:'隔离验证，无真实 Runner'}]}),
         createSchedule:async body=>{saves.push(body);return {...body,id:'fixture'}}};void 0;`);
-    for (const file of ['plugin-ui-host', 'schedule-timing', 'panels-forward-select', 'work-automation-bindings', 'work-automation-view', 'work-automation-card-state','work-automation-sheet'])
+    for (const file of ['plugin-ui-host', 'schedule-timing', 'panels-schedules', 'panels-schedules-cards', 'panels-forward-select', 'work-automation-bindings', 'work-automation-view', 'work-automation-card-state','work-automation-sheet'])
       await js(fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8') + '\nvoid 0;');
 
     await run('弹窗只滚动正文，头尾与完整遮罩保持位置', async row => {
@@ -346,6 +346,35 @@ if (typeof electron === 'string') {
       assert.equal(await js('saves.length-createdBefore'),1);
       assert.equal(await js('saves.at(-1).runAt'),'2099-11-16T08:05:00.000Z');
       assert.equal(await js('!!automationControl("[data-waz-edit]")'),true);
+      await js(`window.receiptButton=automationControl('[data-waz-open]');
+        window.scheduleReads=0;
+        SoduWorkAPI.listSchedules=async()=>{scheduleReads++;return [{...saves.at(-1),id:'fixture',title:'日报 · 已保存'}]};
+        receiptButton.scrollIntoView({block:'center',behavior:'instant'});`);
+      const target = await rect('[data-waz-open]');
+      for (const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,button:'left',clickCount:1,
+        x:Math.round(target.x+target.width/2),y:Math.round(target.y+target.height/2)});
+      await delay(250);
+      assert.equal(await js('!!document.querySelector(".waz-detail:modal")'),true);
+      await js('receiptButton.click()');
+      assert.equal(await js('scheduleReads'),1);
+      assert.match(await js('document.querySelector(".waz-detail:modal").textContent'),/自动化详情.*日报 · 已保存.*2099-11-16 16:05/s);
+      assert.equal(await js('!!document.querySelector("#wazForm,#schPanel")'),false);
+      assert.equal(await js('document.activeElement.matches(".waz-detail .sch-editor-close")'),true);
+      assert.equal(await js('saves.length-createdBefore'),1);
+      assert.equal(await js('updates.length'),0);
+      fs.writeFileSync(path.join(out,'chat-automation-detail.png'),(await win.webContents.capturePage()).toPNG());
+      win.setContentSize(390, 640);
+      await js(`Object.assign(document.documentElement.dataset,{theme:'vivid',character:'box'});void 0;`);
+      await delay(130);
+      assert.ok(await js(`(()=>{const body=document.querySelector('.waz-detail .sch-editor-scroll');
+        return body.scrollWidth<=body.clientWidth+1 && getComputedStyle(body).getPropertyValue('--action-primary').includes('linear-gradient')})()`));
+      assert.ok((await rect('.waz-detail .sch-editor-close')).right<=390);
+      await key('Escape');
+      assert.equal(await js('document.activeElement===receiptButton && receiptButton.isConnected'),true);
+      assert.equal(await js('WorkAutomationSheet.capture().phase'),'succeeded');
+      win.setContentSize(1200, 800);
+      await js(`delete SoduWorkAPI.listSchedules; document.documentElement.dataset.theme='warm';
+        delete document.documentElement.dataset.character; void 0;`);
       await js(`sendAutomationChange('改为十分钟后生成日报');`);
       assert.equal(await js('document.querySelector("[name=runAt]").value'),'2099-11-16T16:11');
       assert.equal(await js('automationControl("[data-waz-save]").textContent'),'保存修改');

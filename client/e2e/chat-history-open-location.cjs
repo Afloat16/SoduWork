@@ -85,7 +85,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), id);
   }
   async function checkComposer() {
-    const selectors = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '#nchatWd',
+    const selectors = ['#nchatMore', '[data-execution-menu]', '#nchatMode',
       '#nchatModel .nmodel-button', '#nchatRuntime', '#nchatSend'];
     const controls = await js(`(${JSON.stringify(selectors)}).map(selector => {
       const el = document.querySelector(selector);

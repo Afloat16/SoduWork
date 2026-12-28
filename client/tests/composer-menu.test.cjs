@@ -90,9 +90,9 @@ test('Agent label retains popup semantics without a decorative chevron',()=>{
  assert.match(api.contextButton({id:'permission',popup:true}),/class="wc-chevron"/);
 });
 
-test('existing workspace uses a static label while the new-draft workspace remains a picker',()=>{
+test('read-only context labels remain inert and the new-draft workspace remains a picker',()=>{
  const {api}=composer();
- const label=api.contextButton({id:'nchatWd',valueId:'nchatWdName',label:'Work location',value:'saved-folder',readOnly:true});
+ const label=api.contextButton({id:'context',valueId:'contextName',label:'Context',value:'Saved',readOnly:true});
  assert.match(label,/^<span class="wc-context-button wc-context-static"/);
  assert.doesNotMatch(label,/<button|tabindex|aria-haspopup/);
  const picker=api.contextButton({id:'cpWorkspace',label:'Work location',popup:true});
@@ -189,10 +189,12 @@ test('pending plugin send is fenced to its original view, account and execution 
  assert.match(preparation,/await global\.ComposeModelPicker\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _capabilityPromise\.catch\(\(\) => \{\}\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _pluginSelectTask;\s*await global\.ComposeRuntime\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
- const view={_composeViewSeq:1,_submittingView:null};
+ let dismissals=0;
+ const view={_composeViewSeq:1,_submittingView:null,_pluginMention:{dismissQuestions(){dismissals++;}}};
  const advance=source.slice(source.indexOf('  function advanceStarterView()'),source.indexOf('  function _leaveStarterForHistory()'));
  vm.runInNewContext(advance+'\nadvanceStarterView();',view);
  assert.equal(view._composeViewSeq,2,'leaving a starter invalidates its pending submission');
+ assert.equal(dismissals,1,'leaving a starter clears the pending questions');
 });
 test('delete action is visible in the chat menu and preserves the existing delete handler',()=>{
  const source=read('components/workspace/workspace-shell.js');

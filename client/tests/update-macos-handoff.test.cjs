@@ -60,9 +60,15 @@ async function fixture(t, { openFails = false, timeoutMs = 8000 } = {}) {
   function spawnHelper(_program, args, options) {
     // Replace only the system boundaries. The production helper controls the
     // process matching, authorization, deadline and result receipt.
-    const helperSource = args[1]
+    let helperSource = args[1]
       .replace('/bin/ps -Aww -o pid= -o lstart= -o stat= -o comm=', 'test_ps')
       .replaceAll('/usr/bin/open', 'test_open');
+    // Some Git for Windows installations omit mv. Still publish the actual
+    // receipt with a same-directory rename, without changing the macOS helper.
+    if (process.platform === 'win32' && !existsSync(path.resolve(shell, '../../usr/bin/mv.exe'))) {
+      helperSource = helperSource.replaceAll('/bin/mv -f',
+        `"$HANDOFF_TEST_NODE" -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])'`);
+    }
     const fakeCommands = `
 test_ps() {
   # With LC_ALL=C, the zero-padded file names sort by publication order.
@@ -86,7 +92,7 @@ test_open() {
       shellPath(bundle), shellPath(launchBundle), shellPath(packageFile), checks,
       shellPath(targetReal), shellPath(targetLaunch)], {
       ...options,
-      env: { ...process.env, HANDOFF_TEST_SAMPLES: shellPath(samplesDirectory),
+      env: { ...process.env, HANDOFF_TEST_NODE: shellPath(process.execPath), HANDOFF_TEST_SAMPLES: shellPath(samplesDirectory),
         HANDOFF_TEST_OPENED: shellPath(openedFile), HANDOFF_TEST_FAIL_OPEN: openFails ? 'yes' : 'no' },
     });
   }

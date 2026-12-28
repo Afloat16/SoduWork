@@ -58,6 +58,26 @@ test('only a newly confirmed native user can replace the exact retained tail, ev
   } finally { store.close(); }
 });
 
+test('a confirmed retry of the same text uses the new submission time, tool positions and outcome', t => {
+  const store = create(fixture(t));
+  try {
+    const [row] = store.register([{ id: 'repeated' }]);
+    const prefix = [user('draw'), reply('first')];
+    const original = [...prefix, { ...user('retry'), sentAt: 1000 }];
+    store.saveConversationTranscript(row.id, original, guard(row));
+    const turnMetrics = [{ fromMessage: 2, toMessage: 3, outcome: 'stopped', elapsedMs: 4000 }];
+    const snapshot = { messages: [...prefix, { ...user('retry'), sentAt: 5000 }, { ...reply('Checking'), completedAt: 7000 }],
+      tools: [{ after: 3, state: 'done', id: 'read' }], turnMetrics };
+    store.saveDeviceHistory(row.id, { snapshot, coverage: { complete: true } },
+      { ...guard(row), transcriptTail: recoveryTail(original, prefix) });
+    const page = store.localHistoryWindow(row.id);
+    assert.equal(page.source, 'transcript');
+    assert.equal(page.items[2].sentAt, 5000);
+    assert.equal(page.items[3].stopReason, 'toolUse');
+    assert.deepEqual(page.turnMetrics, turnMetrics);
+  } finally { store.close(); }
+});
+
 test('a damaged independent prefix rolls back the native replacement', t => {
   const file = fixture(t), store = create(file);
   try {
@@ -159,6 +179,40 @@ test('an existing device database gains text storage without modifying its verif
     assert.deepEqual(store.conversationTranscript(row.id), []);
     assert.equal(store.saveConversationTranscript(row.id, [...native.snapshot.messages, reply('updated')], guard(row)).ok, true);
     assert.equal(store.deviceHistoryVersion(row.id), saved.digest);
+  } finally { store.close(); }
+});
+
+test('pre-upgrade text recovers timing only from an exact verified snapshot and never rewrites it on read', t => {
+  const file = fixture(t);
+  let store = create(file);
+  const [row] = store.register([{ id: 'legacy' }]);
+  const plain = [user('first'), reply('same answer')];
+  store.saveConversationTranscript(row.id, plain, guard(row));
+  const digest = store.conversationTranscriptDigest(row.id);
+  const saved = [{ ...plain[0], sentAt: 1000 }, { ...plain[1], completedAt: 9000 }];
+  const archive = () => store.saveDeviceHistory(row.id, { snapshot: { messages: saved, tools: [] },
+    coverage: { complete: true } }, guard(row));
+  archive();
+  store.close();
+  const { DatabaseSync } = require('node:sqlite');
+  const old = new DatabaseSync(file);
+  try { old.exec('ALTER TABLE conversation_transcript DROP COLUMN presentation'); } finally { old.close(); }
+  store = create(file);
+  try {
+    const page = store.localHistoryWindow(row.id, { limit: 1 });
+    assert.equal(page.source, 'transcript');
+    assert.equal(page.turnStartedAt, 1000);
+    assert.equal(page.items[0].completedAt, 9000);
+    saved[0].text = 'different';
+    archive();
+    const mismatch = store.localHistoryWindow(row.id);
+    assert.equal(mismatch.items[1].completedAt, undefined);
+    assert.equal(store.conversationTranscriptDigest(row.id), digest);
+    assert.deepEqual(store.conversationTranscript(row.id), plain);
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT count(presentation) AS count FROM conversation_transcript').get().count, 0);
+    } finally { db.close(); }
   } finally { store.close(); }
 });
 

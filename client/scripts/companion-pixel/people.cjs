@@ -4,20 +4,20 @@
 // separate anchors so a seated character keeps both feet on the same floor.
 const common = {
   '#': '#292441', '%': '#484061', W: '#fffef1', Y: '#ffe38d', G: '#ffad44',
-  S: '#ffe4c0', s: '#ffbf9c', q: '#da8076', p: '#ff958d', u: '#a34355',
+  S: '#ffe4c4', s: '#ffc098', q: '#d4746a', p: '#f98c88', u: '#a34355',
   b: '#8a493e', B: '#be6b43', g: '#f6db9d', A: '#a9e8ff'
 };
 const orange = {
-  ...common,
+  ...common, F: '#572544', D: '#853244', V: '#662d40',
   h: '#5d3040', H: '#91403a', r: '#b95433', R: '#ed8043', j: '#ffc069',
   x: '#841f39', c: '#bf3236', C: '#f85830', O: '#ff852b', L: '#ffb741',
-  e: '#8d4660', i: '#ed8a40', I: '#ffe390', M: '#43cabd', m: '#1e777e'
+  e: '#ab4e39', i: '#ed8a40', I: '#ffe390', M: '#43cabd', m: '#1e777e'
 };
 const mint = {
-  ...common,
+  ...common, F: '#202343', D: '#20466a', V: '#433352',
   h: '#30315a', H: '#414875', r: '#586396', R: '#8799c0', j: '#b2c8da',
   x: '#214565', c: '#1d6a7b', C: '#1a9f9b', O: '#31d4b2', L: '#90ffe1',
-  e: '#36548c', i: '#1bbdce', I: '#81ffef', M: '#fafbfe', m: '#928eb5'
+  e: '#21799b', i: '#1bbdce', I: '#81ffef', M: '#fafbfe', m: '#928eb5'
 };
 
 const face = [
@@ -40,21 +40,23 @@ const face = [
 
 function features(p, s, colors, x, y) {
   const put = (left, top, lines) => p.sprite(x + left, y + top, lines, colors);
-  put(16, 23, ['.pp...........pp.', 'pWpp.........ppWp']);
+  // Keep a band of skin below the brim even at the highest gaze angle.
+  // The highlight is on the same side of each eye, independent of direction.
+  const eyeY = 20 + s.dy;
   for (const side of [-1, 1]) {
-    const eye = (side < 0 ? 17 : 28) + s.dx;
-    const top = 19 + s.dy;
-    if (s.asleep || s.blink) put(eye, top + 2, ['#..#', '.##.']);
-    else if (s.smile) put(eye, top + 1, ['.##.', '#..#']);
+    const eye = (side < 0 ? 17 : 27) + s.dx;
+    put(side < 0 ? 16 : 29, 24, ['spps', '.sp.']);
+    if (s.asleep || s.blink) put(eye, eyeY + 2, ['V...V', '.FFF.']);
+    else if (s.smile) put(eye, eyeY + 1, ['.FFF.', 'FV.VF']);
     else {
-      put(eye, top, ['####', '#W##', '###e', '#ei#', '.iI.']);
-      p.dot(x + eye + (side < 0 ? -1 : 4), y + top, colors['#']);
+      put(eye, eyeY, ['.FFF.', 'FWFFD', 'FFFDD', 'DeeiD', '.iIis']);
+      if (colors === orange) put(eye + (side < 0 ? -1 : 4), eyeY, ['V']);
     }
   }
   if (s.mouth) put(23 + s.dx, 24, ['###', '#u#', '.p.']);
   else if (s.asleep) put(23, 25, ['.u.', '.q.']);
   else if (s.smile) put(22 + s.dx, 24, ['#...#', '.###.']);
-  else put(23 + s.dx, 24, ['#.#', '.#.']);
+  else put(23 + s.dx, 24, ['V.V', '.V.']);
 }
 
 // Each leg can kick independently while being picked up or celebrating.
@@ -74,8 +76,9 @@ function shoes(p, s, colors) {
     const lifted = (s.pose === 'drag' || s.pose === 'cheer') && (s.f < 6 ? side < 0 : side > 0);
     const shape = s.seated || lifted ? sole : boot;
     const x = side < 0 ? 16 - (lifted ? 3 : s.seated ? 2 : 0) : 25 + (lifted ? 2 : s.seated ? 1 : 0);
+    const palette = shape === sole && colors === orange ? { ...colors, m: colors.b } : colors;
     p.sprite(x, 45 - shape.length - s.hop - (lifted ? 2 : 0),
-      side < 0 ? shape : shape.map(row => row.split('').reverse().join('')), colors);
+      side < 0 ? shape : shape.map(row => row.split('').reverse().join('')), palette);
   }
 }
 
@@ -96,23 +99,24 @@ const chestnut = [
 ];
 const cap = [
   '.........###########.........',
-  '......###LLLLLLLOOOO###......',
-  '....##LYYYLLOOOOCCCOOOO##....',
-  '...#LYYWLOOOOOLLCCCCCcccc#...',
-  '..#LYWLOOOCOLLOCCCCCOOCCcc#..',
-  '.#LYLOOOCOOLLOCCCCCOOCCcccx#.',
-  '.#LOOOCCCOLOCCCCCCOCCCccccx#.',
-  '.#OOCCCCCCCCCCCCCCCCCcccccx#.',
-  '.#CCCxxxxxxxxxxxxxxxxxxxccx#.',
+  '......###YLLLLLLOOOO###......',
+  '....##YYWLLLOOOOOCCCCOO##....',
+  '...#LYYWLLLOOOOCCCCCCCCcc#...',
+  '..#LYWLLLOOOOCCCCCCCCccccx#..',
+  '.#LYLLLOOOOOCCCCCCCcccccccx#.',
+  '.#LOOOOOOOCCCCCCCcccccccxxx#.',
+  '.#OOOCCCCCCCcccccccccxxxxxx#.',
+  '.#Cccxxxxxxxxxxxxxxxxxxxxxx#.',
   '..#xx###################xx#..',
-  '..##LLLLLLLLLLLOOOOCcccc##...',
-  '.#LYYYLLLOOOOCCCCCCCCcc#.....',
-  '#LLOOOCCCCccccccxxxxxx#......',
+  '..##LYYYYYYLLLLLLOOOOCcc##...',
+  '.#LYYLLOOOOOCCCCCCCCcccx#....',
+  '#LLOOOCCCCccccccxxxxxx##.....',
   '.###############hhh###.......'
 ];
 const wing = [
-  '........###', '......##WW#', '....##WWA#.', '...#WWW##..',
-  '.###WAAWW#.', '#YLG#WWA#..', '#LGO#AA#...', '.###.##....'
+  '.........###', '.......##WW#', '.....##WWW#.', '....#WWWAA#.',
+  '..##WWAA##..', '.#YGG#WWW#..', '#YWOG#AA#...', '.#Gcc###....',
+  '..###.......'
 ];
 const braid = [
   '..####..', '.#rHHh#.', '.#HRrh#.', '..#Hh#..',
@@ -121,27 +125,27 @@ const braid = [
   '..#Hrh#.', '..#hHh#.', '...##...'
 ];
 const indigo = [
-  '.........###..##.............',
-  '........#Rrr##rr##...##......',
-  '......###HrHHHHHrr###r#......',
-  '....##rrHHHHrrrHHHHHrH#......',
-  '...#rrrHrrHHHHHHHHHHHH##.....',
-  '..#rHrrHrHHHHHHHHrrrHHrH##...',
-  '..#HrrHHHHHHHHHHHrrHHHHrrH#..',
-  '.#rHHHHHHHrrrHHHHHHHHHrHHHh#.',
-  '.#HrrrHHHrrrHHHHHHHHHHHHHHh#.',
-  '#hHrRrrHrrRrHHHrHHHrrHHHrHHh#',
-  '#hHrrHHHrHHHHHHrrHHHHHHHHHHh#',
-  '#hHHHHHHHHHHHHhHrHHHHHHHHHhh#',
-  '#hhHHHHHHHHhhshHhhrHHHHHHHhh#',
-  '.#hHHHHHHhhssSshhhHHHHHHHhh#.',
-  '.#hHhHHhhss.SSsshhsshHHHhhh#.',
-  '.#hHhHhs.......sh...sshHhhh#.',
-  '..#hhHh.........s.....hhHh#..',
-  '..#hHhs...............shHh#..',
-  '..#hhh.................hhh#..',
-  '...#hh.................hh#...',
-  '....#h.................h#....'
+  '..........#########..........',
+  '........##rrrHHHHHH##........',
+  '......##rrHHHHHHHHHrr##......',
+  '....##rrHHHHrrrHHHHHHHr##....',
+  '...#rrrHrrHHHHHHHHHHHHHH#....',
+  '..#rHrrHrHHHHHHHHrrrHHHH##...',
+  '..#HrrHHHHHrRrrHHHHHHHHrrH#..',
+  '.#rHHHHrrrRrrHHHHHHHHHHHHHh#.',
+  '.#HHrrRRRrrHHHHHrrHHHHHrrHh#.',
+  '#hHrRRrrHHHHHHHrrHHHHHrrHHHh#',
+  '#hHrrHHHHHHHHHHHHHHHHHHHHHHh#',
+  '#hHHHHHHHHHhhHHHHHHHHHHHHHhh#',
+  '#hhHHHHHHhhsshhHHHHHHHHHHHhh#',
+  '.#hHHHHhhss.SSshHHHHHHHHHhh#.',
+  '.#hHHhhss......shhHhHHHHhhh#.',
+  '.#hHhhs..........shsshHhhhh#.',
+  '..#hhh.............s..shhh#..',
+  '..#hhs.................shh#..',
+  '..#hh...................hh#..',
+  '...#h...................h#...',
+  '....#...................#....'
 ];
 const band = [
   '.........###########.........',
@@ -157,8 +161,8 @@ const band = [
   '.#CC#...................#cc#.'
 ];
 const earpiece = [
-  '..####..', '.#OOCc#.', '#LLOOC##', '#LO##Cc#',
-  '#W#hh#c#', '#O#Lh#c#', '#O#Oh#c#', '#C#Lh#c#',
+  '..####..', '.#WLOC#.', '#LLOOC##', '#LO##Cc#',
+  '#W#xh#c#', '#O#Lx#c#', '#O#Ox#c#', '#C#Lx#c#',
   '#CC##cc#', '.#Cccx#.', '..####..'
 ];
 
@@ -169,13 +173,13 @@ function head(p, s, colors, y) {
   if (colors === orange) {
     post(10, 12, chestnut);
     post(9, 5, cap);
-    post(30, 8, wing);
+    post(29, 8, wing);
   } else {
     post(10, 5, indigo);
-    post(10, 6, band);
-    post(8, 15, earpiece);
-    post(33, 15, earpiece);
-    post(29, 24, ['......#', '....##.', '###%...', '##.....']);
+    post(10, 5, band);
+    post(8, 14, earpiece);
+    post(33, 14, earpiece.map(row => [...row].reverse().join('')));
+    post(28, 24, ['.......#', '......#.', '..####..', '.#I#....', '..#.....']);
   }
   features(p, s, colors, x, y);
 }
@@ -204,9 +208,9 @@ const hoodie = [
   '...#LOOWOOOOOWOCC#...',
   '...#OOOWOOOOOWOCC#...',
   '...#OOOWOCCCCWOCC#...',
-  '...#OOLLLLOOOOOCC#...',
-  '...#OCLOOOOOOOOOc#...',
-  '...#CCcCCCCCCCccc#...',
+  '...#OCLLOCCCCOOCC#...',
+  '...#OCLLOOOOOOOCc#...',
+  '...#CCcCCCCCCCccx#...',
   '...####hhhrrhhhh##...',
   '....#############....'
 ];
@@ -222,9 +226,9 @@ const strap = [
   '.........#Bg#.'
 ];
 const satchel = [
-  '.########.', '#gggggBBB#', '#gBBBBBbb#',
-  '#Bbbbbbbb#', '#bb#YG#bb#', '#hh#GG#hh#',
-  '#Bbbhhbbb#', '#bbbHHhbb#', '.########.'
+  '..#######.', '.#gGGGiBb#', '#gBBBBBbb#',
+  '#Bbbbbbbb#', '#bh#YG#hh#', '#hh#GG#hh#',
+  '#BRbhhbbb#', '#BBBbbbbh#', '.########.'
 ];
 const sleeve = [
   '..###..', '.#LOO#.', '#LOOOC#', '#OOOCC#',
@@ -242,8 +246,8 @@ const wave = [
 function raisedSleeve(p, s, colors, side, y) {
   const reach = s.pose === 'drag' ? 1 : s.wave;
   const shift = Math.floor(reach / 2);
-  const x = side < 0 ? 6 - shift : 35 + shift;
-  const top = y + 24 - reach;
+  const x = side < 0 ? 5 - shift : 36 + shift;
+  const top = y + 25 - reach;
   const shoulder = side < 0 ? 9 : 30;
   const bend = [
     '...#####..', '..#LOOOC#.', '.#OOOCCCc#', '#OCCCcccx#',
@@ -275,7 +279,7 @@ function jacket(p, s, colors, y) {
 }
 
 function mail(p, s, y) {
-  const rise = [0, 1, 2, 3, 4, 4, 3, 3, 2, 1, 0, 0][s.f];
+  const rise = [0, 1, 2, 3, 3, 3, 3, 3, 2, 1, 0, 0][s.f];
   const top = y + 32 - rise;
   p.sprite(17, y + 31, [
     '......###......', '....##YYY##....', '..##YYWYYYY##..', '##YWWYYYYYYYG##'
@@ -293,7 +297,7 @@ function mail(p, s, y) {
 }
 
 function laptop(p, s, y) {
-  const left = [0, 2, 2, 0, 0, 2, 0, 0, 2, 2, 0, 0][s.f];
+  const left = [0, 1, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0][s.f];
   p.sprite(14, y + 34, [
     '..#################..', '.#MrrrrrrWWrrrrrrrm#.', '#LMMmmMmmMMmmMmmmMMm#', '.###################.'
   ], mint);
@@ -310,11 +314,11 @@ function laptop(p, s, y) {
 function character(p, s, colors) {
   const girl = colors === orange;
   const y = (s.seated ? 4 : 0) - s.hop;
-  const tilt = y + s.bob + (s.asleep ? 1 : 0);
+  const tilt = Math.max(-4, y + s.bob + (s.asleep ? 1 : 0));
   if (girl) {
     const sway = s.pose === 'drag' || s.pose === 'cheer' ? 2 : Number(s.f >= 5 && s.f <= 8);
-    p.sprite(8 - sway + s.dx, tilt + 20, braid, colors);
-    p.sprite(32 + sway + s.dx, tilt + 20, braid, colors);
+    p.sprite(9 - sway + s.dx, tilt + 18, braid, colors);
+    p.sprite(32 + sway + s.dx, tilt + 18, braid, colors);
   }
   if (!s.seated) shoes(p, s, colors);
   jacket(p, s, colors, y);

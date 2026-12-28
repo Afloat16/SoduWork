@@ -15,6 +15,7 @@ function setup(capabilities, services = {}) {
     SoduWorkSkillCatalogSync: { runtimeApi: () => ({ capabilities }), runtimeMap: rows => new Map(rows) },
     ...services,
   };
+  context.window.SoduWorkSkillCatalogSync = context.SoduWorkSkillCatalogSync;
   vm.runInNewContext(source.replace('  window.openSkillPanel =', `
     window.fixture = {
       refreshRuntime, inventory: () => Array.from(runtimeSkills.keys()),
@@ -25,23 +26,28 @@ function setup(capabilities, services = {}) {
   return { api: context.window.fixture, listeners };
 }
 
-test('the panel waits for a bound account before loading the connector directory', async () => {
-  let user = null, visible = true, reads = 0, applied = 0;
+test('the panel waits for a bound account before loading skills and connections', async () => {
+  let user = null, visible = true, reads = 0, applied = 0, skillReads = 0, skillUpdates = 0;
   const panel = { classList: { contains: () => visible } };
   const { api, listeners } = setup(null, {
     document: { getElementById: id => id === 'capPanel' ? panel : null, querySelector: () => null },
     SoduWorkAPI: {
       clientAuthSnapshot: () => ({ user }),
+      capabilityCatalog: async () => { skillReads++; return { skills: [] }; },
       myMcpServers: async () => { reads++; return { personal: [] }; },
     },
+    SoduWorkSkillCatalogSync: { create: () => ({ sync() { skillUpdates++; } }) },
     SoduWorkConnectorSelection: { create: () => ({
       flush: async () => true, replace: () => { applied++; },
     }) },
   });
+  await api.loadCurrent('skills');
   await api.loadCurrent('connections');
+  assert.equal(skillReads, 0);
   assert.equal(reads, 0);
   const auth = listeners.get('soduwork-device-auth');
   auth({ detail: { user: { id: 'event-only' } } });
+  assert.equal(skillReads, 0);
   assert.equal(reads, 0);
   user = { id: 'signed-in' };
   auth();
@@ -49,13 +55,17 @@ test('the panel waits for a bound account before loading the connector directory
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 1);
   assert.equal(applied, 1);
+  assert.equal(skillReads, 1);
+  assert.equal(skillUpdates, 1);
   user = null;
+  await api.loadCurrent('skills');
   await api.loadCurrent('connections');
   visible = false;
   user = { id: 'next' };
   auth();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 1, 'a hidden panel must not load on sign-in');
+  assert.equal(skillReads, 1, 'a hidden panel must not load skills on sign-in');
 });
 
 test('skills renders a section with a real zero even before the runner replies', () => {

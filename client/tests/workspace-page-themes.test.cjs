@@ -4,12 +4,11 @@ const fs=require('node:fs');
 const path=require('node:path');
 const read=p=>fs.readFileSync(path.join(__dirname,'..',p),'utf8');
 test('workspace business pages opt into the same compact single-title layout',()=>{
-  for(const file of ['requirements/requirements-board.js','panels/panels-schedules.js','panels/panels-capabilities.js','reports/work-briefs.js','panels/panels-desk.js'])
+  for(const file of ['requirements/requirements-board.js','panels/panels-schedules.js','panels/panels-capabilities.js'])
     assert.match(read('components/'+file),/ws-page-head/,file);
   for(const entry of ['desk.html','index.html'])assert.match(read(entry),/theme\/workspace-page-heads\.css/);
   const css=read('theme/workspace-page-heads.css');
-  assert.match(css,/#schPanel,#historyBoard,#capPanel,#briefPanel,#aiDeskPanel/);
-  assert.match(css,/\.dk-title-name/);
+  assert.match(css,/#schPanel,#historyBoard,#capPanel,#inboxPanel/);
   assert.match(css,/--ws-head-height:60px/);
   assert.match(css,/display:none!important/);
   assert.match(css,/font:\s*650\s+var\(--ui-font-18,\s*18px\)\/1\.4\s+var\(--font-display\)/);
@@ -154,7 +153,7 @@ test('catalog interactions stay scoped and Gantt keys share the corresponding ba
     assert.ok(gantt.includes('.gv-dot.gv-'+status+',.gv-bar.gv-'+status+'{background:'));
   }
 });
-test('preferences, library and team actions pair skin backgrounds with matching text',()=>{
+test('preferences and library actions pair skin backgrounds with matching text',()=>{
   for(const [file,selector] of [
     ['settings/settings','#settingsPanel .hub-save'],
     ['settings/shortcut-settings','#shortcutsPanel .shortcut-btn-primary'],
@@ -163,9 +162,6 @@ test('preferences, library and team actions pair skin backgrounds with matching 
     ['panels/panels-library','.library-create'],
     ['panels/panels-connections','#mdPanel .md-test.primary'],
     ['panels/cloud-environments','.ce-dialog button.ce-primary'],
-    ['panels/panels-aidesk-office','.aio-empty-actions .aio-empty-primary'],
-    ['reports/work-briefs','.br-primary'],
-    ['team/team','.tt-send']
   ]){
     const rule=declarations(read('components/'+file+'.css'),selector);
     assert.match(rule,/background:\s*var\(--action-primary,/,selector);
@@ -178,7 +174,6 @@ test('page canvas and selected tabs use different skin tokens, with destructive 
     ['panels/panels-usage','.usage-body','ws-main-bg'],
     ['panels/notice-surface','.notice-panel .np-body','ws-main-bg'],
     ['panels/notice-surface','.notice-panel .np-tabs button.is-active','action-subtle'],
-    ['reports/work-briefs','.br-switch button.is-active','action-subtle'],
     ['panels/panels-connections','#caPanel .ca-nav-item.is-selected','action-subtle']
   ]){
     assert.ok(declarations(read('components/'+file+'.css'),selector).includes('var(--'+token+','),selector);

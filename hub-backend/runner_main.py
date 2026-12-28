@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -1322,7 +1323,9 @@ class Runner:
         """
         from app.services import ai_local, local_base, runner_usage_receipts
 
-        runs = list((ai_local.console_list_sync({}, None) or {}).get("runs") or [])
+        local_base.compact_settled_tail()
+        listing = ai_local.console_list_sync({}, None, hub_marks=self._session_marks)
+        runs = list((listing or {}).get("runs") or [])
         agents = {str(item.get("key") or ""): item for item in self._agent_inventory}
         collected = getattr(self, "_session_collected_at", {})
         runs.sort(key=lambda x: (collected.get(str(x.get("ref") or ""), 0),
@@ -1345,10 +1348,7 @@ class Runner:
             if is_local(run, ref) or is_local(owned_scope, ref):
                 continue
             state, seq = str(run.get("state") or ""), int(run.get("seq") or 0)
-            # A silent Agent launch changes neither output sequence nor state
-            # (preflight may already say running). Report its marker once too.
-            state_mark = ":".join((state, str(run.get("executionStartedAt") or 0),
-                                   str(run.get("round") or 1), str(run.get("admissionKey") or "")))
+            state_mark = ai_local.session_state_mark(run)
             cli = str(run.get("cli") or "")
             agent = agents.get(cli) or {}
             last_seq, last_state = self._session_marks.get(ref, (0, ""))
@@ -1537,6 +1537,23 @@ class Runner:
                     self._outbox_blocked = bool(full or getattr(self, "_capture_failed", False)
                                                or getattr(self, "_capture_pending", []))
                     self._admission_wake.set()
+            elif message.get("code") == "DELIVERY_FORBIDDEN":
+                stream = message.get("streamId")
+                key = (stream, message["deliverySeq"])
+                # A duplicate NACK arriving after cooldown but before the next
+                # send must not defer the same attempt a second time.
+                if not isinstance(stream, str) or not self._delivery_attempts.get(key, (0, 0))[0]:
+                    return
+                try:
+                    delay = await asyncio.to_thread(self._event_outbox.defer_forbidden, message)
+                except (OSError, sqlite3.Error) as exc:
+                    # Keep the normal in-memory transport retry on storage failures.
+                    log.warning("Runner event backoff could not be saved: %s", type(exc).__name__)
+                    return
+                if delay:
+                    self._delivery_attempts[key] = (0, time.monotonic() + delay)
+                    log.warning("Runner event DELIVERY_FORBIDDEN retained stream=%.8s seq=%d retrySeconds=%d",
+                                stream, key[1], delay)
             else:
                 log.warning("Runner event delivery awaits reconciliation: %s", str(message.get("code") or "")[:80])
             return

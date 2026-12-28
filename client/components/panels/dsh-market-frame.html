@@ -1,0 +1,274 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-suTeo3XwxO4DqDFoD9efcCiouRpIdHgbxSD+I0QqFpQ=' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>DSH Market</title>
+  <style>
+    :root {
+      --dsw-alias-label-primary: var(--ink);
+      --dsw-alias-label-secondary: var(--ink-2);
+      --dsw-alias-label-tertiary: var(--ink-3);
+      --dsw-alias-label-dimmed: var(--ink-3);
+      --dsw-alias-label-primary-foreground: var(--action-on-primary, var(--bg-1));
+      --dsw-alias-label-primary-inverted: var(--bg-1);
+      --dsw-alias-border-l1: var(--line);
+      --dsw-alias-border-l2: var(--line);
+      --dsw-alias-border-l3: var(--line);
+      --dsw-alias-border-l4: var(--line);
+      --dsw-alias-bg-base: var(--bg-1);
+      --dsw-alias-bg-module-platform: var(--bg-1);
+      --dsw-alias-bg-layer-1: var(--bg-1);
+      --dsw-alias-bg-layer-2: var(--bg-0, var(--bg-1));
+      --dsw-alias-bg-mask-1: color-mix(in srgb, var(--ink) 22%, transparent);
+      --dsw-alias-bg-layer-3: var(--bg-2);
+      --dsw-alias-settings-card-fill: var(--bg-1);
+      --dsw-alias-settings-card-stroke: var(--line);
+      --dsw-alias-interactive-bg-hover: var(--accent-soft);
+      --dsw-alias-brand-primary: var(--accent);
+      --dsw-alias-button-ghost-active-fill: var(--accent-soft);
+      --dsw-alias-button-ghost-active-border: color-mix(in srgb, var(--accent) 42%, transparent);
+      --dsw-alias-button-primary-fill: var(--action-primary, var(--accent));
+      --dsw-alias-button-primary-hover: var(--action-primary, color-mix(in srgb, var(--accent) 90%, var(--ink)));
+      --dsw-alias-link: var(--accent);
+      --dsw-alias-state-business-primary: var(--accent);
+      --dsw-alias-state-error-primary: var(--danger, var(--ink));
+      --dsw-alias-state-warn-primary: var(--warning, var(--ink));
+      --dsw-alias-state-success-primary: var(--success, var(--accent));
+      --dsw-focus-ring-color: var(--accent);
+      --dsw-focus-ring-width: 2px;
+      --dsw-radius-xs: 4px;
+      --dsw-radius-sm: 6px;
+      --dsw-radius-md: 8px;
+      --dsw-radius-lg: 12px;
+      --dsw-radius-xl: 16px;
+      --dsw-radius-panel: 16px;
+      --dsw-elevation-prominent: 0 12px 40px color-mix(in srgb, var(--ink) 14%, transparent);
+      --ds-font-family-code: ui-monospace, monospace;
+      font: 14px/1.5 var(--font-ui, system-ui, sans-serif);
+      color: var(--ink);
+      background: var(--bg-1);
+    }
+    * { box-sizing: border-box }
+    html, body, #market { height: 100%; margin: 0 }
+    body { overflow-wrap: anywhere; overflow-x: clip }
+    #market { padding: 0 12px }
+    input, button, select, textarea { font: inherit; color: inherit }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+    #market [class*="_searchInput"]:focus-within { outline: 2px solid var(--accent); outline-offset: 2px }
+    /* Discovery and installation only. The parent owns installed packages. */
+    #market [class*="_tabs"], #market [class*="_titleActions"],
+    #market [class*="_aiGroup"], #market [class*="_recTrigger"],
+    #market [class*="_footActions"], #market [class*="_progress"] button,
+    [class*="_confirmFold"] button[class*="_confirmPanelRow"] { display: none }
+    #market [class*="_cardAction"] button { color: var(--accent); background: var(--accent-soft) }
+  </style>
+  <script>
+// The web-only dshmarket client runs inside an opaque, script-only frame.
+// Only the host can resolve a catalog entry, ask for confirmation and install.
+(() => {
+  'use strict';
+
+  const noop = () => {};
+  const themeKeys = ['--ink', '--ink-2', '--ink-3', '--bg-0', '--bg-1', '--bg-2', '--line', '--accent',
+    '--accent-soft', '--action-primary', '--action-on-primary', '--font-ui', '--danger', '--success', '--warning'];
+  function setTheme(theme) {
+    for (const key of themeKeys) document.documentElement.style.setProperty(key, theme?.[key] || '');
+  }
+
+  // Sandboxed documents have no Web Storage. Keep preferences in this frame
+  // only. Discard them with its contents when switching accounts or closing.
+  function transientStorage() {
+    const values = new Map();
+    return {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, String(value)),
+      removeItem: key => values.delete(key),
+    };
+  }
+
+  function createSnapshotStore(value) {
+    const listeners = new Set();
+    return {
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      getSnapshot: () => value,
+      set(next) {
+        if (Object.is(next, value)) return;
+        value = next;
+        for (const notify of listeners) notify();
+      },
+    };
+  }
+
+  // DSH's browser bundles call load() for each packaged chunk. Only chunks
+  // already supplied in the verified snapshot can satisfy require().
+  async function loadBundles(scripts) {
+    const factories = new Map();
+    const cache = new Map([['@deepseek-ai/dsh-client-store', { createSnapshotStore }]]);
+    function resolve(id) {
+      if (cache.has(id)) return cache.get(id);
+      if (!factories.has(id)) throw Error('Missing DSH client module: ' + id);
+      const exports = factories.get(id)();
+      cache.set(id, exports);
+      return exports;
+    }
+    window.__ModuleLoader__ = {
+      load({ id, chunk, factory, provides, meta }) {
+        for (const [name, sheet] of Object.entries(meta?.().stylesheets || {})) {
+          if (!name.startsWith('src/client/')) continue;
+          const tag = document.createElement('style');
+          tag.textContent = sheet.text({ asset: () => 'data:,' });
+          document.head.append(tag);
+        }
+        const local = key => resolve(key.startsWith('./') ? id + '/' + key.slice(2) : key);
+        factories.set(chunk ? id + '/' + chunk : id, () => factory(local));
+        for (const [key, load] of Object.entries(provides || {})) factories.set(key, () => load(local));
+      },
+    };
+    const script = document.createElement('script');
+    script.src = URL.createObjectURL(new Blob(scripts.flatMap(value => [value, '\n;\n']), { type: 'text/javascript' }));
+    scripts.length = 0;
+    try {
+      await new Promise((done, fail) => {
+        script.onload = done;
+        script.onerror = fail;
+        document.head.append(script);
+      });
+    } finally {
+      URL.revokeObjectURL(script.src);
+      script.remove();
+      delete window.__ModuleLoader__;
+    }
+    return resolve;
+  }
+
+  function localRoutes({ items, installed, version }, port) {
+    const source = { id: 'soduwork', name: 'SoduWork' };
+    const categories = Object.create(null);
+    const requirements = new Map();
+    const plugins = items.map(item => {
+      const category = item.category;
+      const label = item.categoryTitle || category;
+      if (category) categories[category] = { zh: label, en: label };
+      requirements.set(item.name, item.requirement || null);
+      return {
+        name: item.title || item.name, npm: item.name, version: item.version, source,
+        owner: item.name, url: 'https://www.npmjs.com/package/' + item.name,
+        description: { zh: item.description, en: item.description }, category: category || [],
+      };
+    });
+    const disabled = installed.filter(pkg => !pkg.enabled).map(pkg => pkg.name);
+    const policy = { externalImages: false, comments: false, sponsors: false, selfUpdate: false, submitUrl: false };
+    let pending;
+    port.onmessage = ({ data }) => {
+      if (data?.type === 'theme') setTheme(data.theme);
+      if (data?.type === 'result' && pending) {
+        pending(Response.json({ ok: data.ok === true, error: data.error }));
+        pending = undefined;
+      }
+    };
+    const base = new URL('./dsh-market/', document.baseURI).pathname;
+    return async (url, options = {}) => {
+      const path = typeof url === 'string' && url.startsWith(base) ? url.slice(base.length).split('?')[0] : '';
+      switch ((options.method || 'GET') + ' ' + path) {
+        case 'GET registry':
+          return Response.json({ registry: { count: plugins.length, categories, plugins }, hostVersion: version, policy });
+        case 'GET installed':
+          return Response.json({
+            installed: Object.fromEntries(installed.map(pkg => [pkg.name, pkg.version])),
+            disabled, bundles: installed.map(pkg => pkg.name), profile: 'soduwork',
+          });
+        case 'GET status':
+          return Response.json({ desktopHost: true, restart: false, selfReload: false, busy: !!pending, policy });
+        case 'GET updates':
+          return Response.json({ updates: {} });
+        case 'GET update-notifications':
+          return Response.json({
+            enabled: false, checking: false, stale: true, boot: '', error: null,
+            checkedAt: null, lastSuccessAt: null, nextCheckAt: null, updates: {}, updateExempt: [], disabled, blocked: [],
+          });
+        case 'POST discovery-compatibility': {
+          // The host only supplied npm releases passing its DSH engine filter.
+          const verdicts = Object.create(null);
+          for (const name of JSON.parse(options.body).packages || []) {
+            if (!requirements.has(name)) continue;
+            const requirement = requirements.get(name);
+            verdicts[name] = requirement
+              ? { status: 'compatible', basis: 'manifest', requirement, declarations: [{ kind: 'engine', range: requirement }] }
+              : { status: 'unknown', basis: 'undeclared', requirement, declarations: [] };
+          }
+          return Response.json({ hostVersion: version, plugins: verdicts });
+        }
+        case 'POST install': {
+          const body = JSON.parse(options.body);
+          const pkg = plugins.find(item => item.url === body.url);
+          if (!pending && pkg && pkg.version && !body.force && (!body.version || body.version === pkg.version)) {
+            return new Promise(done => {
+              pending = done;
+              port.postMessage({ type: 'install', name: pkg.npm, version: pkg.version });
+            });
+          }
+        }
+      }
+      return Response.json({ ok: false, error: 'Unsupported market operation' }, { status: 403 });
+    };
+  }
+
+  async function mount(data, port) {
+    document.documentElement.lang = data.locale;
+    setTheme(data.theme);
+    for (const name of ['localStorage', 'sessionStorage']) {
+      Object.defineProperty(window, name, { value: transientStorage() });
+    }
+    window.fetch = localRoutes(data, port);
+    const resolve = await loadBundles(data.scripts);
+    const locale = data.locale.startsWith('zh') ? 'zh' : 'en';
+    const languages = createSnapshotStore({ active: locale });
+    const cleanup = [];
+    let labels, market;
+    resolve('dshmarket').apply({
+      slots: { inject: noop, register: noop },
+      locale: {
+        ...languages,
+        register(_name, dictionaries) { labels = dictionaries[locale]; },
+        bind: () => key => labels[key] ?? key,
+      },
+      theme: {},
+      effect(run) {
+        const stop = run();
+        if (typeof stop === 'function') cleanup.push(stop);
+      },
+      on: () => noop,
+      inject: noop,
+      provide(key, value) { if (key === 'market') market = value; },
+    });
+    const root = resolve('react-dom/client').createRoot(document.getElementById('market'));
+    resolve('react-dom').flushSync(() => root.render(market.render({ surface: 'plugins', preferredSubsectionId: 'discover' })));
+    window.addEventListener('pagehide', () => {
+      port.close();
+      root.unmount();
+      for (const stop of cleanup.reverse()) stop();
+    }, { once: true });
+    if (!document.querySelector('[data-dsh-market-root]')) throw Error('Missing DSH market panel');
+    port.postMessage({ type: 'ready' });
+  }
+
+  function receive(event) {
+    if (parent === window || event.source !== parent || event.data?.type !== 'soduwork:market-init' || !event.ports[0]) return;
+    window.removeEventListener('message', receive);
+    const port = event.ports[0];
+    mount(event.data, port).catch(error => {
+      console.error('DSH Market', error);
+      port.postMessage({ type: 'error' });
+    });
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('a')) event.preventDefault();
+  }, true);
+  window.addEventListener('message', receive);
+})();
+</script>
+</head>
+<body><main id="market"></main></body>
+</html>

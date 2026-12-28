@@ -40,7 +40,7 @@ isolated_environment = {
     "AUTH_SECRET": secrets.token_urlsafe(40), "ADMIN_PASS": secrets.token_urlsafe(24),
     "SODUWORK_ENV": "development", "DEVICE_AUTH_COMPAT": "false", "CLUSTER_REDIS_URL": "",
     "SODUWORK_DATA_ROOT": str(root / "hub-data"), "SKIN_DATA_ROOT": str(root / "skin-data"),
-    "HUB_LOCAL_EXECUTION_ENABLED": "false", "POLL_INTERVAL_SECONDS": "0", "REPORT_AUTO": "false",
+    "HUB_LOCAL_EXECUTION_ENABLED": "false", "POLL_INTERVAL_SECONDS": "0",
     "LIBRARY_STORAGE_BACKEND": "local", "LIBRARY_STORAGE_DIR": str(root / "library"),
     "MINIO_ENDPOINT": "", "LIBRARY_MINIO_ENDPOINT": "", "LIBRARY_NFS_HOST": "",
     "APPDATA": str(root / "appdata"), "LOCALAPPDATA": str(root / "localappdata"),
@@ -213,12 +213,12 @@ router_names = (
     "legal_documents", "account_conversations", "conversation_projects", "desktop_capabilities",
     "personal_conversation_relay", "remote_screen",
     "account_profile", "client_email_auth", "client_auth", "clients", "tasks", "task_options",
-    "aidesk", "config", "model_runtime", "model_capabilities", "work_catalog", "identity", "capabilities",
+    "execution_names", "config", "model_runtime", "model_capabilities", "identity", "capabilities",
     "approvals", "delivery", "deliveries", "environments", "repomap", "repositories", "repository_issues",
     "attachments", "ingest", "library", "plugins", "plugin_publishers", "plugin_client_catalog",
     "plugin_client_runs", "plugin_activity", "plugin_permissions", "client_updates", "updates", "download",
     "ws", "term", "agents", "runner_ws", "usage", "ai_proxy", "trace", "evolution", "task_mcp",
-    "operations", "reports", "cloud_environments", "cloud_conversations", "conversation_handoffs",
+    "operations", "cloud_environments", "cloud_conversations", "conversation_handoffs",
     "session_memory", "memory_records", "retired_endpoints",
 )
 for module_name in router_names:

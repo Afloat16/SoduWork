@@ -45,6 +45,7 @@
     const archivingProjects = new Set();
     const expandedProjects = new Set();
     let lastSync = 0, lastOrder = '';
+    const sendRows = new Map();
     function publishOrder(view) {
       const api = global.SoduWorkAPI;
       const auth = api?.clientAuthSnapshot?.();
@@ -71,8 +72,10 @@
     function state() {
       const options = global.WorkspaceSidebarState.accountOptions({ storage: localStorage, api: global.SoduWorkAPI });
       if (options.key !== scope) {
+        store?.flushSends();
+        sendRows.clear();
         expandedProjects.clear();
-        store = global.WorkspaceSidebarState.create({...options, onChange: () => { void sync?.run(); }});
+        store = global.WorkspaceSidebarState.create({...options, deferSendWrites: true, onChange: () => { void sync?.run(); }});
         scope = options.key;
         const ownScope = scope;
         sync = options.writable === false ? null : global.WorkspaceSidebarState.projectSync({store, api: global.SoduWorkAPI,
@@ -87,6 +90,7 @@
       return store;
     }
     const safe = fn => { try { return fn(); } catch (error) { notify(error); return null; } };
+    const recentLabel = () => global.SoduWorkI18n?.t?.('recentChats', '最近任务') || '最近任务';
     function allItems() {
       const groups = state().view(getItems());
       return [...groups.pinned, ...groups.recent, ...groups.projects.flatMap(p => p.items)];
@@ -126,7 +130,7 @@
         }
         render();
         reveal(id);
-        const label = destination === 'pinned' ? '置顶' : destination === 'recent' ? '最近聊天'
+        const label = destination === 'pinned' ? '置顶' : destination === 'recent' ? recentLabel()
           : state().get().projects.find(p => p.id === destination)?.name;
         status.textContent = '已移到' + label;
       });
@@ -254,7 +258,10 @@
           remove.onclick = () => {
             remove.disabled = true;
             const question = document.createElement('p'); question.className = 'ws-project-remove-confirm';
-            question.textContent = '仅移除分组，会话将回到最近聊天。不会删除文件。';
+            question.textContent = global.SoduWorkI18n?.t?.(
+              'projectRecentReturn',
+              '仅移除分组，会话将回到最近任务。不会删除文件。',
+            ) || '仅移除分组，会话将回到最近任务。不会删除文件。';
             const confirm = button('ws-project-remove', '确认移除项目'); confirm.textContent = '确认移除';
             confirm.onclick = () => { try {
               if (state() && scope !== currentScope) throw Error('账号已切换，请重新打开项目');
@@ -299,7 +306,7 @@
         const close = button('ws-project-dialog-close', '关闭', icon('close')); close.onclick = finish; dialog.appendChild(close);
         dialog.oncancel = event => { event.preventDefault(); finish(); };
         const current = state().get();
-        const choices = [['pinned', '置顶'], ...current.projects.map(p => [p.id, p.name, p]), ['recent', '最近聊天']];
+        const choices = [['pinned', '置顶'], ...current.projects.map(p => [p.id, p.name, p]), ['recent', recentLabel()]];
         choices.forEach(([target, label, project]) => {
           const option = button('ws-move-option', '移到' + label, groupIcon(project).markup);
           const text = document.createElement('span'); text.textContent = label; option.appendChild(text);
@@ -332,7 +339,20 @@
     }
     toggle.onclick = () => safe(() => { state().collapse(); render(); });
     add.onclick = () => safe(() => { state(); openDialog(); });
-    global.addEventListener('storage', event => { if (event.key === scope) render(); });
+    global.addEventListener('pagehide', () => store?.flushSends());
+    global.addEventListener('storage', event => {
+      if (event.key === scope || event.key === global.WorkspaceSidebarState.sendTimesKey(scope)) render();
+    });
+    // A send only changes order. Keep the existing row, menu, and selection.
+    // Off-page previews and synthetic rows need the full placement rules.
+    function promote(id) {
+      const row = id && sendRows.get(id);
+      if (!row?.isConnected) return render();
+      const target = row.parentElement;
+      if (target.firstElementChild === row) return;
+      if (target.moveBefore) target.moveBefore(row, target.firstElementChild);
+      else target.insertBefore(row, target.firstElementChild);
+    }
     const refreshAccount = () => { if (root.isConnected) render(); };
     global.addEventListener('soduwork-device-auth', refreshAccount);
     global.addEventListener('soduwork-data-scope-changed', refreshAccount);
@@ -389,6 +409,7 @@
       }),
       file: (id, projectId, row) => file(id, projectId, row),
       remember: items => safe(() => state().remember(items)),
+      recordSend(id, at, firstProject) { state().recordSend(id, at, promote, firstProject); },
       enhanceRow(row, item) {
         row.draggable = !!item.id && !item.pending;
         const action = row.querySelector('.ws-chat-move');
@@ -466,6 +487,8 @@
           });
         }
         const data = state().view(items);
+        sendRows.clear();
+        data.sendRows = sendRows;
         publishOrder(data);
         list.hidden = data.collapsed; toggle.setAttribute('aria-expanded', String(!data.collapsed));
         toggle.title = (data.collapsed ? '展开' : '收起') + '项目';

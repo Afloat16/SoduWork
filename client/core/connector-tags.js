@@ -80,10 +80,10 @@
     return hashtags(header.replace(/\b(?:jdbc:)?[a-z][\w.+-]{0,63}:\/\/\S+/gi, ' ')
       .replace(/(?<=[^\s，,」])#/g, ' '));
   }
-  function services(text, { atEnd = false } = {}) {
+  function services(text, { atStart = false, atEnd = false } = {}) {
     const input = fold(text).replace(/[」”'"]$/, '');
     return Object.keys(aliases).filter(key => aliases[key].some(alias =>
-      (!atEnd || input.endsWith(alias)) && mentions(input, alias)));
+      (!atStart || input.startsWith(alias)) && (!atEnd || input.endsWith(alias)) && mentions(input, alias)));
   }
   function service(text, options) {
     const found = services(text, options);
@@ -148,9 +148,10 @@
     return setup ? setup({ key })?.kind === 'database' : Object.hasOwn(databaseAliases, key.slice('connector-'.length));
   }
   // Routing and name matching must agree on when a user is picking a new account.
-  function selectionTarget(text) {
+  const switchPrefix = /^(?:(?:请|麻烦)?(?:帮我|给我|为我)?\s*切换到\s*|(?:please\s+)?switch\s+to\s+)/i;
+  function selectionTarget(text, { switchOnly = false } = {}) {
     const input = fold(text.trim());
-    const rest = input.replace(/^(?:请)?(?:使用|用|选择|选|切换到|use )\s*/, '');
+    const rest = input.replace(switchOnly || switchPrefix.test(input) ? switchPrefix : /^(?:请)?(?:使用|用|选择|选|use )\s*/, '');
     return rest === input ? '' : rest;
   }
   function namedTarget(text, command, name) {

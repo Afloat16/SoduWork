@@ -43,6 +43,8 @@ function fixture(t, personal, native = {}) {
     });
     const grant = await resolve({ text, submissionId: 'message-' + turn });
     try {
+      if (grant.servers.length || grant.guide?.includes('selected-cli-'))
+        assert.equal(require('../main/conversation/connector-intent.cjs').requested(text), true, text);
       assert.doesNotMatch(grant.guide || '', privateData);
       return { servers: grant.servers, guide: grant.guide || '' };
     } finally { grant.cleanup(); }
@@ -92,6 +94,32 @@ test('an explicit selection takes precedence over a matching prior mailbox on re
   assert.deepEqual((await f.send('选 inbox-west 查看第二封邮件')).servers, [west.name]);
   assert.deepEqual((await f.send('切换到 inbox-east，查看第二封邮件')).servers, [east.name]);
   assert.deepEqual((await f.send('打开第二封')).servers, [east.name]);
+});
+
+test('a named managed service can still be selected explicitly without a built-in alias', async t => {
+  const managed = { id: 'managed:inventory', label: '库存台账', environment: 'test', actor: 'user' };
+  const f = fixture(t, [{ ...account('inventory-east', '华东', ''), templateKey: managed.id, readAvailable: true,
+    approvedTarget: 'https://inventory.example.invalid/mcp', oauth: { provider: managed.id, connectionId: 'existing' } }]);
+  f.directory.managedBindings = [managed];
+  for (const text of ['使用库存台账查询订单', 'Use inventory-east to read orders', '#华东 查询订单'])
+    assert.deepEqual((await f.send(text)).servers, ['inventory-east'], text);
+  assert.equal(f.requests.length, 3);
+});
+
+test('authoring a package cannot choose or reuse a mailbox for its described capability', async t => {
+  const f = fixture(t, mailboxes());
+  await f.send('创建一个统计邮件的即用');
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual((await f.send('查 Gmail #华东 的邮件')).servers, ['inbox-east']);
+  for (const text of ['创建即用：按日期显示 Gmail 邮件', '把刚才的邮件整理流程做成插件', '创建一个查询 #西部 邮件的技能',
+    '打开邮件插件', '打开 Gmail 即用', '打开邮箱设置']) {
+    const grant = await f.send(text);
+    assert.deepEqual(grant.servers, [], text);
+    assert.equal(grant.guide, '', text);
+  }
+  assert.deepEqual(f.prompts, []);
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual((await f.send('打开第二封邮件')).servers, ['inbox-east']);
 });
 
 test('a standalone ordinal in an editing request does not target the previous mailbox', async t => {

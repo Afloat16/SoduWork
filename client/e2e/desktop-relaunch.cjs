@@ -30,7 +30,8 @@ if (typeof electron !== 'string') {
   else {
     let state;
     const overlay = {};
-    const flags = () => ({ dock: false, pet: false, tray: state?.name === 'tray-only' });
+    const flags = () => ({ dock: state?.name === 'dock' || state?.name === 'both',
+      pet: state?.name === 'pet' || state?.name === 'both', tray: state?.name === 'tray-only' });
     const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
     const start = source.indexOf("  app.on('second-instance',");
     const end = source.indexOf('\n  });', start);
@@ -142,7 +143,9 @@ if (typeof electron !== 'string') {
       const primary = launch('primary');
       assert.deepEqual(await primary.wait('lock'), { kind: 'lock', locked: true, packaged: false });
       await primary.wait('ready');
-      for (const name of ['hidden-overlay', 'missing-overlay', 'emergency-overlay', 'tray-only']) {
+      const scenarios = ['hidden-overlay', 'missing-overlay', 'emergency-overlay', 'tray-only'];
+      if (process.platform === 'linux') scenarios.push('dock', 'pet', 'both');
+      for (const name of scenarios) {
         primary.child.send({ kind: 'prepare', name });
         await primary.wait('prepared');
         const secondary = launch('secondary');
@@ -153,8 +156,9 @@ if (typeof electron !== 'string') {
         report.cases.push(result);
         assert.equal((await secondary.waitForExit()).code, 0);
         assert.deepEqual(result.workspaces, [{ options: { panel: 'workspace' }, anchor: null }], name);
-        assert.deepEqual(result.overlayCalls, [], 'Relaunch must not restore disabled overlay entries');
-        assert.deepEqual(result.flags, { dock: false, pet: false, tray: name === 'tray-only' });
+        assert.deepEqual(result.overlayCalls, [], 'Workspace activation must leave the overlay alone');
+        assert.deepEqual(result.flags, { dock: ['dock', 'both'].includes(name),
+          pet: ['pet', 'both'].includes(name), tray: name === 'tray-only' });
         assert.deepEqual(result.files, []);
       }
       for (const [step, view] of [['runtime', 'agents'], ['model', 'models']]) {

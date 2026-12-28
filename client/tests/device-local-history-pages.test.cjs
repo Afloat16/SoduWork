@@ -555,7 +555,7 @@ test('legacy account directory and explicitly imported replica remain separate t
   auth.identity = () => current; auth.session = () => current?.session || ''; auth.profiles = () => [];
   auth.localOwner = () => current ? require('../main/platform-connections/runtime.cjs').scope(current) : '';
   t.after(() => Object.assign(auth, previous));
-  const sync = require('../main/conversation/account-sync').create({ app: f.app, store: { jobs: () => [] },
+  const sync = require('../main/conversation/account-sync').create({ app: f.app,
     identityOf: () => current, localIdentityOf: () => current,
     resolveNativeSource: async () => { nativeLookups++; return null; },
     fetch: async () => {
@@ -642,12 +642,19 @@ test('desktop history IPC does not require a retired registration for local chat
   t.mock.method(auth, 'profiles', () => [{ hub: account.hub, clientId: 'still-enrolled' }]);
   const hub = account.hub, backup = 'backup-client', origin = 'source-client', viewer = 'viewer-client';
   const scope = (hub, uid, clientId) => JSON.stringify([hub, 'account:' + uid, clientId]);
-  const outbox = require('../main/conversation/account-sync-store').create(path.join(root, 'account-conversations-sync', 'outbox.json'));
-  outbox.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
-  outbox.setSession(JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), {});
-  outbox.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
-  outbox.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
-  outbox.close();
+  const directoryFile = path.join(root, 'account-conversations-sync', 'outbox.json');
+  const directory = require('../main/conversation/account-sync-store').create(directoryFile);
+  directory.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
+  directory.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
+  directory.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
+  directory.close();
+  // Seed the pre-upgrade checkpoint directly. Current clients never write it.
+  const previous = new (require('node:sqlite').DatabaseSync)(directoryFile + '.sqlite');
+  try {
+    previous.exec('CREATE TABLE checkpoints(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    previous.prepare('INSERT INTO checkpoints VALUES (?, ?)').run(
+      JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), '{}');
+  } finally { previous.close(); }
   fs.writeFileSync(path.join(root, 'device-auth.json.bak'), JSON.stringify({ v: 1, profiles: {
     [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: backup } } }));
   const dir = path.join(root, 'session-memory-bindings');
@@ -710,18 +717,91 @@ function batchListReplies(t, store, count) {
   });
 }
 
+test('a page shares alias scans in small synchronous groups and yields after a slow scan', async t => {
+  const f = await fixture(t, 20), first = await f.read({ limit: 2 });
+  const segments = require('../main/conversation/runtime-segments'), identities = segments.identities;
+  let now = performance.now() + 100, scanning = false, overlaps = 0;
+  t.mock.method(performance, 'now', () => now);
+  const scans = t.mock.method(segments, 'identities', app => {
+    if (scanning) overlaps++;
+    scanning = true;
+    setImmediate(() => { scanning = false; });
+    now += 9;
+    return identities(app);
+  });
+  const next = await f.read({ limit: 11, after: first.next, catalogRevision: first.localCatalog.revision });
+  assert.equal(next.chats.length, 11);
+  assert.ok(next.next, 'the lookahead still determines the next cursor');
+  assert.equal(scans.mock.callCount(), 3, 'the 12 live checks need one scan per four rows');
+  assert.equal(overlaps, 0, 'a second scan cannot start in the same turn after a slow scan');
+});
+
+test('a page rechecks alias permissions after yielding even on same-size timestamp collisions', async t => {
+  const f = await fixture(t, 14), first = await f.read({ limit: 10 });
+  const target = first.chats[7], alias = target.historyAliasIds[0];
+  const file = path.join(f.app.getPath('userData'), 'session-memory-bindings',
+    require('node:crypto').createHash('sha256').update(alias).digest('hex') + '.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{"ids":[]}');
+  const baseline = await f.read({ limit: 10, refresh: true });
+  const lstat = fs.lstatSync, before = lstat(file, { bigint: true });
+  t.mock.method(fs, 'lstatSync', (name, options) =>
+    name === file && options?.bigint ? before : lstat(name, options));
+  let now = performance.now() + 100;
+  t.mock.method(performance, 'now', () => now);
+  const access = require('../main/conversation/history-access'), authorize = access.authorizedRows;
+  let changed = false, checked = false;
+  t.mock.method(access, 'authorizedRows', (...args) => {
+    const visible = authorize(...args);
+    if (!changed) {
+      now += 9;
+      setImmediate(() => {
+        fs.writeFileSync(file, '{"ids":{}}');
+        changed = true;
+      });
+    }
+    if (args[1].some(row => row.id === target.id)) {
+      assert.ok(changed);
+      assert.ok(!visible.some(row => row.id === target.id));
+      checked = true;
+    }
+    return visible;
+  });
+  const result = await f.read({ limit: 10, catalogRevision: baseline.localCatalog.revision });
+  assert.ok(checked, 'the next group checked the affected row before final catalog confirmation');
+  assert.ok(result.ok, result.reason);
+  assert.ok(!result.chats.some(row => row.id === target.id));
+  assert.ok(!result.localCatalog.items.some(row => row.id === target.id));
+});
+
+function observePageChecks(t) {
+  const access = require('../main/conversation/history-access');
+  const authorize = access.assertDeviceReadable, batch = access.authorizedRows;
+  const counts = { checked: 0 };
+  function add(count) {
+    if (!counts.checked && count) setImmediate(() => { counts.beforeNextTurn = counts.checked; });
+    counts.checked += count;
+  }
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    add(1);
+    return authorize(...args);
+  });
+  t.mock.method(access, 'authorizedRows', (...args) => {
+    assert.equal(args[3], true, 'use the desktop viewer for the page');
+    add(args[1].length);
+    return batch(...args);
+  });
+  return counts;
+}
+
 test('simultaneous small pages yield while checking current ownership of their rows', async t => {
   const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
   batchListReplies(t, f.store, count);
-  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
-  let checked = 0, beforeNextTurn;
-  t.mock.method(access, 'assertDeviceReadable', (...args) => {
-    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
-    return authorize(...args);
-  });
+  const counts = observePageChecks(t);
   const pages = await Promise.all(first.chats.map(row => f.read({
     limit: 5, after: { at: row.replicaUpdatedAt, id: row.id }, catalogRevision: first.localCatalog.revision,
   })));
+  const { checked, beforeNextTurn } = counts;
   assert.ok(pages.every(page => page.chats.length === 5));
   assert.equal(checked, count * 6, 'Every returned row, including the lookahead, receives a live check');
   assert.ok(beforeNextTurn > 0 && beforeNextTurn < checked, 'Concurrent replies must leave room for another event-loop turn');
@@ -734,15 +814,11 @@ test('anonymous and authenticated windows share one per-turn budget for live his
   const accountPage = await f.read({ limit: 1 }), guestPage = await f.read({ viewer: guest, limit: 1 });
   assert.notEqual(accountPage.localCatalog.workspace, guestPage.localCatalog.workspace);
   batchListReplies(t, f.store, 2);
-  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
-  let checked = 0, beforeNextTurn;
-  t.mock.method(access, 'assertDeviceReadable', (...args) => {
-    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
-    return authorize(...args);
-  });
+  const counts = observePageChecks(t);
   const more = (page, viewer) => f.read({ viewer, limit: 40, after: page.next,
     workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
   const [accountRows, guestRows] = await Promise.all([more(accountPage), more(guestPage, guest)]);
+  const { checked, beforeNextTurn } = counts;
   assert.equal(accountRows.localCatalog.workspace, accountPage.localCatalog.workspace);
   assert.equal(guestRows.localCatalog.workspace, guestPage.localCatalog.workspace);
   assert.equal(accountRows.chats.length, 40);

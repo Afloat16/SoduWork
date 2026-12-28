@@ -19,15 +19,17 @@ test('pet unread badge reuses the notice store without rebuilding the dock', () 
   assert.ok(paint.indexOf('paintPetUnread()') < paint.indexOf('dock.dataset.sig === sig'));
 });
 
-test('badge, right click and static orb double click use the same notification route and a row reads only one notice', () => {
+test('only the unread badge opens notifications from a pet and a row reads only one notice', () => {
   const pet = read('components', 'pet', 'pet-ui.js');
   const store = read('core', 'store.js');
   const notice = read('components', 'panels', 'panels-desk.js');
-  const actions = pet.slice(pet.indexOf('function _openPetNotices'), pet.indexOf('function updatePet'));
-  assert.match(actions, /openNoticeEntry/);
-  assert.doesNotMatch(actions, /openAdd\(/);
+  const badge = pet.slice(pet.indexOf('function _onPetBadgeClick'), pet.indexOf('function syncPetAction'));
+  assert.match(badge, /openNoticeEntry/);
+  assert.doesNotMatch(badge, /openAdd\(/);
+  assert.doesNotMatch(pet.replace(badge, ''), /openNoticeEntry|openNoticePanel/);
   assert.match(pet, /'contextmenu', _onPetContextMenu/);
-  assert.match(pet, /'dblclick', _onPetDblClick/);
+  assert.doesNotMatch(pet, /'dblclick'/);
+  assert.match(pet, /'petActionBadge'\).*'click', _onPetActionClick/);
   assert.match(pet, /'petUnreadBadge'\).*'click', _onPetBadgeClick/);
   assert.match(store, /function markNoticeRead\(ref\)/);
   assert.match(notice, /markNoticeRead\(row\.getAttribute\('data-nnotice'\)\)/);

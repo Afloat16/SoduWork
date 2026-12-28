@@ -154,6 +154,20 @@ class PersonalRelayTests(unittest.IsolatedAsyncioTestCase):
         await self.gone(api.claim(row.id, self.pc, self.session))
         await self.gone(api.prepare('second', self.body(), self.phone, self.session))
 
+    async def test_frozen_response_state_does_not_block_explicit_receipt_closure(self):
+        row = await self.seed_legacy(phase='uncertain')
+        self.source.state = 'responding'
+        await self.session.commit()
+        with self.assertRaises(HTTPException) as caught:
+            await api.resolve('m1', {}, self.phone, self.session)
+        self.assertEqual(caught.exception.status_code, 422)
+        closed = await api.resolve('m1', {'checkedOnSourcePC': True}, self.phone, self.session)
+        self.assertEqual(closed['phase'], 'closed')
+        self.assertIsNone(row.active_conversation_id)
+        self.assertEqual(self.source.state, 'responding')
+        self.assertEqual((await api.poll(self.pc, self.session))['requests'], [])
+        await self.gone(api.claim(row.id, self.pc, self.session))
+
     async def test_logout_or_reassigned_source_cannot_read_receipts(self):
         row = await self.seed_legacy(phase='claimed')
         self.pc.user_ref = 'u2'

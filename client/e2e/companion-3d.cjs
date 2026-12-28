@@ -191,10 +191,10 @@ async function exerciseGestures(ids, saveFrames) {
             if (pixels[at + 3] < 100) continue;
             count++;
             ySum += y;
-            // Sample the face band only. Keep the side drone, headphones,
-            // basketball and the tablet away from the eye-colour mask.
+            // The short-bodied animals carry their eyes lower in the frame.
+            // Shift the same 24%-high band below the ears and above props.
             if (Math.abs(x - width / 2) < faceRadius &&
-                y < height * (animal ? 0.43 : 0.34) && y > height * (animal ? 0.19 : 0.14)) {
+                y < height * (animal ? 0.53 : 0.34) && y > height * (animal ? 0.29 : 0.14)) {
               const r = pixels[at], g = pixels[at + 1], b = pixels[at + 2];
               const eye = animal ? Math.max(r, g, b) < 65
                 : id === 'yaochuan' ? r > g + 25 && r < 165 && g < 105 && b < 95
@@ -266,13 +266,13 @@ async function exerciseGestures(ids, saveFrames) {
       return moved / union;
     });
   }
-  // Across a turn the shoulders and collar must still meet the cheeks.
+  // Across a turn the shoulders must still meet the larger cheeks.
   // Check the narrowest continuous row through the centre of the silhouette.
   for (const [id, minWidth] of [['office-hamster', .39], ['red-panda', .34]]) {
     const { width, height } = CompanionRegistry.get(id);
     for (const pose of ['look-left', 'look-right', 'ready']) {
       const { pixels } = captures[pose][ids.indexOf(id)];
-      for (let y = Math.round(.46 * height); y <= .57 * height; y++) {
+      for (let y = Math.round(.46 * height); y <= .67 * height; y++) {
         let l = width / 2, r = l;
         while (l > 0 && pixels[(width * y + l - 1) * 4 + 3] > 127) l--;
         while (r < width && pixels[(width * y + r) * 4 + 3] > 127) r++;

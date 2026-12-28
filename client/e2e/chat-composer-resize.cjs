@@ -59,7 +59,7 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.querySelector('.nchat').classList.contains('ncw-resizing')`), false);
   }
   async function geometry() {
-    return js(`(()=>{const selectors=['#nchatMore','[data-execution-menu]','#nchatRuntime','#nchatWd','#nchatMode','.nmodel-button','#nchatSend'];const box=document.querySelector('.nbox').getBoundingClientRect(),main=document.querySelector('.nchat-main').getBoundingClientRect();
+    return js(`(()=>{const selectors=['#nchatMore','[data-execution-menu]','#nchatRuntime','#nchatMode','.nmodel-button','#nchatSend'];const box=document.querySelector('.nbox').getBoundingClientRect(),main=document.querySelector('.nchat-main').getBoundingClientRect();
       const controls=selectors.map(selector=>{const e=document.querySelector(selector),r=e.getBoundingClientRect();return{selector,left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),visible:e.checkVisibility(),inside:r.left>=box.left-1&&r.right<=box.right+1&&r.top>=box.top-1&&r.bottom<=box.bottom+1}});
       const overlaps=[];for(let a=0;a<controls.length;a++)for(let b=a+1;b<controls.length;b++){const x=controls[a],y=controls[b];if(Math.min(x.right,y.right)-Math.max(x.left,y.left)>1&&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>1)overlaps.push([x.selector,y.selector]);}
       const permission=document.querySelector('#nchatMode'),label=permission.querySelector('b'),s=getComputedStyle(document.querySelector('.nbox'));return{viewport:innerWidth,mainWidth:main.width,composerWidth:box.width,queryWidth:box.width-parseFloat(s.borderLeftWidth)-parseFloat(s.borderRightWidth),toolbarHeight:document.querySelector('.wc-toolbar').getBoundingClientRect().height,controls,overlaps,overflow:document.documentElement.scrollWidth>innerWidth+1,risk:permission.classList.contains('wc-permission-risk'),permissionClipped:label.scrollWidth>label.clientWidth+1,pendingVisible:document.querySelector('.nchat-access-pending').checkVisibility(),input:document.querySelector('#nchatInput').value};})()`);
@@ -90,7 +90,7 @@ if (typeof electron === 'string') {
     const centers = g.controls.map(row => (row.top + row.bottom) / 2);
     assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, 'Every control stays on one row: '+JSON.stringify(g));
     assert.ok(g.toolbarHeight <= 52, 'Footer height must not grow after dragging');
-    assert.ok(precedes('#nchatMore', '[data-execution-menu]') && precedes('[data-execution-menu]', '#nchatMode') && precedes('#nchatMode', '#nchatWd'), 'Add, execution, access, workspace order');
+    assert.ok(precedes('#nchatMore', '[data-execution-menu]') && precedes('[data-execution-menu]', '#nchatMode') && precedes('#nchatMode', '.nmodel-button'), 'Add, execution, access, model order');
     assert.ok(precedes('.nmodel-button', '#nchatRuntime') && precedes('#nchatRuntime', '#nchatSend'), 'Model, Agent, send order');
     assert.ok(box('.nmodel-button').width <= 120.5, 'Compact model trigger');
     assert.ok(g.controls.every(row => row.visible && row.inside && row.width >= 15 && row.height >= 15 && row.hit), JSON.stringify(g));
@@ -98,9 +98,9 @@ if (typeof electron === 'string') {
     assert.equal(g.input, 'Unsent draft stays intact / 未发送的输入保留');
   }
   async function checkLabels() {
-    const labels = await js(`(()=>{const visible=s=>document.querySelector(s).checkVisibility();return{width:document.querySelector('.nbox').clientWidth,folder:visible('#nchatWdName'),agent:visible('#nchatRuntimeName'),permission:visible('#nchatModeName'),model:visible('.nmodel-button>span'),modelIcon:visible('.nmodel-icon'),names:['#nchatMode','#nchatWd','.nmodel-button','#nchatRuntime'].map(s=>{const e=document.querySelector(s);return e.title&&e.getAttribute('aria-label')})}})()`);
+    const labels = await js(`(()=>{const visible=s=>document.querySelector(s).checkVisibility();return{width:document.querySelector('.nbox').clientWidth,hasFolder:!!document.querySelector('#nchatWd'),agent:visible('#nchatRuntimeName'),permission:visible('#nchatModeName'),model:visible('.nmodel-button>span'),modelIcon:visible('.nmodel-icon'),names:['#nchatMode','.nmodel-button','#nchatRuntime'].map(s=>{const e=document.querySelector(s);return e.title&&e.getAttribute('aria-label')})}})()`);
     assert.ok(labels.names.every(Boolean), 'Icon controls keep full tooltips and accessible names');
-    assert.equal(labels.folder, labels.width > 680); assert.equal(labels.agent, labels.width > 680);
+    assert.equal(labels.hasFolder, false); assert.equal(labels.agent, labels.width > 680);
     assert.equal(labels.permission, labels.width > 540); assert.equal(labels.model, labels.width > 420);
     assert.equal(labels.modelIcon, labels.width <= 420);
   }
@@ -165,8 +165,8 @@ if (typeof electron === 'string') {
       'components/panels/chat-plugin-mention.js']) await js(read(file) + '\nvoid 0;');
     await js(read('components/panels/panels-chat-chrome.js') + '\nvoid 0;');
     await js(`NativeChat.enter('','resize-fixture',{adapterId:'codex-harness'})`); await until(`NativeChat.sessionInfo().ref==='resize-fixture'`);
-    assert.equal(await js(`document.querySelector('#nchatMic').checkVisibility()`), false,
-      'the existing unsupported voice control stays hidden');
+    assert.equal(await js(`!!document.querySelector('#nchatMic')`), false,
+      'the retired microphone control is absent');
     if (!baseline) {
       await until(`document.querySelector('#nchatList table') && document.querySelector('#nchatList pre')`);
       await js(`document.querySelector('#nchatScroll').dataset.scrollFollow='paused';void 0;`);
@@ -227,12 +227,11 @@ if (typeof electron === 'string') {
     await click('.nmodel-button'); await until(`document.querySelectorAll('[data-model-name]').length===1`); await popup('.nmodel-pop'); await shot('model-menu');
     await click('[data-model-name="long-model"]'); await until(`document.querySelector('.nmodel-pop').hidden`);
     await click('#nchatMore'); await popup('#nchatMorePop'); await shot('add-menu'); await click('#nchatMore');
-    assert.deepEqual(await js(`(()=>{const e=document.querySelector('#nchatWd');return{tag:e.tagName,tabIndex:e.tabIndex,cursor:getComputedStyle(e).cursor}})()`),
-      { tag: 'SPAN', tabIndex: -1, cursor: 'default' });
-    await click('#nchatWd'); assert.equal(openedWorkdirs, 0, 'the existing workspace label is display-only');
+    assert.equal(await js("document.querySelector('#nchatWd')"), null);
+    assert.equal(openedWorkdirs, 0, 'toolbar interactions leave the file manager closed');
     await click('[data-chat-open-location]'); assert.equal(openedWorkdirs, 1, 'the header retains explicit folder access');
     assert.equal(await js("document.querySelector('#nchatMeta').checkVisibility()"), false);
-    report.cases.push('Narrow columns hide the usage meter and keep permission, model and add controls clickable. The workspace label is static and the header opens its original location.');
+    report.cases.push('Narrow columns hide the usage meter and keep permission, model and add controls clickable. The header opens the original location without a duplicate folder in the composer.');
     await drag(.7); check(await geometry()); await drag(.3); check(await geometry());
     // A real Markdown document gives us a persistent scrollable preview. Only
     // the artifact read boundary is stubbed; rendering and resizing are production.

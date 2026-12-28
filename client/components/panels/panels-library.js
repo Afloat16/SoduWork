@@ -19,9 +19,9 @@
     image: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 2-2 5 5"/>',
     images: '<rect x="8" y="3" width="13" height="13" rx="3" transform="rotate(9 14 9)"/><rect x="3" y="8" width="13" height="13" rx="3" transform="rotate(-9 9 14)"/><path d="m4 17 4-4 4 4M11 11h.01"/>',
     spreadsheet: '<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 10h17M10 10v10"/>',
-    presentation: '<rect x="3" y="6" width="18" height="14" rx="3"/><path d="M6 3h12"/>',
+    presentation: '<path d="M3 4h18M5 4v12h14V4M12 16v4m-4 1 4-2 4 2M8 12l3-3 2 2 3-3"/>',
     folder: '<path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM4 10h16"/>',
-    upload: '<path d="M12 17V3M7 8l5-5 5 5M5 21h14"/>',
+    upload: '<path d="M12 15V3M7 8l5-5 5 5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
     filter: '<path d="M4 6h16M7 11h10M10 16h4"/>',
     grid: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
     list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
@@ -130,9 +130,8 @@
     alert: true,
   });
   function createMenuMarkup(name) {
-    return '<div class="library-menu library-create-menu" data-library-menu="' + name + '" hidden><div class="library-menu-label">创建新内容</div>' + CREATE_ITEMS.map(([kind, label]) => {
-      const separator = kind === 'upload' ? ' library-menu-separator' : '';
-      return '<button data-library-create-kind="' + kind + '" class="' + separator.trim() + '">' + icon(kind) + '<span>' + label + '</span></button>';
+    return '<div class="library-menu library-create-menu" data-library-menu="' + name + '" hidden><div class="library-menu-label"><img src="icon.png" alt="" draggable="false">创建新内容</div>' + CREATE_ITEMS.map(([kind, label]) => {
+      return '<button data-library-create-kind="' + kind + '" class="library-create-tile"><span class="library-create-symbol">' + (global.WorkspaceShell?.libraryCreateArt?.(kind) || icon(kind)) + '</span><span>' + label + '</span></button>';
     }).join('') + '</div>';
   }
   function preference(key, value) { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch (_) {} return ''; }

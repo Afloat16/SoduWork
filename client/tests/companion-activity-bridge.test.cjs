@@ -92,11 +92,12 @@ test('only the current index main frame can request active, owner-filtered local
   assert.deepEqual(f.bootstrap(f.event), []);
   f.event.senderFrame.url = url;
   assert.deepEqual(await f.api.getCompanionActivity(), [
-    { key: 'local:pi', state: 'working', taskId: 'task-a' }, { key: 'local:runner', state: 'waiting' }
+    { key: 'local:pi', state: 'working', taskId: 'task-a' },
+    { key: 'local:runner', state: 'waiting', chatId: 'chat-runner' },
   ]);
   assert.deepEqual(f.received, []);
   running.denied = true;
-  assert.deepEqual(await f.api.getCompanionActivity(), [{ key: 'local:runner', state: 'waiting' }]);
+  assert.deepEqual(await f.api.getCompanionActivity(), [{ key: 'local:runner', state: 'waiting', chatId: 'chat-runner' }]);
   f.publish(running);
   assert.deepEqual(f.received, []);
   f.dispose();
@@ -134,6 +135,71 @@ test('Pi and Runner emit compact transitions, suppress text deltas and never use
   }
   assert.deepEqual(f.received.slice(-6).map(item => item.state),
     ['working', 'waiting', 'working', 'failed', 'working', 'stopped']);
+});
+
+test('only waiting conversations without a bound task expose a public chat target', () => {
+  const h = conversation('runtime', 'running', { sessionId: 'public:chat-1', nativeSessionId: 'private' });
+  const f = setup([h]);
+  const prompt = { pendingUi: { requestId: 'prompt', message: 'private' },
+    get messages() { throw Error('must not read conversation content'); } };
+  f.publish(h);
+  f.publish(h, prompt);
+  f.publish(h, { pendingPermissions: [{ requestId: 'permission' }] });
+  h.taskRef = 'task-a';
+  f.publish(h, prompt);
+  h.taskRef = '';
+  f.publish(h, prompt);
+  f.close(h.ref);
+  assert.deepEqual(f.received, [
+    { key: 'local:runtime', state: 'working' },
+    { key: 'local:runtime', state: 'waiting', chatId: 'public:chat-1' },
+    { key: 'local:runtime', state: 'waiting', taskId: 'task-a' },
+    { key: 'local:runtime', state: 'waiting', chatId: 'public:chat-1' },
+    { key: 'local:runtime', state: 'stopped' },
+  ]);
+});
+
+test('missing or invalid session IDs never fall back to refs, queue IDs or guessed targets', () => {
+  const h = conversation('runtime', 'waiting', { sessionId: undefined });
+  const f = setup([h]);
+  const pending = { execution: { waitingPermission: true, turnQueue: { activeTaskId: 'queue-id' } } };
+  h.row.id = 'history-id';
+  for (const id of [undefined, '', {}, 'id/invalid', 'x'.repeat(201), 'chat-2', null]) {
+    h.sessionId = id;
+    f.publish(h, pending);
+  }
+  assert.deepEqual(f.received, [
+    { key: 'local:runtime', state: 'waiting' },
+    { key: 'local:runtime', state: 'waiting', chatId: 'chat-2' },
+    { key: 'local:runtime', state: 'waiting' },
+  ]);
+});
+
+test('unbound cloud prompts use the synchronized session ID and retire the target on resume', () => {
+  const f = setup();
+  for (const state of ['waiting', 'waiting', 'running', 'completed']) {
+    f.cloud({ id: 'cloud-sync-123', state, ref: 'execution-ref', title: 'private', cloudApprovals: [{}] });
+  }
+  assert.deepEqual(f.received, [
+    { key: 'cloud:cloud-sync-123', state: 'waiting', chatId: 'cloud-sync-123' },
+    { key: 'cloud:cloud-sync-123', state: 'working' },
+    { key: 'cloud:cloud-sync-123', state: 'complete' },
+  ]);
+});
+
+test('a cloud approval links to its session even with a backing task, and disappears on archive or sync gaps', () => {
+  const f = setup();
+  const row = { id: 'session', taskId: 'backing', state: 'waiting' };
+  const approval = { ...row, cloudApprovals: [{ text: 'private' }] };
+  f.cloud(approval);
+  f.cloud({ ...row, historyGap: { reason: 'local-cache-recovery' } });
+  f.cloud({ ...row, outputPending: true });
+  f.cloud(approval);
+  f.cloud({ ...approval, archived: true });
+  const waiting = { key: 'cloud:session', state: 'waiting', taskId: 'backing' };
+  assert.deepEqual(f.received, [
+    { ...waiting, chatId: 'session' }, waiting, { ...waiting, chatId: 'session' }, { ...waiting, state: 'stopped' },
+  ]);
 });
 
 test('cloud sync has a distinct session key even when the ordinary event has an empty ref', async () => {

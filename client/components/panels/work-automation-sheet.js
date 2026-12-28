@@ -867,13 +867,17 @@
     return state.restoredOrigin === undefined ? receipt?.isOriginDevice !== false : state.restoredOrigin === true;
   }
 
+  function renderReceipt(body, value, agent, method, options) {
+    body.innerHTML = global.WorkAutomationCardState.savedHtml(value, agent, method, esc, options);
+  }
+
   function renderSaved(saved) {
     const body = state.layer?.querySelector('#wazBody'), value = {...state.proposal, ...saved};
     if (state.restoredOrigin !== undefined) value.isOriginDevice = state.restoredOrigin;
     if (body) {
       global.ForwardSelect?.destroy(body);
-      body.innerHTML = global.WorkAutomationCardState.savedHtml(value,
-        state.agents.find(item => String(item.id) === String(value.assigneeId)), methodByKey(value.personalPluginKey), esc);
+      renderReceipt(body, value,
+        state.agents.find(item => String(item.id) === String(value.assigneeId)), methodByKey(value.personalPluginKey));
     }
   }
 
@@ -890,7 +894,13 @@
     if (reload) { void refreshAgents(reload); return; }
     if (event.target.closest('[data-waz-close]')) { close(); return; }
     if (event.target.closest('[data-waz-save]')) { save(); return; }
-    if (event.target.closest('[data-waz-open]')) {
+    const view = event.target.closest('[data-waz-open]');
+    if (view) {
+      if (state.saved && (state.surface.inline || state.seed.cardId)) {
+        global.WorkAutomationView.openDetail(state.card.snapshot, view);
+        return;
+      }
+      // Standalone forms and unconfirmed submissions still use the management page.
       const options = {scheduleId: state.createdId};
       close(true);
       if (typeof global.openSchedulesEntry === 'function') global.openSchedulesEntry(options);
@@ -1103,7 +1113,7 @@
   global.WorkAutomationSheet = { open, active, refine, close };
   if (global.WorkAutomationSheet) Object.assign(global.WorkAutomationSheet, {
     draft: (parsed, text, prior, catalogs) => proposalOf(parsed, text, prior, text, catalogs), validate, bodyOf });
-  if (global.WorkAutomationSheet) Object.assign(global.WorkAutomationSheet, { capture, hasSurface });
+  if (global.WorkAutomationSheet) Object.assign(global.WorkAutomationSheet, { capture, hasSurface, renderReceipt });
   if (global.WorkAutomationSheet) Object.assign(global.WorkAutomationSheet, { acceptsFollowup, startEdit, cancel });
   global.addEventListener?.('soduwork-data-scope-changed', () => { identityEpoch++; cardController?.reset(); close(true); });
 

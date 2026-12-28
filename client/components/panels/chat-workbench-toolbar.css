@@ -1,5 +1,6 @@
 /* One compact toolbar for browser, image and document previews. */
 .ncw-body{container-type:inline-size;--ncw-toolbar-height:42px;display:flex;flex-direction:column}
+.ncw-body>.ncw-extension-panel{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:clamp(14px,4cqi,28px);color:var(--ink-2)}
 /* Subtract toolbar and truncation-notice height from the scrollable body so the final line remains visible. */
 .ncw-body>.ncw-code-modebar,.ncw-body>.ncw-truncated{flex:none}
 .ncw-body>:is(.ncw-markdown,.ncw-code,.ncw-code-surface,.ncw-diff-surface,.ncw-image,.ncw-video,.ncw-loading){flex:1 1 0;min-height:0;height:auto}

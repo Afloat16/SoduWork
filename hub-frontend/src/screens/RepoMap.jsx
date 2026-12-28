@@ -155,18 +155,18 @@ export function AutoBatch() {
       </div>
 
       <div ref={listRef} className="admin-viewport-list integration-batches" tabIndex={0} role="region" aria-label={tx("批量归并")}>
-      <div className="card" style={{ marginTop: 12 }}>
-        <div className="f-lbl" style={{ marginBottom: 8 }}>{tx("够条件（")}{ready.length}）</div>
+      <section className="card rm-batch-group">
+        <h3 className="rm-batch-title">{tx("够条件（")}{ready.length}）</h3>
         {ready.length === 0
           ? <div className="empty">{tx("这一轮没有够条件的堆。")}</div>
           : ready.map((g, i) => <BatchGroup key={i} g={g} tone="on" />)}
-      </div>
-      <div className="card" style={{ marginTop: 12 }}>
-        <div className="f-lbl" style={{ marginBottom: 8 }}>{tx("还不够（")}{notReady.length}{tx("）· 每堆都写清了差在哪")}</div>
+      </section>
+      <section className="card rm-batch-group">
+        <h3 className="rm-batch-title">{tx("还不够（")}{notReady.length}{tx("）· 每堆都写清了差在哪")}</h3>
         {notReady.length === 0
           ? <div className="empty">{tx("没有在攒的堆。")}</div>
           : notReady.map((g, i) => <BatchGroup key={i} g={g} tone="off" />)}
-      </div>
+      </section>
       </div>
     </>
   )

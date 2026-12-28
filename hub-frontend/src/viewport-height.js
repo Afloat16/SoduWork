@@ -24,6 +24,12 @@ export function observeViewportHeight(element, minimum = 160) {
       tail: content.getBoundingClientRect().bottom - rect.bottom,
       minimum,
     })
+    // Borderless card lists use this space for the native scrollbar. Overlay
+    // scrollbars take no space. Re-measure on resize and display scale changes.
+    const inset = (element.offsetWidth - element.clientWidth) + 'px'
+    if (element.offsetWidth && element.style.getPropertyValue('--viewport-inline-inset') !== inset) {
+      element.style.setProperty('--viewport-inline-inset', inset)
+    }
     const value = `${height}px`
     if (element.style.getPropertyValue('--viewport-list-height') !== value) {
       element.style.setProperty('--viewport-list-height', value)
@@ -48,6 +54,7 @@ export function observeViewportHeight(element, minimum = 160) {
     visualViewport?.removeEventListener('resize', schedule)
     cancelAnimationFrame(frame)
     element.style.removeProperty('--viewport-list-height')
+    element.style.removeProperty('--viewport-inline-inset')
   }
 }
 

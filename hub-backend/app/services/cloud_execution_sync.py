@@ -1,4 +1,4 @@
-"""Account-scoped, read-only cloud reconciliation from durable Hub records.
+"""Account-scoped cloud history and reconciliation from durable Hub records.
 
 The directory cursor is a position within one scan, never a commit watermark.
 Clients restart at the beginning after each scan, including after a crash. A
@@ -7,14 +7,18 @@ late commit behind the current position is therefore discovered next time.
 from __future__ import annotations
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from .. import automation_models as am, models
-from ..conversation_handoff_models import ConversationHandoff, ConversationMessageReceipt
+from .. import automation_models as am
+from .. import models
+from ..conversation_handoff_models import (
+    ConversationHandoff,
+    ConversationMessageReceipt,
+)
 from ..schemas import attachment_to_api
-from . import conversation_handoffs, execution_sessions
-from .auth_principals import active_user
 from ..timestamps import iso_utc
+from . import ai_exec, conversation_handoffs, execution_sessions
+from .auth_principals import active_user
 
 
 async def _owned_task(session, client, row, *, user=None):
@@ -50,7 +54,6 @@ async def require_account_cloud_task(session, client, task_id, *, optional=False
     ref = str((row.receipt or {}).get("ref") or (row.receipt or {}).get("issueId") or "")
     if row.phase != "committed" or not ref:
         raise HTTPException(409, "请先确认会话已由当前账号的云端接管")
-    from . import ai_exec
     event = await ai_exec.last_dispatch_event(session, task_id)
     dispatch = event.detail or {} if event else {}
     if str(dispatch.get("ref") or dispatch.get("issueId") or "") != ref:
@@ -64,12 +67,85 @@ async def require_account_cloud_task(session, client, task_id, *, optional=False
     return task
 
 
+async def lock_history(session, client, handoff, ref):
+    """Serialize hiding with dispatch and follow-up admission, including on SQLite."""
+    await conversation_handoffs.lock_claim_task(session, handoff)
+    task_id = handoff.task_id
+    task = await session.get(models.Task, task_id, populate_existing=True)
+    row = await conversation_handoffs.dispatch_record(session, task_id, lock=True)
+    if not row or not task or row.owner_user_id != client.user_ref or task.origin != "cloud-conversation":
+        raise HTTPException(404, "云端会话不存在或不属于当前账号")
+    # A device may have switched accounts while waiting for the task lock.
+    identity = await session.scalar(select(models.Client.id).join(
+        models.User, models.User.id == models.Client.user_ref).where(
+        models.Client.id == client.id, models.Client.user_ref == row.owner_user_id,
+        models.Client.auth_state == "active", models.Client.revoked_at.is_(None), models.User.is_active.is_(True),
+        models.User.account_deleted_at.is_(None)))
+    if not identity:
+        raise HTTPException(403, "账号状态已变化，请重新登录")
+    await _owned_task(session, client, row)
+    receipt = row.receipt or {}
+    receipt_ref = receipt.get("ref") or receipt.get("issueId")
+    if row.phase != "committed" or not ref or (receipt_ref and ref != receipt_ref):
+        raise HTTPException(409, "云端执行已变化，请重新同步会话")
+    return row
+
+
+async def hide_history(session, client, task_id, ref):
+    user = await active_user(session, client)
+    row = await conversation_handoffs.dispatch_record(session, task_id)
+    if not row or row.owner_user_id != user.id:
+        raise HTTPException(404, "云端会话不存在或不属于当前账号")
+    row = await lock_history(session, client, row, ref)
+    result = {"ok": True, "taskId": task_id, "hidden": True}
+    if (row.source or {}).get("entryKind") not in (None, "", "cloud"):
+        raise HTTPException(409, "只可删除普通云端会话")
+    if (row.options or {}).get("acceptance") is not None:
+        raise HTTPException(409, "自动验收会话需要保留在原需求中")
+    execution = am.ExecutionSession
+    latest = await session.scalar(select(execution).where(execution.task_id == task_id)
+        .order_by(func.coalesce(execution.started_at, execution.created_at).desc(),
+                  execution.created_at.desc(), execution.id.desc())
+        .limit(1).with_for_update().execution_options(populate_existing=True))
+    if not latest or latest.ref != ref or latest.workflow_run_id or not execution_sessions.is_terminal(latest.state):
+        raise HTTPException(409, "只可删除已结束的普通云端会话，请刷新执行状态")
+    # Older direct conversations may lack dispatch events. Never accept a
+    # different execution when any durable binding is still available.
+    event = await ai_exec.last_dispatch_event(session, task_id)
+    detail = (event.detail or {}) if event else {}
+    event_ref = detail.get("ref") or detail.get("issueId")
+    runners = {str(value) for value in (latest.runner_id, detail.get("runnerId"),
+        (row.receipt or {}).get("runnerId"), ((row.options or {}).get("targetSnapshot") or {}).get("runnerId"))
+        if value}
+    if (event_ref and event_ref != ref) or len(runners) > 1:
+        raise HTTPException(409, "云端执行关联已变化，请重新同步会话")
+    if row.history_hidden:
+        return result
+    dispatch = await session.scalar(select(models.TaskEvent.kind).where(
+        models.TaskEvent.task_id == task_id, models.TaskEvent.kind.in_(ai_exec.KINDS_DISPATCH_STATE))
+        .order_by(models.TaskEvent.at.desc(), models.TaskEvent.id.desc()).limit(1))
+    if dispatch in (ai_exec.EV_DISPATCH_STARTED, ai_exec.EV_DISPATCH_UNCERTAIN):
+        raise HTTPException(409, "云端会话正在派发，请稍后重试")
+    if await session.scalar(select(ConversationMessageReceipt.id).where(
+            ConversationMessageReceipt.task_id == task_id,
+            ConversationMessageReceipt.phase.in_(("queued", "sending", "uncertain"))).limit(1)):
+        raise HTTPException(409, "云端会话还有待处理的消息")
+    if await session.scalar(select(am.ApprovalRequest.id).where(
+            am.ApprovalRequest.task_id == task_id, am.ApprovalRequest.status == "pending").limit(1)):
+        raise HTTPException(409, "云端会话还有待处理的审批")
+    # The ordinary handoff change notification wakes the account's other devices.
+    row.history_hidden = True
+    await session.commit()
+    return result
+
+
 async def _execution(session, row):
     ref = str((row.receipt or {}).get("ref") or (row.receipt or {}).get("issueId") or "")
     query = select(am.ExecutionSession).where(am.ExecutionSession.task_id == row.task_id)
     if ref:
         query = query.where(am.ExecutionSession.ref == ref)
     return await session.scalar(query.order_by(
+        func.coalesce(am.ExecutionSession.started_at, am.ExecutionSession.created_at).desc(),
         am.ExecutionSession.created_at.desc(), am.ExecutionSession.id.desc()).limit(1))
 
 
@@ -77,19 +153,23 @@ def _public(row, task, execution):
     receipt = conversation_handoffs.public(row)
     state = execution_sessions.session_api(execution) if execution else None
     return {"id": row.id, "receipt": receipt,
+            **({"hidden": True} if row.history_hidden and task.origin == "cloud-conversation" else {}),
             "title": receipt["source"]["title"], "titleFromContent": True,
             "createdAt": iso_utc(row.created_at) if row.created_at else "",
             "execution": state, "artifactUrl": task.artifact_url or ""}
 
 
-async def directory(session, client, *, after="", limit=50):
+async def directory(session, client, *, after="", limit=50, include_hidden=False):
     user = await active_user(session, client)
     count = min(100, max(1, int(limit)))
-    rows = (await session.execute(select(ConversationHandoff, models.Task)
+    query = (select(ConversationHandoff, models.Task)
         .join(models.Task, models.Task.id == ConversationHandoff.task_id)
         .where(ConversationHandoff.owner_user_id == user.id,
-               ConversationHandoff.id > after)
-        .order_by(ConversationHandoff.id).limit(count + 1))).all()
+               ConversationHandoff.id > after))
+    if not include_hidden:
+        query = query.where((models.Task.origin != "cloud-conversation") |
+                            ConversationHandoff.history_hidden.is_(False))
+    rows = (await session.execute(query.order_by(ConversationHandoff.id).limit(count + 1))).all()
     page, more = rows[:count], len(rows) > count
     items = []
     for row, task in page:
@@ -99,7 +179,7 @@ async def directory(session, client, *, after="", limit=50):
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    return {"ok": True, "mode": "reconcile", "items": items,
+    return {"ok": True, "supportsHistoryHide": True, "mode": "reconcile", "items": items,
             "next": page[-1][0].id if more else "", "hasMore": more}
 
 
@@ -129,7 +209,7 @@ async def detail(session, client, handoff_id, *, ref="", since=0, limit=400):
         ConversationMessageReceipt.phase.in_(("queued", "sending", "uncertain")))
         .order_by(ConversationMessageReceipt.created_at, ConversationMessageReceipt.id))).all()
     from .conversation_content import admission_receipt
-    return {"ok": True, "conversation": _public(row, task, execution),
+    return {"ok": True, "supportsHistoryHide": True, "conversation": _public(row, task, execution),
             "page": page, "attachments": [attachment_to_api(item) for item in attachments],
             "messages": [{"id": item.id, "messageId": item.message_id, "phase": item.phase,
                 "receipt": admission_receipt(item.receipt or {})}

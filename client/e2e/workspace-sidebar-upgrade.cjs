@@ -53,10 +53,12 @@ if (typeof electron === 'string') {
       addEventListener('error',event=>fixtureErrors.push(event.message));addEventListener('soduwork-device-auth',()=>authEvents++);
       window.petSay=message=>window.lastNotice=message;
       window.WorkspaceHost={open:()=>{}};
-      window.soduWorkAPI={deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:fixtureDevice,user:{id:fixtureUser},session:'synthetic-session',expiresIn:1800}),conversationSession:{
+      window.soduWorkAPI={getHubConnection:async()=>({hub:'http://127.0.0.1:18989',internalTest:true}),
+        deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:fixtureDevice,user:{id:fixtureUser},session:'synthetic-session',expiresIn:1800}),conversationSession:{
         history:()=>window.deferHistory?new Promise(resolve=>pendingHistory.push({user:fixtureUser,resolve})):Promise.resolve({ok:true,chats:[{id:'recent',title:'最近的一次聊天',usedHarnesses:['pi'],at:2000}]}),
         archivedHistory:()=>window.deferArchive?new Promise(resolve=>window.finishArchive=resolve):Promise.resolve({ok:true,chats:[]})}};
       </script>` + files.map(file => '<script src="' + url(file) + '"></script>').join('') + `<script>
+      SoduWorkAPI.conversationProjects=async()=>({items:[]});
       WorkspaceShell.mount();WorkspaceShell.setActive('create');
       document.querySelector('#wsCanvas').innerHTML='<div style="padding:40px;color:var(--ink-3)">客户端升级后的侧栏恢复验证</div>';
       </script></body></html>`;
@@ -71,7 +73,7 @@ if (typeof electron === 'string') {
       await js(`localStorage.setItem(${JSON.stringify(previousKey)},${JSON.stringify(previous)});void 0;`);
       report.cases.push('The previous version writes a scoped legacy layout in this temporary profile');
     } else {
-      await until('!!document.querySelector("#wsChats .ws-chat")');
+      assert.equal(await js('document.querySelectorAll("#wsChats .ws-chat").length'), 0, 'No account history before registration');
       assert.equal(await js('document.querySelectorAll("#wsPinnedChats .ws-chat").length'), 0);
       const before = await js('localStorage.length');
       await js('WorkspaceShell.setChats([{id:"recent",title:"最近的一次聊天"}]);void 0;');
@@ -81,7 +83,9 @@ if (typeof electron === 'string') {
       if (phase === 'upgrade') {
         await until('document.querySelectorAll("#wsPinnedChats .ws-chat").length===1');
         assert.equal(await js('document.querySelector("#wsPinnedChats .ws-chat-title").textContent'), '长期合作：保留升级前的置顶会话');
-        assert.deepEqual(await js('[...document.querySelectorAll("#wsPinnedChats [data-agent-brand]")].map(e=>e.dataset.agentBrand)'), ['pi', 'qwen']);
+        assert.match(await js('document.querySelector("#wsPinnedChats .ws-chat").getAttribute("aria-label")'), /Pi、Qwen Code$/);
+        assert.equal(await js('document.querySelectorAll("#wsPinnedChats [data-agent-brand]").length'), 0);
+        assert.deepEqual(await js('WorkspaceShell.setActiveChat("long-chat");WorkspaceShell.chatRuntimes()?.ids'), ['pi', 'qwen']);
         report.cases.push('Real API bootstrap changes unbound/device scope and its auth event immediately restores pins, projects and complete harness metadata');
         for (const width of [280, 180]) {
           await js(`document.documentElement.style.setProperty('--ws-side-w','${width}px');void 0;`);
@@ -95,6 +99,7 @@ if (typeof electron === 'string') {
         await until('pendingHistory.length===1');
         await js('fixtureUser="user-b";window.deferArchive=true;SoduWorkAPI.registerClient()');
         assert.equal(await js('document.querySelectorAll("#wsPinnedChats .ws-chat").length'), 0);
+        assert.equal(await js('WorkspaceShell.chatRuntimes()?.ids'), undefined);
         assert.equal(await js('document.querySelector("#wsChats").textContent.includes("账号 A 的私有对话")'), false);
         assert.equal(await js('document.querySelectorAll("#archiveProjectsList .archive-history-item").length'), 0, 'Old account content disappears before the new request completes');
         await until('pendingHistory.length===2');
@@ -102,11 +107,12 @@ if (typeof electron === 'string') {
         assert.equal(await js('document.querySelector("#wsChats").textContent.includes("账号 A")'), false);
         await js('pendingHistory[1].resolve({ok:true,chats:[{id:"private-b",title:"账号 B 的当前对话",usedHarnesses:["claude"]}]});void 0;');
         await until('document.querySelector("#wsChats").textContent.includes("账号 B 的当前对话")');
-        assert.deepEqual(await js('[...document.querySelectorAll("#wsChats [data-agent-brand]")].map(node=>node.dataset.agentBrand)'), ['custom']);
+        assert.match(await js('document.querySelector("#wsChats .ws-chat").getAttribute("aria-label")'), /Claude Code$/);
+        assert.equal(await js('document.querySelectorAll("#wsChats [data-agent-brand]").length'), 0);
         const stableB = await js('localStorage.getItem(WorkspaceSidebarState.accountOptions({storage:localStorage,api:SoduWorkAPI}).key)');
         assert.doesNotMatch(stableB || '', /private-a|账号 A/);
         await shot('account-b-rejects-late-history');
-        report.cases.push('Switching accounts clears recent titles and harness icons immediately; a delayed A history response cannot enter B or clear its in-flight request');
+        report.cases.push('Switching accounts clears recent titles and harness metadata immediately; a delayed A history response cannot enter B or clear its in-flight request');
         await js('deferHistory=false;void 0;');
         await js('deferArchive=false;finishArchive({ok:true,chats:[]});fixtureUser="user-a";SoduWorkAPI.registerClient()');
         await until('document.querySelectorAll("#wsPinnedChats .ws-chat").length===1');

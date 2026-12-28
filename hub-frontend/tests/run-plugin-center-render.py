@@ -50,6 +50,7 @@ def main():
                 variants += [('recommend-policy', 1440, 1000, 'light'), ('recommend-policy', 390, 1000, 'dark')]
                 variants += [('recommend-state', 1440, 1000, 'light'), ('recommend-state', 390, 1000, 'dark')]
                 variants += [('recommend-en', 1440, 1000, 'light'), ('recommend-en', 1024, 1000, 'light'), ('recommend-en', 390, 1000, 'dark')]
+                variants += [('permissions', 1440, 1000, 'light'), ('permissions', 390, 1000, 'dark')]
                 variants += [('catalog-tabs', 1440, 1000, 'light'), ('catalog-tabs', 390, 1000, 'dark')]
                 variants += [('catalog', 1280, 1000, 'light'), ('catalog', 1920, 1000, 'light')]
                 variants += [('featured-cover', 1440, 1000, 'light'), ('featured-cover', 390, 1000, 'dark')]

@@ -72,7 +72,7 @@ function fixture({ desk = false, native = true } = {}) {
 test('business receive selects the requested surface without creating notice records', () => {
   const f = fixture(), packet = f.businessPacket('Ready to review');
   assert.equal(f.notifications.receive(packet, 'pet'), true);
-  assert.deepEqual(f.petCalls, [['Ready to review', 5000]]);
+  assert.deepEqual(f.petCalls, [['Ready to review', 5000, 'message-1']]);
   assert.equal(f.toast, undefined);
   assert.equal(f.notifications.receive(packet, 'toast'), true);
   assert.equal(f.toast.textContent, 'Ready to review');

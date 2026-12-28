@@ -134,9 +134,32 @@ class NodeResolutionTests(unittest.TestCase):
         legacy.assert_not_called()
 
     def test_windows_explicit_npm_prefix_matches_the_tree_used_by_install(self):
-        with patch.object(L, '_WIN', True), patch.dict(os.environ, {
+        with patch.object(L, '_WIN', True), patch.object(N, 'configured_global_root') as discovery, patch.dict(os.environ, {
                 'NPM_CONFIG_PREFIX': str(self.root / 'custom npm'), 'APPDATA': str(self.root / 'roaming')}):
             self.assertEqual(L._npm_root(), str(self.root / 'custom npm/node_modules'))
+            discovery.assert_not_called()
+
+    def test_windows_missing_binary_scans_path_once_but_rechecks_after_install(self):
+        directories = [str(self.root / name) for name in ('one', 'two', 'three')]
+        with patch.object(L, '_WIN', True), patch.dict(os.environ, {'PATH': os.pathsep.join(directories)}), \
+                patch.object(L.shutil, 'which', return_value=None) as search:
+            self.assertIsNone(L._real_bin([], ['uninstalled.exe']))
+            self.assertEqual(search.call_count, 1)
+            search.return_value = str(self.root / 'three/uninstalled.exe')
+            self.assertEqual(L._real_bin([], ['uninstalled.exe']), search.return_value)
+
+    def test_healthy_runtime_probes_outlive_a_sweep_but_detect_replaced_cli(self):
+        node, npm = self.runtime('healthy')
+        with patch.object(N, 'resolve', return_value={'nodePath': str(node), 'npmPath': str(npm)}), \
+                patch.object(N, '_run_probe', return_value=str(self.root)) as probe, \
+                patch('app.services.agent_version_probe.time.monotonic', return_value=1) as clock:
+            self.assertEqual(N.configured_global_root(), str(self.root))
+            clock.return_value = 125
+            self.assertEqual(N.configured_global_root(), str(self.root))
+            self.assertEqual(probe.call_count, 1)
+            npm.write_text('// replacement npm', encoding='utf8')
+            self.assertEqual(N.configured_global_root(), str(self.root))
+            self.assertEqual(probe.call_count, 2)
 
     def test_windows_installed_launchers_remain_visible_after_activation(self):
         prefix = self.root / 'custom npm'

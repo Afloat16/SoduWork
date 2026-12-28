@@ -60,13 +60,17 @@ if (typeof electron === 'string') {
       window.WorkspaceHost={open:(page,options)=>openedChats.push({page,options})};void 0;`);
     for (const file of ['components/panels/agent-brand.js', 'components/workspace/workspace-chat-history.js',
       'components/workspace/workspace-sidebar-state.js', 'components/workspace/workspace-chat-list.js',
+      'components/panels/panels-chat-chrome.js',
       'components/panels/work-intent.js', 'components/panels/chat-session-controller.js']) await js(source(file) + '\nvoid 0;');
     await js(`window.ctx={...WorkspaceChatHistory,root:document.querySelector('.workspace-shell'),active:'create',
       activeChatId:'',chatItems:[],chatNames:new Map(),wsT:(_key,text)=>text,icon:()=>'',mount(){},_empty(){}};
       ctx.chats=document.querySelector('#chats');ctx.pinnedChats=document.querySelector('#pinned');
-      window.list=WorkspaceChatList.create(ctx);Object.assign(ctx,list);void 0;`);
+      window.list=WorkspaceChatList.create(ctx);Object.assign(ctx,list);window.WorkspaceShell=list;
+      const header=document.createElement('div');document.querySelector('#goalFixture').prepend(header);
+      header.innerHTML=ChatChrome.header();ChatChrome.bind(header,()=>({}));void 0;`);
   }
-  const icons = () => js(`[...document.querySelectorAll('[data-chat-id="history-mixed"] .ws-chat-runtime [data-agent-brand]')].map(node=>node.dataset.agentBrand)`);
+  const historyLabel = () => js(`document.querySelector('[data-chat-id="history-mixed"]').getAttribute('aria-label')`);
+  const icons = () => js(`[...document.querySelectorAll('.nchat-head-title .nchat-runtimes [data-agent-brand]')].map(node=>node.dataset.agentBrand)`);
   async function historyCases() {
     await js(`window.initialRow={id:'history-mixed',title:'离线产品帮助中心',usedHarnesses:['pi'],state:'completed',at:1000,count:2};
       window.historyReply=()=>({ok:true,chats:[{...initialRow}],localCatalog:{workspace:'isolated-profile',revision:1,items:[{id:'history-mixed'}]}});
@@ -74,18 +78,20 @@ if (typeof electron === 'string') {
         history:async options=>options?.source==='account'?{ok:true,chats:[]}:localRead?localRead():historyReply()}};
       void 0;`);
     assert.equal(await js('list.refreshLocalHistory()'), true);
-    assert.deepEqual(await icons(), ['pi']);
+    assert.match(await historyLabel(), /，Pi$/);
     await js(`list.updateChatState({sessionId:'history-mixed',presence:{...initialRow,usedHarnesses:['pi','qwen']}});void 0;`);
-    assert.deepEqual(await icons(), ['pi', 'qwen']);
+    assert.match(await historyLabel(), /，Pi、Qwen Code$/);
     await js('list.refreshConversationHistory()');
-    assert.deepEqual(await icons(), ['pi', 'qwen'], 'Background account/local refresh cannot erase observed runtime history');
-    report.cases.push('Background history refresh retains both runtime icons without opening the conversation');
+    assert.match(await historyLabel(), /，Pi、Qwen Code$/, 'Background account/local refresh cannot erase observed runtime history');
+    report.cases.push('Background history refresh retains both runtime names without opening the conversation');
     await js(`localRead=()=>new Promise(resolve=>window.finishHistory=resolve);window.pendingHistory=list.refreshLocalHistory();void 0;`);
     await js(`list.updateChatState({sessionId:'history-mixed',presence:{...initialRow,usedHarnesses:['pi','qwen','dsh']}});
       finishHistory(historyReply());void 0;`);
     await js('pendingHistory');
-    assert.deepEqual(await icons(), ['pi', 'qwen', 'dsh'], 'Late catalog reply preserves runtime additions from a newer presence event');
-    assert.deepEqual(await js('openedChats'), [], 'Icons must stabilize before the first conversation click');
+    assert.match(await historyLabel(), /，Pi、Qwen Code、DeepSeek Harness$/, 'Late catalog reply preserves runtime additions from a newer presence event');
+    assert.deepEqual(await js('openedChats'), [], 'Runtime history must stabilize before the first conversation click');
+    assert.deepEqual(await icons(), [], 'Unopened history does not populate the header');
+    assert.equal(await js(`document.querySelectorAll('.ws-chat [data-agent-brand]').length`), 0);
     await shot('history-without-opening');
     report.cases.push('An older pending history reply cannot replace newer multi-runtime provenance');
     await boot();
@@ -94,9 +100,11 @@ if (typeof electron === 'string') {
       usedHarnesses:['pi','qwen','dsh'],state:'completed',at:1000,count:3}],
       localCatalog:{workspace:'isolated-profile',revision:2,items:[{id:'history-mixed'}]}}}};void 0;`);
     await js('list.refreshConversationHistory()');
-    assert.deepEqual(await icons(), ['pi', 'qwen', 'dsh']);
+    assert.match(await historyLabel(), /，Pi、Qwen Code、DeepSeek Harness$/);
     assert.deepEqual(await js('openedChats'), []);
-    report.cases.push('A cold renderer shows the full authoritative runtime history before any conversation is opened');
+    await js(`ChatChrome.resume('离线产品帮助中心');ChatChrome.identify('history-mixed')`);
+    assert.deepEqual(await icons(), ['pi', 'qwen', 'dsh']);
+    report.cases.push('A cold renderer keeps the full runtime history on the row and displays all icons when the conversation opens');
   }
   async function goalCases() {
     const Module = require('node:module'), original = Module._extensions['.js'];

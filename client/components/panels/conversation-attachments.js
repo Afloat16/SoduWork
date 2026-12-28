@@ -20,6 +20,7 @@
   const thumbPending = new Map();
   const thumbBound = new WeakMap();
   let thumbQueue;
+  let thumbGeneration = 0;
   let dismissSentImage = null;
   const fileKinds = new WeakMap(); // Keep directory identity when a failed send restores the same File.
   // Only files created by this input controller carry prompt identity. An
@@ -202,11 +203,22 @@
     while (thumbCache.size > THUMB_CACHE_LIMIT) thumbCache.delete(thumbCache.keys().next().value);
   }
 
-  async function thumbnail(api, ref, token, key) {
+  function resetMessageImages() {
+    // Offscreen rows may never intersect again. Detach them now, even if the
+    // next conversation has no attachments and never calls hydrate.
+    thumbGeneration++;
+    thumbQueue?.reset();
+    thumbQueue = null;
+    thumbCache.clear();
+    thumbPending.clear();
+  }
+
+  async function thumbnail(api, ref, token, key, generation) {
     if (thumbCache.has(key)) return thumbCache.get(key);
     if (thumbPending.has(key)) return thumbPending.get(key);
-    const request = Promise.resolve().then(() => api.attachmentImage(ref, token, 'thumbnail'))
+    const request = Promise.resolve().then(() => generation === thumbGeneration && api.attachmentImage(ref, token, 'thumbnail'))
       .then((reply) => {
+        if (generation !== thumbGeneration) return '';
         const value = dataUrl(reply);
         if (value) rememberThumb(key, value);
         return value;
@@ -222,12 +234,13 @@
     const nodes = root.querySelectorAll('[data-catt-message-image]');
     if (!nodes.length) return;
     const queue = thumbQueue ||= global.ChatMedia?.createImageQueue?.();
+    const generation = thumbGeneration;
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     nodes.forEach(async (node) => {
       // Do not mutate offscreen markup: a structural repaint can then retain
       // the waiting DOM node and its observer instead of queuing it again.
       const token = node.getAttribute('data-catt-message-image');
-      const key = JSON.stringify([scope, ref, token]);
+      const key = JSON.stringify([generation, scope, ref, token]);
       const prior = thumbBound.get(node);
       if (prior === key) return;
       if (prior && node.dataset.cattThumbState === 'ready') {
@@ -237,9 +250,9 @@
         delete node.dataset.cattThumbState;
       }
       thumbBound.set(node, key);
-      const current = () => node.isConnected && thumbBound.get(node) === key && token === node.getAttribute('data-catt-message-image') &&
+      const current = () => generation === thumbGeneration && node.isConnected && thumbBound.get(node) === key && token === node.getAttribute('data-catt-message-image') &&
         scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
-      const read = async () => current() ? thumbnail(api, ref, token, key) : '';
+      const read = async () => current() ? thumbnail(api, ref, token, key, generation) : '';
       // Already decoded thumbnails should reappear on the same paint.
       const value = thumbCache.get(key) || await (queue ? queue.enqueue(node, read) : read());
       if (!current()) return;
@@ -337,7 +350,10 @@
   function closeMessagePreview() {
     dismissSentImage?.(false);
   }
-  global.addEventListener?.('soduwork-data-scope-changed', closeMessagePreview);
+  global.addEventListener?.('soduwork-data-scope-changed', () => {
+    closeMessagePreview();
+    resetMessageImages();
+  });
 
   async function copyImageFile(row, nativeCopy, preview) {
     if (!nativeCopy && (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || !global.ClipboardItem)) {
@@ -914,7 +930,7 @@
   }
 
   global.ConversationAttachments = {
-    create, size, messageHtml, hydrateMessageImages, openMessageImage, closeMessagePreview, openMessageFile, openTaskAttachment, taskAttachmentError, copyOutputImage, MAX_FILES, MAX_BYTES,
+    create, size, messageHtml, hydrateMessageImages, resetMessageImages, openMessageImage, closeMessagePreview, openMessageFile, openTaskAttachment, taskAttachmentError, copyOutputImage, MAX_FILES, MAX_BYTES,
     ANALYSIS_MAX_FILES, ANALYSIS_MAX_BYTES, sniffMime, fileIdentity, understandingHint,
     inputText: file => inputTexts.get(file),
   };

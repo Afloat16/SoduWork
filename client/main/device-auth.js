@@ -37,9 +37,12 @@ function _block(id) {
   _anonymous.set(_sessionSlot(id.hub, id.clientId), _pending(id));
   if (id.hub === _activeHub) _onAuthUnavailable();
 }
-function _setLoginState(app, id, signedOut, autoLogin, owner) {
+function _setLoginState(app, id, { signedOut, autoLogin, owner }) {
   const doc = _readDoc(app), row = doc.profiles[_slot(id.hub)];
   if (!row || row.clientId !== id.clientId) throw new Error(TEXT.changed);
+  // While signing in, disable passive restoration without treating a failed
+  // attempt as a sign-out. Only an explicit login can clear a real sign-out.
+  if (signedOut === undefined) signedOut = !!row.signedOut;
   let restoreAccount = row.autoLoginAccountId;
   if (!signedOut) {
     if (autoLogin === true) {
@@ -385,12 +388,14 @@ function _completeCredentialMigration(app, id) {
     try { backupSecret = _credentials.legacySecret(oldBackup); } catch (_) {}
   }
   if (backupSecret && backupSecret === id.secret) {
-    backup.profiles[key] = { ...oldBackup, cipher: _credentials.encrypt(id.secret).toString('base64'), storage: 'electron-safe-storage' };
+    backup.profiles[key] = { ...oldBackup, signedOut: true, cipher: _credentials.encrypt(id.secret).toString('base64'), storage: 'electron-safe-storage' };
     _writeDoc(app, backup, '.bak');
   }
   if (!id.pendingMigration) return;
   const cipher = _credentials.encrypt(id.secret).toString('base64');
-  doc.profiles[key] = { ...row, cipher, storage: 'electron-safe-storage' };
+  // Migrating makes this credential readable at startup. Keep it blocked
+  // until the confirmed owner and restart preference have been committed.
+  doc.profiles[key] = { ...row, signedOut: true, cipher, storage: 'electron-safe-storage' };
   doc.activeHub = id.hub;
   _writeDoc(app, doc);
 }
@@ -606,7 +611,7 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
         // account cannot sign another user in on this desktop.
         _invalidate(id);
         _block(id);
-        _setLoginState(app, id, true);
+        _setLoginState(app, id, { signedOut: true });
         return _pending(id);
       }
       safe.session = String(data.session);
@@ -698,9 +703,9 @@ async function login(app, raw = {}, action = 'legacy') {
   const ctl = new AbortController();
   let timer;
   try {
-    // Hub login can activate a device before the local preference is saved.
-    // Keep it manual across a crash or write failure during that transition.
-    if (typeof raw.autoLogin === 'boolean') _setLoginState(app, id, true);
+    // Keep restoration blocked until the Hub confirms the new owner. Legacy
+    // Linux credentials already block enrollment until migration succeeds.
+    if (!id.pendingMigration) _setLoginState(app, id, { autoLogin: false });
     // Enrollment may still report the previous account. Never expose that
     // intermediate session while an explicit account change is in flight.
     const enrolled = await _requestEnrollment(id, raw, app, generation, { cache: false });
@@ -731,7 +736,6 @@ async function login(app, raw = {}, action = 'legacy') {
     if (!_current(generation)) return _changed(id);
     if (!res.ok) return { ok: false, stored: true, hub: id.hub, clientId: id.clientId,
       ..._failure(data, res.status) };
-    _completeCredentialMigration(app, id);
     const expiresIn = Math.max(30, Number(data.expiresIn) || 0);
     const safe = {
       ok: true, stored: true, hub: id.hub, clientId: id.clientId,
@@ -740,7 +744,11 @@ async function login(app, raw = {}, action = 'legacy') {
       created: !!data.created, user: data.user || null, quota: data.quota || null,
     };
     if (!safe.session) return { ok: false, stored: true, error: TEXT.noSession };
-    if (_setLoginState(app, id, false, raw.autoLogin, safe.user?.id)) safe.firstDeviceLogin = true;
+    _completeCredentialMigration(app, id);
+    // The login form no longer sends checkbox values. Only a successful
+    // interactive login can replace a manual-only profile or a previous owner.
+    const autoLogin = raw.autoLogin ?? Boolean(safe.user?.id);
+    if (_setLoginState(app, id, { signedOut: false, autoLogin, owner: safe.user?.id })) safe.firstDeviceLogin = true;
     _sessions.set(_sessionSlot(id.hub, id.clientId), {
       token: safe.session, expiresAt: Date.now() + expiresIn * 1000,
       localOwner: _advanceOwner(app, _sessions.get(_sessionSlot(id.hub, id.clientId)), id, safe.session),
@@ -816,7 +824,7 @@ function clearSession(app, raw = {}, { matchSession = false } = {}) {
   if (matchSession && (!raw.expectedSession || raw.expectedSession !== _sessions.get(slot)?.token ||
       _authChanges.has(slot) || _logouts.has(slot))) return { ok: true, cleared: false };
   _invalidate(id);
-  if (matchSession) { _block(id); _setLoginState(app, id, true); }
+  if (matchSession) { _block(id); _setLoginState(app, id, { signedOut: true }); }
   return { ok: true, cleared: true, hub: id.hub, clientId: id.clientId };
 }
 
@@ -826,7 +834,7 @@ async function logout(app, raw = {}) {
   if (_logouts.has(_sessionSlot(id.hub, id.clientId))) return _transitionPending(id);
   const generation = _invalidate(id);
   _block(id);
-  _setLoginState(app, id, true);
+  _setLoginState(app, id, { signedOut: true });
   _authChanges.set(generation.slot, generation);
   // A Hub switch invalidates local results, but an in-flight logout can still
   // affect that device on its original Hub until the request settles.
@@ -974,7 +982,7 @@ function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable, co
         if (!owner && profile && !profile.signedOut && !profile.autoLoginAccountId) {
           // Pairing allows an explicit Retry here. It does not opt into restoring
           // an administrator-assigned account when the application restarts.
-          _setLoginState(app, id, false, false);
+          _setLoginState(app, id, { autoLogin: false });
           copyText(token);
           _pairingRetries.add(generation.slot);
           return;

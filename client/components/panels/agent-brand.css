@@ -1,4 +1,4 @@
-/* One visual identity contract for runtime picker, Agent management and AI team. */
+/* One visual identity contract for the runtime picker and Agent management. */
 .agent-brand {
   --agent-brand-size:36px;
   --agent-brand-accent: var(--line-2);

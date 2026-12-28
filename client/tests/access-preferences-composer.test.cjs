@@ -83,6 +83,23 @@ test('an accepted cloud first send consumes its selected skills before a subsequ
   assert.deepEqual(Array.from(calls[1].skills), []);
 });
 
+test('form creation captures the submitted permission with the selected model before analysis', async () => {
+  for (const mode of ['standard', 'readonly', 'full']) {
+    let options;
+    const f = fixture({ route: async entry => { options = entry; return { handled: true }; }, modelReady: async () => true });
+    await f.choose(mode);
+    await f.submitTask();
+    const prepared = await options.prepareSession();
+    assert.equal(prepared.adapterId, 'pi');
+    assert.equal(prepared.modelName, 'test-model');
+    assert.equal(prepared.accessMode, mode);
+    assert.equal(prepared.accessConsentId, undefined);
+    assert.equal(prepared.accessDraftId, undefined);
+    await f.choose(mode === 'standard' ? 'readonly' : 'standard');
+    assert.equal(await options.prepareSession(), false, 'a permission change while waiting invalidates preparation');
+  }
+});
+
 test('the device full default reaches a task conversation without manually reselecting full access', async () => {
   const f = fixture();
   f.publish({ mode: 'full', revision: 1 });

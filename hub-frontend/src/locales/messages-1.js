@@ -84,7 +84,6 @@ export default {
   "权限": "Permission",
   "部门": "Department",
   "组织": "Organization",
-  "团队": "Team",
   "来源": "Source",
   "名称": "Name",
   "标题": "Title",

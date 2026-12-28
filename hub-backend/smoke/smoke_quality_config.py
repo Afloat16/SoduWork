@@ -37,6 +37,7 @@ def chk(name, cond, extra=""):
 async def main():
     await init_db()
     async with SessionLocal() as s:
+        s.add(am.Plugin(id="pl-qc", key="quality-config", name="Quality checks", enabled=True))
         s.add(models.Client(id="c-qc", name="机"))
         s.add(models.Project(id="p-qc", name="项目", owner_user_id="u1"))
         # Deliberately omit a Hub project directory to exercise remote Runner deployment.

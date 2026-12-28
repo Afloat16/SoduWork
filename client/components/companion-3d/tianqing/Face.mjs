@@ -90,12 +90,13 @@ function eye(ctx, side, x, y, blink, smile, worry, boy, palette) {
   for (const [stop, color] of tones) {
     iris.addColorStop(stop, color)
   }
-  oval(ctx, palette.rim ?? '#12323b', ix, iy, 33, 42)
-  oval(ctx, iris, ix, iy, 31, 40)
-  oval(ctx, palette.pupil ?? '#03384799', ix, iy - 6, 13, 20)
-  oval(ctx, palette.glint ?? '#b2f8cf50', ix, iy + 26, 23, 12)
-  oval(ctx, '#e6ffff', ix - 7 * side, iy - 22, 8.8, 9.6)
-  oval(ctx, '#ffffffd9', ix + 15 * side, iy + 12, 3, 3)
+  oval(ctx, palette.rim ?? '#12323b', ix, iy, 34, 43)
+  oval(ctx, iris, ix, iy, 31, 41)
+  oval(ctx, palette.pupil ?? '#022636bb', ix, iy - 4, 16, 23)
+  // Keep the darker iris rim and a soft reflected arc at desktop size.
+  blush(ctx, ix, iy + 27, 27, 14, palette.glint ?? '#b2f8cfbe')
+  oval(ctx, '#ffffff', ix - 10 * side, iy - 20, 9.8, 10.4)
+  oval(ctx, '#ffffffee', ix + 16 * side, iy + 12, 4.3, 4.3)
   ctx.restore()
 
   ctx.fillStyle = '#341b1b'
@@ -136,7 +137,7 @@ function lips(ctx, mouth, smile, worry) {
   ctx.fillStyle = '#882f33'
   ctx.fill()
   ctx.strokeStyle = '#a14d37'
-  ctx.lineWidth = 2.8
+  ctx.lineWidth = 3.7
   ctx.stroke()
   if (mouth > 0.15) {
     ctx.save()
@@ -164,14 +165,19 @@ export function createFace(parent, boy = false, palette = {}) {
   surface(parent, new THREE.MeshStandardMaterial({
     map, roughness: 0.86, color: 0xb5b5b5, emissiveMap: map, emissive: 0xbdbdbd,
   }), compact ? 48 : 128, compact ? 32 : 78, sculpt)
-  const ear = new THREE.SphereGeometry(1, compact ? 12 : 24, compact ? 8 : 16)
-  const skin = new THREE.MeshStandardMaterial({ color: palette.ear ?? 0xffd4ba })
+  // Form the outer rim and warm recessed ear in one mesh per side.
+  const skin = new THREE.MeshStandardMaterial({ color: palette.ear ?? 0xffd4ba, vertexColors: true })
+  const cup = [[0, 3, .5], [.43, 7, .59], [.57, 15, .82], [.7, 21, 1],
+    [.88, 16, 1], [1, 2, .96], [.89, -13, .84], [.54, -24, .73], [0, -27, .69]]
   for (const side of [-1, 1]) {
-    const mesh = new THREE.Mesh(ear, skin)
-    mesh.position.set(side * 214, 108, 15)
-    mesh.scale.set(36, 48, 27)
+    const mesh = surface(parent, skin, compact ? 12 : 24, compact ? 8 : 16, (u, v) => {
+      const [radius, z, shade] = profile(cup, v)
+      const a = 2 * Math.PI * u
+      return [38 * radius * Math.cos(a), 469 - 48 * radius * Math.sin(a), z, shade]
+    })
+    mesh.position.set(side * 205, 112, 24)
+    mesh.rotation.y = side * .69
     mesh.rotation.z = -side * 0.37
-    parent.add(mesh)
   }
   let last = ''
   return ({ lookX, lookY, blink, mouth, smile, worry }) => {
@@ -184,7 +190,7 @@ export function createFace(parent, boy = false, palette = {}) {
     ctx.fillRect(-256, 0, 512, 512)
     blush(ctx, 0, 124, 330, 208, '#af574541')
     for (const side of [-1, 1]) {
-      blush(ctx, side * 129, 400, 72, 44, palette.cheek ?? '#ff69557c')
+      blush(ctx, side * 129, 397, 72, 40, palette.cheek ?? '#ff69555c')
       blush(ctx, side * 100, 307, 83, 39, '#c864503c')
       eye(ctx, side, x, y, blink, smile, worry, boy, palette)
     }

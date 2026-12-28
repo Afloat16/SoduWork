@@ -3,17 +3,18 @@
 import { CanvasTexture, Color, MathUtils, MeshStandardMaterial, SRGBColorSpace } from './vendor/three.module.min.mjs'
 import { joint, loft } from './tianqing/Body.mjs'
 import { profile, surface } from './tianqing/Surface.mjs'
+import { fringe, plush } from './plush-coat.mjs'
 
 const { abs, sin, cos, exp, max, PI, pow, sign } = Math
 const { smoothstep } = MathUtils
 
-// Height, half-width, front, back. Full, low cheek pouches overlap the
-// shoulders, leaving only a short cream bib at the opening of the collar.
+// Height, half-width, front, back. The crown rounds into two full, low
+// cheek pouches that overlap the shoulders throughout the head turn.
 const sections = [
-  [232,1,0,-1], [223,82,72,-78], [187,160,143,-137], [135,214,185,-182],
-  [68,250,214,-207], [14,282,229,-229], [-39,305,233,-239],
-  [-86,309,229,-235], [-131,292,216,-226], [-162,261,211,-210],
-  [-193,200,197,-191], [-212,130,180,-147], [-229,66,148,-93], [-238,1,76,75],
+  [232,1,0,-1], [224,85,73,-79], [191,169,144,-143], [140,229,190,-189],
+  [74,269,223,-224], [14,289,238,-235], [-42,307,243,-239],
+  [-85,309,235,-236], [-137,290,225,-222], [-171,252,212,-210],
+  [-199,194,193,-185], [-217,134,169,-152], [-232,71,120,-78], [-238,1,25,24],
 ]
 
 function sculpt(u, v) {
@@ -22,8 +23,8 @@ function sculpt(u, v) {
   const x = radius*sin(angle)
   const relief = (a,b,w,h) => exp(-(((abs(x)-a)/w)**2 + ((y-b)/h)**2))
   const turn = sign(c)*pow(abs(c),.86)
-  const muzzle = 42*relief(0,-65,93,67) + 27*relief(0,-185,147,73) + 11*relief(0,-51,25,23)
-  const cheeks = 16*relief(160,-69,82,62) - 7*relief(105,36,62,43)
+  const muzzle = 30*relief(0,-85,93,67) + 12*relief(0,-76,25,23)
+  const cheeks = 23*relief(163,-99,102,81) - 7*relief(105,-28,62,43)
   const z = (front+back+(front-back)*turn)/2 + smoothstep(c,0,.45)*(muzzle+cheeks)
   // Wrap into the uniform edge of the swatch before reaching the temples.
   // Interpolating directly from a cheek texel to the back stretches whiskers.
@@ -59,20 +60,20 @@ function stroke(ctx, path, color, width) {
 // Paint the ginger cap, cheek markings and fine guard hairs once. This
 // background is cached separately from the blinking/looking expression.
 function undercoat(ctx) {
-  ctx.fillStyle = '#e9a263'
+  ctx.fillStyle = '#eaa261'
   ctx.fillRect(-320,-320,640,640)
-  wash(ctx,0,-65,311,255,'#ffc689',.4)
-  wash(ctx,0,-189,99,130,'#a75322a0')
-  wash(ctx,0,187,321,127,'#fff6e9',.47)
-  wash(ctx,0,124,119,101,'#fff9ee',.49)
+  wash(ctx,0,-65,311,274,'#ffca88',.46)
+  wash(ctx,0,-195,118,116,'#cc6d276e')
+  wash(ctx,0,180,318,132,'#fff5e4',.68)
+  wash(ctx,0,129,101,87,'#fff9ee',.71)
   for (const s of [-1,1]) {
-    wash(ctx,s*138,117,164,103,'#fff4e3',.22)
-    wash(ctx,s*148,53,111,76,'#ed723cb9',.08)
-    wash(ctx,s*163,62,82,48,'#ff8974ac')
-    wash(ctx,s*108,-17,78,58,'#c271485e')
+    wash(ctx,s*166,145,162,90,'#fff4e3',.65)
+    wash(ctx,s*174,91,79,54,'#ff8278ba',.22)
+    wash(ctx,s*174,95,60,33,'#ff82789c')
+    wash(ctx,s*116,25,77,71,'#ad5d3347')
     wash(ctx,s*213,-49,74,178,'#ffda9d73')
   }
-  wash(ctx,0,68,79,58,'#ff9789b5')
+  wash(ctx,0,71,45,35,'#ff978988')
   let seed = 42
   const rand = () => ((seed=seed*16807%2147483647)-1)/2147483646
   for (let i=0;i<2100;i++) {
@@ -93,75 +94,76 @@ function undercoat(ctx) {
   for (const s of [-1,1]) {
     ctx.save()
     ctx.scale(s,1)
-    stroke(ctx,'M94 59 Q185 31 273 29 M105 71 Q204 59 280 72 M98 83 Q177 84 244 106','#fff9eebd',2.6)
+    stroke(ctx,'M191 99 Q237 78 281 79 M195 112 Q243 106 276 118','#fff9eec7',3)
+    stroke(ctx,'M153 96 l4 -8 M169 96 l4 -8','#ffe6d6bb',4)
     ctx.restore()
   }
   const crown = ctx.createLinearGradient(0,-231,0,-171)
-  crown.addColorStop(0,'#e9a263')
-  crown.addColorStop(1,'#e9a26300')
+  crown.addColorStop(0,'#eaa261')
+  crown.addColorStop(1,'#eaa26100')
   ctx.fillStyle=crown
   ctx.fillRect(-320,-320,640,149)
 }
 
-function eye(ctx, side, x, y, blink, smile) {
+function eye(ctx, side, x, y, blink, smile, work) {
   ctx.save()
   ctx.scale(side,1)
-  ctx.translate(106,-38)
-  ctx.scale(.91,.8)
+  ctx.translate(112,29)
   // Both corners of the upper lid gradually meet the lower arc. The iris
   // keeps its shape even when only a sliver of it is visible.
   const open = 1-blink
-  const inner = -12*open+7*blink, outer = -2*open+5*blink
-  const arch = 9+blink*(17-38*smile)-smile*6
-  const upper = () => ctx.bezierCurveTo(-26,arch,15,arch,47,outer)
+  const inner = 3*blink-8*open, outer = 2+4*work*open
+  const arch = (-52+work*28)*open+blink*(21-45*smile)
+  const upper = () => ctx.bezierCurveTo(-39,arch,38,arch,43,outer)
   if (open>.05) {
     ctx.beginPath()
     ctx.moveTo(-41,inner)
     upper()
-    ctx.bezierCurveTo(43,outer+60*open,-33,inner+74*open,-41,inner)
+    // Both curves converge on the same arc when the eye shuts. Stroke it
+    // before drawing the iris, since canvas restore does not restore paths.
+    const lower=arch*blink+open*59
+    ctx.bezierCurveTo(38,lower,-39,lower,-41,inner)
+    ctx.strokeStyle='#5c342d'
+    ctx.lineWidth=2.6
+    ctx.stroke()
     ctx.save()
     ctx.clip()
-    const white = ctx.createLinearGradient(0,-6,0,40)
+    const white = ctx.createLinearGradient(0,-34,0,43)
     white.addColorStop(0,'#ddc2b0')
     white.addColorStop(.48,'#fffdf4')
     ctx.fillStyle = white
-    ctx.fillRect(-58,-36,120,106)
-    const ix = -9+x*side, iy=10-y
-    const iris = ctx.createLinearGradient(0,iy-15,0,iy+34)
+    ctx.fillRect(-58,-55,120,120)
+    const ix = -3+x*side, iy=-y+6*work
+    const iris = ctx.createLinearGradient(0,iy-21,0,iy+41)
     iris.addColorStop(0,'#190e1b')
     iris.addColorStop(.62,'#2d1822')
-    iris.addColorStop(1,'#935232')
-    oval(ctx,'#34171d',ix,iy,29,31)
-    oval(ctx,iris,ix,iy,27,29)
-    oval(ctx,'#180f1b',ix,iy,18,22)
-    oval(ctx,'#ffffff',ix-10*side,iy+4.5,6.5,7)
-    oval(ctx,'#ffebcc',ix+10*side,iy+15,3,3)
+    iris.addColorStop(1,'#ab6332')
+    oval(ctx,'#34171d',ix,iy,41,43)
+    oval(ctx,iris,ix,iy,39,41)
+    oval(ctx,'#180f1b',ix,iy-4,29,31)
+    oval(ctx,'#ffffff',ix-13*side,iy-10+7*work,10.5,11)
+    oval(ctx,'#ffebcc',ix+12*side,iy+16,4.6,4.6)
     ctx.restore()
-    ctx.strokeStyle='#733420'
-    ctx.lineWidth=2.6
-    ctx.stroke()
   }
-  ctx.fillStyle = '#50221e'
+  ctx.strokeStyle = '#48242a'
+  ctx.lineWidth=6
   ctx.beginPath()
   ctx.moveTo(-41,inner)
   upper()
-  ctx.lineTo(58,outer-6)
-  ctx.bezierCurveTo(19,arch-10,-24,arch-9,-41,inner-6)
-  ctx.fill()
-  ctx.translate(0,-4*smile)
-  ctx.fillStyle='#9a4d27'
-  ctx.fill(new Path2D('M-48 -37 Q-49 -15 -22 -9 Q-58 -7 -48 -37'))
+  ctx.stroke()
+  ctx.translate(0,-4*smile+7*work)
+  stroke(ctx,'M-32 -65 Q-22 -71 5 -67','#b06435',7)
   ctx.restore()
 }
 
 function muzzle(ctx, smile, mouth) {
   ctx.save()
-  ctx.translate(0,52)
+  ctx.translate(0,76)
   wash(ctx,0,7,40,28,'#df736d80')
-  stroke(ctx,'M0 12 Q-2 27 0 42','#8c4740',3.8)
-  const w=36+smile*4, y=57-smile*22-mouth*16
-  const base=42+mouth*60
-  const lips = new Path2D('M-'+w+' '+y+' Q-10 '+(y-3)+' 0 40 Q10 '+(y-3)+' '+w+' '+y)
+  stroke(ctx,'M0 12 L0 27','#8c4740',4)
+  const w=32+smile*4, y=31-smile*10
+  const base=34+mouth*54
+  const lips = new Path2D('M-'+w+' '+y+' Q-16 40 0 26 Q16 40 '+w+' '+y)
   if (mouth>.08) {
     lips.bezierCurveTo(18,y,34,base,-1,base)
     lips.bezierCurveTo(-26,base,-16,y,-w,y)
@@ -173,20 +175,21 @@ function muzzle(ctx, smile, mouth) {
     ctx.restore()
   }
   ctx.strokeStyle='#743237'
-  ctx.lineWidth=4.6
+  ctx.lineWidth=5
   ctx.stroke(lips)
   const nose=ctx.createLinearGradient(0,-13,0,14)
   nose.addColorStop(0,'#ffada7')
   nose.addColorStop(.6,'#f08783')
   nose.addColorStop(1,'#c05250')
   ctx.fillStyle=nose
-  ctx.fill(new Path2D('M0 -10 C-42 -21 -32 3 0 16 C32 3 42 -21 0 -10'))
+  ctx.fill(new Path2D('M0 -10 C-37 -19 -28 4 0 16 C28 4 37 -19 0 -10'))
   oval(ctx,'#ffdfd6ce',-10,-5,6,2.5)
   ctx.restore()
 }
 
 function ear(head,s) {
-  const pivot=joint(head,171*s,176,34)
+  const pivot=joint(head,191*s,179,35)
+  pivot.scale.setScalar(1.09)
   const rows=[[-43,1,1],[-32,50,54],[-12,70,73],[12,73,75],[24,66,68],
     [29,59,61],[25,54,55],[16,53,54],[-3,39,40],[-9,1,1]]
   const n=head.userData.compact?15:33
@@ -227,7 +230,8 @@ export function makeHamsterHead(body) {
     const mat = new MeshStandardMaterial({
       map, emissiveMap: map, color: 0xbebebe, emissive: 0xb8b8b8, roughness: .92,
     })
-    const mesh = surface(head,mat,compact?64:136,compact?39:84,sculpt)
+    const mesh = surface(head,plush(mat,true),compact?64:136,compact?39:84,sculpt)
+    fringe(mesh,compact,16)
     mesh.name='hamster-cheeks'
     let last = ''
     return (t,x,y,blink,smile,talk,work,sleep) => {
@@ -236,11 +240,11 @@ export function makeHamsterHead(body) {
       }
       const mouth = max(work*max(0,-sin(t*1.3))**6*.86,smile*.62,talk)
       const ix=Math.round(x*10), iy=Math.round(y*6)
-      const key=[ix,iy,blink,smile,mouth].map(v=>Math.round(v*28)).join(',')
+      const key=[ix,iy,blink,smile,mouth,work].map(v=>Math.round(v*28)).join(',')
       if (last===key) return
       last=key
       ctx.drawImage(base.canvas,-320,-320,640,640)
-      for (const s of [-1,1]) eye(ctx,s,ix,iy,blink,smile)
+      for (const s of [-1,1]) eye(ctx,s,ix,iy,blink,smile,work)
       muzzle(ctx,smile,mouth)
       map.needsUpdate=true
     }

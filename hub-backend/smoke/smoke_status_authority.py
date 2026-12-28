@@ -104,11 +104,6 @@ async def main():
         except HTTPException as exc:
             invalid_create = exc.status_code == 400
         chk("② 创建任务不接受脏状态", invalid_create)
-        # Team updates require organization and assignee records, so test the shared status service here.
-        # set_team_task_status delegates to task_status.mark in team.py.
-        src = open("app/services/team.py", encoding="utf-8").read()
-        chk("② 团队面板代改状态走 task_status.mark（源码级）",
-            "task_status.mark" in src and "engine_managed" in src)
 
         # Release status ownership after the run ends.
         run = await s.get(am.WorkflowRun, "r-sa")

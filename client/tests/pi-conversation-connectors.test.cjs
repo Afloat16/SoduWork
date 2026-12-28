@@ -68,6 +68,7 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   t.mock.method(require('../main/pi-session/media-artifacts'), 'recover', async () => ({ files: [], errors: [] }));
   const checkpoint = require('../main/conversation/connector-checkpoint.cjs');
   const pendingView = () => checkpoint.project(session, session.snapshot()).pendingUi;
+  let directoryReads = 0;
   const resolveConnectors = connectors.resolver({ app, identity: identity(), identityOf: async () => identity(),
     allowed: true, bridgePath: () => '/fixture/mcp.mjs', platformGuidance: async () => '',
     fetchPolicy: async () => ({ ok: true, skills: [{ name: 'mcp-tools' }], enabled: ['mcp-tools'], revoked: [] }),
@@ -75,6 +76,7 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
       getHandle: () => session, publish() {} }),
     probe: async () => 'verified',
     catalog: async () => {
+      directoryReads++;
       if (holdDirectory) { directoryWaiting = true; return new Promise(() => {}); }
       if (unavailable) throw Error('Private provider diagnostic');
       return { conversationReads: 1, company: [], enabledCompany: [], personal: ['primary', 'secondary'].map(name => ({
@@ -96,7 +98,7 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   assert.equal(opened.ok, true, opened.reason);
   const session = opened.session; sessions.push(session);
   async function send(text, submissionId) {
-    const options = submissionId ? { interactiveConnectors: true, submissionId } : {};
+    const options = { interactiveConnectors: true, submissionId };
     const result = await session.submit(text, [], options).completion; assert.equal(result.ok, true, result.reason);
     await until(() => !session.inFlight()); assert.deepEqual(grantFiles(), []); return result;
   }
@@ -111,7 +113,11 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   assert.deepEqual(session.snapshot().messages.filter(row => row.role === 'user').map(row => row.text),
     ['Read the first fixture', 'Read #primary', 'Read #primary', 'Read #primary again']);
   unavailable = true;
+  const previousReads = directoryReads;
   await send('Normal conversation without external data');
+  assert.equal(directoryReads, previousReads);
+  await send('Read #primary', 'unavailable');
+  assert.ok(directoryReads > previousReads);
   assert.equal(toolCalls.length, 2); assert.equal(issued, 2);
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Private provider diagnostic/);
   unavailable = false;
@@ -148,7 +154,9 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   assert.equal((await cancelRead.completion).cancelled, true);
   assert.equal(toolCalls.length, 4);
   holdDirectory = true;
-  const before = requests.length, pending = session.submit('cancel before model', [], { clearPluginSelection: true });
+  const before = requests.length, pending = session.submit('Read #primary', [], {
+    clearPluginSelection: true, interactiveConnectors: true, submissionId: 'cancel-before-model',
+  });
   await until(() => directoryWaiting);
   assert.equal(session.inFlight(), true);
   const cancelledAt = Date.now(); session.cancel();

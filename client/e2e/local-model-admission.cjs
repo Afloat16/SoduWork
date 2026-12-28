@@ -131,8 +131,6 @@ app.whenReady().then(async () => {
             model: 'managed-admission', choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) }) + '\n\n');
           return res.end('data: [DONE]\n\n');
         }
-        if (route === '/api/v1/account-conversations/sync') return reply(res, { ok: true,
-          conversationId: 'directory-' + body.sourceSessionId, sourceRevision: body.sourceRevision });
         if (route === '/api/v1/usage/events') return reply(res, { ok: true });
         return reply(res, { ok: true, items: [], hasMore: false, cursor: 0 });
       } catch (error) { errors.push(error.message); reply(res, { error: 'Hub fixture assertion failed' }, 500); }
@@ -203,7 +201,7 @@ app.whenReady().then(async () => {
     .map(line => JSON.parse(line)).filter(row => row.type === 'custom' && row.customType === 'soduwork.model.selection');
   assert.equal(archivedSelections.at(-1)?.data?.name, localRef, 'The inherited default must be durably pinned to this conversation');
   assert.equal(quotaRequests, 0, 'ordinary local calls never query the Hub quota authorizer');
-  assert.deepEqual(await bridge.sync(), { ok: true, disabled: true });
+  assert.equal('sync' in bridge, false);
   assert.equal(hubRequests.some(row => row.route === '/api/v1/account-conversations/sync'), false);
   assert.equal(hubRequests.some(row => row.route.startsWith('/api/v1/ai-proxy/config')), false);
   mark('Signed-in production send reaches the local provider despite zero Hub allowance and keeps its directory local');
@@ -243,7 +241,7 @@ app.whenReady().then(async () => {
   const files = () => fs.readdirSync(outputDir).filter(name => /^image-.*\.png$/.test(name));
   assert.equal(files().length, 1);
   assert.deepEqual(fs.readFileSync(path.join(outputDir, files()[0])), bitmap);
-  await bridge.sync();
+  assert.equal(hubRequests.some(row => row.route === '/api/v1/account-conversations/sync'), false);
   mark('Production local image turn reaches only its provider, writes a local artifact and bypasses Hub quota');
 
   assert.equal((await invoke('pi-session-select-model', imageOpened.ref, localRef)).ok, true);
@@ -264,6 +262,8 @@ app.whenReady().then(async () => {
 
   const priorNames = fs.readdirSync(outputDir).sort(), indexFile = path.join(outputDir, '.soduwork-media-index.json');
   const priorIndex = fs.readFileSync(indexFile);
+  // The ordinary tool turn selected a chat model. Route the corrupt fixture to the image provider.
+  assert.equal((await invoke('pi-session-select-model', imageOpened.ref, imageChoice)).ok, true);
   const invalid = await invoke('pi-session-send', imageOpened.ref, 'Generate an incomplete image.', [], { submissionId: 'invalid-image-turn' });
   assert.equal(invalid.ok, true, invalid.reason);
   await until(() => js('admissionEvents.some(row=>row.kind==="error" && row.submissionId==="invalid-image-turn" && /图片文件无效/.test(row.reason))'), 'invalid image error');
@@ -322,6 +322,7 @@ app.whenReady().then(async () => {
   for (const value of [wireModel, 'private-image-wire', providerKey, providerUrl, localRef, imageRef])
     assert.equal(JSON.stringify(hubRequests).includes(value), false, 'Hub request leaked private model metadata');
   assert.deepEqual(errors, []);
+  assert.equal(hubRequests.some(row => row.route.startsWith('/api/v1/account-conversations/sync')), false);
   report.providerRequests = providerRequests.length; report.imageRequests = imageRequests; report.quotaRequests = quotaRequests;
   report.managedRequests = managedRequests; report.ok = true;
 }).catch(error => { report.error = String(error.stack || error); }).finally(async () => {

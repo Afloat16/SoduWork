@@ -44,7 +44,8 @@ test('Pi retries a torn final record from a fresh verified snapshot only', async
   f.write(2);
   const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
   const original = fs.readFileSync(f.file, 'utf8');
-  const read = () => readPiArchive(f.app, f.session, 'one', () => {});
+  const read = (guard = () => {}, options) =>
+    readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, options);
   const lookup = f.session.historyEntry;
   let calls = 0;
   t.mock.method(f.session, 'historyEntry', async (...args) => {
@@ -52,15 +53,135 @@ test('Pi retries a torn final record from a fresh verified snapshot only', async
     return lookup(...args);
   });
   fs.writeFileSync(f.file, original.slice(0, -5));
-  const complete = await read();
+  const complete = await read(undefined, { retryDelays: [1, 1, 1, 1] });
   assert.equal(calls, 2);
   assert.equal(complete.entries.at(-1).message.role, 'toolResult');
   fs.writeFileSync(f.file, original + '{"type":');
-  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
-  assert.equal(calls, 5);
+  await assert.rejects(() => read(undefined, { retryDelays: [1, 1, 1, 1] }),
+    { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(calls, 5, 'an unchanged torn tail stops after the stable-read limit');
   fs.writeFileSync(f.file, original + '{"type":\n{}\n');
-  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE' });
+  await assert.rejects(() => read(undefined, { retryDelays: [1, 1, 1, 1] }), { code: 'NATIVE_HISTORY_UNAVAILABLE' });
   assert.equal(calls, 6, 'Malformed interior records are never retried');
+});
+
+test('Pi aborts a torn-tail retry when the identity guard changes during backoff', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const original = fs.readFileSync(f.file, 'utf8');
+  fs.writeFileSync(f.file, original.slice(0, -5));
+  let lookups = 0, guards = 0;
+  const lookup = f.session.historyEntry;
+  t.mock.method(f.session, 'historyEntry', async (...args) => {
+    lookups++;
+    return lookup(...args);
+  });
+  const guard = () => {
+    guards++;
+    if (guards === 3) throw Object.assign(Error('identity changed'), { code: 'NATIVE_HISTORY_CHANGED' });
+  };
+  await assert.rejects(
+    readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, { retryDelays: [1, 1, 1] }),
+    { code: 'NATIVE_HISTORY_CHANGED' });
+  assert.equal(lookups, 1, 'the archive is not reread after authorization changes');
+  assert.equal(guards, 3, 'the guard runs again after the retry delay');
+});
+
+test('Pi stops retrying an unchanged torn tail after the stable-read limit', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":');
+  let lookups = 0;
+  const lookup = f.session.historyEntry;
+  t.mock.method(f.session, 'historyEntry', async (...args) => {
+    lookups++;
+    return lookup(...args);
+  });
+  await assert.rejects(
+    readPiArchive(f.app, f.session, 'one', () => {}, undefined, undefined, { retryDelays: [1, 1, 1, 1] }),
+    { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(lookups, 3, 'unchanged torn tails do not consume the full retry budget');
+});
+
+test('Pi rechecks a stable-looking tail if the writer finished after the third read', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const original = fs.readFileSync(f.file);
+  fs.truncateSync(f.file, original.length - 5);
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  let completed = false;
+  const guard = entry => {
+    if (!entry && !completed && lookup.mock.callCount() === 3) {
+      fs.appendFileSync(f.file, original.subarray(-5));
+      completed = true;
+    }
+  };
+  const result = await readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, { retryDelays: [0, 0, 0, 0] });
+  assert.equal(lookup.mock.callCount(), 4);
+  assert.equal(result.entries.at(-1).message.role, 'toolResult');
+  assert.deepEqual(fs.readFileSync(f.file), original);
+});
+
+test('a Pi tail removed during validation is resolved by a fresh authorized lookup', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":');
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  const guard = entry => { if (!entry && fs.existsSync(f.file)) fs.unlinkSync(f.file); };
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', guard, undefined, undefined,
+    { retryDelays: [0, 0] }), { code: 'NATIVE_HISTORY_MISSING' });
+  assert.equal(lookup.mock.callCount(), 2);
+});
+
+test('Pi bounds retries even when every snapshot changes and extra delays are supplied', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":"');
+  const lookup = f.session.historyEntry;
+  const attempts = t.mock.method(f.session, 'historyEntry', (...args) => {
+    fs.appendFileSync(f.file, 'a');
+    return lookup(...args);
+  });
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', () => {}, undefined, undefined,
+    { retryDelays: Array(10).fill(0) }), { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(attempts.mock.callCount(), 5);
+});
+
+test('valid Pi records can finish mid-string, escape, keyword, number or nested value', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const prefix = fs.readFileSync(f.file, 'utf8');
+  const record = '{"type":"custom","data":["中文","\\u4e2d",true,null,1e+2,{}]}';
+  for (const part of ['中', '\\u4e', 'tru', 'nu', '1e+', '{}']) {
+    const offset = record.indexOf(part) + part.length;
+    fs.writeFileSync(f.file, prefix + record.slice(0, offset));
+    let appended = false;
+    const guard = entry => {
+      if (!entry && !appended) {
+        fs.appendFileSync(f.file, record.slice(offset));
+        appended = true;
+      }
+    };
+    const archive = await readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, { retryDelays: [0] });
+    assert.deepEqual(archive.entries.at(-1), JSON.parse(record), part);
+  }
+});
+
+test('a malformed final Pi record offers recovery without retrying a syntax error', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":}');
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', () => {}, undefined, undefined,
+    { retryDelays: [0, 0, 0] }), { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(lookup.mock.callCount(), 1);
 });
 
 test('a torn Pi archive without a backup offers a separate device chat without replaying a prefix', async t => {
@@ -810,6 +931,35 @@ test('a visible preview receives a late native tool receipt without reopening th
   const fresh = await arrived.promise;
   assert.equal(fresh.tools.at(-1).state, 'done');
   assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
+});
+test('an ordinary Pi preview loads a recorded image on demand and refuses stale detail requests', async t => {
+  const f = fixture(t);
+  f.write(4);
+  const data = Buffer.alloc(8192, 77).toString('base64');
+  const journal = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  journal.at(-1).message.content.push({ type: 'image', mimeType: 'image/png', data });
+  fs.writeFileSync(f.file, journal.map(event => JSON.stringify(event)).join('\n') + '\n');
+  await f.history.register([f.row]);
+  await f.history.backfill(f.row.id);
+  const row = f.store.get(f.row.id);
+  const saved = f.store.deviceHistory(row.id);
+  assert.equal(saved.snapshot.tools[0].readImages[0].data, data);
+  assert.equal(f.store.saveConversationTranscript(row.id, saved.snapshot.messages, {
+    expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',
+  }).ok, true);
+  const view = await f.history.open(row.id, { historyPreview: true });
+  try {
+    const [tool] = view.snapshot().tools;
+    assert.equal(tool.readImages, undefined);
+    assert.equal(tool.readImageCount, 1);
+    assert.equal((await view.toolDetail(tool.id)).readImages[0].data, data);
+    await view.loadHistory({ messageLimit: 200 });
+    assert.equal(view.snapshot().tools[0].readImages, undefined);
+    assert.equal((await view.toolDetail(tool.id)).readImages[0].data, data);
+    assert.equal(f.store.deviceHistory(row.id).snapshot.tools[0].readImages[0].data, data);
+    f.store.lifecycle(row.id, 'delete');
+    await assert.rejects(view.toolDetail(tool.id));
+  } finally { await view.close(); }
 });
 test('a materialized 10000-message native chat opens and pages by turn position', async t => {
   const f = fixture(t); f.write(10000);

@@ -1,7 +1,5 @@
 .mail-settings {
   width: 100%;
-  max-width: 1240px;
-  margin-inline: auto;
   color: var(--ink);
 }
 .mail-section-head, .mail-card-heading, .mail-card-actions, .mail-history-head {
@@ -33,6 +31,7 @@
 #mail-reauth .modal-confirm-copy { margin: 0 0 14px; }
 #mail-reauth .mail-error { margin: 10px 0 0; }
 .mail-card-heading { margin-bottom: 14px; }
+.mail-legal .mail-card-heading p { margin-bottom: 0; }
 .mail-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .mail-card .btn { min-width: 0; max-width: 100%; white-space: normal; }
 .mail-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
@@ -58,10 +57,25 @@
   font-size: 13px;
 }
 .mail-history-head { padding-top: 16px; border-top: 1px solid var(--line); margin-top: 20px; }
-.mail-history { max-height: 300px; overflow: auto; }
-.mail-history article { padding: 11px 0; }
+.mail-history {
+  max-height: 300px;
+  overflow: auto;
+  padding: 0 8px 0 2px;
+  scrollbar-gutter: stable;
+}
+.mail-history article {
+  padding: 12px 8px;
+  border-radius: 9px;
+}
 .mail-history article + article { border-top: 1px solid var(--line); }
-.mail-history article > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13px; }
+.mail-history article > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 20px;
+  padding-inline: 1px;
+  font-size: 13px;
+}
 .mail-history article b { font-weight: 500; }
 .mail-history article span, .mail-history article small { font-size: 13px; color: var(--ink-3); }
 .mail-history article small { display: block; margin-top: 5px; }

@@ -2,13 +2,17 @@ name: Source checks
 
 on:
   push:
-    tags-ignore: ['**']
+    branches: ['release/**', 'release[0-9]*']
   pull_request:
   merge_group:
   workflow_dispatch:
   workflow_call:
     inputs:
       reuse_source:
+        type: boolean
+        default: false
+      package_checks:
+        description: Check the desktop acceptance scripts before waiting for full CI
         type: boolean
         default: false
       source_commit:
@@ -26,6 +30,7 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 65
     permissions:
       contents: read
       pull-requests: read
@@ -37,6 +42,23 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Check out the selected installer source when it differs from the workflow
+        if: inputs.package_checks && inputs.source_commit != '' && inputs.source_commit != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_commit }}
+          path: package-source
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: inputs.package_checks || github.event_name == 'push'
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check installer inputs and acceptance scripts before full source checks
+        if: inputs.package_checks || github.event_name == 'push'
+        env:
+          SOURCE: ${{ inputs.source_commit != '' && inputs.source_commit != github.sha && 'package-source' || '.' }}
+        run: python3 tools/github/check_plan.py --package "$SOURCE"
       - name: Check new desktop theme styles
         if: github.event_name == 'pull_request'
         run: node client/scripts/check-theme.cjs --base HEAD^1
@@ -226,7 +248,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2022]
-        suite: [e2e, '1/2', '2/2']
+        suite: [e2e, conversation, '1/2', '2/2']
         include:
           - {os: macos-26, suite: e2e}
     runs-on: ${{ matrix.os }}
@@ -302,14 +324,31 @@ jobs:
         working-directory: client
         timeout-minutes: 20
         run: node e2e/installer-uninstall.cjs --standalone
+      - name: Verify reopening results across runtimes
+        if: matrix.suite == 'e2e' || matrix.suite == 'conversation'
+        shell: bash
+        working-directory: client
+        env:
+          SUITE: ${{ matrix.suite }}
+          # An older installer source may ignore --shard and run the entire catalog twice.
+          SPLIT: ${{ runner.os != 'macOS' && (!inputs.source_commit || inputs.source_commit == github.sha) }}
+        run: |
+          launcher=()
+          if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
+          case "$SPLIT/$SUITE" in
+            false/e2e) "${launcher[@]}" node e2e/output-reopen.cjs ;;
+            false/conversation) ;; # The e2e job covers every runtime.
+            true/e2e) "${launcher[@]}" node e2e/output-reopen.cjs --shard=2/2 ;;
+            true/conversation) "${launcher[@]}" node e2e/output-reopen.cjs --shard=1/2 ;;
+            *) exit 1 ;;
+          esac
       - name: Verify conversation switching, active-turn steering and delivery previews
-        if: matrix.suite == 'e2e'
+        if: matrix.suite == 'conversation' || runner.os == 'macOS'
         shell: bash
         working-directory: client
         run: |
           launcher=()
           if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
-          "${launcher[@]}" node e2e/output-reopen.cjs
           "${launcher[@]}" node e2e/agent-install-conversation.cjs
           "${launcher[@]}" node e2e/chat-generated-files-lifecycle.cjs --scenario media-declarations
           "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
@@ -318,12 +357,12 @@ jobs:
           "${launcher[@]}" node e2e/home-compose-single-model.cjs "$GITHUB_WORKSPACE/outputs/home-compose-single-model"
           "${launcher[@]}" node e2e/queue-send-now.cjs
       - run: xvfb-run -a npm test
-        if: runner.os == 'Linux' && matrix.suite != 'e2e'
+        if: runner.os == 'Linux' && (matrix.suite == '1/2' || matrix.suite == '2/2')
         env:
           SODUWORK_TEST_SHARD: ${{ matrix.suite }}
         working-directory: client
       - run: npm test
-        if: runner.os == 'Windows' && matrix.suite != 'e2e'
+        if: runner.os == 'Windows' && (matrix.suite == '1/2' || matrix.suite == '2/2')
         env:
           SODUWORK_TEST_SHARD: ${{ matrix.suite }}
         working-directory: client
@@ -382,7 +421,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: runner-tls-${{ matrix.os }}
+          name: runner-tls-${{ matrix.os }}-${{ github.run_attempt }}
           path: runner-tls-evidence/*.json
           if-no-files-found: warn
           retention-days: 14
@@ -391,7 +430,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     needs: plan
     if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
@@ -427,7 +466,7 @@ jobs:
         if: matrix.shard == 1 && github.event_name == 'pull_request'
         run: python -m scripts.check_changed_types HEAD^1
         working-directory: hub-backend
-      - run: python quality_gate.py --profile release --scope backend --shard-index ${{ matrix.shard }} --shard-count 2
+      - run: python quality_gate.py --profile release --scope backend --shard-index ${{ matrix.shard }} --shard-count 3
         working-directory: hub-backend
       - name: Verify every Runner dialogue profile through real fixture subprocesses
         if: matrix.shard == 1

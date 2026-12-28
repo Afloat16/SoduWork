@@ -15,52 +15,6 @@ function runScript(file, context) {
   return (code) => vm.runInContext(code, context);
 }
 
-test('AI desk shares one request and performs only one trailing refresh', async () => {
-  const listeners = new Map();
-  const classes = new Set(['show']);
-  const panel = { classList: { contains: (name) => classes.has(name) } };
-  const body = { dataset: {}, innerHTML: '', isConnected: true };
-  const context = {
-    console,
-    document: {
-      visibilityState: 'visible',
-      getElementById: (id) => id === 'aiDeskPanel' ? panel : (id === 'dkBody' ? body : null),
-      addEventListener: (name, fn) => listeners.set('document:' + name, fn),
-    },
-    localStorage: { getItem: () => null, setItem() {} },
-    SoduWorkAPI: { aiDesks: async () => ({ desks: [] }) },
-    addEventListener: (name, fn) => listeners.set(name, fn),
-    removeEventListener() {},
-    setTimeout, clearTimeout, setInterval, clearInterval,
-    __calls: 0, __active: 0, __maxActive: 0, __resolvers: [], __focuses: [],
-  };
-  const run = runScript(path.join(__dirname, '../components/panels/panels-desk.js'), context);
-  run(`_fetchDesks = async (_body, focus) => {
-    __calls += 1; __active += 1; __maxActive = Math.max(__maxActive, __active);
-    __focuses.push(focus);
-    return new Promise((resolve) => __resolvers.push(() => {
-      __active -= 1; resolve({ desks: [] });
-    }));
-  }`);
-
-  const first = run('_loadDesks("task-first")');
-  const joined = run('_loadDesks("task-latest")');
-  assert.equal(context.__calls, 1);
-  assert.equal(context.__maxActive, 1);
-
-  context.__resolvers.shift()();
-  await Promise.all([first, joined]);
-  await sleep(210);
-
-  assert.equal(context.__calls, 2);
-  assert.equal(context.__maxActive, 1);
-  assert.deepEqual(context.__focuses, ['task-first', 'task-latest']);
-  context.__resolvers.shift()();
-  await sleep(10);
-  classes.delete('show');
-  run('closeAIDesk()');
-});
-
 test('task trace merges event bursts and never overlaps forced refreshes', async () => {
   const windowListeners = new Map();
   const documentListeners = new Map();

@@ -18,7 +18,7 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
   const hint = { textContent: '正在载入…' };
   const retry = Object.assign(new EventTarget(), { hidden: true, textContent: '' });
   const elements = { deskBlank: blank, deskBlankHint: hint, deskBlankRetry: retry };
-  let deadline, start, detailDrawer, reloads = 0, ready = 0;
+  let deadline, start, detailDrawer, reloads = 0, ready = 0, opened = 0;
   const scope = {
     __deskPanel: 'workspace', __deskArgs: { view, taskId }, navigator: { language: 'zh-CN' },
     addEventListener: events.addEventListener.bind(events),
@@ -36,7 +36,7 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
       setTasks() {}, setConnected() {}, setActive() {},
     },
     WorkspaceNavigation: { open: navigate },
-    soduWorkAPI: { deskContentReady() { ready++; } },
+    soduWorkAPI: { deskContentReady() { ready++; }, workspacePageOpened() { opened++; } },
     console: { error() {}, warn() {} },
   };
   scope.window = scope;
@@ -44,7 +44,8 @@ function fixture({ failMount = false, failOpen = false, view = 'create', taskId,
   const recovery = html.match(/<script id="deskStartupRecovery">([\s\S]*?)<\/script>/)?.[1];
   if (recovery) vm.runInContext(recovery, scope);
   vm.runInContext(boot, scope);
-  return { start, blank, hint, retry, classes, deadline, host: scope.WorkspaceHost, ready: () => ready, reloads: () => reloads };
+  return { start, blank, hint, retry, classes, deadline, host: scope.WorkspaceHost,
+    ready: () => ready, opened: () => opened, reloads: () => reloads };
 }
 
 test('a workspace mount failure exposes a reload action after the startup timeout', () => {
@@ -64,6 +65,7 @@ test('a workspace mount failure exposes a reload action after the startup timeou
 test('an initial page error shows reload without waiting for the timeout', () => {
   const f = fixture({ failOpen: true });
   f.start();
+  assert.equal(f.opened(), 0);
   assert.equal(f.retry.hidden, false);
   assert.match(f.hint.textContent, /工作区尚未打开/);
 });
@@ -111,12 +113,14 @@ test('a pending restore is not treated as a mounted page or retried at boot', as
   await new Promise(setImmediate);
   assert.equal(attempts, 1);
   assert.equal(f.ready(), 1, 'the sidebar may receive clicks before navigation settles');
+  assert.equal(f.opened(), 0);
   assert.notEqual(f.blank.style.display, 'none');
   f.deadline.callback();
   assert.equal(f.retry.hidden, false);
   finish();
   await new Promise(setImmediate);
   assert.equal(f.ready(), 1);
+  assert.equal(f.opened(), 1);
   assert.equal(f.blank.style.display, 'none');
 });
 

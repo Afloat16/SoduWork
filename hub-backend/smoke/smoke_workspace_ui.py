@@ -63,8 +63,6 @@ desk_panel = text("components/panels/panels-desk.js")
 requirements_board = text("components/requirements/requirements-board.js")
 add_panel = text("components/panels/panels-add.js")
 compose_panel = text("components/panels/panels-compose.js") + text("components/panels/compose-surface.js")
-office_js = text("components/panels/panels-aidesk-office.js")
-office_css = text("components/panels/panels-aidesk-office.css")
 
 chk("workspace 在主进程窗口规格登记", "workspace: role('workspace'" in specs)
 chk("workspace 在 desk 标题和资源登记",
@@ -77,7 +75,8 @@ chk("workspace 在窗口压平样式登记", 'data-desk-panel="workspace"' in wi
 chk("workspace 在渲染启动器登记", "OPENERS.workspace" in boot and "WorkspaceHost" in boot)
 chk("常规业务统一路由到正式工作区",
     "{ panel: 'workspace', view: panel }" in bridge
-    and "panel === 'console' || panel === 'multi'" in bridge)
+    and "panel === 'console' || panel === 'add'" in bridge
+    and "panel === 'multi'" not in bridge and "console-multi." not in desk)
 
 paint = dock[dock.index("function paintDock()"):dock.index("function placeDock(dock)")]
 actions = [x.split('"')[0] for x in paint.split('data-act="')[1:]]
@@ -102,26 +101,24 @@ chk("主工作区使用换肤令牌而非固定暗色侧栏",
     and "background:var(--ws-side)" in shell_css[shell_css.index(".ws-side{"):shell_css.index(".ws-side-scroll{")])
 chk("工作区导航具备任务和 AI 能力入口，审批不另开旧页面",
     all(key in shell_js for key in (
-        "aidesk", "history", "add", "skills", "models", "agents"))
+        "history", "add", "skills", "models", "agents"))
     and not (CLIENT / "components/panels/panels-approvals.js").exists())
 nav_css = shell_css[shell_css.index(".ws-nav{"):shell_css.index(".ws-recent{")]
 navigation_groups = [
     shell_file.split(f"const {name} = [", 1)[1].split("\n  ];", 1)[0]
-    for name in ("HOME_GROUPS", "SETTINGS_GROUPS", "RAIL_ITEMS", "RAIL_MORE_ITEMS")
+    for name in ("HOME_GROUPS", "SETTINGS_GROUPS", "RAIL_ITEMS")
 ]
 home_groups, settings_groups = navigation_groups[:2]
 chk("左侧菜单使用高频优先的信息架构与克制字重",
-    all(label in shell_js for label in ("新任务", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
+    all(label in shell_js for label in ("新任务", "自动化", "插件", "通知", "需求池"))
     and "['', ['schedules', 'skills', 'library', 'notices']]" in home_groups
     and 'wsSideScroll' in shell_js and 'ws-new-chat' in shell_js
     and "['协作', ['history'], 'collaboration']" in home_groups
     and "font-weight:700" not in nav_css and ".ws-nav-item.active" in nav_css
     and "font-size:var(--ui-font-14-5, 14.5px)" in nav_css and "font-weight:420" in nav_css
     and "width:15px;height:15px" in nav_css)
-chk("AI 团队暂时隐藏菜单并保留已有页面注册",
-    all("'aidesk'" not in group for group in navigation_groups)
-    and "aidesk: 'aiDeskPanel'" in boot
-    and "aidesk:    role('workspace'" in specs)
+chk("工作区不再注册已退役的页面",
+    all(key not in boot and key not in specs for key in ("aidesk:", "team:", "reports:")))
 chk("客户端统一使用 Codex 式可变字体与开源中文字体，且不再回退微软雅黑",
     '"Segoe UI Variable Text"' in theme_css and '"Noto Sans SC"' in theme_css
     and "Microsoft YaHei" not in theme_css
@@ -171,7 +168,7 @@ chk("首屏装好后才显示工作窗口",
     "deskContentReady" in preload and "desk-content-ready" in main
     and "_deskContentReady" in main and "contentReady();" in boot)
 chk("工作区面板首帧即铺满且不挂旧拖动抓手",
-    "#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager" in shell_css
+    "#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager" in shell_css
     and "#apPanel" not in shell_css
     and "--window-main:1" in shell_css
     and "global.__deskPanel === 'workspace'" in drag)
@@ -184,12 +181,10 @@ chk("新版能力中心在独立窗口与正式工作区共用同一宿主",
     and "#skPanel,#capPanel" in shell_css
     and "root.id = 'capPanel'" in capabilities
     and "openSkillPanel = openCapabilityPanel" in capabilities)
-chk("团队切到定时任务会先收起旧页面",
-    "team: 'closeTeamPanel'" in boot and "inbox: 'closeTeamPanel'" in boot)
 chk("皮肤页使用紧凑自适应预览且不保留自绘关闭键",
     "minmax(300px,1fr)" in skin_css and "height:96px" in skin_css
     and ".sm-close" in shell_css)
-chk("所有一级页面共享 AI 办公区标题栏规范",
+chk("所有一级页面共享工作区标题栏规范",
     "min-height:68px!important" in shell_css
     and "set-page-head" in desk and "add-page-head" in desk
     and 'class="hb-head ws-page-head"' in requirements_board
@@ -208,11 +203,10 @@ chk("工作区会话列表先于外壳加载，导航样式由原样式入口导
     and shell_style.startswith("@import url('./workspace-navigation.css');"))
 chk("宠物交互与桌面竖条职责拆分",
     "function paintDock()" not in pet_ui and "function paintDock()" in dock)
-chk("AI 工作台优先展示真实插件节点和失败原因",
+chk("需求详情展示真实插件节点和失败原因",
     "TaskExecutionJourney?.mount" in requirement_detail
     and not (CLIENT / "components/panels/desk-task-view.js").exists()
-    and "stage.error" in task_trace and "node.state" in task_trace
-    and "flow.error || t.lastAction" in office_js)
+    and "stage.error" in task_trace and "node.state" in task_trace)
 chk("新建页先支持自然对话，不强迫用户创建任务",
     "想让 SoduWork 做什么？" in compose_panel and "直接对话" in compose_panel
     and "if (intent.mode === 'task')" in compose_panel
@@ -234,18 +228,6 @@ chk("task form defaults both dates to today and loads execution choices together
 chk("split task form module is loaded by both renderer entries",
     "components/panels/panels-add.js" in desk
     and "components/panels/panels-add.js" in overlay)
-chk("AI 办公区只投影真实任务、执行者、进度与关口",
-    "_dkOfficeTaskHtml(t)" in office_js and "data-office-enter-task" in office_js
-    and "flow.waitingOn" in office_js and "AgentBrand.html" in office_js
-    and "t.lastAction" in office_js and "aio-deliveries" in office_js
-    and "animation:aioPulse" in office_css
-    and ".aio-agent.is-live .aio-agent-state" in office_css)
-chk("AI 办公区空闲 Agent 不伪造忙碌动画且不回归桌椅场景",
-    ".aio-agent-state" in office_css
-    and ".aio-agent.is-live .aio-agent-state" in office_css
-    and ".aio-agent .aio-agent-state" not in office_css
-    and all(name not in office_js + office_css for name in (
-        "aio-seat", "aio-meeting-table", "aio-room-zone", "aio-collab-room")))
 chk("待确认列表清除加载态、展示空态且丢弃过期响应",
     "listApprovals('pending')" in approval_inbox and "if (seq !== revision) return" in approval_inbox
     and "body.innerHTML = items.length" in approval_inbox
@@ -297,7 +279,7 @@ chk("模型多窗口同步不会覆盖尚未保存的输入",
     and "typeof _mdKeyEdits !== 'undefined'" in bridge
     and "if (dirty) return" in bridge)
 chk("宽屏页面按任务类型使用有上限的内容宽度",
-    "max-width:1760px" in shell_css and "max-width:1840px" in shell_css
+    "#inboxPanel .tp-body>*" in shell_css and "max-width:1840px" in shell_css
     and "max-width:1680px" in shell_css and "max-width:1480px" in shell_css
     and "--ws-page-gutter" in shell_css)
 

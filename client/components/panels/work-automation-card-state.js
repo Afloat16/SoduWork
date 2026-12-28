@@ -114,9 +114,8 @@
                   (row.localOnly !== true && !name.startsWith('local:')) ||
                   !/^local:model-[a-f0-9]{32}$/.test(name) || seen.has(name)) continue;
               seen.add(name);
-              const label = String(row.label || row.modelName || name).trim();
-              const provider = String(row.providerName || '').trim();
-              localModelOptions.push({ name, label: [label, provider, '本机'].filter(Boolean).join(' · '), localOnly: true });
+              const label = String(row.label || '').trim() || String(row.modelName || '').trim() || name;
+              localModelOptions.push({ name, label, localOnly: true });
             }
           } catch (error) {
             // A scope change means the whole snapshot belongs to another
@@ -182,10 +181,10 @@
       modelPick: agent.modelPick !== false, nativeModelPick: agent.nativeModelPick === true, modelOptions: agent.modelOptions || [] })),
       repos, reason: String(agents?.reason || ''), modelOptions: [], defaultModel: '' };
   }
-  function savedHtml(value, agent, method, esc) {
+  function savedHtml(value, agent, method, esc, { historyOnly = false } = {}) {
     const requirementDraft = Boolean(value.sourceRequirement?.id);
     const otherDevice = value.isOriginDevice === false;
-    const canEdit = !otherDevice && value.isOriginDevice !== null;
+    const canEdit = !historyOnly && !otherDevice && value.isOriginDevice !== null;
     const tx = text => global.SoduWorkI18n?.translateText?.(text) || text;
     const when = String(value.atHour).padStart(2, '0') + ':' + String(value.atMinute).padStart(2, '0');
     const selectedWeekdays = Array.isArray(value.weekdays) && value.weekdays.length ? value.weekdays : [value.weekday];
@@ -201,14 +200,20 @@
       (value.monthDayPolicy === 'last_day' ? ' · ' + tx('缺少日期时使用当月最后一天') : '') + ' · ' + when + range;
     else if (value.every === 'weekly') rhythm = selectedWeekdays.map(day =>
       tx(weekdayLabels[Math.max(0, Number(day) - 1)])).join(', ') + ' ' + when + range;
+    // A partial history projection need not contain a full schedule or agent.
+    if (historyOnly && !['once', 'custom'].includes(value.every) &&
+        (!value.every || value.atMinute == null || (value.every !== 'hourly' && value.atHour == null) ||
+         (value.every === 'weekly' && !selectedWeekdays.every(day => day >= 1 && day <= 7)) ||
+         (value.every === 'monthly' && !monthDays.length))) rhythm = '';
+    const assignee = agent?.name || value.assigneeId;
     return '<div class="waz-saved"><span class="waz-saved-mark">✓</span><p>' + esc(tx(requirementDraft ? '自动化草稿已保存' : value.enabled === false ? '自动化已停用' : '自动化已创建')) + '</p><h3 data-user-content>' + esc(value.title) + '</h3>' +
-      '<div><span>' + esc(rhythm) + '</span><span>' + esc(agent?.name || value.assigneeId) + '</span>' +
+      '<div>' + (rhythm ? '<span>' + esc(rhythm) + '</span>' : '') + (assignee ? '<span>' + esc(assignee) + '</span>' : '') +
       (method ? '<span>' + esc(method.name) + ' · v' + esc(method.version || '') + '</span>' : '') +
       '</div><small>' + esc(value.timeZone || '') + '</small>' + (requirementDraft ? '<small data-user-content>' + esc(tx('来源需求')) + '：' + esc(value.sourceRequirement.title || '') +
         ' · v' + esc(value.sourceRequirement.requirementVersion) + '</small>' : '') +
       '<small>' + esc(tx(otherDevice ? '在其他设备执行' : requirementDraft ? '尚未启用，原需求保持不变。可在自动化管理中启用。' : value.enabled === false ? '已停止后续自动触发，可在自动化管理中重新启用。' :
         '以后每次运行都会生成可追踪的任务，并保留结果、异常与重试记录。')) + '</small>' +
-      (value.id ? '<div class="waz-saved-actions">' + (canEdit ? '<button type="button" class="waz-button" data-waz-edit>' + esc(tx('修改自动化')) + '</button>' : '') +
+      (!historyOnly && value.id ? '<div class="waz-saved-actions">' + (canEdit ? '<button type="button" class="waz-button" data-waz-edit>' + esc(tx('修改自动化')) + '</button>' : '') +
         (value.enabled !== false ? '<button type="button" class="waz-button" data-waz-pause>' + esc(tx('停用自动化')) + '</button>' : '') + '</div>' : '') +
       (canEdit ? '<small>' + esc(tx('可继续发送“修改这个自动化”及具体要求')) + '</small>' : '') +
       '<button type="button" class="waz-button primary" data-waz-open>' + esc(tx('查看自动化')) + '</button></div>';

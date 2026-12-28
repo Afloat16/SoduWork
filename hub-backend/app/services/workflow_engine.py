@@ -1424,7 +1424,7 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
     if reason := optional_internal_features.workflow_missing_reason(_nodes(version)):
         raise optional_internal_features.InternalFeatureUnavailable(reason)
     from . import plugin_access
-    await plugin_access.assert_task_use(session, run.plugin_id, task)
+    await plugin_access.assert_task_use(session, run.plugin_id, task, version=version)
     kind = nr.node_type
     # Read the pinned source before recording a start.
     instruction = (await node_instruction(session, task, run)).strip() if kind in ("ai", "ai_review") else ""

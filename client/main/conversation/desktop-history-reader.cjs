@@ -4,13 +4,15 @@
 // Its reference can only page this local transcript or release the view.
 const { randomUUID } = require('node:crypto');
 const titles = require('./titles');
+const { historyRunTag } = require('../pi-session/event-publication');
+const { legacyAutomationTitle, repairPersistedTitle } = require('../pi-session/session-helpers');
 const origins = require('./app-origin.cjs');
 const { create: createView } = require('./local-history-view.cjs');
 const { automaticAccountCache } = require('./history-cache-policy.cjs');
 const { assignOrigins } = require('./history-catalog-index.cjs');
 const { readLabels } = require('./desktop-history-labels.cjs');
 const { visibleDeviceBranch } = require('./requirement-partitions.cjs');
-const { conversationTranscriptMessages } = require('./conversation-transcript.cjs');
+const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 
 const compare = (a, b) => b.replicaUpdatedAt - a.replicaUpdatedAt || Buffer.compare(Buffer.from(b.id), Buffer.from(a.id));
 const activeStates = new Set(['starting', 'streaming', 'running', 'queued', 'waiting', 'waiting-user', 'compacting']);
@@ -21,9 +23,17 @@ const fields = ['id', 'title', 'at', 'count', 'adapterId', 'displayName', 'state
 async function summary(app, row, isApp) {
   const entry = { localReplica: true, deviceHistory: !isApp(row.id),
     cloud: false, locationMode: 'local', location: 'local', historyAliasIds: row.historyAliasIds || [] };
+  if (row.ref) entry.historyRunTag = historyRunTag(row.ref);
   for (const key of fields) {
     const value = row[key];
     if (['string', 'number', 'boolean'].includes(typeof value)) entry[key] = value;
+  }
+  if (entry.deviceHistory && row.historyBadge) {
+    const { modelName: name, modelLabel, modelProviderId: providerId, previewAccessMode } = row.historyBadge;
+    const model = { id: name, label: modelLabel, ...(row.historyBadge.missing ? { unavailable: true, missing: true } : {}) };
+    entry.historyBadge = { adapterId: row.adapterId,
+      ...(name ? { modelSelection: { name, ...(providerId ? { providerId } : {}), model } } : {}),
+      ...(previewAccessMode ? { previewAccessMode } : {}) };
   }
   const { merge } = require('./used-harnesses');
   if (Array.isArray(row.usedHarnesses)) entry.usedHarnesses = merge(row.usedHarnesses);
@@ -79,7 +89,8 @@ async function readDesktopArchive(app, row, guard, native = require('./device-hi
   const data = await native.read({ app, row, guard, session: require('../pi-session/session'),
     runtime: { rpc: async () => ({ ok: false }) } });
   guard();
-  return conversationTranscriptMessages(data.snapshot.messages);
+  const { messages, turnMetrics, tools } = data.snapshot;
+  return conversationTranscriptEntries(messages, { includePresentation: true, turnMetrics, tools });
 }
 
 function create({ app, session, store, trusted = require('../access-control/preferences').isTrusted,
@@ -131,10 +142,16 @@ function create({ app, session, store, trusted = require('../access-control/pref
     // suffix before querying SQLite, then restore it on the public catalog.
     const workspaceKey = typeof workspace === 'string'
       ? workspace.replace(/:(?:[a-f0-9]{64}|signed-out)$/, '') : workspace;
-    const result = await store.localHistoryPage({ limit, after, archived, workspace: workspaceKey, catalogRevision, refresh: options.refresh === true });
+    const access = require('./history-access'), viewer = access.actor(app);
+    let badgeScope;
+    if (viewer.authenticated && options.viewer?.user) {
+      try { access.assertHistoryViewer(viewer, options.viewer); badgeScope = viewer.readScope; }
+      catch { /* The device transcript may still be listed during a profile switch. */ }
+    }
+    const result = await store.localHistoryPage({ limit, after, archived, workspace: workspaceKey, catalogRevision,
+      badgeScope, refresh: options.refresh === true });
     check(event);
-    const access = require('./history-access');
-    const readScope = access.actor(app).readScope || 'signed-out';
+    const readScope = viewer.readScope || 'signed-out';
     const visible = row => visibleDeviceBranch(app, row.id);
     const catalog = result.localCatalog;
     catalog.workspace = catalog.workspace + ':' + readScope;
@@ -144,7 +161,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
     // batches so a run of old seeds cannot force a request per hidden row.
     while (rows.length < size && result.next) {
       const more = await store.localHistoryPage({ limit: 200, after: result.next, archived,
-        workspace: workspaceKey, catalogRevision: catalog.revision });
+        workspace: workspaceKey, catalogRevision: catalog.revision, badgeScope });
       check(event);
       if (more.localCatalog.revision !== catalog.revision) throw Error('Local history changed during pagination');
       rows.push(...more.chats.filter(visible));
@@ -161,6 +178,10 @@ function create({ app, session, store, trusted = require('../access-control/pref
     for (const item of catalog.items || []) item.deviceHistory = !isApp(item.id);
     result.chats = await Promise.all(rows.map(row => summary(app, row, isApp)));
     check(event);
+    if (badgeScope) {
+      try { access.assertSameActor(viewer, access.actor(app)); }
+      catch { for (const row of result.chats) delete row.historyBadge; }
+    }
     if (refreshError) result.refreshError = refreshError;
     return addCopies(app, result, options);
   }
@@ -204,9 +225,10 @@ function create({ app, session, store, trusted = require('../access-control/pref
     const { row } = page;
     if (!visibleDeviceBranch(app, row.id)) return { ok: false, notFound: true };
     if (origins.hasBindings(app) && origins.exists(app, row.id)) return { ok: false, fallback: true };
+    let pendingLabels, draftHeader;
     const [workCards, labels] = await Promise.all([
-      cards(app, { ...row, localHistoryMessageCount: page.total }),
-      readLabels(app, row, page).catch(() => ({})),
+      cards(app, { ...row, localHistoryMessageCount: page.total }, header => { draftHeader = header; }),
+      readLabels(app, row, page, pending => { pendingLabels = pending; }).catch(() => ({})),
     ]);
     check(event);
     // Before the transcript index existed a title could be the only SQLite
@@ -224,6 +246,11 @@ function create({ app, session, store, trusted = require('../access-control/pref
     const current = await store.localHistoryWindow(row.id, { ifRevision: revision });
     check(event);
     if (!current?.unchanged) return { ok: false, notFound: true };
+    // A title-only record can recover its dispatch name from the selected archive.
+    if (!row.customTitle && row.title === legacyAutomationTitle) {
+      const initial = recovered?.[0] || (page.start === 0 && page.items[0]);
+      if (initial?.role === 'user') row.title = repairPersistedTitle(row.title, initial.text);
+    }
     const hasBody = !!(page.total || recovered?.length);
     const selection = labels.modelSelection;
     const model = selection && { name: selection.name, label: selection.model.label, providerId: selection.providerId };
@@ -233,8 +260,16 @@ function create({ app, session, store, trusted = require('../access-control/pref
       if (!recovered?.length) return next;
       const end = Math.min(before ?? recovered.length, recovered.length);
       const { pageOf } = require('./local-history-store.cjs');
-      return { ...pageOf(row.id, recovered.length, end, recovered.slice(Math.max(0, end - limit), end).reverse(), expand),
-        nextIsUser: recovered[end]?.role === 'user' };
+      const result = pageOf(row.id, recovered.length, end, recovered.slice(Math.max(0, end - limit), end).reverse(), expand);
+      if (result.items[0]?.role === 'assistant') {
+        for (let i = result.start - 1; i >= Math.max(0, result.start - 64); i--) {
+          if (recovered[i].role !== 'user') continue;
+          result.userIndex = i;
+          result.turnStartedAt = recovered[i].presentation?.sentAt || recovered[i].sentAt;
+          break;
+        }
+      }
+      return { ...result, nextIsUser: recovered[end]?.role === 'user' };
     }
     let first = true;
     const view = await createView({
@@ -248,16 +283,19 @@ function create({ app, session, store, trusted = require('../access-control/pref
       },
     });
     check(event);
+    const live = row.live === true || activeStates.has(row.state) || activeStates.has(row.status);
     const snapshot = workCards.workOnly
       ? { status: 'idle', messages: [], tools: [], workOnly: true, devicePage: true, adapterId: row.adapterId || 'pi' }
-      : { ...view.snapshot(), ...labels, devicePage: true };
+      : { ...view.snapshot(), ...labels, devicePage: true,
+          ...(live ? { deviceLive: true } : hasBody && (page.hasDetails || recovered?.length) ? { hasDeviceDetails: true } : {}) };
     const views = readers(event.sender);
     if (!hasBody && !workCards.workOnly) snapshot.historyRecovery = { incomplete: true, mode: 'metadata-only',
-      bodyMissing: true, reason: '暂无可预览的本机正文，可尝试加载原始记录' };
+      bodyMissing: true, reason: '暂时无法读取历史正文。' };
     if (page.partial) snapshot.historyRecovery = { incomplete: true, mode: 'device-history',
       reason: '当前显示本机已保存的部分记录' };
     const ref = workCards.workOnly ? '' : 'device-page-' + randomUUID();
     if (ref) {
+      if (pendingLabels) view.pendingLabels = { result: pendingLabels, sessionId: row.id, revision };
       view.expand = async position => {
         if (!Number.isSafeInteger(position) || position < 0 || position >= view.snapshot().history.totalMessages)
           throw Error('无效的历史位置');
@@ -266,13 +304,22 @@ function create({ app, session, store, trusted = require('../access-control/pref
       };
       views.set(ref, view);
     }
-    else await view.close();
+    else {
+      await view.close();
+      check(event);
+      if (draftHeader && !live && !session.findBySessionId?.(row.id)) {
+        const draft = require('./work-conversation-cards').ownedDraftSelection(app, row, draftHeader);
+        if (draft) Object.assign(workCards, draft);
+      }
+    }
     return { ok: true, ref, sessionId: row.id, title: titles.decorate(app, row).title, snapshot, workCards,
-      live: row.live === true || activeStates.has(row.state) || activeStates.has(row.status),
+      ...(view.pendingLabels ? { labelsPending: true } : {}),
+      live,
       timing: { readMs, totalMs: performance.now() - start, source: page.hit ? 'cache' : recovered?.length ? 'archive' : page.source } };
   }
   async function request(event, id, options) {
-    foreground++;
+    const labelsOnly = options?.readLabels === true && !options.release;
+    if (!labelsOnly) foreground++;
     try {
       check(event);
       if (!options) return await open(event, id);
@@ -280,6 +327,18 @@ function create({ app, session, store, trusted = require('../access-control/pref
       if (!view) return { ok: false, notFound: true };
       if (options.release) {
         views.delete(id); await view.close(); return { ok: true };
+      }
+      if (labelsOnly) {
+        if (!view.pendingLabels) return { ok: false };
+        const { result, sessionId, revision } = view.pendingLabels;
+        const labels = await result;
+        check(event);
+        if (views.get(id) !== view) return { ok: false };
+        const current = await store.localHistoryWindow(sessionId, { ifRevision: revision });
+        check(event);
+        if (views.get(id) !== view || !current?.unchanged || !visibleDeviceBranch(app, sessionId) ||
+            origins.hasBindings(app) && origins.exists(app, sessionId)) return { ok: false };
+        return { ok: true, labels };
       }
       if (options.expandMessage !== undefined) {
         const message = await view.expand(options.expandMessage);
@@ -292,7 +351,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
       return { ok: true, snapshot: { ...(result || view.snapshot()), devicePage: true } };
     } catch {
       return { ok: false, reason: '暂时无法读取本机会话，请重新打开' };
-    } finally { if (!--foreground && pending.length) setImmediate(warm); }
+    } finally { if (!labelsOnly && !--foreground && pending.length) setImmediate(warm); }
   }
   return { list, request, prefetch };
 }

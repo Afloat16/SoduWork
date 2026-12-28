@@ -16,9 +16,7 @@ html[data-desk-panel="settings"] #settingsPanel,
 html[data-desk-panel="skin"]     #skinManager,
 html[data-desk-panel="notices"]  #noticePanel,
 html[data-desk-panel="history"]  #historyBoard,
-html[data-desk-panel="team"]     #teamPanel,
-html[data-desk-panel="inbox"]    #teamPanel,
-html[data-desk-panel="daily"]    #teamPanel,
+html[data-desk-panel="inbox"]    #inboxPanel,
 html[data-desk-panel="schedules"] #schPanel,
 html[data-desk-panel="skills"]    :is(#skPanel,#capPanel),
 html[data-desk-panel="apps"]      #appsPanel,
@@ -28,8 +26,7 @@ html[data-desk-panel="model-editor"] #mdPanel,
 html[data-desk-panel="cloud"]     #cloudEnvironmentPanel,
 html[data-desk-panel="agents"]    #agPanel,
 html[data-desk-panel="codeacct"] #caPanel,
-html[data-desk-panel="usage"]    #usagePanel,
-html[data-desk-panel="multi"]    #mcPanel{
+html[data-desk-panel="usage"]    #usagePanel{
   --window-main:1;
   position:fixed !important;
   left:0 !important;top:0 !important;right:0 !important;bottom:0 !important;
@@ -42,7 +39,6 @@ html[data-desk-panel="multi"]    #mcPanel{
   transition:none !important;
 }
 
-html[data-desk-panel="aidesk"] .desk-panel{--window-main:1}
 html[data-desk-panel="workspace"] #workspaceShell{--window-main:1}
 
 html[data-desk-panel="add"] #addMask{
@@ -76,14 +72,8 @@ html[data-desk-panel="agents"]    #agPanel .np-close,
 html[data-desk-panel="codeacct"] #caPanel .np-close,
 html[data-desk-panel="usage"]    #usagePanel .np-close,
 html[data-desk-panel="history"]  #historyBoard .hb-close,
-html[data-desk-panel="team"]     #teamClose,
-html[data-desk-panel="team"]     #teamMax,
-html[data-desk-panel="inbox"]    #teamClose,
-html[data-desk-panel="inbox"]    #teamMax,
-html[data-desk-panel="daily"]    #teamClose,
-html[data-desk-panel="daily"]    #teamMax,
-html[data-desk-panel="aidesk"]   #dkClose,
-html[data-desk-panel="multi"]    #mcPanel .mc-x,
+html[data-desk-panel="inbox"]    #inboxClose,
+html[data-desk-panel="inbox"]    #inboxMax,
 html[data-desk-panel="console"]  #aiConsolePanel .con-x{
   display:none !important;
 }

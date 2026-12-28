@@ -43,9 +43,14 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
-let _conversationWarmup;
+const _desktopHost = require('./main/desktop-host.cjs').desktop;
+app.once('will-quit', () => {
+  void _desktopHost.close(() => _piSessions.dispose()).catch(error => console.warn('[desktop] shutdown', error));
+});
+const _conversationWarmup = require('./main/desktop-plugins/conversation-warmup.cjs').createWarmupBridge(_desktopHost.context);
 function _pauseRunnerForIdentityChange() {
-  _conversationWarmup?.reset();
+  _conversationWarmup.reset();
+  void require('./main/desktop-plugins/dsh-plugins.cjs').current(app)?.resetMarket();
   _piSessions.invalidateRuntimes();
   _runnerRuntime.pauseForHubChange();
 }
@@ -54,7 +59,7 @@ const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').crea
   invalidateModels: () => {
     require('./main/pi-session/model-config').invalidate();
     require('./main/agent-runtime/process-session').invalidateModels();
-    _conversationWarmup?.refresh();
+    _conversationWarmup.refresh();
   },
 });
 require('./main/agent-runtime/process-session').installLifecycle(app, powerMonitor);
@@ -68,7 +73,7 @@ const _attachmentFiles = require('./main/attachment-files');
 const _libraryExternal = require('./main/library-external.cjs');
 const _personalPlugins = require('./main/personal-plugins');
 const _desktopOverlay = require('./main/desktop-overlay.cjs').create({
-  app, BrowserWindow, ipcMain, screen, globalShortcut, Notification, powerMonitor,
+  app, BrowserWindow, WebContentsView, ipcMain, screen, globalShortcut, Notification, powerMonitor,
   getRendererRoot: rendererRoot, getIcon: _appIcon, translate: _nativeText,
   /* The transparent overlay must yield every point covered by a visible SoduWork window,
      including detached application/composer windows that are not in _workWindows. */
@@ -177,15 +182,19 @@ const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWind
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
 require('./main/device-direct-install.cjs').install({ app, ipcMain, BrowserWindow, dialog, safeStorage,
   deviceAuth: _deviceAuth, getRendererRoot: rendererRoot, conversation: _ordinaryConversations, session: _piSessions });
+const _macUpdateLaunch = _clientUpdater.macLaunchGate(app);
 _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, BrowserWindow,
+  macLaunch: _macUpdateLaunch,
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
+  macEvent: (reasonType) => _lifecycleDiagnostics.record('mac-update', { reasonType, version: app.getVersion() }),
   setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
-  setLocalDrain: (value) => _updateWorkloads.setDraining(value) });
+  setLocalDrain: _updateWorkloads.setDraining });
 _workPreview.install({ ipcMain, BrowserWindow, WebContentsView, screen, shell, app, appIcon: _appIcon,
+  capabilityContext: _desktopHost.context,
   authorizeAI: _authorizeAI,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 require('./main/app-settings-ipc.cjs').install({ app, ipcMain, safeStorage,
@@ -216,6 +225,7 @@ require('./main/library-local.cjs').install({ app, ipcMain, BrowserWindow, shell
 require('./main/pi-session/attachment-materialize').install({ app, ipcMain,
   identityOf: _deviceAuth.authenticatedIdentity, sessionOf: ref => _piSessions.get(String(ref || '')) });
 require('./main/file-type-icons.cjs').install({ app, ipcMain });
+require('./main/personal-skill-ipc.cjs').install({ app, ipcMain });
 _personalPlugins.install({ app, ipcMain, dialog: require('electron').dialog, safeStorage, identityOf: _sessionIdentity });
 _runnerRuntime.setMobileCapabilities(require('./main/mobile-capabilities.cjs').create({
   app, identityOf: _deviceAuth.authenticatedIdentity, conversation: _ordinaryConversations }));
@@ -224,7 +234,9 @@ require('./main/personal-connectors/index.cjs').install({
 const _platformConnections = require('./main/platform-connections/index.cjs').install({
   app, ipcMain, identityOf: _sessionIdentity, onSessionIssued: _deviceAuth.onSessionIssued, safeStorage, shell });
 require('./main/connector-secrets.cjs').cleanupLegacy(app);
-require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
+require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity,
+  conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage,
+  launchReady: _macUpdateLaunch?.schedulesReady });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
 // Set autoplay policy before app readiness so Web Audio can resume for application notifications.
@@ -316,7 +328,7 @@ function openFirstChatSettings(link) {
   else openDeskWindow({ panel: 'workspace', view: _firstChatLinks.view(link) }, null);
 }
 
-/* panel -> BrowserWindow. Standard application entries route to workspace; console and multi remain separate. */
+/* Standard application entries route to the workspace. Task consoles open separately. */
 const _workWindows = new Map();
 const _fileOpenModule = require('./main/file-open.cjs');
 const _fileOpen = _fileOpenModule.create({
@@ -374,7 +386,7 @@ function openDeskWindow(payload, sourceWin) {
   const restored = _geom.restore(saved, spec);
   const bounds = restored || _geom.initial(spec, sourceWin, [..._workWindows.values()]);
   const limits = _geom.limits(spec, bounds);
-  const rendererDirectory = rendererRoot(), titlebarOptions = _workspaceTitlebar.windowOptions(rendererDirectory);
+  const rendererDirectory = rendererRoot(), titlebarOptions = _workspaceTitlebar.windowOptions(rendererDirectory, panel);
   const win = new BrowserWindow({
     ...bounds,
     minWidth: limits.minWidth,
@@ -466,16 +478,22 @@ function openDeskWindow(payload, sourceWin) {
   if (panel === 'workspace') {
     q.view = _workspaceState.valid(p.view) || 'create';
     if (p.workspaceRestore) q.workspaceRestore = p.workspaceRestore;
+    if (q.view === 'history' && p.requirementId) {
+      q.requirementId = String(p.requirementId);
+      if (p.focusApproval === true) {
+        q.focusApproval = '1';
+        if (p.reviewRequestId) q.reviewRequestId = String(p.reviewRequestId);
+        if (p.reviewArtifactId) q.reviewArtifactId = String(p.reviewArtifactId);
+      }
+    }
   } else if (p.view) q.view = String(p.view);
   if (p.taskId) q.taskId = String(p.taskId);
   if (p.providerId) q.providerId = String(p.providerId);
-  if (p.teamEntry) q.teamEntry = String(p.teamEntry);
   if (p.chatId) q.chatId = String(p.chatId);
   if (p.tab) q.tab = String(p.tab);
   if (p.newSession) q.newSession = '1';
   if (p.createRequirement === true) q.createRequirement = '1';
   if (p.approvalId) q.approvalId = String(p.approvalId);
-  if (p.console) q.console = '1';
   // Deliver a prefilled draft over IPC once the new workspace can receive it.
   if (panel === 'workspace' && ((p.newSession && typeof p.prefill === 'string' && p.prefill) ||
       (p.view === 'agents' && p.runnerId && p.agentKey && ['model', 'account', 'cli'].includes(p.mode)))) win._pendingDeskTarget = p;
@@ -497,10 +515,18 @@ function openDeskWindow(payload, sourceWin) {
     win.show();
     return true;
   };
-  win.once('ready-to-show', () => {
+  const canReveal = () => {
+    if (win.isDestroyed() || win._deskChromeReady) return;
     win._deskChromeReady = true;
     if (!win._revealDesk(false)) revealTimer = setTimeout(() => win._revealDesk(true), 1500);
-  });
+  };
+  win.once('ready-to-show', canReveal);
+  // A Wayland compositor can defer the first paint of an unmapped workspace.
+  // Start the same content-ready gate once the document has finished loading.
+  if (panel === 'workspace' && process.platform === 'linux' &&
+      app.commandLine.getSwitchValue('ozone-platform') === 'wayland') {
+    win.webContents.once('did-finish-load', canReveal);
+  }
   /*
    * Remove a closed window from the registry only if it is still the registered instance; a
    * delayed close event must not erase its replacement.
@@ -567,7 +593,11 @@ function revealSoduWorkSuite() {
  */
 function _trayMenu() {
   const f = _flags.all();
-  const flip = (key) => (item) => { _flags.merge({ [key]: item.checked }); applyDeskFlags(true); };
+  const flip = (key) => (item) => {
+    _flags.merge({ [key]: item.checked });
+    if (item.checked && (key === 'pet' || key === 'dock')) _desktopOverlay.restorePanel();
+    applyDeskFlags(true);
+  };
   return [
     {
       /* The main workspace is the first tray action. */
@@ -685,6 +715,8 @@ if (!gotTheLock) {
   _lifecycleDiagnostics.setExitReason('second-instance');
   app.quit();
 } else {
+  // Only a cold launch needs a display backend. Forward repeat launches directly.
+  if (_linuxStartup.preferXWayland({ app })) return;
   app.on('open-url', (event, url) => {
     if (!_firstChatLinks.view(url)) return;
     event.preventDefault();
@@ -702,7 +734,8 @@ if (!gotTheLock) {
     if (_fileOpen.enqueue(files)) return;
     if (setupLink) { openFirstChatSettings(setupLink); return; }
     const flags = _flags.all();
-    if (process.platform !== 'darwin' && (flags.dock || flags.pet)) {
+    // A Linux launcher activation must reopen the workspace even when a widget survived its close.
+    if (process.platform === 'win32' && (flags.dock || flags.pet)) {
       const overlay = _desktopOverlay.window;
       if (!overlay || overlay.isDestroyed()) _desktopOverlay.createWindow();
       else if (_desktopOverlay.emergency) _desktopOverlay.recoverFromEmergency();
@@ -719,7 +752,11 @@ if (!gotTheLock) {
   });
 
   _fileOpen.fromCommand(process.argv, process.cwd());
-  app.whenReady().then(() => {
+  // Finish any legacy header replacements before the first catalog snapshot.
+  // Bound the startup pass; remaining files can be handled on a later launch.
+  const compact = require('./main/conversation/runtime-segments')
+    .compactHistory(app, { budgetMs: 2500 }).catch(() => {});
+  Promise.all([app.whenReady(), compact]).then(() => {
     if (!_linuxStartup.showRecovery({ app, BrowserWindow, safeStorage, onUnlock: startDesktop })) startDesktop();
     if (!app.isPackaged && process.env.SODUWORK_SOURCE_SESSION === '1' && process.env.SODUWORK_USER_DATA) {
       require('./main/source-workspace-activation.cjs').listen(app, () => {
@@ -733,24 +770,40 @@ if (!gotTheLock) {
   });
 
   function startDesktop(credentials) {
+    _desktopHost.mount((_ctx, plugins) => installDesktop(credentials, plugins), {
+      pluginStateFile: path.join(app.getPath('userData'), 'desktop-plugins.json'),
+    });
+  }
+
+  function installDesktop(credentials, plugins) {
+    require('./main/desktop-plugins/capability-service.cjs').register(plugins);
+    require('./main/desktop-plugins/ui-extensions.cjs').register(plugins);
+    require('./main/desktop-plugins/jiyong-bridge.cjs').register(plugins, _workPreview.dispatchAppRequest);
+    const confirmDshExtension = require('./main/desktop-plugins/dsh-market-ipc.cjs').install({
+      app, ipcMain, dialog, workspace: () => _workWindows.get('workspace'), context: _desktopHost.context,
+    });
+    require('./main/desktop-plugins/dsh-plugins.cjs').register(plugins, {
+      app, auth: _deviceAuth, confirm: confirmDshExtension,
+    });
+    require('./main/desktop-plugins/dsh-ui.cjs').register(plugins);
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
       canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued,
-      onStarted: () => _conversationWarmup?.runnerStarted() });
+      onStarted: () => _conversationWarmup.runnerStarted() });
     /*
      * Adopt the Runner-managed office engine so client probes and child processes use the same
      * installation. Missing engines must not block startup.
      */
     try { _officeEngine.syncManagedOfficeCliEnv(); }
     catch (e) { console.warn('[office] managed engine adoption skipped:', e && e.message); }
-    _conversationWarmup = require('./main/agent-runtime/conversation-warmup.cjs').install({
+    _conversationWarmup.register(plugins, () => ({
       app, auth: _deviceAuth, pi: require('./main/agent-runtime/process-session'), session: _piSessions,
       resources: async () => ({
         skillDirs: await require('./main/conversation/skill-roots').discoverAsync(app),
         cwd: _piSessionIpc._defaultCwd(app),
       }),
-    });
+    }));
     _workspaceTitlebar.installMenu();
     _desktopOverlay.start();
     ensureAutostartDefault();
@@ -812,8 +865,8 @@ app.on('window-all-closed', () => {
  */
 
 /*
- * Open or focus a native workspace or terminal window. Workspace pages use panel=workspace
- * and view; terminals use console or multi. taskId optionally selects a task.
+ * Open or focus a native window. Workspace pages use panel=workspace and view.
+ * Task consoles use panel=console and taskId.
  */
 ipcMain.on('open-desk-window', (event, payload) => {
   try {
@@ -867,6 +920,13 @@ ipcMain.on('desk-content-ready', (event) => {
   win._revealDesk(false);
 });
 
+// desk-content-ready also reveals the sidebar and startup recovery UI. Retire
+// the backup only when the current workspace has mounted a usable page.
+if (_macUpdateLaunch) ipcMain.on('workspace-page-opened', (event) => {
+  const win = _workWindows.get('workspace');
+  if (win && !win.isDestroyed() && win.webContents === event.sender) _macUpdateLaunch.resolve();
+});
+
 /*
  * Close only the requesting standalone work window after its explicit close action; ignore
  * requests from the desktop overlay.
@@ -918,8 +978,14 @@ ipcMain.handle('notification-present', (event, packet) => _noticeRouter.present(
  * Update startup flags and tray state from renderer cfg without echoing the same values
  * back.
  */
-ipcMain.on('desk-flags', (_event, flags) => {
+ipcMain.on('desk-flags', (event, flags) => {
   if (_flags.merge(flags).changed) applyDeskFlags(false);
+  const key = flags?.enableWidget;
+  if ((key !== 'pet' && key !== 'dock') || flags[key] !== true) return;
+  if (event.senderFrame && event.senderFrame === event.sender.mainFrame &&
+      ['workspace', 'preferences', 'settings'].some(panel => _workWindows.get(panel)?.webContents === event.sender)) {
+    _desktopOverlay.restorePanel();
+  }
 });
 
 /*

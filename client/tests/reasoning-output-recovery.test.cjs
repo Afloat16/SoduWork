@@ -293,6 +293,7 @@ test('a new ordinary message can follow a reasoning limit without replaying the 
   assert.equal(resultState(await next.completion), 'completed');
   assert.equal(f.requests.length, 3);
   assert.match(JSON.stringify(f.requests[2].messages.at(-1)), /Continue with a shorter answer/);
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Preserved reasoning checkpoint/);
   assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, false);
 });
 
@@ -377,6 +378,61 @@ test('an auto-detected gateway alias can finish after a thinking-only length sto
   assert.equal(resultState(result), 'completed', result.reason);
   assert.deepEqual(f.requests.map(body => body.max_tokens ?? body.max_completion_tokens), [16384, 16384]);
   assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
+});
+
+test('private MiniMax M4 clamps saved off before the first call and keeps low across a tool and recovery', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '2'.repeat(32);
+  t.mock.method(require('../main/local-model-store.cjs'), 'resolve', () => ({ localOnly: true, modelRef: id,
+    name: 'minimax-m4', label: 'Local chat', key: '', authMode: 'none', modality: 'chat', config: { thinkingMode: 'auto' } }));
+  const prepared = await require('../main/pi-session/model-config').fetchModel(null, id, 1000,
+    () => assert.fail('private lookup cannot contact Hub'), false, 'pi', { allowLocal: true });
+  assert.equal(prepared.ok, true);
+  const { baseUrl, ...metadata } = prepared.model;
+  const f = await nativeFixture(t, metadata, 'off');
+  f.reply((body, count) => {
+    if (count === 1) return { tool: 'web_search', args: { query: 'verified-once' } };
+    if (count === 2 || body.reasoning_effort !== 'low') return { respond: res => reasoningLength(res, 16384) };
+    return { text: 'Finished using the verified result.' };
+  });
+  const result = await f.handle.submit('继续').completion;
+  assert.deepEqual(f.requests.map(body => [body.model, body.reasoning_effort, body.max_tokens ?? body.max_completion_tokens]),
+    Array(3).fill(['minimax-m4', 'low', 16384]));
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.at(-1).messages.filter(row => row.role === 'tool').length, 1);
+  assert.doesNotMatch(JSON.stringify(f.requests.at(-1).messages), /Preserved reasoning checkpoint/);
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'verified-once\n');
+  assert.doesNotMatch(fs.readFileSync(f.resumePath, 'utf8'), /minimax-m4/i);
+});
+
+test('manual continue after a tool and two cutoffs reuses the result at low effort, including after reopen', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'MiniMax-M4-Highspeed', maxOutputTokens: 8192 }, 'high');
+  f.reply((_body, count) => count === 1 ? { tool: 'web_search', args: { query: 'single-result' } }
+    : { respond: res => reasoningLength(res, 8192) });
+  assert.equal((await f.handle.submit('Verify the fixture and summarize.').completion).failureKind, 'output-incomplete');
+  assert.deepEqual(f.requests.map(row => row.reasoning_effort), ['high', 'high', 'low']);
+  f.handle.close();
+  await f.open({ thinkingLevel: 'high' });
+  f.reply((_body, count) => count === 4 ? { tool: 'web_search', args: { query: 'second-result' } }
+    : { text: 'Verified and summarized.' });
+  assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+  assert.deepEqual(f.requests.slice(3).map(row => row.reasoning_effort), ['low', 'low']);
+  for (const body of f.requests.slice(3)) {
+    assert.match(JSON.stringify(body.messages), /Verify the fixture and summarize/);
+    assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint|soduwork-internal-output-continue/);
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 8192);
+  }
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'single-result\nsecond-result\n');
+  assert.equal(resultState(await f.handle.submit('A new question.').completion), 'completed');
+  assert.equal(f.requests.at(-1).reasoning_effort, 'high');
+  assert.doesNotMatch(JSON.stringify(f.requests.at(-1).messages), /Preserved reasoning checkpoint/);
+});
+
+test('OpenRouter uses its nested effort even when the top-level parameter is unsupported', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { thinkingMode: 'always', thinkingFormat: 'openrouter', supportsReasoningEffort: false }, 'high');
+  f.reply((_body, count) => count === 1 ? { respond: reasoningLength } : { text: 'Done.' });
+  assert.equal(resultState(await f.handle.submit('Check the fixture.').completion), 'completed');
+  assert.deepEqual(f.requests.map(body => body.reasoning?.effort), ['medium', 'low']);
+  assert.ok(f.requests.every(body => body.reasoning_effort === undefined));
 });
 
 test('a private OpenAI-compatible server receives its declared off value in an ordinary Pi turn', { timeout: 30000 }, async t => {
@@ -553,22 +609,26 @@ test('new-file recovery uses one remaining slot, then waits for an explicit cont
   const f = await nativeFixture(t);
   f.handle.close();
   await f.open({ resolveConnectors: async () => ({ guide: 'Previous connector context' }) });
-  const request = 'Create a clock.html file.';
+  const request = 'Create a clock.html file using #fixture.';
   f.reply(() => ({ respond: reasoningLength }));
-  assert.equal((await f.handle.submit(request).completion).failureKind, 'output-incomplete');
+  const initial = f.handle.submit(request, [], { interactiveConnectors: true, submissionId: 'file-fixture' });
+  assert.equal((await initial.completion).failureKind, 'output-incomplete');
   assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[0].messages.at(-1).content), /Previous connector context/);
   assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
   assert.equal(f.handle.snapshot().tools.length, 0);
   f.handle.close();
-  await f.open({ resolveConnectors: async () => ({ guide: 'Current connector context' }) });
+  const resolveConnectors = t.mock.fn(async () => ({ guide: 'Current connector context' }));
+  await f.open({ resolveConnectors });
   f.reply((_body, count) => count === 4
     ? { tool: 'write', args: { path: 'clock.html', content: '<title>Clock</title>' } }
     : { text: 'Saved clock.html.' });
-  assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+  const continuation = f.handle.submit('继续', [], { interactiveConnectors: true, submissionId: 'continue-file' });
+  assert.equal(resultState(await continuation.completion), 'completed');
   const resumed = f.requests[3];
   assert.ok(JSON.stringify(resumed.messages.at(-1).content).includes(request));
-  assert.match(JSON.stringify(resumed.messages.at(-1).content), /Current connector context/);
-  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint|Previous connector context/);
+  assert.equal(resolveConnectors.mock.callCount(), 0);
+  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint|Previous connector context|Current connector context/);
   assert.deepEqual(resumed.tools, f.requests[2].tools);
   assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), '<title>Clock</title>');

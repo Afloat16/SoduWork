@@ -113,7 +113,177 @@
       return messageAt >= sentAt;
     });
   }
+  // A device page contains public text. Only a verified archive view can
+  // supply tools, attachment references and the local media index.
+  const detailRetryDelays = [250, 1000, 3000];
+  let detailRequest;
+  function hasDeviceImage(list) {
+    if (list.querySelector('.nmsg.ai .noutput-gallery [data-media-diagnostic="pending"]')) return true;
+    // Markdown destinations and inline filenames do not produce a gallery
+    // until the verified index is available. Never open the given path itself.
+    const links = global.ChatOutputLinks;
+    if (!links?.markdownPath || !links.isImage) return false;
+    const selector = '.nmsg.ai[data-delivery-final="true"] .ntext :is(a,[data-output-image-ref],[data-staged-output],code)';
+    for (const node of list.querySelectorAll(selector)) {
+      if (node.closest('pre,.ntool,.nthink,blockquote')) continue;
+      const inline = node.matches('code');
+      if (inline && node.closest('a')) continue;
+      // A quoted evidence filename can contain spaces. Skip shell examples.
+      if (inline && /\s/.test(node.textContent) && !/^(?:\.\/)?\.soduwork\/evidence\/[^/\\]+$/.test(node.textContent)) continue;
+      const raw = inline ? node.textContent : node.dataset.outputImageRef || node.dataset.stagedOutput ||
+        node.dataset.outputHref || node.getAttribute('href');
+      const name = links.markdownPath(raw);
+      if (name && !/[?#\u0000-\u001f]/.test(name) && links.isImage({ name })) return true;
+    }
+    return false;
+  }
+  function clearDetailRequest() {
+    detailRequest?.observer?.disconnect();
+    if (detailRequest?.timer) global.clearTimeout(detailRequest.timer);
+    detailRequest = null;
+  }
+  function requestDeviceDetails(list, scroll, historyIndexLoading) {
+    const ref = ctx._ref, chatId = ctx._sessionId;
+    // A legacy live marker without text cannot use the live reattach path.
+    const missingBody = ctx._snap.historyRecovery?.bodyMissing === true;
+    if (!ref || (ctx._snap.deviceLive && !missingBody) || detailRequest?.ref === ref) return;
+    clearDetailRequest();
+    const finish = () => global.ChatComposerBindings?.finishDeviceAccess?.(ctx, ref);
+    if (!chatId || !ctx._ensure || ctx._snap.workOnly) return finish();
+    if (!missingBody && (!ctx._snap.execution?.canContinueOnDevice ||
+        !(ctx._snap.hasDeviceDetails || historyIndexLoading && hasDeviceImage(list)))) return finish();
+    const request = detailRequest = { ref, retries: 0 };
+    const owner = ctx._draftOwnerScope?.(), epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+    const samePage = () => detailRequest === request && ctx._ref === ref && ctx._sessionId === chatId && ctx._snap?.devicePage;
+    const current = () => samePage() && ctx._viewEpoch === epoch &&
+      ctx._draftScopeEpoch === scope && ctx._draftOwnerScope?.() === owner;
+    function stop() {
+      request.done = true;
+      finish();
+      if (samePage() && (missingBody || historyIndexLoading)) _render();
+    }
+    // Preserve older pages and in-progress edits. Resume after the user
+    // returns to the latest turn and closes any active work card.
+    function waitForReader() {
+      const paused = scroll?.__soduworkScrollFollow?.follow === false;
+      const editor = global.WorkEntrySheet?.active?.() &&
+        document.querySelector('[data-plugin-surface="work-entry"],[data-plugin-surface="work-automation"]');
+      if (!paused && !editor?.parentElement) return false;
+      request.observer = new MutationObserver(() => {
+        if (current() && (scroll?.__soduworkScrollFollow?.follow === false ||
+            editor?.isConnected && global.WorkEntrySheet?.active?.())) return;
+        request.observer.disconnect();
+        if (samePage()) global.requestAnimationFrame(load);
+      });
+      if (scroll) request.observer.observe(scroll, { attributes: true, attributeFilter: ['data-scroll-follow'] });
+      if (editor?.parentElement) request.observer.observe(editor.parentElement, { childList: true });
+      return true;
+    }
+    async function load() {
+      if (!samePage()) return;
+      const root = document.documentElement;
+      if (root.classList.contains('soduwork-auth-pending')) {
+        // Startup may paint the saved text behind the login screen. Wait for
+        // the gate to close and capture the signed-in owner on a fresh render.
+        request.observer = new MutationObserver(() => {
+          if (root.classList.contains('soduwork-auth-pending')) return;
+          request.observer.disconnect();
+          if (samePage()) {
+            detailRequest = null;
+            _render();
+          }
+        });
+        request.observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+        return;
+      }
+      if (!current()) return stop();
+      if (waitForReader()) return;
+      let outcome;
+      try {
+        if (await ctx._ensure(chatId, ref, '', '', {
+          previewOnly: true, onPreviewDeferred: (reason = 'deferred') => { outcome = reason; },
+        })) {
+          if (samePage()) finish();
+          return;
+        }
+      } catch { outcome = 'retry'; }
+      if (!samePage()) return;
+      if (!current()) return stop();
+      if (outcome === 'deferred' && waitForReader()) return;
+      // Retry only transient reads. A refusal leaves the text intact and
+      // must never turn a background read into a native session open.
+      if (outcome && request.retries < detailRetryDelays.length) {
+        request.timer = global.setTimeout(load, detailRetryDelays[request.retries++]);
+        return;
+      }
+      stop();
+    }
+    global.requestAnimationFrame(load);
+  }
+  // A runtime question belongs to a live request, not to a message node.
+  // Repainting or leaving the view must never answer it on the user's behalf.
+  let runtimeQuestion;
+  function releaseQuestion() {
+    const previous = runtimeQuestion;
+    runtimeQuestion = null;
+    previous?.dialog?.close();
+  }
+  function validateReply(value) {
+    if (typeof value !== 'string') return;
+    if (value.length > 5000) return '每个回答最多 5000 个字符。';
+    if (global.CreationCredentials?.sensitiveSubmission(value)) return '请勿在回答中输入密码、令牌或密钥。';
+  }
+  function syncQuestion(el) {
+    const req = ctx._snap?.pendingUi;
+    // A permission prompt can temporarily mask the active Pi request. The
+    // dialog pauses while the dock is blocked and resumes only for the same ID.
+    const blocked = ctx._snap?.pendingPermissions?.length;
+    if (blocked && runtimeQuestion?.sameView() && !ctx._snap.localReplica) return;
+    if (req?.method !== 'askUserQuestion' || !req.requestId || !ctx._ref ||
+        blocked || ctx._snap.localReplica || !global.SoduWorkQuestions) {
+      if (runtimeQuestion) releaseQuestion();
+      return;
+    }
+    const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+    const { requestId, method } = req;
+    const sameView = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === scope;
+    const current = () => sameView() && ctx._snap?.pendingUi?.method === method && ctx._snap.pendingUi.requestId === requestId;
+    const sameRequest = runtimeQuestion?.current();
+    if (sameRequest && runtimeQuestion.dialog) return;
+    const initialValues = sameRequest ? runtimeQuestion.retryValues : undefined;
+    releaseQuestion();
+    const request = runtimeQuestion = { sameView, current };
+    async function reply(answer) {
+      if (runtimeQuestion !== request || !current() || ctx._snap.pendingPermissions?.length || request.sent) return;
+      request.sent = true;
+      try {
+        const result = await ctx._api().answerUi(ref, { method, requestId, ...answer });
+        if (result?.ok !== false) return;
+      } catch { /* Keep the pending request available for another attempt. */ }
+      if (runtimeQuestion === request && sameView()) {
+        // Retry only in this live request. Never retain an unchecked string
+        // or copy answers to the transcript or persistent composer draft.
+        request.retryValues = Object.fromEntries(Object.entries(answer.values || {}).filter(([, value]) =>
+          typeof value !== 'string' || (global.CreationCredentials?.sensitiveSubmission && !validateReply(value))));
+        request.dialog = null;
+        global.petSay?.(uiText('提交回答失败，请重试'));
+        ctx._scheduleRender();
+      }
+    }
+    request.dialog = global.SoduWorkQuestions.askUserQuestion({
+      anchor: el.querySelector('.nbox'), title: req.title, questions: req.questions, allowRequiredFalse: true,
+      initialValues, validateReply,
+      onAnswer: values => reply({ values }),
+      onCancel(reason) {
+        if (reason === 'cancel') return reply({ cancelled: true });
+        if (runtimeQuestion === request) runtimeQuestion = null;
+      },
+    });
+    if (!request.dialog) releaseQuestion();
+  }
   function reset() {
+    releaseQuestion();
+    clearDetailRequest();
     global.SoduWorkReadAloud?.stop();
     global.ChatToolDetails?.reset(ctx);
     global.ChatCrew?.close?.();
@@ -328,7 +498,6 @@
       const node = _findDataNode(list, 'data-chat-node', 'message:' + block.index);
       const text = node && node.querySelectorAll('.ntext')[block.textIndex];
       if (!text) { valid = false; return; }
-      const copy = node.querySelector('.nmessage-footer [data-copy-message]');
       const html = assistantMarkup(_streamText(block.text), true);
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
@@ -341,6 +510,9 @@
           if (ctx._outs?.length) ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
         }
         _patchStreamNode(text, next);
+        // Only changed markup can introduce new media. Leave earlier replies
+        // and their playback handlers untouched during token/usage updates.
+        global.ChatMedia?.hydrate(text);
         if (lines && ctx._outs?.length && global.ChatOutputLinks) {
           const options = { ref: ctx._ref, api: ctx._api() };
           ChatOutputLinks.hydrateImages(text, ctx._outs, options);
@@ -348,8 +520,11 @@
         }
         streamMarkup.set(text, html);
       }
-      const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
-      if (copy && copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
+      const copy = node.querySelector('.nmessage-footer [data-copy-message]');
+      if (copy) {
+        const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
+        if (copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
+      }
     });
     shape.thinkingBlocks.forEach((block) => {
       const before = liveStreamShape.thinkingBlocks.find(previous => previous.index === block.index && previous.blockKey === block.blockKey);
@@ -385,7 +560,10 @@
       const holder = document.createElement('template');
       holder.innerHTML = html;
       const next = holder.content.querySelector('.ntool-body');
-      if (next) _patchStreamNode(body, next);
+      if (next) {
+        _patchStreamNode(body, next);
+        global.ChatMedia?.hydrate(body);
+      }
       streamMarkup.set(body, html);
     });
     if (!valid) return false;
@@ -681,15 +859,19 @@
     }
     const input = el.querySelector('#nchatInput');
     const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
+    const relocating = global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap) === true;
     const historyContinuation = global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) === true;
     const remoteWorkflow = !historyContinuation && ctx._snap?.cloudHandoff?.workflow === true;
     const remoteReadOnly = !historyContinuation && ctx._snap?.cloudHandoff?.canSend === false;
     const localWorkflowContinuation = !viewOnly && !remoteWorkflow && !remoteReadOnly &&
       global.PluginDebugCard?.canContinue?.(ctx._ref) === true;
     const remoteRetry = ctx._snap?.cloudHandoff?.workflowRecovery?.canRetry === true;
-    const archiveReadOnly = viewOnly && !historyContinuation && !remoteWorkflow && !remoteReadOnly;
+    const archiveReadOnly = viewOnly && !historyContinuation && !relocating && !remoteWorkflow && !remoteReadOnly;
     if (el.dataset) {
-      el.dataset.historyContinuation = String(historyContinuation);
+      // Keep a text-only draft while the user finds the original folder.
+      // Only a subsequent explicit send may submit it after relocation.
+      el.dataset.historyContinuation = String(historyContinuation || relocating);
+      el.dataset.workspaceRelocation = String(relocating);
       el.dataset.emptyHistoryComposer = String(archiveReadOnly && !input?.value && !ctx._messageAttachments?.names?.()?.length);
       el.dataset.remoteWorkflow = String(Boolean(remoteWorkflow));
       el.dataset.workflowContinuation = String(localWorkflowContinuation);
@@ -697,10 +879,10 @@
         historyContinuation || remoteWorkflow || remoteReadOnly || localWorkflowContinuation));
     }
     if (input) {
-      const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
+      const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || archiveReadOnly;
       const source = remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
-        : disabled ? '' : historyContinuation
+        : disabled ? '' : relocating ? '可先编辑草稿，重新定位工作目录后再发送…' : historyContinuation
           ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
           : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…';
       const placeholder = uiText(source);
@@ -711,6 +893,7 @@
     global.ChatCloudHandoff?.sync(el, ctx._snap);
     global.AccessControls?.sync(el, ctx._ref, ctx._snap, ctx.esc, button =>
       ctx._answerUi('permission', button.dataset.uiValue, button));
+    syncQuestion(el);
     const turnState = (ctx._snap?.execution || {}).turnQueue || {};
     (turnState.tasks || []).forEach(row => {
       const entry = ctx._collabTasks.get(String(row.taskId));
@@ -753,9 +936,6 @@
     const windowSize = Math.max(80, Number(ctx._messageWindowSize) || 80);
     const messageStart = Math.max(0, allMessages.length - windowSize);
     ctx._alignEarlier?.(ctx._snap, ctx._snap.history?.messageIndices?.[messageStart] ?? historyStart + messageStart);
-    const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
-      message, index: messageStart + offset,
-    }));
     const workCards = ctx._workCards?.timeline?.(allMessages, messageStart) || [];
     const approvalCards = acceptance.timeline(ctx._collabEntries(), allMessages, messageStart);
     const nextApprovalMarkup = JSON.stringify(approvalCards);
@@ -792,10 +972,6 @@
         ctx._liveTextKey = index + ':' + blockIndex;
       }
     }
-    // A single visible message may own hundreds of receipts. Keep it intact
-    // when paging and retain active operations that started on an older page.
-    const visibleTools = messageStart ? allTools.filter(tool =>
-      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     ctx._renderQueue(el);
     // _pullOuts replaces the array only when the authorized index changes.
     // Ordinary structural updates and token paints need no extra DOM scan.
@@ -811,22 +987,23 @@
       ? new Set([...list.children].map(node => node.dataset.workCardSlot)) : null;
     if (!mountedCardIds || workCards.every(card => mountedCardIds.has(card.id))) {
       if (_patchLiveStream(list, ctx._snap, allMessages, allTools)) {
-        global.ChatMedia?.hydrate(list);
         _renderContextMeta(el);
         if (scrollState && scrollState.follow) _followLatest(scrollState, false);
         else _updateScrollButton(scrollState);
         return;
       }
     }
+    const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
+      message, index: messageStart + offset,
+    }));
+    // A single visible message may own hundreds of receipts. Keep it intact
+    // when paging and retain active operations that started on an older page.
+    const visibleTools = messageStart ? allTools.filter(tool =>
+      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     streamMarkup = new WeakMap(); // The full renderer may replace cached node contents.
     const history = ctx._snap.history || {};
     if (messageStart > 0 || history.truncated) {
       parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
-    }
-    if (ctx._snap.devicePage && ctx._ref && (ctx._snap.execution?.canContinueOnDevice || ctx._snap.historyRecovery?.bodyMissing)) {
-      const label = ctx._snap.historyRecovery?.bodyMissing ? '加载原始记录' : '加载工具记录和附件';
-      parts.push('<button type="button" class="sw-btn nchat-history-gap" data-chat-node="device-details" data-device-details>' +
-        ctx.esc(uiText(label)) + '</button>');
     }
     if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';
@@ -849,10 +1026,11 @@
     const savedRecoveryEnded = st === 'idle' && ctx._snap.localReplica && !busy &&
       !ctx._snap.historyRecovery?.incomplete && !ctx._snap.historyRecovery?.reasonCode &&
       !(history.messageEnd < history.totalMessages) && endedReasoningRecovery(ctx._snap, allMessages.length - 1);
-    const outputIncomplete = (st === 'incomplete' || savedRecoveryEnded) && !execution.running && !quotaBlocked;
+    const outputIncomplete = (st === 'incomplete' || savedRecoveryEnded) && !ctx._pending && !execution.running && !quotaBlocked;
     const runtimeFailed = st === 'failed' || st === 'unreachable' || st === 'no-output' || outputIncomplete;
     const failed = !quotaBlocked && (runtimeFailed || budgetStopped || quality.phase === 'blocked');
-    const finalReplies = _finalReplyIndexes(allMessages, allTools, !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
+    const cutTurn = ctx._snap.devicePage && history.messageEnd < history.totalMessages && !history.nextIsUser;
+    const finalReplies = _finalReplyIndexes(allMessages, allTools, !cutTurn && !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
       !ctx._snap.pendingUi && (!st || st === 'idle'));
     // Before the new user message is echoed, the previous completed answer
     // still belongs to history, even though the optimistic turn is busy.
@@ -943,9 +1121,12 @@
         TaskExecutionStream.rowsHtml(state.events, state.status) + '</div>');
     });
     const boundaries = new Set([...workCards, ...approvalCards].map(card => card.index));
-    const { tools: renderTools, folded } = goalMode
-      ? { tools: ChatTools.groupConsecutiveCommands?.(visibleTools, allMessages) || visibleTools, folded: new Set() }
-      : _commandTimeline(ctx._snap, visibleTools, { start: messageStart, boundaries });
+    // Goal turns use the same reasoning-aware command timeline as ordinary turns.
+    // Tool-only thinking messages fold into their related activity batch while
+    // raw messages and tool receipts remain available through expansion.
+    const { tools: renderTools, folded } = _commandTimeline(ctx._snap, visibleTools, {
+      start: messageStart, boundaries,
+    });
     const toolsByMessage = new Map();
     renderTools.forEach((tool) => {
       const after = Math.max(0, Number(tool && tool.after) || 0);
@@ -960,7 +1141,11 @@
       preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() ? preflight.historyMessage : null;
     const unconfirmedTailInMessages = atHistoryEnd && ctx._snap.localReplica === true &&
       ctx._snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL';
-    const turnMetrics = () => ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
+    // Compact pages have no runtime clock. Only a completed turn's saved
+    // summary can report its duration. Keep live and failure states intact.
+    const turnMetrics = () => !busy && !failed && st === 'idle' && (ctx._snap.devicePage ||
+      ctx._snap.historyRecovery?.reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT')
+      ? '' : ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
     /* A freshly sent goal can be acknowledged by a tool event before the
        native snapshot persists its user message.  Render the optimistic
        bubble first so an early progress row cannot appear above the prompt. */
@@ -1135,7 +1320,13 @@
       onResume: () => ctx._goalAction('continue'),
       onClear: ctx._removeGoal,
     });
-    parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
+    // A title-only index is not proof that the original transcript is gone.
+    const readingBody = ctx._snap.devicePage && ctx._snap.historyRecovery?.bodyMissing && !ctx._snap.workOnly &&
+      ctx._ref && ctx._sessionId && ctx._ensure && !(detailRequest?.ref === ctx._ref && detailRequest.done);
+    if (readingBody) {
+      parts.push('<div data-chat-node="history-loading" class="nchat-opening-status" role="status">' +
+        ctx.esc(global.SoduWorkI18n?.t?.('workspace.history.loading', '正在加载…') || '正在加载…') + '</div>');
+    } else parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
     /*
      * Display both unreachable errors and runs producing no output, including invalid or
      * unauthorized models rejected upstream without retries.
@@ -1218,9 +1409,11 @@
       '[data-task-stream] .ntool.open[data-dks-node], [data-task-stream] .nthink[data-dks-user-open]'))
       .map(node => [node.closest('[data-task-stream]').dataset.taskStream, node.dataset.dksNode,
         node.classList.contains('open'), node.classList.contains('is-live')]);
-    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function';
-    if (historyIndexLoading && ctx._snap.hasArchivedOutputs)
-      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status">' + uiText('正在读取成果…') + '</div>');
+    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function' &&
+      (!ctx._snap.devicePage || (ctx._snap.execution?.canContinueOnDevice && !(detailRequest?.done && detailRequest.ref === ctx._ref)));
+    if (historyIndexLoading && ctx._snap.hasArchivedOutputs && !ctx._outs?.length)
+      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status" aria-label="' +
+        ctx.esc(uiText('正在读取成果…')) + '"><span aria-hidden="true"></span></div>');
     const rawMessageHtml = parts.join('');
     /* Structural stream updates retain preceding final cards. Token-only
        updates still use _patchLiveStream above; current files are decorated
@@ -1277,7 +1470,9 @@
           const live = ctx._collabTasks.get(id), execution = live && live.controlledExecution || {};
           const nodes = (execution.run || {}).nodes || [];
           const node = nodes.find(x => x.canRetry || x.can_retry);
-          await SoduWorkAPI.retryTaskPluginGate(execution.runId, node && (node.key || node.nodeKey));
+          const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
+          const result = await SoduWorkAPI.retryTaskPluginGate(execution.runId, node && (node.key || node.nodeKey));
+          if (result?.ok) markSent?.();
           await ctx._loadCollabTask(id);
         } catch (error) { if (typeof petSay === 'function') petSay(String(error.message || error)); }
         finally { retry.disabled = false; }
@@ -1298,6 +1493,8 @@
       ConversationAttachments.hydrateMessageImages(list, { ref: ctx._ref, api: ctx._api() });
     }
     global.ChatMedia?.hydrate(list);
+    if (ctx._snap.devicePage) requestDeviceDetails(list, scroll, historyIndexLoading);
+    else if (detailRequest) clearDetailRequest();
     if (global.ChatOutputLinks) {
       ChatOutputLinks.hydrateImages(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
       ChatOutputLinks.hydrateVideos(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
@@ -1346,7 +1543,7 @@
   function _uiHtml(req, st) {
     if (!req || st !== 'waiting-user') return '<div class="nask-ui"></div>';
     if (global.SoduWorkCreatorRegistry?.handles(req.method)) return '';
-    if (req.method === 'permission') return ''; // Permission requests live above the composer.
+    if (req.method === 'permission' || req.method === 'askUserQuestion') return '';
     const title = ctx.esc(req.title || '需要你确认一下');
     const msg = ctx.esc(req.message || '');
     let btns = '';

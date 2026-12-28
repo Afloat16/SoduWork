@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 106 100" fill="none">
+<defs>
+<linearGradient id="front3" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#ebe1ff"/>
+<stop offset="0.3333333333333333" stop-color="#b3b5ff"/>
+<stop offset="0.6666666666666666" stop-color="#8563ed"/>
+<stop offset="1" stop-color="#6043e8"/>
+</linearGradient>
+<linearGradient id="deep3" x2=".5" y2="1">
+<stop offset="0" stop-color="#b3b5ff"/>
+<stop offset="0.3333333333333333" stop-color="#6043e8"/>
+<stop offset="0.6666666666666666" stop-color="#8563ed"/>
+<stop offset="1" stop-color="#6043e8"/>
+</linearGradient>
+<linearGradient id="cap3" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="white"/>
+<stop offset="0.5" stop-color="#ebe1ff"/>
+<stop offset="1" stop-color="#b3b5ff"/>
+</linearGradient>
+<linearGradient id="side3" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" stop-color="#b3b5ff"/>
+<stop offset="0.5" stop-color="#8563ed"/>
+<stop offset="1" stop-color="#6043e8"/>
+</linearGradient>
+<radialGradient id="shade3">
+<stop stop-color="#8563ed" stop-opacity=".41"/>
+<stop offset="1" stop-color="#8563ed" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<ellipse cx="54" cy="86" rx="45" ry="9" fill="url(#shade3)"/>
+<g transform="rotate(-8 52 48)">
+<path d="M46 62V76L31 80Q26 83 32 85L72 88Q80 86 75 83L60 77V62Z" fill="url(#deep3)"/>
+<path d="M50 63V77L34 82 73 85 61 77V63Z" fill="url(#cap3)"/>
+<path d="M12 22Q12 11 23 10L82 19Q91 20 91 29V67L81 73 20 65Q12 64 12 55Z" fill="url(#deep3)"/>
+<path d="M18 23Q18 12 29 14L83 23Q91 24 91 32V65Q91 74 83 73L26 65Q18 64 18 56Z" fill="url(#front3)" stroke="#eeeaff" stroke-width="1.5"/>
+<path d="M24 24Q24 19 29 20L81 28Q85 29 85 34V61Q85 67 80 66L28 59Q24 59 24 54Z" fill="url(#side3)" stroke="#dfe3ff" stroke-width="1"/>
+<path d="M25 49Q42 31 83 34L83 29 26 20Z" fill="#fff" opacity=".18"/>
+<path d="M35 42 43 43 49 35 57 55 64 40 68 47 76 48" stroke="white" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.6"/>
+</g>
+<circle cx="82" cy="67" r="11" fill="#1fcfa4" stroke="white" stroke-width="3.2"/>
+<path transform="translate(14 24) scale(0.4)" fill="#b3b5ff" opacity="1" d="M0-11C1-3 3-1 10 0 3 1 1 3 0 11-1 3-3 1-10 0-3-1-1-3 0-11"/>
+<path transform="translate(87 12) scale(0.3)" fill="#8563ed" opacity="0.75" d="M0-11C1-3 3-1 10 0 3 1 1 3 0 11-1 3-3 1-10 0-3-1-1-3 0-11"/>
+<circle cx="94" cy="42" r="2.4" fill="#b3b5ff"/>
+</svg>

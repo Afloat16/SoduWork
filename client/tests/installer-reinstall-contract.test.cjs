@@ -27,6 +27,19 @@ test('enabled desktop/start-menu shortcuts use the exact upstream global', () =>
   assert.match(source, /!insertmacro addStartMenuLink \$keepShortcuts/);
   assert.match(source, /!insertmacro addDesktopLink \$keepShortcuts/);
 });
+test('installer phases publish atomically and discard stale transaction state', () => {
+  const hook = read('build/installer.nsh');
+  const install = read('build/install-versioned.nsh');
+  const phase = hook.match(/!macro soduworkPhase phase[\s\S]*?!macroend/);
+  assert.ok(phase, 'phase writer must remain a dedicated macro');
+  assert.match(phase[0], /\.soduwork-update-phase\.next/);
+  assert.match(phase[0], /!insertmacro soduworkMoveLauncher/);
+  assert.match(phase[0], /phase-write-failed phase=\$\{phase\}/);
+  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-phase"/);
+  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-phase\.next"/);
+  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-progress"/);
+  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-progress\.next"/);
+});
 test('stable launcher waits for the installer and can recover the original layout', () => {
   const s = read('build/launcher.nsi');
   assert.match(s, /CreateFileW/);

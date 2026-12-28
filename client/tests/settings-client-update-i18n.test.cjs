@@ -177,16 +177,21 @@ test('desktop companion navigation, badges and new artwork localize in the insta
       '等待时长', '试试打盹', '唤醒', '1 分钟', '5 分钟', '10 分钟', '30 分钟', '在伙伴身上移动鼠标，试试单击和连点。',
       '坐下休息', '打盹', '没有工作或待办时，电脑持续空闲才会开始休息。', '伙伴会保持待命，不会自动坐下或打盹。',
       '移动鼠标、按键或开始工作即可唤醒，之后重新计时。',
-      '查看通知', '右键点击桌面伙伴，或点击未读角标。', '移动伙伴', '按住伙伴拖动，松开后保存位置。',
+      '查看通知', '点击右上角的未读数字，打开消息管理。', '移动伙伴', '按住伙伴拖动，松开后保存位置。',
+      '查看待办', '查看待验收需求', '打开待确认会话', '点击左上角的问号，直达待处理的需求或会话。',
+      '伙伴菜单', '右键点击伙伴，可以打开设置或隐藏伙伴。', '隐藏桌面伙伴',
       '点一下，伙伴会打招呼。连点两下，它会更开心。', '试试单击和连点，看看伙伴的反应。',
-      '双击桌面上的静态悬浮球可查看通知。换成动态伙伴后即可互动。',
       '桌角小星球', '萌宠事务所', '搭子工作室', '像素小队',
       '橘子邮差', '薄荷极客', '星屏小瓦', '团尾小狐']) assert.notEqual(i18n.translateText(label), label, locale + ': ' + label);
     assert.match(i18n.t('companion.afterMinutes', '', { count: 5 }), /5/);
     assert.match(i18n.t('companion.afterSeconds', '', { count: 10 }), /10/);
     assert.match(i18n.t('companion.previewState', '', { state: 'test' }), /test/);
+    assert.equal(i18n.translateText('SoduWork'), 'SoduWork');
+    assert.equal(i18n.translateText('五彩盒子'), {'en-US':'Colorful box', 'ja-JP':'カラフルボックス', 'ko-KR':'컬러 박스'}[locale]);
+    assert.equal(i18n.translateText('薄荷邮盒'), {'en-US':'Mint Mailbox', 'ja-JP':'ミントポスト', 'ko-KR':'민트 우체통'}[locale]);
+    assert.equal(i18n.translateText('月光宝盒'), {'en-US':'Moonlight Box', 'ja-JP':'月光の宝箱', 'ko-KR':'달빛 보물함'}[locale]);
     assert.equal(i18n.translateText('背包海獭'), {'en-US':'Backpack otter', 'ja-JP':'リュックのラッコ', 'ko-KR':'배낭 멘 해달'}[locale]);
-    assert.equal(i18n.translateText('围巾小熊猫'), {'en-US':'Red panda in a scarf', 'ja-JP':'マフラーのレッサーパンダ', 'ko-KR':'목도리 레서판다'}[locale]);
+    assert.equal(i18n.translateText('布丁橘猫'), {'en-US':'Pudding Tabby', 'ja-JP':'茶トラのプリン', 'ko-KR':'치즈냥이 푸딩'}[locale]);
     assert.equal(i18n.translateText('灌篮仔'), {'en-US':'Dunk Buddy', 'ja-JP':'ダンクくん', 'ko-KR':'꼬마 덩커'}[locale]);
     assert.equal(i18n.translateText('加班仓鼠'), {'en-US':'Overtime hamster', 'ja-JP':'残業ハムスター', 'ko-KR':'야근 햄스터'}[locale]);
     assert.equal(i18n.translateText('天青'), {'en-US':'Tianqing', 'ja-JP':'天青', 'ko-KR':'톈칭'}[locale]);
@@ -247,6 +252,47 @@ test('macOS update settings show the localized Finder steps and quit action', as
   await sandbox._refreshClientUpdateStatus();
   assert.equal(action.textContent, 'Quit and open installer');
   assert.match(detail.textContent, /SoduWork did not quit.*still available/);
+
+  status = { ...status, state: 'failed', restartRequired: true,
+    error: '退出未完成，部分服务已停止。请保存工作，完全退出并重新打开 SoduWork，再检查更新。' };
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.disabled, true);
+  assert.equal(action.textContent, 'Restart SoduWork');
+  assert.match(detail.textContent, /Some services have stopped.*quit SoduWork completely/);
+  assert.equal(sandbox.ClientUpdateView.describe(status).installable, false);
+  status = { ...status, restartRequired: false, error: '该客户端版本已停用，请重新检查更新' };
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.disabled, false);
+  assert.match(detail.textContent, /This release has been disabled/);
+});
+
+test('automatic macOS updates localize the restart action and fallback errors in settings', async () => {
+  const sandbox = bootClientUpdateCard();
+  const offer = { macDmg: true, macAutoInstall: true, targetVersion: '1.12.80' };
+  const action = sandbox.document.getElementById('clientUpdateAction');
+  const detail = sandbox.document.getElementById('clientUpdateDetail');
+  for (const [locale, label] of Object.entries({ 'zh-CN': '重启并安装', 'en-US': 'Restart and install',
+    'ja-JP': '再起動してインストール', 'ko-KR': '다시 시작하고 설치' })) {
+    sandbox.SoduWorkI18n.setLocale(locale, { persist: false, broadcast: false });
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'downloaded' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(action.textContent, label);
+    assert.equal(action.disabled, false);
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('选择「重启并安装」后，SoduWork 会自动更新并重新打开。'));
+    assert.ok(detail.textContent.includes(label));
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'deferred' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('继续当前工作，方便时再安装。'));
+    assert.equal(action.textContent, label);
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'installing', phase: 'restarting' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('SoduWork 将退出并自动更新，完成后重新打开。'));
+    const error = '无法自动更新，请从安装包手动替换“应用程序”中的 SoduWork。';
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'deferred', macAutoInstall: false, error });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(action.textContent, sandbox.SoduWorkI18n.translateText('退出并打开安装包'));
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText(error));
+  }
 });
 
 test('update card phrase catalog stays complete for ja/ko/en', () => {
@@ -255,9 +301,21 @@ test('update card phrase catalog stays complete for ja/ko/en', () => {
   const phrases = ['当前版本已就绪', '当前版本', '客户端更新', '已是最新', '尚未检查', '检查更新',
     '正在保护当前工作', '客户端更新没有完成', '客户端已更新', '开发模式',
     '下载完成', '校验通过', '待重启', '重启后即可使用新版本。',
+    '重启并安装', '选择「重启并安装」后，SoduWork 会自动更新并重新打开。', '继续当前工作，方便时再安装。',
+    'SoduWork 将退出并自动更新，完成后重新打开。',
+    '自动更新失败，已恢复旧版本。请重新检查更新。',
+    '无法自动更新，请从安装包手动替换“应用程序”中的 SoduWork。',
+    '新版本未能确认启动，请重新打开 SoduWork 并检查版本。',
+    '安装包验证失败，已取消更新。请重新检查更新。',
+    '无法自动恢复旧版本，请从安装包重新安装 SoduWork。',
     '退出并打开安装包', '待打开安装包', '正在退出 SoduWork',
     '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。',
     'SoduWork 未能退出，安装包已保留，可重试。', '无法打开安装包，可重新尝试。',
+    '未能准备打开安装包。安装包已保留，可重试。', '需要重启 SoduWork',
+    '退出未完成，部分服务已停止。请保存工作，完全退出并重新打开 SoduWork，再检查更新。',
+    '该客户端版本已停用，请重新检查更新', '正在等待即用附件发送回执',
+    '更新服务未确认安装。安装包已保留，请重新检查更新。',
+    '未确认即用附件是否发送成功。请在即用窗口核对后再安装。',
     '更新尚未完成，请拖入“应用程序”并替换，或重新打开安装包。'];
   for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
     const catalog = sandbox.SoduWorkLocaleMessages[locale] || {};

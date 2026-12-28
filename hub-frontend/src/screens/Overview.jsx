@@ -164,9 +164,12 @@ export default function Overview() {
             {mayViewOperations && <AttentionRow tone={pendingApprovals ? 'warning' : 'quiet'} label={tx("等待人审")} value={pendingApprovals}>
               <button type="button" onClick={() => navTo('operations')}>{tx("查看运行监控")}<Icon name="external" /></button>
             </AttentionRow>}
-            <AttentionRow tone={overdue ? 'warning' : 'quiet'} label={tx("逾期需求")} value={overdue} />
+            <AttentionRow tone={overdue ? 'warning' : 'quiet'} label={tx("逾期需求")} value={overdue} note={overdue > 0 && tx("已超过计划截止时间")} />
             <AttentionRow tone={stuck ? 'critical' : 'quiet'} label={tx("执行异常")} value={stuck} note={stuck > 0 && tx("执行失败或回执待核实，需负责人跟进")} />
           </div>
+        {(overdue > 0 || stuck > 0) && <p className="gov-attention-note">
+            <Icon name="shield" aria-hidden="true" /><span>{tx("负责人在客户端「需求池」中处理；执行过程在关联对话中继续，管理端呈现全局风险。")}</span>
+          </p>}
         </aside>
       </div>
 
@@ -179,7 +182,10 @@ export default function Overview() {
             {!rows.length && <div className="gov-empty">{tx("成员提交、流转或交付需求后，这里会按来源实时汇总。")}</div>}
             {rows.map(({ key, label, count }, i) => <article key={key}>
               <span className="gov-source-name"><i aria-hidden="true" style={{ background: COLORS[i % COLORS.length] }} /><span className="gov-source-label" title={label} tabIndex={0}>{label}</span></span>
-              <small>{requirementPercent(count, tk.length)}</small>
+              <span className="gov-source-track" aria-hidden="true">
+                  <i style={{ width: (count * 100 / rows[0].count) + '%', background: COLORS[i % COLORS.length] }} />
+                </span>
+                <small>{requirementPercent(count, tk.length)}</small>
               <b>{count}</b>
             </article>)}
           </div>

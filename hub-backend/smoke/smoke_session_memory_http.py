@@ -10,7 +10,6 @@ _root = tempfile.TemporaryDirectory(prefix="soduwork-smoke-session-memory-")
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///" + os.path.join(_root.name, "memory.db").replace("\\", "/")
 os.environ["SODUWORK_DATA_ROOT"] = os.path.join(_root.name, "data")
 os.environ["DB_MIGRATION_MODE"] = "auto"
-os.environ["REPORT_AUTO"] = "false"
 os.environ["POLL_INTERVAL_SECONDS"] = "0"
 
 import httpx

@@ -32,7 +32,16 @@
     return unassigned ? '有交付尚未指定验收人' : idle;
   }
 
-  async function start(task, current, adapterId, accessMode, pluginId, beforeOpen) {
+  async function failed(task, attempt) {
+    const sessions = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
+    if (!sessions?.reviewFailed || !eligible(task) || !attempt?.sessionId || !attempt.submissionId) return false;
+    try {
+      return await sessions.reviewFailed({sessionId:attempt.sessionId, submissionId:attempt.submissionId,
+        timelineRevision:attempt.timelineRevision, taskId:task.id, version:task.requirementVersion,
+        approvalId:task.reviewRequestId, artifactId:task.reviewArtifactId}) === true;
+    } catch { return false; }
+  }
+  async function start(task, current, adapterId, accessMode, pluginId, beforeOpen, retryOf) {
     const api = global.SoduWorkAPI, desktop = global.soduWorkAPI;
     const sessions = desktop?.conversationSession || desktop?.piSession;
     if (!api?.getAcceptanceContext || !sessions?.probe || !sessions.open || !sessions.send || !sessions.release)
@@ -65,6 +74,9 @@
     if (!Array.isArray(packet.criteria) || !packet.criteria.length) throw Error('请先补充验收标准');
     if (!global.RequirementBots.available(adapterId, health, accessMode))
       throw Error(health?.reason || '所选验收底座不可用');
+    if (retryOf && (packet.requirementTimelineRevision !== retryOf.timelineRevision ||
+        !await failed(task, retryOf) || !current()))
+      throw Error('上次验收状态已变化，请核对验收记录');
 
     // The bot has its own permissions and plugin. Never reuse the contributor's session or checkout.
     if (beforeOpen && !beforeOpen()) throw Error('验收设置已变化');
@@ -86,29 +98,30 @@
           saved.acceptanceRequirementVersion !== packet.requirementVersion ||
           saved.acceptanceTimelineRevision !== packet.requirementTimelineRevision)
         throw Error('验收授权或交付版本已变化');
+      const submissionId = global.crypto.randomUUID();
       const receipt = await sessions.send(opened.ref, '只核验本次固定交付，逐项给出依据。不得修改交付物、合并代码或发布。', [], {
-        taskId: task.id, submissionId: global.crypto.randomUUID(), skills: [], plugins,
+        taskId: task.id, submissionId, skills: [], plugins,
         taskExecution: { acceptanceOnly: true, acceptanceMode: 'auto', approvalId: packet.approvalId },
       });
       if (!receipt?.ok || receipt.accepted !== true) throw Error(receipt?.reason || '自动验收未启动');
-      return { ok: true, sessionId: opened.sessionId };
+      return { ok: true, sessionId: opened.sessionId, submissionId, timelineRevision: packet.requirementTimelineRevision };
     } finally {
       // Release the renderer's attachment, not the active background turn.
       try { await sessions.release(opened.ref); } catch { /* The desktop may already have detached. */ }
     }
   }
 
-  function run(task, { isCurrent = () => true, beforeOpen, adapterId = 'pi', accessMode = 'full', pluginId = '' } = {}) {
+  function run(task, { isCurrent = () => true, beforeOpen, adapterId = 'pi', accessMode = 'full', pluginId = '', retryOf } = {}) {
     const reason = blockedReason(task);
     if (reason) return Promise.resolve({ ok: false, reason });
     const id = key(task), generation = epoch;
     if (pending.has(id)) return pending.get(id);
     const current = () => generation === epoch && key(task) === id && eligible(task) && isCurrent();
-    const job = start({ ...task }, current, adapterId, accessMode, pluginId, beforeOpen)
+    const job = start({ ...task }, current, adapterId, accessMode, pluginId, beforeOpen, retryOf)
       .catch(error => ({ ok: false, reason: error?.message || '自动验收未启动' }))
       .finally(() => { if (pending.get(id) === job) pending.delete(id); });
     pending.set(id, job);
     return job;
   }
-  global.RequirementBotReview = { key, eligible, idleReason, run };
+  global.RequirementBotReview = { key, eligible, idleReason, failed, run };
 })(window);

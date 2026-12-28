@@ -19,7 +19,7 @@ from . import (
     task_assignment,
     task_events,
 )
-from .team import TEAM_MANAGE_PERMS, _humanize
+from .team import TEAM_MANAGE_PERMS, _humanize, inbox_assignees
 
 
 async def _ancestor_org_ids(session: AsyncSession, org_id: str) -> set[str]:
@@ -163,7 +163,9 @@ async def list_for_user(session: AsyncSession, me: models.User | None, client=No
 async def list_inbox(session: AsyncSession, client: models.Client) -> dict:
     """List claimable tasks in the team's authorized inbox scope."""
     me = await _device_owner(session, client)
-    return await list_for_user(session, me, client)
+    result = await list_for_user(session, me, client)
+    result["members"] = await inbox_assignees(session, me)
+    return result
 
 
 async def list_for_orgs(session: AsyncSession, org_ids: set[str] | None) -> dict:
@@ -371,7 +373,7 @@ async def release(session: AsyncSession, client: models.Client, tid: str, note: 
         return {"ok": True, "id": tid, "teamId": None}
     from . import task_requirements
     await task_requirements.refresh_memory(session, t)
-    # Record the return as a timeline event, not human progress used in work reports.
+    # Record ownership changes separately from human progress updates.
     who = (me.display_name or me.username) if me else ""
     task_events.record(session, t.id, "release", {"note": note or ""}, who)
     await session.commit()

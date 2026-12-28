@@ -53,6 +53,21 @@ test('add-task entry is icon-only but retains a name, tooltip and original picke
   assert.equal(opened, 2);
 });
 
+test('queue add action closes an open picker without reopening it', async () => {
+  const sandbox = { window: {}, document: { activeElement: null } };
+  vm.runInNewContext(read('chat-send-queue.js'), sandbox);
+  let opened = 0, closed = 0;
+  const host = { dataset: {}, classList: { add() {}, toggle() {} } };
+  const ctx = { _snap: { execution: { queue: [] } }, _localQueue: [], _collabEntries: () => [],
+    _collabTasks: new Map(), _collabPicker: { open: true }, _collabAction: action => { if (action === 'picker-close') closed++; },
+    esc: s => String(s), _openTaskPicker: () => opened++ };
+  const queue = sandbox.window.ChatSendQueue.create(ctx);
+  queue._renderQueue({ querySelector: () => host });
+  await queue._queueAction('add');
+  assert.equal(opened, 0);
+  assert.equal(closed, 1);
+});
+
 test('neutral add-task icon retains contrast, themed focus, touch and reduced-motion support', () => {
   const css = read('panels-chat.css');
   assert.match(css, /button\[data-queue-action="add"\]\{[^}]*width:28px;height:28px/);

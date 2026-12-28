@@ -139,6 +139,38 @@ for (const failure of ['encrypt', 'roundtrip', 'rename']) test('Linux migration 
   assert.deepEqual(fs.readdirSync(f.root), ['device-auth.json']);
 });
 
+test('Linux migration blocks restart until the login preference is saved', async t => {
+  const f = fixture(t), secret = crypto.randomBytes(32).toString('base64url');
+  f.seed({ hub, clientId: 'soduwork-existing', cipher: f.legacyCipher(secret).toString('base64') });
+  fs.copyFileSync(f.file, f.file + '.bak');
+  const rename = fs.renameSync;
+  let migrated = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.file && migrated) throw Error('preference write denied');
+    rename(from, to);
+    if (to === f.file) migrated = true;
+  });
+  const login = await f.auth.login(f.app, { hub, account: 'fixture', password: 'fixture', autoLogin: false });
+  assert.equal(migrated, true);
+  assert.equal(login.ok, false);
+  delete require.cache[require.resolve('../main/device-auth')];
+  const restart = require('../main/device-auth');
+  restart.install({ app: f.app, safeStorage: f.safeStorage, ipcMain: { handle() {} } });
+  const before = f.state.requests.length;
+  assert.equal((await restart.enroll(f.app, { hub, recheckAuth: true })).activationRequired, true);
+  assert.equal(f.state.requests.length, before);
+  assert.equal(JSON.parse(fs.readFileSync(f.file + '.bak')).profiles[slot].signedOut, true);
+});
+
+test('a response without a session leaves the original Linux credentials untouched', async t => {
+  const f = fixture(t), secret = crypto.randomBytes(32).toString('base64url');
+  f.seed({ hub, clientId: 'soduwork-existing', cipher: f.legacyCipher(secret).toString('base64') });
+  const before = fs.readFileSync(f.file);
+  t.mock.method(global, 'fetch', async () => ({ ok: true, status: 200, text: async () => '{}' }));
+  assert.equal((await f.login()).ok, false);
+  assert.deepEqual(fs.readFileSync(f.file), before);
+});
+
 test('legacy recognition never accepts marked rows, arbitrary plaintext or malformed Base64', t => {
   const f = fixture(t), store = credentials.create({ app: f.app, safeStorage: f.safeStorage });
   const valid = Buffer.from(crypto.randomBytes(32).toString('base64url')).toString('base64');

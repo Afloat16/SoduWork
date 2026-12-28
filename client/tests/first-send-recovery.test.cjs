@@ -560,6 +560,28 @@ test('receipt lookup verifies the precise native header and user submission in t
   assert.equal(await received(options), true);
 });
 
+test('only a retry-safe local image rejection makes an unconfirmed first send editable', async t => {
+  const f = fixture(t), settlements = [];
+  const config = { ...f.config, received: async () => false, async send(...args) {
+    settlements.push(args[5]); return { ok: true };
+  } };
+  const service = create(config);
+  for (const retrySafe of [true, false]) {
+    const request = { ...f.request('Describe this image'), open: { adapterId: 'pi' }, turn: {},
+      attachments: [{ name: 'paste.png', data: Buffer.from('image fixture') }] };
+    await service.start(null, request);
+    const first = (await service.act(null, request.intentId, 'wait')).row;
+    assert.equal(first.status, 'accepted');
+    settlements.at(-1)({ ok: false, retrySafe, failureKind: 'image-input', reason: 'Image unavailable' });
+    const row = (await create(config).act(null, request.intentId, 'wait')).row;
+    assert.equal(row.status, retrySafe ? 'failed' : 'uncertain');
+    assert.equal(row.canAttachFailed, retrySafe);
+    assert.equal(row.sessionId, first.sessionId);
+    assert.deepEqual(row.attachmentNames, ['paste.png']);
+  }
+  assert.equal(settlements.length, 2, 'recovering the journal must not replay either request');
+});
+
 test('a queue-level refusal stays retryable, an ambiguous failure stays visible, and a received turn can fail during execution', async t => {
   const f = fixture(t), settlements = [], durable = new Set();
   const service = create({ ...f.config, send: async (...args) => {

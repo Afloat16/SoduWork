@@ -446,16 +446,10 @@ test('a slower earlier click cannot overwrite the newer navigation',async()=>{
  const first=f.api.open('a');await f.api.open('b');finish({id:'a'});await first;
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.taskId,'b');
 });
-test('all AI workbench conversation entries avoid the legacy task chat',()=>{
- const office=fs.readFileSync(path.join(__dirname,'../components/panels/panels-aidesk-office.js'),'utf8');
- const bind=office.slice(office.indexOf('function _dkOfficeBindScene'),office.indexOf('function _dkOfficePatchScene'));
- assert.match(bind,/openTaskConversation/);assert.doesNotMatch(bind,/_dkView = 'task'/);
- const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
- assert.doesNotMatch(boot,/function _taskConversationPayload/);
-});
 
 test('Escape dismisses an active popover without a workspace close action',()=>{
  const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
+ assert.doesNotMatch(boot,/function _taskConversationPayload/);
  const esc=boot.slice(boot.indexOf("if (e.key !== 'Escape') return;"));
  assert.ok(esc.includes("'[popover]:popover-open'"));
  assert.doesNotMatch(esc,/closeWindow\(\)/);
@@ -484,6 +478,68 @@ test('resolve() only trusts a collaboration mapping that is really in the archiv
  assert.equal(f.api.resolve({taskId:'a',chatId:'explicit'},{id:'a'},{},null,store).chatId,'explicit');
  // Mapping pointing at the currently bound session survives without history.
  assert.equal(f.api.resolve({taskId:'a'},{id:'a'},{sessionId:'cur',taskIds:['a']},null,store).chatId,'cur');
+});
+
+function localExecution(overrides = {}) {
+  const task = { id: 'older', kind: 'requirement', status: 'doing', ownerClientId: 'desktop',
+    canViewExecution: true, canContinueExecution: true,
+    workRouting: { conversationTurn: { conversationId: 'original', state: 'completed' } }, ...overrides };
+  const details = [];
+  let probes = 0;
+  const f = fixture({
+    SoduWorkAPI: { clientId: 'desktop', getTask: async () => task },
+    RequirementsDetail: { open: id => details.push(id) },
+    soduWorkAPI: { conversationSession: { history: async () => {
+      probes++;
+      return { ok: true, chats: Array.from({ length: 50 }, (_, i) => ({ id: 'recent-' + i })) };
+    } } },
+  });
+  return { ...f, task, details, probes: () => probes };
+}
+
+test('local requirement navigation opens the exact execution beyond the recent history window', async () => {
+  for (const source of [undefined, 'requirement', 'task-list', 'task-live']) {
+    const f = localExecution();
+    assert.equal(await f.api.open(f.task.id, '', source ? { source, navigation: true } : undefined), true);
+    const { payload } = f.calls[0];
+    assert.equal(payload.chatId, 'original');
+    assert.equal(payload.task.workRouting.conversationTurn.conversationId, 'original');
+    assert.notEqual(payload.forceNew, true);
+    assert.equal(payload.navigation, true);
+    assert.equal(f.probes(), 0);
+  }
+});
+
+test('only the authorized local execution owner bypasses the history probe', async () => {
+  for (const overrides of [{ ownerClientId: 'other' }, { ownerClientId: '' }, { canContinueExecution: false }]) {
+    const f = localExecution(overrides);
+    await f.api.open(f.task.id, '', { source: 'requirement' });
+    assert.equal(f.probes(), 1);
+    assert.notEqual(f.calls[0].payload.chatId, 'original');
+  }
+  const f = localExecution({ canViewExecution: false });
+  await f.api.open(f.task.id, '', { source: 'requirement' });
+  assert.deepEqual(f.details, [f.task.id]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('a local execution receipt does not override approval, explicit destinations or rework choices', async () => {
+  const approval = localExecution();
+  await approval.api.open(approval.task.id, '', { source: 'approval', focusApproval: true });
+  assert.deepEqual(approval.details, [approval.task.id]);
+  assert.equal(approval.calls.length, 0);
+  for (const [options, expected] of [
+    [{ source: 'requirement', chatId: 'selected' }, 'selected'],
+    [{ source: 'task-dispatch', forceNew: true }, ''],
+    [{ source: 'acceptance', acceptanceSession: true, approvalId: 'review' }, ''],
+    [{ source: 'rework', reworkSession: true }, 'original'],
+    [{ source: 'rework', reworkSession: true, forceNew: true }, ''],
+  ]) {
+    const f = localExecution();
+    await f.api.open(f.task.id, '', options);
+    assert.equal(f.calls[0].payload.chatId, expected, options.source);
+    if (!expected) assert.equal(f.calls[0].payload.forceNew, true);
+  }
 });
 
 test('cross-device acceptance: hub receipt without local archive degrades to the issue details',async()=>{

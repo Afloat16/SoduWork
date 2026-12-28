@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const electron = require('electron');
 const specs = ['model-settings', 'model-page-loading', 'cloud-environments-personal',
   'custom-agents', 'archive-history', 'session-memory-personal', 'session-memory-import',
-  'schedule-card-actions', 'ai-team-empty', 'requirements-board'];
+  'schedule-card-actions', 'requirements-board'];
 if (typeof electron === 'string') {
   const {spawnSync} = require('node:child_process');
   const env = {...process.env};

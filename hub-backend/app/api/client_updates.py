@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 ACTIVE_ATTEMPT_STATES = {
     "queued", "available", "downloading", "downloaded", "waiting", "installing", "deferred",
 }
+PRE_INSTALL_STATES = ACTIVE_ATTEMPT_STATES - {"installing"}
 
 
 def _time(value) -> str:
@@ -469,6 +470,35 @@ async def own_update_status(
     return {"attempt": _attempt_api(row) if row else None}
 
 
+async def _withdraw_attempt(session: AsyncSession, row: ClientUpdateAttempt) -> None:
+    if row.state in PRE_INSTALL_STATES:
+        await update_safety.release(session, row)
+        row.state = "failed"
+        row.error = update_safety.RELEASE_DISABLED
+
+
+async def _install_attempt(
+    session: AsyncSession, client_id: str, attempt_id: str,
+) -> tuple[ClientUpdateAttempt, ClientRelease]:
+    # Serialize both installation gates with release withdrawal. Lock the
+    # release before its attempt, in the same order as the admin endpoint.
+    release = await session.scalar(
+        select(ClientRelease).join(ClientUpdateAttempt).where(
+            ClientUpdateAttempt.id == attempt_id, ClientUpdateAttempt.client_id == client_id,
+        ).with_for_update(read=True, of=ClientRelease)
+    )
+    row = await session.scalar(select(ClientUpdateAttempt).where(
+        ClientUpdateAttempt.id == attempt_id, ClientUpdateAttempt.client_id == client_id,
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(status_code=404, detail="升级任务不存在")
+    if release is None or not release.enabled:
+        await _withdraw_attempt(session, row)
+        await session.commit()
+        raise HTTPException(status_code=409, detail=update_safety.RELEASE_DISABLED)
+    return row, release
+
+
 @router.post("/attempts/{attempt_id}/prepare")
 async def prepare_update_install(
     attempt_id: str,
@@ -477,9 +507,7 @@ async def prepare_update_install(
     session: AsyncSession = Depends(get_session),
 ):
     """Stop new local dispatch and report every workload blocking installation."""
-    row = await session.get(ClientUpdateAttempt, attempt_id)
-    if row is None or row.client_id != client.id:
-        raise HTTPException(status_code=404, detail="升级任务不存在")
+    row, _ = await _install_attempt(session, client.id, attempt_id)
     if row.state not in {"downloaded", "waiting"}:
         raise HTTPException(status_code=409, detail="安装包尚未准备好，不能进入安全升级")
     if row.state == "downloaded":
@@ -504,10 +532,21 @@ async def report_update_event(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    row = await session.get(ClientUpdateAttempt, attempt_id)
-    if row is None or row.client_id != client.id:
-        raise HTTPException(status_code=404, detail="升级任务不存在")
     state = str(body.get("state") or "").strip()
+    # Confirmation of an installation already in flight must survive withdrawal.
+    if state == "installing":
+        row, release = await _install_attempt(session, client.id, attempt_id)
+    else:
+        attempt = await session.get(ClientUpdateAttempt, attempt_id, with_for_update=True)
+        if attempt is None or attempt.client_id != client.id:
+            raise HTTPException(status_code=404, detail="升级任务不存在")
+        row = attempt
+    if row.state == "failed" and state in PRE_INSTALL_STATES:
+        # A cached retry starts with download progress. A stale retry must
+        # not resurrect a withdrawn release in the admin's active list.
+        retry_release = await session.get(ClientRelease, row.release_id)
+        if retry_release is None or not retry_release.enabled:
+            raise HTTPException(status_code=409, detail=update_safety.RELEASE_DISABLED)
     try:
         contract.validate_transition(row.state, state)
     except contract.UpdateContractError as exc:
@@ -524,16 +563,20 @@ async def report_update_event(
         client.app_version = current
     else:
         row.progress = max(row.progress or 0, progress)
-    detail = body.get("detail") if isinstance(body.get("detail"), dict) else {}
+    detail = dict(body["detail"]) if isinstance(body.get("detail"), dict) else {}
+    # Only the Hub owns the drain lease and previous dispatch policies.
+    detail.pop(update_safety.DETAIL_KEY, None)
     maintenance = (row.detail or {}).get(update_safety.DETAIL_KEY)
-    if isinstance(maintenance, dict) and update_safety.DETAIL_KEY not in detail:
+    if isinstance(maintenance, dict):
+        if state == "installing":
+            maintenance = {**maintenance, "leaseUntil": update_safety.installation_lease(release.platform)}
         detail = {**detail, update_safety.DETAIL_KEY: maintenance}
     if len(json.dumps(detail, ensure_ascii=False)) > 8192:
         raise HTTPException(status_code=400, detail="升级详情过大")
     row.state = state
     row.error = str(body.get("error") or "")[:600] if state == "failed" else ""
     row.detail = detail
-    if state in {"installed", "failed", "deferred"}:
+    if state not in {"waiting", "installing"} and maintenance:
         await update_safety.release(session, row)
     await session.commit()
     await session.refresh(row)
@@ -543,9 +586,12 @@ async def report_update_event(
 def _device_platform(raw: str) -> str | None:
     """Map a client.platform string to a release target; '' stays win32 (legacy)."""
     target = str(raw or "").strip().lower()
+    # Electron reports darwin/arm64 or darwin/x64. Both contain "win".
+    if "darwin" in target:
+        return "darwin"
     if not target or any(mark in target for mark in ("win", "windows")):
         return "win32"
-    if any(mark in target for mark in ("darwin", "mac")):
+    if "mac" in target:
         return "darwin"
     if "linux" in target:
         return "linux"
@@ -654,7 +700,7 @@ async def set_client_release_enabled(
     user: User = Depends(require_perm("client.update")),
     session: AsyncSession = Depends(get_session),
 ):
-    release = await session.get(ClientRelease, release_id)
+    release = await session.get(ClientRelease, release_id, with_for_update=True)
     if release is None:
         raise HTTPException(status_code=404, detail="客户端版本不存在")
     enabled = bool(body.get("enabled"))
@@ -665,6 +711,15 @@ async def set_client_release_enabled(
         except contract.UpdateContractError as exc:
             raise HTTPException(status_code=409, detail=f"安装包校验失败：{exc}") from exc
     release.enabled = enabled
+    if not enabled:
+        # Lock in-flight installs too. A concurrent lease expiry can return
+        # them to downloaded; an actual installation still owns its receipt.
+        pending = await session.scalars(select(ClientUpdateAttempt).where(
+            ClientUpdateAttempt.release_id == release_id,
+            ClientUpdateAttempt.state.in_(ACTIVE_ATTEMPT_STATES),
+        ).with_for_update())
+        for attempt in pending:
+            await _withdraw_attempt(session, attempt)
     await audit.log(session, user, "client.release.toggle", "client_release",
                     release.id, release.artifact_name,
                     {"releaseId": release.id, "enabled": enabled})

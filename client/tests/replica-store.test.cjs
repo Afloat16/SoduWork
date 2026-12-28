@@ -74,6 +74,23 @@ test('replaying a projected history row preserves its catalog revision until met
   } finally { store.close(); }
 });
 
+test('nested metadata order does not enqueue catalog revisions, but aliases and ordered arrays do', t => {
+  const store = create(fixture(t));
+  try {
+    const row = { id: 'stable', at: 42, modelSelection: { name: 'local', providerId: 'test' }, taskIds: ['a', 'b'] };
+    const [first] = store.register([row]);
+    const reordered = { ...row, modelSelection: { providerId: 'test', name: 'local' } };
+    assert.deepEqual(store.register([reordered])[0], first);
+    assert.equal(store.changes(first.revision).length, 0);
+    const [added] = store.register([{ ...reordered, historyAliasIds: ['new'] }]);
+    assert.equal(store.get('new').id, first.id);
+    assert.ok(added.revision > first.revision);
+    const [changed] = store.register([{ ...reordered, taskIds: ['b', 'a'] }]);
+    assert.ok(changed.revision > added.revision);
+    assert.equal(store.changes(first.revision).length, 2);
+  } finally { store.close(); }
+});
+
 test('keyset pages retain equal timestamps without duplicates and ignore another replica lifecycle', t => {
   const store = create(fixture(t));
   try {
@@ -190,6 +207,66 @@ test('worker commits cache and lifecycle in order and closes cleanly', async t =
     assert.equal((await late).stale, true);
     assert.equal((await store.list()).items.length, 0);
   } finally { await store.close(); }
+});
+
+test('large tool images are replica-local, lazy, checksummed and retired with their snapshot', t => {
+  t.after(() => { db.close(); store.close(); });
+  const file = fixture(t), store = create(file), db = new (require('node:sqlite').DatabaseSync)(file);
+  const id = 'image-chat', options = { expectedRevision: 0 };
+  store.register([{ id }, { id: 'other' }]);
+  const make = byte => ({ data: Buffer.alloc(32768, byte).toString('base64'), mimeType: 'image/png' });
+  const tool = (id, byte) => ({ id, after: 0, name: 'read', readImages: [make(byte)] });
+  const body = { snapshot: { messages: [{ role: 'assistant', text: 'done' }],
+    tools: [tool('a', 1), tool('b', 2), tool('c', 1)] }, coverage: { complete: true, sources: [{ id, adapterId: 'pi' }] } };
+  const original = JSON.stringify(body);
+  const { digest } = store.saveDeviceHistory(id, body, options);
+  assert.equal(digest, require('node:crypto').createHash('sha256').update(original).digest('hex'));
+  assert.equal(JSON.stringify(body), original);
+  assert.ok(store.previewGeneration(id).bytes < 2048);
+  const count = key => db.prepare('SELECT count(*) AS n FROM history_image WHERE replica=?').get(key).n;
+  assert.equal(count(id), 2);
+  store.saveDeviceHistory('other', body, options);
+  const preview = store.deviceHistory(id, { preview: true });
+  assert.equal(preview.snapshot.tools[0].readImageCount, 1);
+  assert.equal(preview.snapshot.tools[0].readImages, undefined);
+  assert.throws(() => store.saveDeviceHistory(id, preview, options), /Invalid device/);
+  assert.deepEqual(store.deviceHistory(id).snapshot, body.snapshot);
+  assert.equal(store.saveDeviceHistory(id, { snapshot: { messages: [], tools: [] } },
+    { ...options, expectedHistoryDigest: 'stale' }).stale, true);
+  assert.equal(count(id), 2);
+  const second = require('node:crypto').createHash('sha256').update(Buffer.alloc(32768, 2)).digest('hex');
+  db.prepare('UPDATE history_image SET bytes=? WHERE replica=? AND sha=?').run(Buffer.alloc(3), id, second);
+  assert.equal(store.requirementHistoryWindow(id, 10).items[0].historyTools[1].readImageCount, 1);
+  assert.deepEqual(store.requirementToolDetail(id, 'a').tool, body.snapshot.tools[0]);
+  assert.throws(() => store.requirementToolDetail(id, 'b'), /checksum/);
+  assert.throws(() => store.deviceHistory(id), /checksum/);
+  assert.deepEqual(store.deviceHistory('other').snapshot, body.snapshot);
+  store.saveDeviceHistory(id, { ...body, changed: true }, options);
+  assert.deepEqual(store.deviceHistory(id).snapshot, body.snapshot);
+  store.saveDeviceHistory(id, { snapshot: { messages: [], tools: [tool('a', 1)] } }, options);
+  assert.equal(count(id), 1);
+  db.prepare("UPDATE device_history SET data=data||' ' WHERE replica=?").run(id);
+  assert.throws(() => store.requirementHistoryWindow(id, 10), /checksum/);
+  store.lifecycle(id, 'delete');
+  assert.equal(count(id), 0);
+  assert.equal(count('other'), 2);
+});
+
+test('legacy inline images stay readable and migrate only on a changed, authorized write', async t => {
+  t.after(() => store.close());
+  const file = fixture(t), store = createWorker(file);
+  const id = 'old-snapshot', data = Buffer.alloc(16384, 7).toString('base64');
+  const snapshot = { messages: [], tools: [{ id: 'one', readImages: [{ data }, { data: 'x'.repeat(4095) + '!' }] }] };
+  const json = JSON.stringify({ snapshot });
+  const digest = require('node:crypto').createHash('sha256').update(json).digest('hex');
+  await store.register([{ id }]);
+  const db = new (require('node:sqlite').DatabaseSync)(file);
+  try { db.prepare('INSERT INTO device_history VALUES(?,?,?,?)').run(id, json, digest, 1); } finally { db.close(); }
+  assert.deepEqual((await store.deviceHistory(id)).snapshot, snapshot);
+  assert.equal((await store.previewGeneration(id)).bytes, Buffer.byteLength(json));
+  await store.saveDeviceHistory(id, { snapshot, updated: true }, { expectedRevision: 0, expectedHistoryDigest: digest });
+  assert.ok((await store.previewGeneration(id)).bytes < Buffer.byteLength(json) / 2);
+  assert.deepEqual((await store.deviceHistory(id)).snapshot, snapshot);
 });
 
 test('history version lookups upgrade an existing body and follow external writes', t => {

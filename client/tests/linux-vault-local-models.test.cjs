@@ -151,8 +151,12 @@ test('desktop startup rebinds only local model stores after vault unlock', () =>
     "require('./main/local-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage",
     "require('./main/local-agent-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage",
     "require('./main/local-automation-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage",
-    "require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage })",
   ]) assert.ok(source.includes(line), line);
+  const automation = source.match(/automation-conversations'\)\.install\(\{([^}]+)\}\)/)?.[1] || '';
+  for (const binding of ['identityOf: _sessionIdentity', 'conversation: _ordinaryConversations',
+    'platformConnections: _platformConnections', 'safeStorage: _modelSafeStorage']) {
+    assert.ok(automation.split(',').map(value => value.trim()).includes(binding), binding);
+  }
   assert.match(source, /if \(_linuxModelStorage\) _linuxModelStorage\.bindVault\(credentials\)/);
   assert.match(source, /app-settings-ipc\.cjs'\)\.install\(\{ app, ipcMain, safeStorage,/);
   assert.match(source, /_cloudComputerCredentials\.install\(\{ app, ipcMain, deviceAuth: _deviceAuth, safeStorage \}\)/);

@@ -30,6 +30,8 @@ function create(ctx) {
   function outputRoot() {
     return require('../conversation/delivery-workspace.cjs').root(ctx.effectiveCwd, ctx.opts?.deliveryWorkspace);
   }
+  const appEditDraft = ctx.opts?.resumePath
+    ? require('./resume-cwd').originalAppEdit(ctx.piSession.sessionManager, outputRoot()) : ctx.opts?.appEditDraft;
   function outputJournal() {
     return (ctx.opts?.deliveryWorkspace ? ctx.handle.deliveryFileChanges : ctx.handle.fileChanges) || null;
   }
@@ -44,7 +46,12 @@ resumeLocation() { return ctx.piSession.sessionManager.getSessionFile(); },
 deliveryCaptureAtTurnBoundary: true,
 adapterId: 'pi',
 displayName: 'Pi',
-setAccessPolicy(policy, expectedRevision) { return ctx.liveAccess.change(policy, expectedRevision); },
+setAccessPolicy(policy, expectedRevision) {
+        const previous = ctx.accessPolicy;
+        const result = ctx.liveAccess.change(policy, expectedRevision);
+        if (ctx.liveAccess.changing() || previous !== ctx.accessPolicy) ctx.questions?.cancel();
+        return result;
+      },
 sessionId: ctx.piSession.sessionId || ctx.piSession.sessionManager.getSessionId(),
 get title() { return ctx.displayTitle || ctx.taskTitle || ''; },
 taskRef: ctx.taskRef,
@@ -70,7 +77,8 @@ outputSnapshot() {
         const journal = completedJournal();
         const scanned = require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, journal?.changes);
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
-          pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
+          pluginSince: ctx.pluginOutputSince, ...(appEditDraft ? { appEditDraft } : {}),
+          pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
       },
 async outputSnapshotAsync() {
         const since = outputsSince();
@@ -80,7 +88,8 @@ async outputSnapshotAsync() {
         if ((ctx.run.startedAt || 0) !== turnSince || outputJournal() !== fileChanges || completedJournal() !== journal)
           throw Error('当前轮次的成果已变化，请刷新后重试');
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
-          pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
+          pluginSince: ctx.pluginOutputSince, ...(appEditDraft ? { appEditDraft } : {}),
+          pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
       },
 fileChanges: null,
 model: ctx.prep.model,
@@ -367,6 +376,7 @@ cancel(options = {}) {
         }
         ctx.resourceActivation.cancel();
         ctx.immediate.cancel();
+        ctx.questions?.cancel();
         ctx.liveAccess.cancel();
         ctx.access?.broker.cancel();
         if (ctx.directModelController) ctx.directModelController.abort();
@@ -467,6 +477,7 @@ manageGrants(revision, key) {
         return ctx.access.broker.manageGrants(revision, key);
       },
 answerUi(res) {
+        if (ctx.questions?.handles(res)) return ctx.questions.answer(res);
         if (res && res.requestId) return ctx.access ? ctx.access.broker.answer(res) : { ok: false, reason: '权限请求已失效' };
         ctx.acc.answerUi();
         try {
@@ -477,6 +488,7 @@ answerUi(res) {
 close() {
         ctx.resourceActivation.cancel();
         ctx.immediate.cancel();
+        ctx.questions?.end();
         ctx.liveAccess.close();
         ctx.accessChanges.close();
         ctx.access?.broker.close();

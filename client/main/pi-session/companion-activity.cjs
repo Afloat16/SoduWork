@@ -32,15 +32,24 @@ function phase(row, snapshot) {
   }
 }
 
-function activity(key, state, taskId) {
-  return { key, state, ...(taskId ? { taskId: String(taskId) } : {}) };
+function activity(key, state, taskId, sessionId) {
+  const item = { key, state };
+  if (taskId) item.taskId = String(taskId);
+  // Only a waiting conversation needs a navigation target. Use the public
+  // workspace identity, never a runtime ref, turn ID or permission payload.
+  if (state === 'waiting' && typeof sessionId === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(sessionId)) {
+    item.chatId = sessionId;
+  }
+  return item;
 }
 function local(handle, row, snapshot) {
+  if (handle.ref && (row?.archived || row?.deleted)) return activity('local:' + handle.ref, 'stopped');
   if (!handle.ref || handle.historyPreview || handle.ephemeral || !row || row.workOnly ||
-      row.accountConversation || row.accountProjection || row.archived || row.deleted ||
+      row.accountConversation || row.accountProjection ||
       row.cloud || row.remoteProjection || snapshot?.execution?.accountConversation) return null;
   const state = snapshot?.cloudHandoff?.phase === 'committed' ? 'stopped' : phase(row, snapshot);
-  return state && activity('local:' + handle.ref, state, handle.activeTaskId || handle.taskRef);
+  const taskId = handle.activeTaskId || handle.taskRef;
+  return state && activity('local:' + handle.ref, state, taskId, taskId ? undefined : handle.sessionId);
 }
 function active(item) { return item?.state === 'working' || item?.state === 'waiting'; }
 
@@ -56,7 +65,7 @@ function install({ ipcMain, session, getOverlayWindow }) {
     const previous = current.get(item.key);
     // Idle history and repeated final receipts never trigger a celebration.
     if (!previous && !active(item)) return;
-    if (previous?.state === item.state && previous.taskId === item.taskId) return;
+    if (previous?.state === item.state && previous.taskId === item.taskId && previous.chatId === item.chatId) return;
     const sender = win.webContents;
     if (!trusted(win, sender, sender.mainFrame)) return;
     sender.send('overlay-companion-activity', item);
@@ -98,16 +107,19 @@ function install({ ipcMain, session, getOverlayWindow }) {
       } catch { /* The companion cannot interrupt ordinary session delivery. */ }
     },
     cloud(row) {
-      if (!row?.id || row.accountConversation || row.deleted || row.archived) return;
+      if (!row?.id || row.accountConversation) return;
       try {
-        const state = phase(row);
-        if (state) send(getOverlayWindow(), activity('cloud:' + row.id, state, row.taskId));
+        const state = row.deleted || row.archived ? 'stopped' : phase(row);
+        // Cloud conversations have a backing task but collect approvals in the chat.
+        // Incomplete artifact sync and history gaps alone do not ask for a decision.
+        const prompt = row.cloudApprovals?.length || (!row.taskId && !row.outputPending && !row.historyGap);
+        if (state) send(getOverlayWindow(), activity('cloud:' + row.id, state, row.taskId, prompt ? row.id : undefined));
       } catch { /* Cloud settlement must not depend on the companion. */ }
     },
     close(handle) {
       try {
         const item = current.get('local:' + handle.ref);
-        if (item) send(getOverlayWindow(), { ...item, state: 'stopped' });
+        if (item) send(getOverlayWindow(), activity(item.key, 'stopped', item.taskId));
       } catch { /* A closing window must not block session disposal. */ }
     },
     dispose() {

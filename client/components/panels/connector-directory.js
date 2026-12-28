@@ -177,7 +177,7 @@
           const result = await ctx.editorContext().api.updateConnectorTags(item.id, values, original, current.kind === 'company');
           const saved = result?.[current.kind]?.find(row => row.id === item.id);
           if (!result?.ok || !saved) throw Error();
-          if (ctx.isCurrent()) ctx.onTagsSaved(current.kind, item.id, tags().safe(saved.tags));
+          if (ctx.isCurrent()) ctx.onTagsSaved(current.kind, item.id, tags().safe(saved.tags), saved.localRevision);
         }
         if (live()) ctx.closeModal();
       } catch {
@@ -215,7 +215,7 @@
         const result = await ctx.editorContext().api.renameMyMcpServer(current.item.id, name, original);
         const saved = result?.personal?.find(row => row.id === current.item.id);
         if (!result?.ok || !saved || saved.name !== name) throw Error();
-        if (ctx.isCurrent()) ctx.onNameSaved(current.item.id, saved.name);
+        if (ctx.isCurrent()) ctx.onNameSaved(current.item.id, saved.name, saved.localRevision);
         if (live()) ctx.closeModal();
       } catch {
         if (live()) { error.textContent = '名称未保存，请刷新连接列表后重试。'; save.disabled = input.disabled = false; }

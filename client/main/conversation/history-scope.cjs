@@ -80,14 +80,30 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
     do {
       const batch = await store.list({ after, limit: Math.min(200, limit + 1 - chats.length), archived: options.archived === true });
       guard(captured);
+      // Reserve each row against the shared budget, then scan native aliases
+      // once for up to four rows. No metadata snapshot survives a yield.
+      const pending = [];
+      function checkPending() {
+        if (!pending.length) return;
+        const visible = policy.readableSet(pending, captured);
+        for (const row of pending) if (visible.has(row)) chats.push(row);
+        pending.length = 0;
+      }
       for (const row of batch.items) {
         if (!view.allowed.has(row.id)) continue;
+        // A projection requires its own logical-ID check. Keep the deadline
+        // check between that scan and the next ordinary group.
+        const projected = row.sessionId && row.sessionId !== row.id;
+        if (projected) checkPending();
         while (!pageBudget.takePageCheck()) {
+          checkPending();
           await pageBudget.yieldPageChecks();
           guard(captured);
         }
-        if (policy.readable(row, captured)) chats.push(row);
+        pending.push(row);
+        if (projected || pending.length === 4) checkPending();
       }
+      checkPending();
       after = batch.next; more = !!after;
     } while (after && chats.length <= limit);
     const overflow = chats.length > limit;
