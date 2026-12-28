@@ -12,7 +12,7 @@ function scope(identity) {
   return crypto.createHash('sha256').update(new URL(identity.hub).origin + '\0' + user).digest('hex');
 }
 
-function create({ app, identityOf, request, open, changed = () => {}, interval = 15000,
+function create({ app, identityOf, request, open, hide, changed = () => {}, interval = 15000,
   pageSize = 20, pagesPerExecution = 4, pause = ms => new Promise(resolve => setTimeout(resolve, ms)),
   discovery = require('../native-discovery.cjs'), now = Date.now, reconcileMs = 60000,
   setTimeout: later = setTimeout, clearTimeout: cancel = clearTimeout }) {
@@ -39,6 +39,11 @@ function create({ app, identityOf, request, open, changed = () => {}, interval =
       throw Error('云端同步连接已切换');
     return current.identity;
   }
+  function remember(id, value) {
+    completed.delete(id);
+    completed.set(id, value);
+    if (completed.size > 1000) completed.delete(completed.keys().next().value);
+  }
   async function tick() {
     if (closed) return { ok: false, closed: true };
     if (running) return running;
@@ -46,7 +51,8 @@ function create({ app, identityOf, request, open, changed = () => {}, interval =
     running = (async () => {
       const captured = await capture();
       if (!captured.owner) return { ok: true, signedOut: true };
-      const page = await request(captured.identity, '/cloud-execution-sync?limit=' + pageSize + '&after=' + encodeURIComponent(after));
+      const page = await request(captured.identity, '/cloud-execution-sync?limit=' + pageSize +
+        (hide ? '&includeHidden=true' : '') + '&after=' + encodeURIComponent(after));
       await assertCurrent(captured);
       if (page?.mode !== 'reconcile' || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean' ||
           (page.hasMore && (!page.next || page.next <= after))) throw Error('云端同步目录无效');
@@ -55,7 +61,17 @@ function create({ app, identityOf, request, open, changed = () => {}, interval =
         await assertCurrent(captured);
         let projection;
         try {
-          projection = await open(row, captured.identity, () => assertCurrent(captured));
+          // Process positive account tombstones before creating a replay cache.
+          // Absence from a (possibly paginated) directory never means deletion.
+          const check = () => assertCurrent(captured);
+          if (completed.get(row.id)?.hidden) continue;
+          if (row.hidden === true && hide) {
+            await hide(row, captured.identity, check);
+            await check();
+            remember(row.id, { hidden: true });
+            continue;
+          }
+          projection = await open(row, captured.identity, check);
           const key = String(row.receipt?.taskId || ''), stamp = dirty.get(key) || 0, capturedEpoch = epoch;
           const fingerprint = JSON.stringify(row), previous = completed.get(row.id);
           // A directory timestamp is not an attachment/approval/message watermark.
@@ -70,6 +86,15 @@ function create({ app, identityOf, request, open, changed = () => {}, interval =
             const details = await request(captured.identity, '/cloud-execution-sync/' + encodeURIComponent(row.id) +
               '?ref=' + encodeURIComponent(projection.ref) + '&since=' + projection.cursor + '&limit=400');
             await assertCurrent(captured);
+            // Another device can hide the conversation between list and detail.
+            if (details?.conversation?.hidden === true && hide) {
+              if (details.conversation.id !== row.id || details.conversation.receipt?.taskId !== row.receipt?.taskId)
+                throw Error('云端同步回执归属不一致');
+              await hide(details.conversation, captured.identity, check);
+              await check();
+              remember(row.id, { hidden: true });
+              break;
+            }
             const applied = await projection.apply(details);
             await assertCurrent(captured);
             changed(projection.presence());
@@ -78,10 +103,9 @@ function create({ app, identityOf, request, open, changed = () => {}, interval =
             if (!details.page?.hasMore) { settled = true; break; }
             await pause(0);
           }
+          if (completed.get(row.id)?.hidden) continue;
           if (settled) {
-            completed.delete(row.id);
-            completed.set(row.id, { fingerprint, epoch: capturedEpoch, stamp, cursor: projection.cursor, at: now() });
-            if (completed.size > 1000) completed.delete(completed.keys().next().value);
+            remember(row.id, { fingerprint, epoch: capturedEpoch, stamp, cursor: projection.cursor, at: now() });
           } else { completed.delete(row.id); pending = true; }
         } catch (error) {
           await assertCurrent(captured);

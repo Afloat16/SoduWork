@@ -301,6 +301,11 @@ function createProcessHost(app, options = {}) {
         async localModel(modelRef) {
           return require('../local-model-store.cjs').resolve(String(modelRef || ''));
         },
+        async availableChatModels(id) {
+          const auth = auths.get(id); if (!auth) throw Error('执行身份已失效');
+          await auth.ensureSession();
+          return require('../conversation/available-chat-models.cjs').list(auth.publicIdentity(), this.signal);
+        },
         async localAgentModel(id, agentId) {
           const auth = auths.get(id); if (!auth) throw Error('执行身份已失效');
           await auth.ensureSession();

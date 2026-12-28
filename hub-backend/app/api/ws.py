@@ -110,45 +110,40 @@ async def ws(websocket: WebSocket, device: str, secret: str | None = None,
                 device, str(getattr(c, "app_version", "") or ""), latest)
         except Exception:  # noqa: BLE001  Upgrade-notification failures must not prevent connection.
             pass
-        last_presence = {}
+        last_heartbeat: dict[int, float] = {}
         while True:
             raw = await websocket.receive_text()
             discovery_request = native_discovery.heartbeat_request(raw)
-            if discovery_request is None:
+            if discovery_request is None or not c.user_ref:
                 continue
             # The socket's authenticated binding is the only source of device
             # and account identity. Client fields cannot select another target.
             now = time.monotonic()
             protocol = discovery_request["protocol"]
-            if now - last_presence.get(protocol, -float("inf")) < 10:
+            if now - last_heartbeat.get(protocol, -float("inf")) < 10:
                 continue
-            last_presence[protocol] = now
-            try:
-                accepted_presence = await native_discovery.heartbeat(raw, device, c.user_ref, c.auth_version)
-            except native_discovery.PresenceUnavailable:
-                accepted_presence = False
-            if accepted_presence:
-                confirmation = {"type": "native-discovery-ready", "protocol": protocol}
-                if protocol == 2:
-                    confirmation["topics"] = await native_discovery.confirmed_topics(discovery_request["topics"])
-                    subscribed = discovery_request.get("modelCatalog") and "models" in confirmation["topics"]
-                    if subscribed:
-                        confirmation["modelCatalog"] = "snapshot-v1"
-                await websocket.send_json(confirmation)
-                if protocol == 2:
-                    if model_task and (model_task.done() or not subscribed):
-                        model_task.cancel()
-                        await asyncio.gather(model_task, return_exceptions=True)
-                        hub.unsubscribe_models(websocket)
-                        model_task = None
-                    if subscribed and model_task is None:
-                        model_changed = hub.subscribe_models(websocket)
-                        model_task = asyncio.create_task(_push_model_catalog(
-                            websocket, model_changed, device, c.user_ref, c.auth_version,
-                            {"device_session": device_session or "", "secret": secret or "",
-                             "allow_legacy": settings.device_auth_compat}))
-                    elif subscribed and discovery_request.get("needsModelCatalog"):
-                        model_changed.set()
+            last_heartbeat[protocol] = now
+            confirmation = {"type": "native-discovery-ready", "protocol": protocol}
+            if protocol == 2:
+                confirmation["topics"] = await native_discovery.confirmed_topics(discovery_request["topics"])
+                subscribed = discovery_request.get("modelCatalog") and "models" in confirmation["topics"]
+                if subscribed:
+                    confirmation["modelCatalog"] = "snapshot-v1"
+            await websocket.send_json(confirmation)
+            if protocol == 2:
+                if model_task and (model_task.done() or not subscribed):
+                    model_task.cancel()
+                    await asyncio.gather(model_task, return_exceptions=True)
+                    hub.unsubscribe_models(websocket)
+                    model_task = None
+                if subscribed and model_task is None:
+                    model_changed = hub.subscribe_models(websocket)
+                    model_task = asyncio.create_task(_push_model_catalog(
+                        websocket, model_changed, device, c.user_ref, c.auth_version,
+                        {"device_session": device_session or "", "secret": secret or "",
+                         "allow_legacy": settings.device_auth_compat}))
+                elif subscribed and discovery_request.get("needsModelCatalog"):
+                    model_changed.set()
     except WebSocketDisconnect:
         pass
     except Exception:  # noqa: BLE001 - a broken peer must still be unregistered

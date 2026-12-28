@@ -8,7 +8,7 @@ if (!output || !path.isAbsolute(output)) throw Error('Absolute output required')
 fs.mkdirSync(output, { recursive: true });
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-panels-locale-')));
 app.on('window-all-closed', () => {});
-const names = ['ai-team-empty','capability-toolbar','compact-chat-model','long-conversation','mcp-layout','new-user-data','platform-connections','schedule-card-actions','session-memory','sidebar-projects','task-handoff','task-queue-removal'];
+const names = ['capability-toolbar','compact-chat-model','long-conversation','mcp-layout','new-user-data','platform-connections','schedule-card-actions','session-memory','sidebar-projects','task-handoff','task-queue-removal'];
 const report = { skipped: [
   { name: 'goal-blocking', reason: 'Requires its HTTP state harness; goal UI is verified separately in i18n.cjs.' },
   { name: 'image-generation', reason: 'Requires its IPC harness; model form and picker UI are verified in separate fixtures.' },

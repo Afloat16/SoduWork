@@ -98,7 +98,7 @@ app.whenReady().then(async () => {
   const create = () => {
     shared = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => actor });
     sync = require('../main/conversation/account-sync').create({ app, identityOf: () => actor, localIdentityOf: () => actor,
-      store: require('../main/conversation/account-sync-store').createWorker(path.join(root, 'outbox')),
+      store: require('../main/conversation/account-sync-store').createWorker(path.join(root, 'directory')),
       resolveDisplayLinks: (items, identity) => shared.accountDisplayLinks(items, identity),
       fetch: (_identity, url, options) => fetch(url, options) });
   };

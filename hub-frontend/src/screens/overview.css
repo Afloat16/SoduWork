@@ -63,6 +63,12 @@
 .gov-dept-progress > b { min-width: 3em; text-align: right; color: var(--ink-2); font-weight: 500; }
 
 .gov-attention-list { padding-inline: 18px; }
+.gov-attention-note {
+  display: flex; align-items: flex-start; gap: 8px; flex: none;
+  margin: auto 16px 16px; padding: 10px 12px; border-radius: 10px;
+  color: var(--ink-2); background: var(--surface-1); line-height: 1.6; overflow-wrap: anywhere;
+}
+.gov-attention-note svg { flex: none; width: 16px; height: 16px; margin-top: 3px; color: var(--ink-3); }
 .gov-attention-row {
   display: flex; align-items: center; gap: 12px; padding-block: 14px;
   min-height: 56px; overflow-wrap: anywhere;
@@ -89,8 +95,18 @@
 .gov-source-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); fill: none; stroke-width: 13; }
 .gov-source-ring > div { display: grid; text-align: center; max-width: 74%; overflow-wrap: anywhere; }
 .gov-source-ring b { font: 600 24px/1.25 var(--display); }
-.gov-source-list { flex: 1; min-width: 0; max-height: 248px; overflow: auto; scrollbar-width: thin; }
-.gov-source-list article{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(3ch,auto);align-items:center;gap:12px;min-height:34px}
+.gov-source-list { container-type: inline-size; flex: 1; min-width: 0; max-height: 248px; overflow: auto; scrollbar-width: thin; }
+.gov-source-list article {
+  display: grid; grid-template-columns: minmax(0,min(32%,12em)) minmax(0,1fr) 6ch minmax(4ch,auto);
+  align-items: center; gap: 12px; min-height: 34px; font-variant-numeric: tabular-nums;
+}
+.gov-source-list article > small { text-align: end; white-space: nowrap; }
+.gov-source-track { height: 5px; border-radius: 4px; background: var(--bg-2); }
+.gov-source-track i { display: block; height: 100%; min-width: 2px; border-radius: inherit; }
+@container (max-width: 349px) {
+  .gov-source-list article { grid-template-columns: minmax(0,1fr) 6ch minmax(4ch,auto); gap: 5px 8px; padding-block: 6px; }
+  .gov-source-track { grid-column: 1 / -1; grid-row: 2; }
+}
 .gov-source-name{display:flex;align-items:center;gap:8px;overflow:hidden;color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);text-overflow:ellipsis;white-space:nowrap}
 .gov-source-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gov-source-label:focus{outline:2px solid var(--accent);outline-offset:3px;white-space:normal;overflow-wrap:anywhere}

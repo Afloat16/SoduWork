@@ -13,7 +13,7 @@ const EVENTS = new Set([
   'start', 'ready', 'heartbeat', 'before-quit', 'will-quit', 'app-quit',
   'process-exit', 'exit-intent', 'uncaught-exception-monitor',
   'unhandled-rejection', 'child-process-gone', 'render-process-gone',
-  'renderer-unresponsive', 'custom',
+  'renderer-unresponsive', 'mac-update', 'custom',
 ]);
 const REASONS = new Set([
   'tray', 'app-menu', 'second-instance', 'update-install', 'update-force-exit',

@@ -134,8 +134,9 @@ test('enabled dependencies bypass templates and superseded previews cannot impor
 });
 test('creator prompts preserve resource and authorization boundaries', t => {
   const f = fixture(t), builder = personal.get(f.app, personal.BUILDER_ID);
-  assert.equal(builder.version, '1.4.8');
-  assert.match(builder.localDraft.instructions, /source\.type=package.*entry=ui\/index\.html/);
+  assert.equal(builder.version, '1.4.9');
+  assert.match(builder.localDraft.instructions, /客户端.*AskUserQuestion.*不要把它写入 mcpServers、skills 或 runtimeCapabilities/);
+  assert.doesNotMatch(builder.localDraft.instructions, /source\.type=package|workspace\.navigation|appWindow|workflow\/app/);
   const studio = require('../main/mcp-studio-plugin').body(f.app);
   assert.equal(studio.version, '1.6.0');
   assert.match(studio.instructions, /当前 Hub 的目录.*setup/);

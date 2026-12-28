@@ -6,6 +6,10 @@
   // Product localization uses the same app concept in Chinese and English.
   // This is intentional, not a literal translation; keep app/jiyong IDs stable.
   const messages = {
+    "上一条推荐": "Previous recommendation",
+    "下一条推荐": "Next recommendation",
+    "播放轮播": "Play carousel",
+    "从市场添加远端即用，或导入本机的即用包。": "Add an app from the marketplace or import a local app package.",
     "状态不可用": "Status unavailable",
     "请在“已配对设备”中刷新连接状态。": "Refresh the connection status under Paired devices.",
     "绑定用户": "Linked user",
@@ -60,6 +64,7 @@
     "打开工作目录": "Open working folder",
     "无法打开工作目录，请检查文件夹是否可用。": "Could not open the working folder. Check that it is accessible.",
     "新对话默认使用此目录。已有会话沿用原目录，本机资料不会自动迁移。": "New chats use this folder by default. Existing chats and local files stay in place.",
+    "编辑偏好": "Edit preferences",
     "设置称呼，选择新对话中显示的快捷建议。": "Set your name and choose suggestions for new chats.",
     "桌面入口": "Desktop shortcuts",
     "打开向导": "Open setup",
@@ -423,9 +428,6 @@
     '公司还没有发布可用连接': 'No company connectors published yet',
     '从可信模板开始，或接入一个已知的 HTTP 连接地址。': 'Start from a trusted template, or connect to a known HTTP endpoint.',
     '公司尚未开放连接执行能力。': 'The company has not enabled connection execution yet.',
-    '全部执行席位 · 点击需求打开 AI 工作详情': 'All agent seats · Click an issue to open AI work details',
-    '切换到全部席位查看其他需求，或从需求池中安排新的工作。': 'Switch to All seats for other issues, or assign new work from Issues.',
-    '按需求状态筛选': 'Filter by issue status',
     '你可以先配置连接；管理员开放工具后，任务才会调用。': 'You can configure connections now; tasks will only call them after an administrator enables the tools.',
     '加快安装文件校验，将旧版本清理移到后台，减少更新完成前的等待。': 'Speed up install verification and move old-version cleanup to the background, reducing the wait before updates finish.',
     '完善更新状态上报的超时与进度合并，避免网络响应拖住升级流程。': 'Improve timeout handling and progress merging for update status reporting so network responses no longer stall the upgrade flow.',
@@ -475,8 +477,6 @@
     '无法识别，请粘贴完整 URL 或连接器 JSON 配置': 'Not recognized. Paste a full URL or a connector JSON configuration.',
     '已识别为本地连接器，请从可信模板接入': 'Recognized as a local connector. Use a trusted template to connect it.',
     '已识别地址与 HTTP 方式；密钥仅保留在本机配置中': 'URL and HTTP method recognized; the secret is kept in local config only',
-    '· 第 {value1} 段': '· Segment {value1}',
-    '· 排队 {value1}': '· Queued {value1}',
     '云端会话': 'Cloud session',
     '云端权限': 'Cloud permissions',
     '权限由云端执行环境管理': 'Permissions are managed by the cloud execution environment',

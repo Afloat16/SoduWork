@@ -33,6 +33,14 @@ function createPublisher(handle, send) {
     const model = { ...handle.model }; delete model.key; delete model.mcpKey;
     const data = { properties, model, state: rest, status: handle.status(), inFlight: handle.inFlight(),
       history: handle.historyRow(snapshot), goal: handle.goalView(), resumePath: handle.resumeLocation() };
+    // Before the first artifact scan, synchronous install and history readers
+    // only have this projection. Do not project paths into the transcript.
+    if (!data.inFlight) {
+      const drafts = require('../conversation/runtime-artifacts.cjs');
+      properties.rejectedPluginRevisions = [...drafts.pluginRejections(handle)];
+      properties.pendingPluginRevisions = drafts.pluginChecks(handle).filter(drafts.isPendingPlugin)
+        .slice(-64).map(row => row.authoring === 'app' ? [row.relative, row.revision, 'app'] : [row.relative, row.revision]);
+    }
     const encoded = JSON.stringify(data);
     const packet = { ref: handle.ref, revision: ++revision,
       data: encoded === previousData ? null : data,

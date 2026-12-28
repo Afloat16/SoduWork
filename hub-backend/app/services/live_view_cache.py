@@ -1,6 +1,6 @@
 """Short-lived, event-invalidated cache for expensive read-only live views.
 
-The task trace and AI desk endpoints are assembled from many durable tables.  A
+The task trace is assembled from many durable tables.  A
 single renderer already coalesces refreshes, but several desktop windows can
 still ask for the same immutable JSON snapshot at once.  This cache serializes
 builders per scope, reuses a recent snapshot, and invalidates it whenever the

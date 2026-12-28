@@ -17,6 +17,10 @@
 .wc-runtime-availability[hidden],.wc-runtime-missing[hidden],.wc-runtime-more[hidden]{display:none!important}
 .nchat-access-wrap{position:relative;display:inline-flex;flex:none;max-width:100%;align-items:center}
 .nbox.work-composer .nchat-access-wrap>#nchatMode{max-width:none;width:auto;flex:none;padding:2px 7px}
+/* A history reattachment briefly disables both pickers. Keep the same
+   contrast for the target conversation throughout the handoff. */
+.nbox.work-composer :is(#nchatMode, .nmodel-button).is-restoring-choice:disabled{opacity:1}
+.nbox.work-composer #nchatMode.is-loading-access #nchatModeName{width:4em;height:.7em;border-radius:4px;background:var(--bg-2)}
 .nbox.work-composer #nchatMode .wc-context-copy{display:flex}.nbox.work-composer #nchatMode .wc-context-copy b{font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .nchat-access-pending{font-size:max(var(--font-min-readable, 14.5px), 12px);white-space:nowrap;color:var(--ink-4)}.nchat-access-pending[hidden]{display:none}
 .nchat-access-pop{position:fixed;z-index:180;box-sizing:border-box;width:300px;max-width:calc(100vw - 24px);padding:8px;overflow-y:auto;border:1px solid var(--line);border-radius:16px;background:var(--bg-0);box-shadow:0 8px 32px color-mix(in srgb,var(--ink-1) 12%,transparent);color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px)}
@@ -39,7 +43,6 @@
 .nbox.work-composer{container:chat-composer / inline-size}
 .nbox.work-composer .wc-toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:5px;row-gap:0;align-items:center}
 .nbox.work-composer #nchatContext{min-width:0;flex-wrap:nowrap;gap:4px}
-.nbox.work-composer #nchatContext>#nchatWd{min-width:30px}
 .nbox.work-composer #nchatContext .wc-context-copy b{font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .nbox.work-composer .wc-actions{min-width:0;max-width:100%;flex-wrap:nowrap}
 .nbox.work-composer .nmodel-button>.nmodel-icon{display:none;width:17px;height:17px;stroke:currentColor}
@@ -47,8 +50,6 @@
   .nbox.work-composer .wc-agent-badge{width:30px;flex:0 0 30px;max-width:30px;padding:0;justify-content:center}
   .nbox.work-composer .wc-agent-badge>b{display:none}
   .nbox.work-composer .wc-runtime-more{padding-inline:4px}
-  .nbox.work-composer #nchatContext>#nchatWd{width:30px;max-width:30px;flex:0 0 30px;padding:0;justify-content:center}
-  .nbox.work-composer #nchatWd .wc-context-copy{display:none}
 }
 @container chat-composer (max-width:540px){
   .nbox.work-composer .nchat-access-wrap>#nchatMode{position:relative;width:30px;max-width:30px;height:30px;padding:0;justify-content:center}
@@ -60,7 +61,6 @@
   .nbox.work-composer .wc-toolbar{column-gap:2px;padding-inline:6px}
   .nbox.work-composer #nchatContext{gap:2px;padding-left:0}
   .nbox.work-composer .wc-actions{gap:2px}
-  .nbox.work-composer .wc-actions>.wc-voice{margin-right:0}
   .nbox.work-composer #nchatModel{flex:0 0 30px;width:30px;max-width:30px}
   .nbox.work-composer .nmodel-button{position:relative;width:30px;height:30px;padding:0;justify-content:center}
   .nbox.work-composer .nmodel-button>span,.nbox.work-composer .nmodel-button>svg:not(.nmodel-icon){display:none}

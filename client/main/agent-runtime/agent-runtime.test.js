@@ -303,6 +303,59 @@ test('Cordis scopes install and unload real runtime adapters without invalidatin
   assert.throws(() => host.register(adapter), { code: 'RUNTIME_DISPOSED' });
 });
 
+test('Cordis desktop shares one registry, mounts once and drains sessions before plugin cleanup', async () => {
+  const { createDesktopHost } = require('../desktop-host.cjs');
+  const { createCordisHost } = require('./cordis-host');
+  const { createDshAdapter, installDsh } = require('./dsh-adapter.cjs');
+  const desktop = createDesktopHost(), calls = [], registry = new AgentRuntimeRegistry();
+  const host = createCordisHost(registry, desktop.context);
+  assert.throws(() => createCordisHost(new AgentRuntimeRegistry(), desktop.context), { code: 'RUNTIME_SERVICE_CONFLICT' });
+  assert.throws(() => createDshAdapter({ runtimeSpec: { id: 'other', transport: 'runner' } }), { code: 'INVALID_DSH_RUNTIME' });
+  const dsh = createDshAdapter({ runtimeSpec: require('./runtime-catalog').runtime('dsh'),
+    runnerRuntime: { async rpc(method, data) {
+      calls.push([method, data.key]);
+      return { ok: true, data: { installed: true, state: 'ready' } };
+    } } });
+  host.register(dsh, installDsh);
+  const steps = [];
+  desktop.context.plugin({ name: 'fixture-dsh-consumer', inject: ['soduWorkDsh'], apply(ctx) {
+    steps.push(ctx.soduWorkDsh.descriptor.id);
+    ctx.on('dispose', () => steps.push('unloaded'));
+  } });
+  host.register({ id: 'fixture', displayName: 'Fixture', capabilities: [], detect() {},
+    createSession: () => ({ ...fakeSession('active'), async dispose() { await Promise.resolve(); steps.push('drained'); } }) });
+  assert.equal(desktop.mount(ctx => {
+    assert.equal(ctx.soduWorkAgentRuntime.list().length, 2);
+    steps.push('desktop');
+    return () => steps.push('closed');
+  }), true);
+  assert.equal(desktop.mount(() => assert.fail('duplicate mount')), false);
+  assert.equal(calls.length, 0);
+  assert.equal((await desktop.context.soduWorkDsh.detect()).ok, true);
+  assert.deepEqual(calls, [['runtime.detect', 'dsh']]);
+  await registry.createSession({ adapterId: 'fixture', consumer: 'task' });
+  const closing = desktop.close(() => host.dispose());
+  assert.equal(desktop.close(() => assert.fail('duplicate shutdown')), closing);
+  await closing;
+  assert.deepEqual(steps, ['dsh', 'desktop', 'drained', 'unloaded', 'closed']);
+  assert.ok(!desktop.context.soduWorkAgentRuntime && !desktop.context.soduWorkDsh);
+  assert.throws(() => desktop.mount(() => {}), /closing/);
+});
+
+test('Cordis borrowed root keeps sibling plugins alive on bridge disposal and rolls back failed adapters', async () => {
+  const root = new (require('@cordisjs/core').Context)();
+  let disposed = false;
+  root.plugin({ name: 'sibling', apply(ctx) { ctx.on('dispose', () => { disposed = true; }); } });
+  const host = require('./cordis-host').createCordisHost(new AgentRuntimeRegistry(), root);
+  const adapter = { id: 'bad', displayName: 'Bad', capabilities: [], detect() {}, createSession: () => fakeSession('one') };
+  assert.throws(() => host.register(adapter, () => { throw Error('invalid setup'); }), /invalid setup/);
+  assert.equal(host.registry.get(adapter.id), null);
+  await host.dispose();
+  assert.equal(disposed, false);
+  await root.stop();
+  assert.equal(disposed, true);
+});
+
 test('Cordis host can be loaded behind the stable runtime contract', async () => {
   class FakeContext {
     plugin(plugin) {

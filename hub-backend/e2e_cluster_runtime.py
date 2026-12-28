@@ -26,7 +26,7 @@ def child_env(database, namespace):
             "CLUSTER_REFRESH_SECONDS": "0.5", "CLUSTER_LEASE_SECONDS": "10",
             "AUTH_SECRET": "isolated-cluster-test-signing-secret-0908",
             "ADMIN_USER": "cluster-test", "ADMIN_PASS": "isolated-test-admin-0908",
-            "REPORT_AUTO": "false", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
+            "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
             "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 

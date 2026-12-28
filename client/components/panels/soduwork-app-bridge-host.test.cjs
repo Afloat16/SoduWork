@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function loadHost() {
-  const requests = [];
+  const requests = [], events = {};
   const sent = [];
   const proposals = [];
   const window = {
@@ -34,14 +34,14 @@ function loadHost() {
     },
     WorkspaceShell: { activeChatId: 'active-chat' },
     PluginUIHost: { assertUse: async () => {} }, // Installed-app permission adapter; this fixture tests routing.
-    addEventListener() {},
+    addEventListener(name, handler) { events[name] = handler; },
   };
   vm.runInNewContext(
     fs.readFileSync(path.join(__dirname, 'soduwork-app-bridge-host.js'), 'utf8'),
     { window, console, Promise, Map, String, Date },
   );
   assert.equal(requests.length, 1);
-  return { host: window.SoduWorkAppBridgeHost, sent, proposals, window };
+  return { host: window.SoduWorkAppBridgeHost, sent, proposals, window, events };
 }
 
 test('web app bridge keeps native conversation refs private and routes through existing APIs', async () => {
@@ -61,6 +61,19 @@ test('web app bridge keeps native conversation refs private and routes through e
   assert.equal(accepted.conversationId, opened.conversationId);
   assert.equal(sent[0].ref, 'native-secret-ref');
   assert.equal(sent[0].options.source, 'web-app');
+  assert.equal(sent[0].options.plugins, undefined);
+});
+
+test('opening an application passes only the request id and drops a stale result', async () => {
+  const { host, window, events } = loadHost();
+  window.soduWorkAPI.conversationSession.open = async options => {
+    assert.deepEqual({ ...options }, { appRequestId: 'request' });
+    events['soduwork-data-scope-changed']();
+    return { ok: true, ref: 'private' };
+  };
+  await assert.rejects(host._handle({ id: 'request', appId: 'plugin:ops', method: 'conversation.open',
+    params: { adapterId: 'dsh', accessMode: 'full', modelName: 'other', key: 'ignored' } }), /account changed/);
+  assert.equal(host._conversations.size, 0);
 });
 
 test('context exposes the host interface locale, with English fallback and no native credentials', async () => {

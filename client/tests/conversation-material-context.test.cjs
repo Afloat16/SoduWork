@@ -34,12 +34,12 @@ test('async preparation reads staged text before building the shared prompt', as
     assert.equal(result.status, 'ready'); assert.match(result.prompt, /按部门汇总/); assert.equal(result.materials[0].status, 'read');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
-test('Pi and Runner source paths consume the shared material context without requiring a plugin', () => {
+test('Pi and Runner share the asynchronous material reader without a second synchronous read', () => {
   const pi = source(path.join('pi-session', 'session-send.js'));
   const runner = source(path.join('agent-runtime', 'runner-adapter.js'));
   const prepared = source(path.join('agent-runtime', 'prepared-turn.cjs'));
   assert.match(pi, /conversation-input-preparation/);
-  assert.match(runner, /conversationInputPreparation\.prepareSync/);
+  assert.doesNotMatch(runner, /conversationInputPreparation\.prepareSync/);
   assert.match(prepared, /conversation-input-preparation/);
-  assert.match(runner, /!pluginTurn\.requestedIds\(preparedOptions\)/);
+  assert.match(runner, /require\('\.\/prepared-turn\.cjs'\)\.send/);
 });

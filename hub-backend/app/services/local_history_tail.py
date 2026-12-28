@@ -3,12 +3,85 @@ import hashlib
 import json
 import os
 import stat
+import zlib
 from collections import deque
+from collections.abc import Sequence
 
 from . import local_event_projection
 
 CACHE_BYTES = 2 * 1024 * 1024
 CHUNK = 64 * 1024
+PAGE_ROWS = 128
+
+
+class PackedTail(Sequence):
+    """Immutable pages for settled jobs. Never keep decoded pages between requests."""
+
+    def __init__(self, rows, first_seq, *, raw=False):
+        self.first_seq = first_seq
+        self.count = len(rows)
+        self.pages = []
+        self.deferred = {}
+        for start in range(0, len(rows), PAGE_ROWS):
+            block = rows[start:start + PAGE_ROWS]
+            if raw:
+                payload = b"[" + b",".join(block) + b"]"
+            else:
+                for i, row in enumerate(block):
+                    if isinstance(row, DeferredEvent):
+                        # Never serialize a projection in place of its actual event.
+                        self.deferred[start + i] = row
+                        block[i] = None
+                payload = json.dumps(block, separators=(",", ":")).encode()
+            self.pages.append(zlib.compress(payload, 1))
+
+    def __len__(self):
+        return self.count
+
+    def _page(self, number):
+        rows = json.loads(zlib.decompress(self.pages[number]))
+        if self.deferred:
+            for i, row in enumerate(rows):
+                if row is None:
+                    rows[i] = self.deferred[number * PAGE_ROWS + i]
+        return rows
+
+    def __iter__(self):
+        for number in range(len(self.pages)):
+            yield from self._page(number)
+
+    def __reversed__(self):
+        for number in reversed(range(len(self.pages))):
+            yield from reversed(self._page(number))
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            start, stop, step = key.indices(self.count)
+            if step != 1:
+                return list(self)[key]
+            out = []
+            while start < stop:
+                number, offset = divmod(start, PAGE_ROWS)
+                out.extend(self._page(number)[offset:offset + stop - start])
+                start += PAGE_ROWS - offset
+            return out
+        if key < 0:
+            key += self.count
+        if not 0 <= key < self.count:
+            raise IndexError(key)
+        number, offset = divmod(key, PAGE_ROWS)
+        return self._page(number)[offset]
+
+
+def compact(rows):
+    """Keep short or non-contiguous legacy histories on their original read path."""
+    if not isinstance(rows, list) or len(rows) < PAGE_ROWS:
+        return rows
+    first = rows[0].get("seq")
+    if type(first) is not int or any(row.get("seq") != first + i for i, row in enumerate(rows)):
+        return rows
+    return PackedTail(rows, first)
+
 
 def records(archive):
     """Measure long rows before decoding. A projected row is never displayed."""
@@ -25,14 +98,14 @@ def records(archive):
             end = archive.tell()
             if end - start > CACHE_BYTES:
                 item, digest, fields = local_event_projection.read(archive, start, end, receipt=True)
-                yield item, start, end - start, digest, fields
+                yield item, start, end - start, digest, fields, None
                 continue
             archive.seek(start)
             line = archive.read(end - start)
         if not line.endswith(b"\n"):
             raise ValueError("Incomplete committed journal")
         if line.strip():
-            yield json.loads(line), start, len(line), hashlib.sha256(line).digest(), None
+            yield json.loads(line), start, len(line), None, None, line
 
 
 def seek_tail(archive, size, limit):
@@ -119,13 +192,28 @@ def restore(path, run, limit, checkpoint):
         if not active:
             seek_tail(archive, opened[2], limit)
         last = None if archive.tell() else 0
-        for item, offset, size, digest, fields in records(archive):
+        # A verified, bounded tail can be packed straight from the journal. Avoid
+        # creating thousands of DeferredEvent objects just to discard them.
+        pack_raw = run.get("state") != "running" and opened[2] - archive.tell() <= CACHE_BYTES
+        small = []
+        for item, offset, size, digest, fields, raw in records(archive):
             seq = item.get("seq") if isinstance(item, dict) else None
             if type(seq) is not int or seq < 1 or last is not None and seq != last + 1:
                 raise ValueError("Invalid journal sequence")
             last = seq
             checkpoint(run, [item])
-            if size <= CACHE_BYTES:
+            if pack_raw:
+                # Normal journals are UTF-8 JSON objects. Normalize a legacy
+                # encoding or BOM before embedding its bytes in a JSON array.
+                rows.append(raw if raw.lstrip().startswith(b"{") and b"\0" not in raw
+                            else json.dumps(item).encode())
+                if len(rows) < PAGE_ROWS:
+                    small.append(item)
+                elif small:
+                    small.clear()
+                continue
+            if raw is not None:
+                digest = hashlib.sha256(raw).digest()
                 fields = set(item) if len(item) <= 64 and all(len(key) <= 120 for key in item) else None
             row = DeferredEvent(path, original[:2], offset, size, digest, fields, item)
             rows.append(row)
@@ -141,4 +229,8 @@ def restore(path, run, limit, checkpoint):
             raise ValueError("Native event journal changed")
     if saved > (last or 0):
         raise ValueError("Cannot verify the journal's final sequence")
+    if pack_raw:
+        if len(rows) < PAGE_ROWS:
+            return small[-limit:], last or 0
+        return PackedTail(list(rows), last - len(rows) + 1, raw=True), last
     return [row if row.resident is None else row.resident for row in rows], last or 0

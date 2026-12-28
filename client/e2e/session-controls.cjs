@@ -27,14 +27,15 @@ if (typeof electron === 'string') {
     fs.writeFileSync(fixture, '<!doctype html><meta charset="utf-8"><base href="' + base + '"><link rel="stylesheet" href="theme/variables.css"><link rel="stylesheet" href="components/panels/work-composer.css"><link rel="stylesheet" href="components/panels/chat-session-controls.css"><link rel="stylesheet" href="components/panels/panels-chat.css"><link rel="stylesheet" href="components/panels/agent-brand.css"><style>*{box-sizing:border-box}body{margin:0;font:14px var(--font-ui);background:var(--bg-1)}main{height:100vh;display:flex;flex-direction:column;justify-content:flex-end;max-width:850px;margin:auto;padding:16px}article{flex:1;padding:18px;color:var(--ink-3)}.nbox{width:100%}#nchatInput{height:96px}</style><main><article data-user-content>Preserved conversation</article><div id="nchatQueue"></div><div id="old"><button id="nchatMeta" class="nmeta"></button></div></main>');
     await win.loadFile(fixture);
     for (const f of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + f));
-    for (const f of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/agent-brand.js', 'components/panels/work-composer.js', 'components/panels/chat-session-controls.js', 'components/panels/chat-composer-controls.js']) await js(read(f) + '\nvoid 0;');
+    for (const f of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/agent-brand.js', 'components/panels/compose-candidate-navigation.js',
+      'components/panels/work-composer.js', 'components/panels/chat-session-controls.js', 'components/panels/chat-composer-controls.js']) await js(read(f) + '\nvoid 0;');
     await js('SoduWorkI18n.setLocale("zh-CN");');
     await js(`window.support={supported:true,canChangeDuringSession:true,schema:'soduwork.access-policy/v1',modes:['standard','full','readonly']};
       window.state={ref:'chat-a',adapterId:'codex-harness',displayName:'Codex Harness',accessControl:support,accessPolicy:{mode:'readonly',revision:1},model:{label:'dev-coding-large-agent'},selection:{name:''}};
       window.calls=[];window.waiters=[];window.changes=[];window.notices=[];
       window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,runtimes:[{id:state.adapterId,modelMode:'account'}]}),
         runtimeModels:async()=>({ok:true,models:[{id:'fixture-model'}]}),setAccessMode:(ref,mode,revision)=>new Promise(resolve=>{calls.push({ref,mode,revision});waiters.push(resolve);})}};
-      WorkComposer.upgradeChat(document.querySelector('#old'));document.querySelector('#nchatWdName').textContent='chat-test-workspace';
+      WorkComposer.upgradeChat(document.querySelector('#old'));
       window.controls=ChatComposerControls.create(document.querySelector('main'),{state:()=>state,say:s=>notices.push(s),accessChanged:r=>{const s=r.snapshot||r;state={...state,accessPolicy:s.accessPolicy,nextAccessPolicy:s.nextAccessPolicy};changes.push(r);},renderQueue(){},updateQueue(){}});controls.render();void 0;`);
     assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), 'Codex Harness');
     assert.equal(await js('document.querySelector("#nchatMode").disabled'), false);
@@ -92,9 +93,9 @@ if (typeof electron === 'string') {
       win.setSize(width, 740); await delay(80);
       for (const locale of ['en-US', 'zh-CN']) {
         await js('SoduWorkI18n.setLocale(' + JSON.stringify(locale) + ');'); await click('#nchatMode');
-        const geometry = await js(`(()=>{const pop=document.querySelector('#nchatAccessPop').getBoundingClientRect(),badge=document.querySelector('#nchatRuntime').getBoundingClientRect(),icon=document.querySelector('#nchatRuntime .agent-brand').getBoundingClientRect();return{folderWidth:document.querySelector('#nchatWd').getBoundingClientRect().width,pending:document.querySelector('.nchat-access-pending').textContent,note:document.querySelector('.nchat-access-note').textContent,overflow:document.documentElement.scrollWidth>innerWidth,inside:pop.left>=0&&pop.right<=innerWidth&&pop.top>=0&&pop.bottom<=innerHeight,badgeVisible:badge.width>=28&&badge.left>=0&&badge.right<=innerWidth&&icon.width>=14,label:document.querySelector('#nchatRuntimeName').textContent,rows:[...document.querySelectorAll('[data-access-mode] b')].map(n=>n.textContent)}})()`);
+        const geometry = await js(`(()=>{const pop=document.querySelector('#nchatAccessPop').getBoundingClientRect(),badge=document.querySelector('#nchatRuntime').getBoundingClientRect(),icon=document.querySelector('#nchatRuntime .agent-brand').getBoundingClientRect();return{hasFolder:!!document.querySelector('#nchatWd'),pending:document.querySelector('.nchat-access-pending').textContent,note:document.querySelector('.nchat-access-note').textContent,overflow:document.documentElement.scrollWidth>innerWidth,inside:pop.left>=0&&pop.right<=innerWidth&&pop.top>=0&&pop.bottom<=innerHeight,badgeVisible:badge.width>=28&&badge.left>=0&&badge.right<=innerWidth&&icon.width>=14,label:document.querySelector('#nchatRuntimeName').textContent,rows:[...document.querySelectorAll('[data-access-mode] b')].map(n=>n.textContent)}})()`);
         assert.equal(geometry.overflow, false, JSON.stringify({ width, locale, geometry })); assert.equal(geometry.inside, true, JSON.stringify({ width, locale, geometry })); assert.equal(geometry.badgeVisible, true, JSON.stringify({ width, locale, geometry }));
-        assert.ok(geometry.folderWidth<=161,JSON.stringify(geometry));
+        assert.equal(geometry.hasFolder,false,JSON.stringify(geometry));
         assert.equal(geometry.pending,locale==='en-US'?'Updating':'切换中');
         assert.ok(geometry.note.includes(locale==='en-US'?'this turn':'本轮'));
         assert.equal(geometry.label, 'Qwen Code'); assert.equal(geometry.rows[0], locale === 'en-US' ? 'Default access' : '默认权限');
@@ -103,7 +104,7 @@ if (typeof electron === 'string') {
         assert.equal(await js('document.querySelector("#nchatAccessPop").hidden'), true);
       }
     }
-    report.cases.push('Both locales work at 360/640/1100px with a folder at most 160px wide, current-turn transition text, visible Agent identity and keyboard dismissal');
+    report.cases.push('Both locales work at 360/640/1100px without a workspace label and retain current-turn transition text, visible Agent identity and keyboard dismissal');
     await js('state={...state,accessControl:{supported:false}};controls.render();'); await click('#nchatMode');
     assert.equal(await js('document.querySelectorAll("[data-access-mode]:disabled").length'), 3);
     assert.ok(await js('document.querySelector(".nchat-access-status").textContent.includes("暂不支持")'));

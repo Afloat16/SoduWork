@@ -336,7 +336,7 @@ test('新建入口把目标模式放入加号菜单，模型与底座位于发�
     path.join(__dirname, '../components/panels/work-composer.css'), 'utf8');
   assert.match(compose, /morePop\.appendChild\(intent\)/);
   assert.match(compose, /querySelector\('\.wc-tools'\)\.appendChild\(more\)/);
-  assert.match(compose, /actions\.insertBefore\(model, voice \|\| actions\.firstChild\)/);
+  assert.match(compose, /actions\.insertBefore\(model, send\)/);
   assert.doesNotMatch(compose, /morePop\.appendChild\(model\)/);
   assert.match(compose, /toolbarContext\.insertBefore\(permission, workspace\)/);
   assert.match(compose, /morePop\.appendChild\(ability\)/);
@@ -344,14 +344,12 @@ test('新建入口把目标模式放入加号菜单，模型与底座位于发�
   assert.match(compose, /morePop\.appendChild\(abilityPop\)/);
   assert.match(compose, /id="cpMorePop"[^>]*hidden/);
   assert.match(compose, /pop\.hidden = !show/);
-  assert.match(compose, /actions: '<button type="button" class="wc-voice" id="cpMic"/);
+  assert.doesNotMatch(compose, /cpMic|ComposeVoice/);
   assert.match(compose, /button: null, tray:/);
   assert.match(compose, /默认工作区/);
   assert.match(composerCss, /\.compose-panel \.wc-toolbar\{flex-wrap:nowrap/);
   assert.match(composerCss, /\.cp-more-pop\{display:none/);
   assert.match(composerCss, /\.cp-more-pop \.cp-modelpop,\.cp-more-pop>\.wc-popover/);
-  assert.match(composerCss, /\.compose-panel \.wc-actions \.wc-voice\{margin-right:8px\}/);
-  assert.match(composerCss, /\.wc-voice\{display:none!important\}/);
   assert.match(compose, /本次会话模型：/);
   assert.match(compose, /本次会话权限：/);
   assert.match(compose, /本次会话能力：/);
@@ -374,7 +372,7 @@ test('主框架侧栏与白色工作区保持轻微层级差', () => {
   assert.match(shellCss, /\.ws-recent\{[^}]*background:var\(--ws-side\)/s);
 });
 
-test('primary navigation preserves its order while AI team stays hidden', () => {
+test('primary navigation preserves its order without retired destinations', () => {
   const shell = fs.readFileSync(
     path.join(__dirname, '../components/workspace/workspace-shell.js'), 'utf8');
   const shellCss = fs.readFileSync(
@@ -388,10 +386,7 @@ test('primary navigation preserves its order while AI team stays hidden', () => 
     assert.ok(index > previous, key + ' should follow the requested order');
     previous = index;
   }
-  const more = shell.match(/const RAIL_MORE_ITEMS = \[([\s\S]*?)\];/);
-  assert.ok(more, 'more menu must be declared');
-  assert.doesNotMatch(primary + more[1], /\['aidesk'/);
-  assert.doesNotMatch(more[1], /\['memory', '记忆', 'memory'\]/);
+  assert.doesNotMatch(primary, /\['(?:aidesk|team|briefs|memory)'/);
   assert.doesNotMatch(shell, /const RAIL_COLLAB_ITEMS = \[/);
   assert.doesNotMatch(shell, /ws-rail-separator/);
   assert.match(shell, /const CONVERSATION_KEYS = new Set\(\['create', 'pichat'\]\)/);
@@ -433,7 +428,7 @@ test('最近会话与最近任务在窄窗口中保持固定行高', () => {
     path.join(__dirname, '../components/workspace/workspace-shell.js'), 'utf8');
   const shellCss = fs.readFileSync(
     path.join(__dirname, '../components/workspace/workspace-shell.css'), 'utf8');
-  assert.match(shell, />最近聊天<\/span>/);
+  assert.match(shell, />最近任务<\/span>/);
   assert.match(shell, /id="wsRecentToggle"[^>]*aria-expanded="false"[^>]*aria-controls="wsRecent"/);
   assert.doesNotMatch(shell, />最近会话<\/div>/);
   assert.match(shellCss, /\.ws-section-label\{[^}]*font-weight:400/);
@@ -478,15 +473,16 @@ test('新建使用轻量方框斜笔图标', () => {
   assert.doesNotMatch(shell, /create: '<path d="M6 3h8l4 4/);
 });
 
-test('会话底栏隐藏用量圆环和语音入口，保留上下文用量计算', () => {
+test('会话底栏隐藏用量圆环并移除语音输入，保留上下文用量计算', () => {
   const composer = fs.readFileSync(path.join(__dirname, '../components/panels/work-composer.js'), 'utf8');
   const chat = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.js'), 'utf8');
   const chatCss = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.css'), 'utf8');
-  assert.ok(composer.indexOf('id="nchatModel"') < composer.indexOf('id="nchatMic"'));
+  assert.match(composer, /id="nchatModel"/);
+  assert.doesNotMatch(composer, /nchatMic|wc-voice/);
   assert.match(chat, /function _ctxHtml()/);
   assert.match(chat, /class="nctx-ring/);
   assert.match(chat, /_ctxHtml/);
-  assert.match(chat, /_toggleChatMic/);
+  assert.doesNotMatch(chat, /_toggleChatMic|SpeechRecognition/);
   assert.match(chat, /class="nctx-track"/);
   assert.match(chatCss, /\.nbox #nchatMeta\{display:none\}/);
   assert.match(chatCss, /\.nctx-value/);
@@ -504,8 +500,6 @@ test('会话底栏保留上下文节点和粘贴附件', () => {
   assert.match(chat, /button: null, tray:/);
   assert.doesNotMatch(chat, /_sessionInputs\.length \+ ' 个附件'/);
   assert.match(css, /\.nmeta\{[^}]*position:relative/);
-  assert.match(css, /\.nbox \.wc-voice\{margin-right:8px\}/);
-  assert.match(fs.readFileSync(path.join(__dirname, '../components/panels/work-composer.css'), 'utf8'), /\.wc-voice\{display:none!important\}/);
 });
 
 test('插件页保留紧凑技能卡片和统一连接管理入口', () => {

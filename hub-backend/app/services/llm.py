@@ -1,4 +1,4 @@
-"""Minimal chat-completion client for work-report generation. Reuse configured LLM settings, expose
+"""Organization model fallback for parsing tasks. Reuse configured LLM settings, expose
 only chat behavior, and return unavailable when unconfigured so callers can use templates. Never
 log credentials.
 """
@@ -70,9 +70,6 @@ async def chat(session: AsyncSession, system: str, user: str,
     if not enabled(cfg):
         return None
     try:
-        # Legacy report generation can own uncommitted report rows. It cannot
-        # acquire a second database write transaction on SQLite for admission.
-        # Keep its existing transport until report transactions are separated.
         txt = await asyncio.to_thread(
             _call_sync, cfg["llm_base_url"], cfg["llm_api_key"], cfg.get("llm_model", ""),
             system, user, temperature, timeout,

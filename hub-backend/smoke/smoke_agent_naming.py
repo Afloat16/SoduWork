@@ -140,19 +140,6 @@ def main():
         agent_naming.desk_key(host="DESKTOP-FIXTURE", cli="", name="DESKTOP-FIXTURE · Pi") ==
         agent_naming.desk_key(host="DESKTOP-FIXTURE", cli="pi"))
 
-    # Resolve all supported historical machine-identity forms.
-    here = "DESKTOP-FIXTURE"
-    chk("★老的本机派活（没记 host）归到后端那台",
-        agent_naming.machine_key_for(provider="local", local_host=here) ==
-        agent_naming.machine_key(host=here))
-    chk("★退役的托管底座不冒充本机", agent_naming.machine_key_for(
-        provider="multica", local_host=here) == "hosted:multica")
-    chk("记了 host 的按 host 认", agent_naming.machine_key_for(
-        provider="runner", host="012345abcdef", runner_id="runner-trial-dev", local_host=here) ==
-        agent_naming.machine_key(host="012345abcdef"))
-    chk("后端连主机名都没有时不硬编",
-        agent_naming.machine_key_for(provider="local", local_host="") == agent_naming.LOCAL)
-
     # Compare readable labels for the representative real-machine cases.
     before = "本机 Pi"
     after = agent_naming.display_name("Pi", host="DESKTOP-FIXTURE", fallback="服务端")

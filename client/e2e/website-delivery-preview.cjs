@@ -178,6 +178,50 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("[data-wb-tab][aria-selected=true]").textContent.trim()'), 'Second round');
     report.cases.push('Click, close, upload, and reopen a website card by title and icon after archiving two same-named turns; upload and preview retain the clicked turn.');
   }
+  async function verifyArchivedChineseWebsite() {
+    const pi = require('../main/conversation/pi-history-artifacts.cjs');
+    const versions = require('../main/conversation/artifact-versions.cjs');
+    const ref = 'archived-chinese-preview', profile = app.getPath('userData');
+    const project = fs.realpathSync.native(fs.mkdtempSync(path.join(profile, 'archived-site-')));
+    const name = '中文文件名.html', row = { id: ref, cwd: project, adapterId: 'pi' };
+    const user = { type: 'message', message: { role: 'user', content: '完善汇报版' } };
+    const content = '<!doctype html><meta charset="utf-8"><title>归档网页</title><h1>第一轮归档内容</h1>';
+    // Neither the workspace nor the declared cache path contains a disk copy.
+    const entries = [{ type: 'session', ...row }, user,
+      { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', name: 'write', id: 'site', arguments: { path: path.join(profile, 'cache', name), content } },
+      ] } },
+      { type: 'message', timestamp: new Date().toISOString(),
+        message: { role: 'toolResult', toolCallId: 'site', toolName: 'write', isError: false } },
+      { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: '已写入 `' + name + '`。' } }];
+    const { localHtml } = pi.evidence(entries, row, 'fixture', new Map([[user, { turnId: 'first', userMessageIndex: 0 }]]));
+    assert.equal(localHtml.length, 1);
+    const saved = await pi.recoverPage(profile, row, undefined, localHtml[0], () => {}, []);
+    const version = saved.archive.versions.find(row => row.metadata.relative === name && row.turnId === 'first');
+    assert.equal(version.metadata.kind, 'website');
+    assert.equal(version.source.userMessageIndex, 0);
+    assert.deepEqual(fs.readdirSync(project), []);
+    const source = { cwd: project, sessionId: ref, outputSnapshot: () => outputs.scan(project, 0, 1) };
+    sessions.set(ref, source);
+    runtime.bindTurnArchives(source, () => versions.readers(profile, ref, saved.archive, () => {}));
+    await js(`configureTurns(${JSON.stringify(ref)},${JSON.stringify(name)})`);
+    const id = 'version:' + version.versionId;
+    assert.deepEqual(await js('files.map(f=>[f.artifactId,f.primary,f.archivedReadOnly])'), [[id,true,true]]);
+    assert.equal(await js('document.querySelectorAll("#list [data-delivery]").length'), 1);
+    const reply = '[data-chat-node="message:1"]';
+    for (const target of [reply + ' .ntext code [data-open-app]', reply + ' [data-delivery] .ndelivery-heading [data-open-app]']) {
+      assert.equal(await js(`document.querySelector(${JSON.stringify(target)})?.dataset.openApp`), id);
+      await click(target);
+      const page = () => views.find(view => view.webContents && !view.webContents.isDestroyed() && view.getVisible() &&
+        view.webContents.getTitle() === '归档网页' && view.webContents.getURL().includes('/.soduwork-preview-'));
+      await until(() => Boolean(page()), 'archived Chinese website opens from ' + target);
+      assert.equal(await js('ChatWorkbench.state().open'), true);
+      assert.equal(await page().webContents.executeJavaScript('document.querySelector("h1").textContent'), '第一轮归档内容');
+      await click('[data-wb-close]');
+      assert.equal(await js('ChatWorkbench.state().open'), false);
+    }
+    report.cases.push('A backticked Chinese HTML filename and its only card both open the first turn’s read-only website in the right workbench without a workspace copy.');
+  }
   async function verifySegmentedTurnPreview() {
     const journal = require('../main/conversation/file-change-journal');
     const history = require('../main/conversation/device-history-artifacts.cjs');
@@ -236,7 +280,14 @@ if (typeof electron === 'string') {
     const ready = async (markdown, localReplica) => {
       await js(`configureSegmented(${JSON.stringify(ref)},${JSON.stringify(markdown)},${JSON.stringify(request)},${localReplica})`);
       assert.equal(await js('document.querySelector("#list .nmsg.user .nbubble").textContent'), request);
-      await until(() => js('document.querySelectorAll("#list .nmsg.ai [data-output-image] img").length===1&&document.querySelector("#list .nmsg.ai [data-output-image] img").naturalWidth===800'), 'one recovered screenshot without duplicate Markdown media');
+      const inline = '#list .nmsg.ai [data-output-image] img';
+      await until(() => js(`document.querySelector("${inline}")?.naturalWidth > 0`), 'recovered screenshot');
+      const dimensions = await js(`Array.from(document.querySelectorAll("${inline}"), img => [img.naturalWidth, img.naturalHeight])`);
+      assert.equal(dimensions.length, 1, 'duplicate Markdown should not repeat the screenshot');
+      const [width, height] = dimensions[0];
+      assert.equal(width, 720);
+      // Capture and resize can round a fractional physical pixel differently.
+      assert.ok(Math.abs(height - width * png.readUInt32BE(20) / png.readUInt32BE(16)) <= 1, JSON.stringify(dimensions));
       assert.equal(await js('document.querySelector("#list .nmsg.ai").textContent.includes("soduwork-media")'), false);
       assert.equal(await js('document.querySelector("#list .nmsg.ai").textContent.includes(\'"items"\')'), false);
       assert.equal(await js('document.querySelectorAll("#list .nmsg.ai pre").length'), 0);
@@ -396,6 +447,7 @@ if (typeof electron === 'string') {
     }
     win.setSize(1280, 860);
     await verifySavedTurnPreview();
+    await verifyArchivedChineseWebsite();
     await verifySegmentedTurnPreview();
     await verifyDraftLinks();
     assert.deepEqual(await js('errors'), []); report.ok = true;

@@ -13,7 +13,7 @@ function fixture(inputs = [], setup = {}) {
   }
   const nodes = new Map();
   const node = id => {
-    if (!nodes.has(id)) nodes.set(id, { value: '', innerHTML: '', listeners: {},
+    if (!nodes.has(id)) nodes.set(id, { value: '', innerHTML: '', listeners: {}, classList: { add() {} }, setAttribute() {},
       addEventListener(type, handler) { this.listeners[type] = handler; } });
     return nodes.get(id);
   };
@@ -33,9 +33,44 @@ function fixture(inputs = [], setup = {}) {
   const remove = (kind, index) => node(kind === 'input' ? '#capInputRows' : '#capSetupRows').listeners.click({ target: {
     closest: () => ({ dataset: { [kind === 'input' ? 'inputRemove' : 'setupRemove']: String(index) } }),
   } });
-  return { fields, node, edit, remove, changes: () => changes,
+  return { fields, node, edit, remove, window, context, changes: () => changes,
     plain: value => JSON.parse(JSON.stringify(value)) };
 }
+
+test('maker saves the fetched base only on the version directly edited from the enterprise draft', async () => {
+  const original = Object.freeze({ key:'fixture', version:'1.0.0', template:'method',
+    sourcePluginId:'source', baseVersionId:'original' });
+  for (const versions of [[], [{ version: '1.0.0' }]]) {
+    const { window, context, node } = fixture();
+    Object.assign(window, {
+      SoduWorkPluginMakerSkills: { create: () => ({ render() {}, load() {} }) },
+      SoduWorkPluginRoutes: { normalize: () => ({}) }, SoduWorkPluginPlatforms: { labels: {} },
+      SoduWorkPluginPresentation: { dialog() {} },
+      SoduWorkCapabilityPlugins: { toneClass() {}, iconKind() {}, brandIcon() {} },
+    });
+    const drafts = [];
+    context.SoduWorkAPI = {
+      preflightPluginDraft: async body => { drafts.push(body); return {}; },
+      createPluginDraft: async body => { drafts.push(body); return {}; },
+    };
+    vm.runInContext(fs.readFileSync(path.join(root, 'components/panels/panels-plugin-maker.js'), 'utf8'), context);
+    const layer = { querySelector: node, querySelectorAll: () => [] };
+    window.SoduWorkPluginMaker.open({ openModal: () => layer, closeModal() {}, say() {},
+      createWithAgent: body => drafts.push(body), errorText: error => assert.fail(error) }, {}, original, versions);
+    node('#capPluginVersion').value = '1.0.1';
+    for (const field of ['Name','Desc','Instructions']) node('#capPlugin' + field).value = 'Test text';
+    const submit = node('#capMakerDo');
+    await submit.listeners.click.call(submit);
+    await submit.listeners.click.call(submit);
+    node('#capMakerAgent').listeners.click();
+    assert.equal(drafts.length, 3);
+    for (const draft of drafts) {
+      assert.equal(draft.sourcePluginId, 'source');
+      assert.equal(draft.baseVersionId, versions.length ? undefined : 'original');
+    }
+    assert.equal(original.baseVersionId, 'original');
+  }
+});
 
 test('the field component preserves false, zero, aliases, limits and caller-owned drafts', () => {
   const inputs = [{ key: 'enabled', type: 'bool', default: false }, { key: 'count', type: 'number', default: 0 }];

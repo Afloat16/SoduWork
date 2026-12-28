@@ -68,7 +68,7 @@ async function publishArchive({ anchor, folder, target, bytes, guard }) {
     await fs.rmdir(staging).catch(() => {});
   }
 }
-async function create({ app, owner, result, guard, revealFile = false }) {
+async function resolveDestination({ app, owner, result, revealFile = false }) {
   if (!result.manifest?.files?.length || !result.filename ||
       (!revealFile && (result.contentType !== 'application/zip' || !/\.zip$/i.test(result.filename))) ||
       !/^[a-f0-9]{64}$/.test(result.manifest?.revision || '') || !result.bytes) throw Error('当前成果不是压缩包');
@@ -91,9 +91,15 @@ async function create({ app, owner, result, guard, revealFile = false }) {
       }
     }
   }
-  assertNoLinks(anchor, target); await fs.mkdir(folder, { recursive: true }); assertNoLinks(anchor, target);
+  assertNoLinks(anchor, target);
+  return { anchor, folder, target };
+}
+async function create(input) {
+  const { guard, result } = input;
+  const { anchor, folder, target: destination } = await resolveDestination(input);
+  assertNoLinks(anchor, destination); await fs.mkdir(folder, { recursive: true }); assertNoLinks(anchor, destination);
   await guard();
-  target = await publishArchive({ anchor, folder, target, bytes: result.bytes, guard });
+  const target = await publishArchive({ anchor, folder, target: destination, bytes: result.bytes, guard });
   assertNoLinks(anchor, target);
   const stat = await fs.stat(target);
   const mismatch = () => Object.assign(Error('本地文件与交付版本不一致，请重新查看成果'), {code:'DELIVERY_ARCHIVE_INVALID'});
@@ -107,4 +113,4 @@ async function create({ app, owner, result, guard, revealFile = false }) {
   await guard(); assertNoLinks(anchor, target);
   return target;
 }
-module.exports = { create };
+module.exports = { create, resolveDestination };

@@ -152,7 +152,7 @@ function RepoEditor({ repo, isNew, dfDefault, dfSteps, onCancel, onSave }) {
   const tabs = [['base', tx("仓库信息")], ['delivery', tx("AI 交付")], ['flow', tx("研发规则")], ['skills', tx("能力配置")]]
   return <div className="pg-repo-editor">
     <header><button className="btn btn-ghost btn-sm" onClick={onCancel}><Icon name="chevron-left" />{tx("返回仓库列表")}</button><div><small>{isNew ? tx("新建仓库") : tx("仓库设置")}</small><h3>{isNew ? tx("登记代码仓库") : form.name}</h3></div><span className="ml-auto" /><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : tx("保存配置")}</button></header>
-    <nav className="pg-subtabs">{tabs.map(([id, label]) => <button className={tab === id ? 'on' : ''} onClick={() => setTab(id)} key={id}>{label}{id === 'flow' && flowKeys > 0 ? <i>{flowKeys}</i> : null}</button>)}</nav>
+    <nav className="pg-subtabs">{tabs.map(([id, label]) => <button className={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)} key={id}>{label}{id === 'flow' && flowKeys > 0 ? <i>{flowKeys}</i> : null}</button>)}</nav>
     <div className="pg-editor-body">
       {tab === 'base' && <><div className="pg-section-title"><b>{tx("代码资产身份")}</b></div><div className="pg-form-grid">
         <Field label={tx("仓库名称")}><input autoFocus className="f-in" value={form.name || ''} onChange={set('name')} placeholder={tx("例如：Web 前端")} /></Field><Field label={tx("模块类型")}><SelectMenu className="f-in" value={form.kind || 'other'} onChange={set('kind')}>{Object.entries(REPO_KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</SelectMenu></Field>

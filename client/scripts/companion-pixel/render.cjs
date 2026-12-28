@@ -34,6 +34,14 @@ function frame(draw, row, f) {
   if (smile && f > 0 && f < 11) {
     for (const [x, y, phase] of [[6,16,0],[40,10,5],[43,27,2],[4,31,6]]) {
       const cy = y - Math.floor(f / 2), pulse = (f + phase) % 6;
+      // Never paint a celebration sparkle over the raised hands or ears.
+      const radius = pulse > 3 ? 2 : 1;
+      const occupied = (i, j) => p.data[((cy + j) * size + x + i) * 4 + 3];
+      let clear = true;
+      for (let i = -radius; i <= radius; i++) {
+        if (occupied(i, 0) || occupied(0, i)) clear = false;
+      }
+      if (!clear) continue;
       if (pulse < 2) p.dot(x, cy, '#e89139');
       else {
         if (pulse > 3) {

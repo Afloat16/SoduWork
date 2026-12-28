@@ -29,6 +29,45 @@ test('conversation plugin picker exposes an explicit open entry without changing
   assert.match(read('components/panels/chat-composer-bindings.js'), /_pluginMention\.open/);
 });
 
+test('a story in the composer leaves only missing plugin options to ask for', () => {
+  const story = '  从前有一片森林。\r\n一只狐狸迷了路。  ';
+  const inputs = [
+    { key: 'storyText', label: '故事文本', type: 'textarea', required: true },
+    { key: 'style', type: 'select', options: ['ink', 'cartoon'], required: true },
+    { key: 'duration', type: 'number', required: true },
+    { key: 'language', type: 'text', default: 'zh', required: true },
+    { key: 'title', type: 'text' },
+  ];
+  const plan = mention.prepareConversationInputs(inputs, story, { style: 'ink' });
+  assert.deepEqual(plan.inferredKeys, ['storyText']);
+  assert.deepEqual(plan.values, { storyText: story, style: 'ink', language: 'zh' });
+  assert.deepEqual(plan.missing.map(field => field.key), ['duration']);
+  const complete = mention.prepareConversationInputs(inputs, story, { style: 'ink', duration: 30 });
+  assert.equal(complete.ready, true);
+  const plugin = { pluginId: 'story', name: 'Story', inputs };
+  const text = mention.preparedConversationText(story, [plugin], new Map([['story', complete.values]]));
+  assert.ok(text.startsWith(story));
+  assert.doesNotMatch(text, /故事文本/);
+});
+
+test('primary text aliases accept the message without guessing metadata or ambiguous payloads', () => {
+  const body = { key: 'story_text', type: 'textarea', required: true };
+  const seed = 'A fox gets lost in the woods.';
+  for (const field of [body, { ...body, key: 'sourceText' }, { ...body, key: 'item1', label: '故事文本' }]) {
+    const plan = mention.prepareConversationInputs([field, { key: 'runDate', required: true }], seed);
+    assert.deepEqual(plan.values, { [field.key]: seed });
+    assert.deepEqual(plan.missing.map(item => item.key), ['runDate']);
+  }
+  assert.deepEqual(mention.prepareConversationInputs([body], '  ').inferredKeys, []);
+  assert.deepEqual(mention.prepareConversationInputs([body], seed, { story_text: 'Saved' }).values,
+    { story_text: 'Saved' });
+  const ambiguous = mention.prepareConversationInputs([body, { ...body, key: 'content' }], seed);
+  assert.deepEqual(ambiguous.inferredKeys, []);
+  for (const key of ['storyTitle', 'storyStyle', 'recipientText', 'runDate']) {
+    assert.equal(mention.prepareConversationInputs([{ key, required: true }], seed).ready, false, key);
+  }
+});
+
 test('requirement dispatch card no longer exposes the low-value raw-text preview', () => {
   const source = read('components/panels/panels-forward-options.js');
   assert.doesNotMatch(source, /data-act="fwd-preview"|>查看原文</,

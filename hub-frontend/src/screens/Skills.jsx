@@ -158,6 +158,16 @@ export default function Skills() {
 
   return (
     <div className="cap-admin">
+      <div className="cap-catalog-summary">
+        {[
+          ['layers', tx("已发现 Skill"), total],
+          ['check', dirty ? tx("待保存开放数") : tx("已开放"), activeCount],
+          ['users', tx("个人提交"), catalog.personalSubmissions?.length ?? catalog.summary?.personalSubmissions ?? 0],
+          ['plug', tx("推荐连接器"), catalog.mcpTemplates?.length ?? catalog.summary?.mcpTemplates ?? 0],
+        ].map(([icon, label, count]) => <div key={icon}>
+          <Icon name={icon} aria-hidden="true" /><span>{label}</span><strong>{count}</strong>
+        </div>)}
+      </div>
       <div className="cap-admin-bar">
         <div className="cap-admin-tabs" role="group" aria-label={tx("能力目录")}>
           <button type="button" aria-pressed={tab === 'skills'} onClick={() => setTab('skills')}>
@@ -302,9 +312,7 @@ function SkillCatalog({ saved, rows, allowed, legacy, onToggle, submissions, dis
           <div className="cap-admin-empty"><b>{tx("没有匹配的 Skill")}</b><span>{tx("导入标准技能包，或调整搜索条件。")}</span></div>
         ) : (
           <div className="cap-admin-grid" role="region" aria-label={tx("能力列表，可滚动")} tabIndex={0}>
-            <div className="cap-list-head" aria-hidden="true">
-              <span>Skill</span><span>{tx("来源")}</span><span>{tx("在用设备")}</span><span>{tx("开放状态")}</span>
-            </div>
+
             {rows.map((item) => {
               const on = allowed.has(item.name)
               const description = localizedSkillDescription(item, uiLocale)
@@ -325,7 +333,7 @@ function SkillCatalog({ saved, rows, allowed, legacy, onToggle, submissions, dis
                     </div>
                     <span className="cap-skill-source" title={source}>{source}</span>
                     <span className="cap-skill-usage" title={tx("在用设备")}>
-                      <Icon name="monitor" aria-hidden="true" />{item.inUse ?? 0}
+                      <Icon name="monitor" aria-hidden="true" />{tx("{0} 台在用", [item.inUse ?? 0])}
                     </span>
                     <span className="cap-skill-access">
                       {item.policyLocked && <span title={status}><Icon name="lock" aria-hidden="true" /></span>}

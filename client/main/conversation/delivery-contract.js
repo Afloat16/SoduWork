@@ -301,8 +301,8 @@ function classify(cwd, files) {
 const replyKind = name => kindOf(name) || (namedFiles.generic(name) ? 'file' : '');
 
 function replyReferences(cwd, answer, files = [], accepts = replyKind) {
-  const linked = new Set(), previews = new Set(), named = new Set();
-  if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named };
+  const linked = new Set(), previews = new Set(), named = new Set(), embedded = new Set();
+  if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named, embedded };
   const markdown = require('../../core/markdown');
   const hidden = new WeakSet(), prose = [];
   markdown.walkTokens(markdown.lexer(answer), token => {
@@ -331,6 +331,8 @@ function replyReferences(cwd, answer, files = [], accepts = replyKind) {
     const target = path.resolve(cwd, href);
     if (!inside(cwd, target) || !accepts(path.relative(cwd, target))) return;
     if (token.type === 'link') linked.add(target);
+    // Embedded images are references, but are not general delivery links.
+    if (token.type === 'image') embedded.add(target);
     if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
   });
   const visible = prose.join('\n');
@@ -338,7 +340,7 @@ function replyReferences(cwd, answer, files = [], accepts = replyKind) {
     if (file.path && file.relative && accepts(file.relative) && (namesFile(visible, file.relative) ||
         namesFile(visible, './' + file.relative) || namesFile(visible, file.path))) named.add(path.resolve(file.path));
   }
-  return { linked, previews, named };
+  return { linked, previews, named, embedded };
 }
 
 function currentJournal(cwd, snapshot, scanned) {

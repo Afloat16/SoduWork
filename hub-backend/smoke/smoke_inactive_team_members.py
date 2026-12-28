@@ -76,20 +76,14 @@ async def main() -> None:
         ])
         await session.commit()
 
-        members, _colors, _names = await team._team_members(session, manager)
-        member_ids = {row.id for row in members}
-        check("公共团队成员目录排除停用账户",
-              member_ids == {"u-manager", "u-active"}, member_ids)
-
-        overview = await team.team_overview(session, manager_box)
-        overview_ids = {row.get("userId") for row in overview.get("members", [])}
-        check("团队概览不返回停用账户",
-              overview_ids == {"u-manager", "u-active"}, overview_ids)
-
-        task_board = await team.team_tasks(session, manager_box)
-        board_ids = {row.get("userId") for row in task_board.get("members", [])}
-        check("团队任务看板候选成员不返回停用账户",
-              board_ids == {"u-manager", "u-active"}, board_ids)
+        manager_inbox = await inbox.list_inbox(session, manager_box)
+        check("收件箱仅提供本部门在职成员，包含负责人本人",
+              manager_inbox["members"] == [
+                  {"userId": manager.id, "name": manager.display_name, "hasBox": True},
+                  {"userId": active.id, "name": active.display_name, "hasBox": True},
+              ], manager_inbox)
+        member_inbox = await inbox.list_inbox(session, active_box)
+        check("普通成员无法查看分派候选人", member_inbox["members"] == [], member_inbox)
 
         mates = await team.my_teammates(session, manager_box)
         mate_ids = {row.get("id") for row in mates.get("mates", [])}
@@ -99,12 +93,12 @@ async def main() -> None:
         check("转发成员列表不返回停用账户",
               mate_ids == {"u-active", "u-other"}, mate_ids)
 
-        dispatched = await team.create_team_task(
+        dispatched = await team.create_assigned_task(
             session, manager_box,
             {"title": "不能派给停用账户", "assigneeUserId": inactive.id},
         )
         check("直接派活明确拒绝停用账户",
-              dispatched.get("ok") is False and dispatched.get("reason") == "inactive",
+              dispatched.get("ok") is False and dispatched.get("reason") == "target_out_of_scope",
               dispatched)
 
         assigned = await inbox.assign_to_user(

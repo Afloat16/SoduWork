@@ -19,7 +19,8 @@ function section(startMarker, endMarker) {
 const windowsSource = section('function revealWorkWindow(win) {', 'function _appIcon() {');
 const relaunchSource = section("  app.on('second-instance',", '\n\n  _fileOpen.fromCommand');
 
-function fixture({ platform = 'win32', packaged = true, launchArgs = [], workspace = 'minimized', overlay = 'normal', recovery = false, files = [] } = {}) {
+function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], workspace = 'minimized',
+  overlay = 'normal', recovery = false, files = [], macUpdateLaunch = null } = {}) {
   const created = [], calls = [], errors = [], timers = new Set();
   const preferences = { dock: false, pet: false, tray: false };
   const workWindows = new Map();
@@ -64,20 +65,25 @@ function fixture({ platform = 'win32', packaged = true, launchArgs = [], workspa
     isDestroyed: () => false, isMinimized: () => false, isVisible: () => true,
     show: () => calls.push('overlay.show'), focus: () => calls.push('overlay.focus'),
   };
-  let secondInstance, deskReady;
+  let secondInstance, deskReady, pageOpened;
   const context = {
     __dirname: path.join(__dirname, '..'), path,
     process: { platform, argv: launchArgs },
     console: { error: (...args) => errors.push(args) },
     powerMonitor: new EventEmitter(),
-    app: { getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }), isPackaged: packaged, on(name, callback) {
+    app: { commandLine: { getSwitchValue: key => key === 'ozone-platform' ? ozone : '' },
+      getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }), isPackaged: packaged, on(name, callback) {
       assert.equal(name, 'second-instance'); secondInstance = callback;
     } },
     _quitRelaunch: { deferLaunch: () => false },
+    _macUpdateLaunch: macUpdateLaunch,
     _firstChatLinks: firstChatLinks,
     desktopStarted: true,
     pendingSetupLink: '',
-    ipcMain: { on(name, listener) { assert.equal(name, 'desk-content-ready'); deskReady = listener; } },
+    ipcMain: { on(name, listener) {
+      if (name === 'workspace-page-opened') pageOpened = listener;
+      else { assert.equal(name, 'desk-content-ready'); deskReady = listener; }
+    } },
     BrowserWindow: Window,
     _workWindows: workWindows,
     _WORK_SPEC: require('../main/window-specs'),
@@ -114,6 +120,7 @@ function fixture({ platform = 'win32', packaged = true, launchArgs = [], workspa
   return { power: context.powerMonitor, created, calls, errors, preferences, workWindows, original, navigation, timers,
     pendingLink: () => context.pendingSetupLink,
     ready(win) { deskReady({ sender: win.webContents }); },
+    opened(win) { pageOpened({ sender: win.webContents }); },
     launch(link) { secondInstance({}, link ? [...argv, link] : argv, 'test-working-directory', additionalData); },
     assertFileArguments() {
       assert.deepEqual(calls.find(row => row[0] === 'files.parse'),
@@ -121,6 +128,19 @@ function fixture({ platform = 'win32', packaged = true, launchArgs = [], workspa
     },
   };
 }
+
+test('only the live workspace can confirm a macOS update after its content loads', () => {
+  let ready = false;
+  const f = fixture({ platform: 'darwin', workspace: 'missing', macUpdateLaunch: { resolve() { ready = true; } } });
+  f.launch();
+  const [win] = f.created;
+  win.emit('ready-to-show');
+  f.ready(win);
+  f.opened({ webContents: {} });
+  assert.equal(ready, false, 'neither the sidebar nor another window is sufficient');
+  f.opened(win);
+  assert.equal(ready, true);
+});
 
 test('first-chat links open only the requested settings page and preserve ordinary relaunch', () => {
   for (const [link, view] of [['soduwork://first-chat/runtime', 'agents'], ['soduwork://first-chat/model', 'models']]) {
@@ -231,21 +251,96 @@ for (const platform of ['win32', 'linux']) {
       assert.ok(!f.calls.some(call => ['overlay.create', 'overlay.recover', 'overlay.show', 'overlay.focus'].includes(call)));
     }
   });
+}
 
-  test(`${platform} relaunch keeps the desktop overlay as the target while a visible entry is enabled`, () => {
-    for (const entry of ['dock', 'pet']) {
-      for (const [overlay, action] of [['normal', 'overlay.focus'], ['missing', 'overlay.create'], ['emergency', 'overlay.recover']]) {
-        const f = fixture({ platform, overlay });
-        f.preferences[entry] = true;
+test('Windows relaunch keeps the desktop overlay as the target while a visible entry is enabled', () => {
+  for (const entry of ['dock', 'pet']) {
+    for (const [overlay, action] of [['normal', 'overlay.focus'], ['missing', 'overlay.create'], ['emergency', 'overlay.recover']]) {
+      const f = fixture({ platform: 'win32', overlay });
+      f.preferences[entry] = true;
+      f.launch();
+      assert.ok(f.calls.includes(action), `${entry} enabled with ${overlay} overlay`);
+      assert.equal(f.original.minimized, true);
+      assert.equal(f.created.length, 0);
+      assert.equal(f.preferences[entry], true);
+    }
+  }
+});
+
+test('Linux relaunch recovers the workspace while preserving desktop entries and emergency state', () => {
+  for (const [dock, pet] of [[true, false], [false, true], [true, true]]) {
+    for (const overlay of ['normal', 'missing', 'emergency']) {
+      for (const workspace of ['minimized', 'hidden', 'missing', 'destroyed']) {
+        const f = fixture({ platform: 'linux', workspace, overlay });
+        Object.assign(f.preferences, { dock, pet });
         f.launch();
-        assert.ok(f.calls.includes(action), `${entry} enabled with ${overlay} overlay`);
-        assert.equal(f.original.minimized, true);
-        assert.equal(f.created.length, 0);
-        assert.equal(f.preferences[entry], true);
+        const win = f.workWindows.get('workspace');
+        assert.ok(win && !win.isDestroyed(), workspace);
+        if (win !== f.original) {
+          f.ready(win);
+          win.emit('ready-to-show');
+        }
+        assert.ok(win.visible && !win.minimized, workspace);
+        f.launch();
+        assert.equal(f.workWindows.get('workspace'), win);
+        assert.equal(win.focused, true);
+        assert.deepEqual(win.sent, []);
+        assert.equal(f.navigation.get(), 'skills');
+        assert.deepEqual(f.preferences, { dock, pet, tray: false });
+        assert.deepEqual(f.errors, []);
+        assert.ok(!f.calls.some(call => ['preferences.merge', 'overlay.create', 'overlay.focus',
+          'overlay.show', 'overlay.recover'].includes(call)), overlay);
       }
     }
-  });
-}
+  }
+});
+
+test('Linux can close and reopen a workspace repeatedly with the rail and pet visible', () => {
+  const f = fixture({ platform: 'linux', workspace: 'missing' });
+  f.preferences.dock = f.preferences.pet = true;
+  for (let i = 1; i <= 2; i++) {
+    f.launch();
+    const win = f.workWindows.get('workspace');
+    assert.equal(f.created.length, i);
+    assert.equal(win.loaded.options.query.view, 'skills');
+    f.ready(win);
+    win.emit('ready-to-show');
+    assert.equal(win.visible, true);
+    win.destroyed = true;
+    win.emit('closed');
+    assert.equal(f.workWindows.size, 0);
+    assert.equal(f.timers.size, 0);
+  }
+});
+
+test('a Wayland workspace can be mapped when the compositor defers the first paint', () => {
+  for (const contentFirst of [true, false]) {
+    const f = fixture({ platform: 'linux', ozone: 'wayland', workspace: 'missing' });
+    f.preferences.dock = true;
+    f.launch();
+    const [win] = f.created;
+    if (contentFirst) f.ready(win);
+    else win.webContents.emit('did-finish-load');
+    assert.equal(win.visible, false);
+    if (contentFirst) win.webContents.emit('did-finish-load');
+    else f.ready(win);
+    assert.equal(win.visible, true);
+    win.visible = false;
+    win.emit('ready-to-show');
+    assert.equal(win.visible, false, 'delayed paint cannot revive a hidden workspace');
+    assert.equal(f.timers.size, 0);
+  }
+  for (const [platform, ozone] of [['win32', 'wayland'], ['darwin', 'wayland'], ['linux', 'x11']]) {
+    const f = fixture({ platform, ozone, workspace: 'missing' });
+    f.launch();
+    const [win] = f.created;
+    f.ready(win);
+    win.webContents.emit('did-finish-load');
+    assert.equal(win.visible, false);
+    win.emit('ready-to-show');
+    assert.equal(win.visible, true);
+  }
+});
 
 test('macOS relaunch continues to open the workspace with desktop entries enabled', () => {
   const f = fixture({ platform: 'darwin' });

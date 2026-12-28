@@ -118,7 +118,7 @@ function interruptedBeforeLaunch(archive, callIds) {
   // Reconcile the exact outstanding set, including any results already written.
   // An earlier unfinished batch, fork or task cannot establish a clean boundary.
   const seen = new Set(), calls = new Set(), pending = new Map();
-  let parentId = null, hasUser = false;
+  let parentId = null, hasUser = false, afterCutoff = false;
   for (const entry of entries.slice(1)) {
     if (typeof entry?.id !== 'string' || !entry.id || seen.has(entry.id) || entry.parentId !== parentId) return false;
     seen.add(entry.id); parentId = entry.id;
@@ -135,9 +135,25 @@ function interruptedBeforeLaunch(archive, callIds) {
       pending.delete(message.toolCallId);
       continue;
     }
-    if (message.role === 'user') { hasUser = true; continue; }
+    if (message.role === 'user') {
+      if (afterCutoff && !(typeof message.content === 'string' ? message.content.trim() :
+          Array.isArray(message.content) && message.content.some(block => block?.type === 'text' &&
+            typeof block.text === 'string' && block.text.trim()))) return false;
+      afterCutoff = false;
+      hasUser = true;
+      continue;
+    }
     if (!hasUser || message.role !== 'assistant' || !Array.isArray(message.content)) return false;
     const tools = message.content.filter(block => block?.type === 'toolCall');
+    // A reasoning/output limit can precede Pi's continuation prompt. It does
+    // not settle a call or authorize dispatch. Require a new user message
+    // before accepting the next batch, and never retire a truncated tool.
+    if (message.stopReason === 'length' && message.content.length &&
+        message.content.every(block => block?.type === 'text' || block?.type === 'thinking')) {
+      afterCutoff = true;
+      hasUser = false;
+      continue;
+    }
     if (message.stopReason === 'stop' && !tools.length) { hasUser = false; continue; }
     if (message.stopReason !== 'toolUse' || !tools.length) return false;
     for (const tool of tools) {

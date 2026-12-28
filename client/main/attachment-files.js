@@ -208,7 +208,10 @@ async function fetchAttachmentResponse(url, identity, renew) {
     throw new Error('\u9644\u4ef6\u670d\u52a1\u8fd4\u56de\u4e86\u4e0d\u5b89\u5168\u7684\u8df3\u8f6c');
   }
   if (!response.ok) {
-    throw new Error(await require('./delivery-download-error.cjs').message(response, statusError(response.status)));
+    const { message, retryable } = await require('./delivery-download-error.cjs').failure(response, statusError(response.status));
+    const error = new Error(message);
+    if (retryable) error.code = 'ATTACHMENT_UNAVAILABLE';
+    throw error;
   }
   return response;
 }
@@ -568,7 +571,15 @@ async function preview(event, raw) {
   const found = identityFor(event);
   const parsed = parseAttachmentUrl(payload.url, found.identity.hub, 'preview');
   const filename = safeFilename(payload.filename, parsed.id);
-  const result = await fetchAttachment(parsed.url, undefined, () => refreshAttachment(event, found, parsed, 'preview'));
+  let result;
+  try {
+    result = await fetchAttachment(parsed.url, undefined, () => refreshAttachment(event, found, parsed, 'preview'));
+  } catch (error) {
+    assertCurrent(event, found);
+    if (payload.inlineImage === true && (error?.code === 'ATTACHMENT_UNAVAILABLE' || error?.name === 'TimeoutError'))
+      return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
+    throw error;
+  }
   assertCurrent(event, found);
   // Local message uploads intentionally store a generic MIME type. Route only
   // known passive extensions to existing isolated viewers, never the OS shell.

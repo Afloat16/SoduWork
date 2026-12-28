@@ -1,6 +1,7 @@
 """Public module behavior and service contracts."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 
@@ -138,6 +139,17 @@ def configured(ctx: dict) -> bool:
     return _p(ctx).configured(ctx.get("cfg") or {})
 
 
+async def configured_async(ctx: dict) -> bool:
+    """Local CLI discovery can scan PATH and wait for npm subprocesses."""
+    return await asyncio.to_thread(configured, ctx)
+
+
+async def available_async(ctx: dict) -> bool:
+    if (ctx or {}).get("_clientRunnerOnly"):
+        return available(ctx)  # In-memory Runner state, no local discovery.
+    return await asyncio.to_thread(available, ctx)
+
+
 def available(ctx: dict) -> bool:
     """Check for an available executor within the current dispatch boundary."""
     if (ctx or {}).get("_clientRunnerOnly"):
@@ -150,7 +162,8 @@ def available(ctx: dict) -> bool:
     if (_p(ctx) is not _ai_local or execution_host_policy.hub_local_allowed()) and configured(ctx):
         return True
     try:
-        if execution_host_policy.hub_local_allowed() and _ai_local.configured(_cfg_of(ctx, _ai_local)):
+        if (_p(ctx) is not _ai_local and execution_host_policy.hub_local_allowed()
+                and _ai_local.configured(_cfg_of(ctx, _ai_local))):
             return True
     except Exception:
         pass
@@ -169,7 +182,7 @@ def enabled(ctx: dict) -> bool:
         return available(ctx)
     return _p(ctx).enabled(ctx.get("cfg") or {})
 
-def default_assignee(ctx: dict) -> dict:
+def default_assignee(ctx: dict, *, roster: dict | None = None) -> dict:
     """Return a default that is actually dispatchable in the current scope.
 
     Organization configuration stores a portable kind such as ``local:opencode``.
@@ -181,7 +194,9 @@ def default_assignee(ctx: dict) -> dict:
     configured_default = _p(ctx).default_assignee(ctx.get("cfg") or {}) or {}
     if not (ctx or {}).get("_clientRunnerOnly"):
         return configured_default
-    agents = list((list_assignees_sync(ctx) or {}).get("agents") or [])
+    if roster is None:
+        roster = list_assignees_sync(ctx)
+    agents = list((roster or {}).get("agents") or [])
     if not agents:
         return {}
     configured_id = str(configured_default.get("id") or "").strip()
@@ -775,19 +790,6 @@ def console_list_sync(ctx: dict, task_ids: list[str] | None = None) -> dict:
         return {"ok": True, "runs": []}
 
 
-def local_workdir(ref: str) -> str:
-    """Return the local execution directory from memory without network access or directory scans.
-    Return empty when no local directory exists.
-    """
-    if not ref:
-        return ""
-    try:
-        run = getattr(_ai_local, "_RUNS", {}).get(ref)
-        return (run or {}).get("ws") or ""
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def raw_tail_sync(ctx: dict, ref: str, limit: int = 60000) -> dict:
     """Return optional raw terminal output for diagnostics."""
     p = _by_ref(ref) or _p(ctx)
@@ -1086,6 +1088,26 @@ async def collect_task_context(session, task_id: str, limit: int = 5) -> dict:
     return {"comments": out}
 
 
+async def pending_dispatches(session):
+    """Read open tasks with their latest dispatch in one indexed query per sweep."""
+    from ..models import Task, TaskEvent
+
+    latest = (select(TaskEvent.id)
+              .where(TaskEvent.task_id == Task.id, TaskEvent.kind.in_(KINDS_DISPATCHED))
+              .order_by(TaskEvent.at.desc(), TaskEvent.id.desc())
+              .correlate(Task).limit(1).scalar_subquery())
+    rows = await session.execute(
+        select(Task, TaskEvent.detail).join(TaskEvent, TaskEvent.id == latest)
+        .where(Task.status.in_(("todo", "doing"))))
+    pending = []
+    for task, detail in rows:
+        info = detail or {}
+        ref = info.get("ref") or info.get("issueId")
+        if ref:
+            pending.append((task, info, ref))
+    return pending
+
+
 async def last_dispatch_event(session, tid: str):
     """Find the latest AI dispatch event, including historical multica.* events."""
     from sqlalchemy import select as _sel
@@ -1093,7 +1115,7 @@ async def last_dispatch_event(session, tid: str):
     from ..models import TaskEvent
     return (await session.execute(
         _sel(TaskEvent).where(TaskEvent.task_id == tid, TaskEvent.kind.in_(KINDS_DISPATCHED))
-        .order_by(TaskEvent.at.desc()).limit(1)
+        .order_by(TaskEvent.at.desc(), TaskEvent.id.desc()).limit(1)
     )).scalars().first()
 
 

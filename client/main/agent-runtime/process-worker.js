@@ -106,6 +106,10 @@ const peer = createRpcPeer({
         // renderer never receives this value and the runtime does not read the
         // encrypted store directly because safeStorage is host-only.
         localModel: modelRef => peer.call('localModel', [String(modelRef || '')]),
+        availableChatModels: (identity, signal) => {
+          const id = identities.get(identity); if (!id) throw Error('执行请求没有可信的会话身份');
+          return peer.call('availableChatModels', [id], { signal, timeoutMs: 10000 });
+        },
         localAgentModel: (identity, agentId) => {
           const id = identities.get(identity); if (!id) throw Error('执行请求没有可信的会话身份');
           return peer.call('localAgentModel', [id, String(agentId || '')]);

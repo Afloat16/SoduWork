@@ -1,0 +1,419 @@
+/* Only the signed-in console uses this palette. Keep public and login pages independent. */
+:root:has(.app[data-screen]) {
+  /* Keep every route on the same grid even when only some need document scrolling. */
+  scrollbar-gutter: stable;
+  --hub-page-inset: clamp(16px, 1.8vw, 32px);
+  --bg: #f3f7fe;
+  --surface: #fff;
+  --surface-1: #f7faff;
+  --surface-2: #ecf3ff;
+  --surface-3: #e5eefd;
+  --raised: var(--surface);
+  --sidebar: #fbfdff;
+  --sidebar-2: var(--surface-1);
+  --ink: #152644;
+  --ink-2: #3e5579;
+  --ink-3: #586d8e;
+  --ink-4: #607497;
+  --line: #e0e9f7;
+  --line-2: #dae5f6;
+  --line-3: #c9d8ee;
+  --accent: #205de0;
+  --accent-2: #194cc2;
+  --action-fill: #2261e9;
+  --accent-soft: #e7f0ff;
+  --ok: #097c69;
+  --ok-soft: #e2f8f1;
+  --crit: #bd392f;
+  --crit-soft: #fff0ee;
+  --warn: #99600d;
+  --warn-soft: #fff4dd;
+  --c-purple: #7154d6;
+  --hub-radius: 16px;
+  --hub-shadow: 0 5px 18px #244e950d, 0 1px 3px #284c9005;
+  --hub-lift: 0 7px 24px #1e53a619;
+  --hub-sky: linear-gradient(105deg, var(--bg) 16%, #e2f0ff 50%, #eeefff 77%, #e3f6ff);
+  --hub-active: linear-gradient(115deg, #236cee, #5750e1);
+  --hub-cloud: rgb(255 255 255 / 78%);
+  --hub-glow: .78;
+  /* Dense failure series use coral, with a separate color for readable counts. */
+  --hub-failed: #ef6256;
+  --hub-shade: #ffffff55;
+  --hub-failed-text: var(--crit);
+  --hub-pending: #df9c2a;
+  --hub-complete: #255beb;
+  --hub-complete-text: #2055d6;
+}
+:root[data-theme="dark"]:has(.app[data-screen]) {
+  --bg: #0e1728;
+  --surface: #172338;
+  --surface-1: #1d2b42;
+  --surface-2: #233450;
+  --surface-3: #283d59;
+  --raised: #1e2f48;
+  --sidebar: #131f33;
+  --sidebar-2: #17263d;
+  --ink: #edf4ff;
+  --ink-2: #cedaf0;
+  --ink-3: #a4b8d4;
+  --ink-4: #94aac6;
+  --line: #293b55;
+  --line-2: #314762;
+  --line-3: #405674;
+  --accent: #86b8ff;
+  --accent-2: #a3caff;
+  --action-fill: #285dbe;
+  --accent-soft: #233f66;
+  --ok: #67d9be;
+  --ok-soft: #193e40;
+  --crit: #ff9487;
+  --crit-soft: #422932;
+  --warn: #edbe73;
+  --warn-soft: #413625;
+  --c-purple: #b3a6ff;
+  --hub-shadow: 0 5px 20px #05102020, inset 0 1px #bddcff05;
+  --hub-lift: 0 7px 24px #03091733;
+  --hub-sky: linear-gradient(108deg, var(--bg) 10%, #152c4e 45%, #232d51 74%, #1b344c);
+  --hub-active: linear-gradient(115deg, #22539a, #41478d);
+  --hub-cloud: rgb(24 39 63 / 84%);
+  --hub-glow: .3;
+  --hub-failed: #e6594e;
+  --hub-shade: #2a12225c;
+  --hub-failed-text: var(--crit);
+  --hub-pending: #f0ba62;
+  --hub-complete: #64dcff;
+  --hub-complete-text: #79e1ff;
+}
+.app[data-screen] .main {
+  background: var(--bg);
+  scroll-padding-top: 108px;
+}
+.app[data-screen] .sidebar {
+  background: linear-gradient(166deg, var(--surface-2), var(--sidebar) 21%);
+  border-right: 1px solid var(--line);
+}
+.app[data-screen] .brand img { width: 36px; height: 36px; filter: drop-shadow(0 4px 7px #4684ff30); }
+.app[data-screen] .brand .brand-copy b { font-size: 19px; font-weight: 720; letter-spacing: -.4px; }
+.app[data-screen] .brand-copy::after {
+  content: "Hub";
+  display: inline;
+  margin-inline-start: 5px;
+  font-size: 19px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.app[data-screen] .brand .brand-copy { display: flex; flex-direction: row; align-items: baseline; gap: 0; }
+.app[data-screen] .side-foot .avatar { background: var(--hub-active); color: white; }
+.app[data-screen] .topbar {
+  isolation: isolate;
+  background: var(--hub-sky);
+  border: none;
+  box-shadow: none;
+  height: auto;
+}
+.app[data-screen] .topbar::before,
+.app[data-screen] .topbar::after,
+.hub-ribbon, .hub-ribbon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.app[data-screen] .topbar::before {
+  height: 3px;
+  /* Match the desktop window's thin multicolor brand line. */
+  background: linear-gradient(90deg, #4e77fc, #9369fd, #6ca5fc, #24cbef, #32dec1, #85a5fe);
+}
+.app[data-screen] .topbar::after {
+  inset-block-start: 48%;
+  z-index: -1;
+  background: linear-gradient(transparent, var(--bg));
+}
+.hub-ribbon {
+  inset: 3px 0 0 12%;
+  z-index: -2;
+  opacity: var(--hub-glow);
+  background: url("./art/ribbon.svg") center / 100% 130% no-repeat;
+  mask-image: linear-gradient(90deg, transparent, black 35%, black 77%, transparent);
+}
+.hub-ribbon::after { background: url("./art/layers.svg") 46% 45% / auto 99% no-repeat; }
+.app[data-screen] .topbar-inner {
+  min-height: 96px;
+  gap: 14px;
+  padding: 12px var(--hub-page-inset);
+}
+.app[data-screen] .page-title {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.app[data-screen] .page-title h1 {
+  font-size: calc(24px * var(--scale-display, 1));
+  letter-spacing: .01em;
+  line-height: 1.36;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.app[data-screen] .page-route { color: var(--ink-3); }
+.app[data-screen] .page-summary {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+  font-size: calc(14px * var(--scale-display, 1));
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app[data-screen] .topbar :is(.env, .icon-btn) {
+  border-radius: 11px;
+  box-shadow: 0 2px 6px #16459508;
+  background: var(--hub-cloud);
+  border: 1px solid var(--line-2);
+}
+.app[data-screen] .topbar :is(.icon-btn, .env):hover { background: var(--surface); border-color: var(--accent); }
+.app[data-screen] .topbar .icon-btn { width: 38px; height: 38px; }
+.app[data-screen] main.content { padding: 8px var(--hub-page-inset) 36px; }
+
+/* These borderless grids scroll independently. Place the native scrollbar in the
+   page margin so the first and last cards stay level with the toolbar above. */
+.app[data-screen] .content :is(.idp-list, .intgrid.admin-viewport-list, .plugin-card-grid, .model-provider-grid) {
+  width: calc(100% + var(--viewport-inline-inset, 0px));
+  max-width: none;
+  padding-inline: 0;
+  scrollbar-gutter: stable;
+}
+.app[data-screen] .content .org-governance > .admin-filter-options { margin-bottom: 12px; }
+.app[data-screen] :is(.main, .content, .content *) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-3) transparent;
+}
+
+/* Shared surfaces. The individual screens still own their grids, lists and viewport sizing. */
+.app[data-screen] main.content :is(
+  .card, .tablewrap, .intcard, .mcp-card, .gov-section, .oi-panel, .oi-stat, .ops-panel,
+  .en-panel, .rb-card, .ugc-panel, .ugc-metric, .pg-ledger, .rc-list, .rc-source, .model-provider,
+  .cap-panel, .at-card, .plugin-catalog-policy, .binding-row, .publisher-row, .idp-row, .typecard,
+  .og-workbench, .cr-head, .cr-list, .cr-attempts, .plugin-card-shell,
+  .gov-metric, .ops-ledger > article, .mail-card, .qm-plan, .legal-card, .access-metric, .cr-empty,
+  .om-card, .model-runtime, .en-card, .om-panel, .qm-card, .qm-panel, .rc-table, .role-card
+) {
+  border-radius: var(--hub-radius);
+  box-shadow: var(--hub-shadow);
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+}
+.app[data-screen] .content :is(.plugin-card, .plugin-card-shell) { border-radius: var(--hub-radius); }
+.app[data-screen] main.content :is(.at-card, .plugin-card-shell, .role-card, .qm-plan, .model-provider, .idp-row):hover {
+  box-shadow: var(--hub-lift);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.app[data-screen] main.content :is(.gov-metric, .ops-ledger > article, .oi-stat, .ugc-metric) {
+  background: linear-gradient(140deg, var(--surface) 50%, color-mix(in srgb, var(--metric-color, var(--icon-color, var(--trend-color, var(--accent)))) 5%, var(--surface)));
+  padding: 18px 20px;
+}
+.app[data-screen] .content :is(.gov-metric, .ops-ledger > article) { position: relative; isolation: isolate; }
+.app[data-screen] .content :is(.gov-metric, .ops-ledger > article)::after {
+  content: "";
+  position: absolute;
+  right: clamp(12px, 4%, 28px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(25%, 112px);
+  height: 84%;
+  background: center / contain no-repeat;
+  pointer-events: none;
+  z-index: -1;
+  opacity: .84;
+}
+/* The Hub only permits same-origin images. Keep small SVGs out of data URLs. */
+.app[data-screen] .content .ops-ledger article:nth-child(1)::after { background-image: url("./art/running.svg?no-inline"); }
+.app[data-screen] .content .ops-ledger article:nth-child(2)::after { background-image: url("./art/capacity.svg?no-inline"); }
+.app[data-screen] .content .ops-ledger article:nth-child(3)::after { background-image: url("./art/review.svg?no-inline"); }
+.app[data-screen] .content .ops-ledger article:nth-child(4)::after,
+.app[data-screen] .content .gov-metric:nth-child(4)::after { background-image: url("./art/online.svg?no-inline"); }
+.app[data-screen] .content .gov-metric:nth-child(1)::after { background-image: url("./art/requests.svg?no-inline"); }
+.app[data-screen] .content .gov-metric:nth-child(2)::after { background-image: url("./art/completion.svg?no-inline"); }
+.app[data-screen] .content .gov-metric:nth-child(3)::after { background-image: url("./art/risk.svg?no-inline"); }
+[data-theme="dark"] .app[data-screen] .content :is(.gov-metric, .ops-ledger > article)::after { opacity: .58; filter: saturate(.8); }
+.app[data-screen] main.content :is(.gov-metric > b, .ops-ledger b) {
+  font-size: calc(32px * var(--scale-display, 1));
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.025em;
+}
+
+/* Page containers group separate cards. Only their inner toolbars get a frame. */
+.app[data-screen] main.content > :is(.rc-page, .cr-page) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.app[data-screen] .content :is(.cr-head, .rc-source-main) {
+  padding: 14px 18px;
+  gap: 12px 18px;
+  align-items: center;
+}
+.app[data-screen] .content .cr-overview { align-items: center; }
+.app[data-screen] .content .en-filters { padding-block: 13px; }
+.app[data-screen] .content .qm-header { padding-bottom: 10px; }
+.app[data-screen] .content .qm-header > .btn { margin-bottom: 0; }
+@media (max-width: 700px) {
+  .app[data-screen] .content :is(.cr-head, .rc-source-main) { padding: 12px 14px; }
+  .app[data-screen] main.content .plugin-catalog-search-row .plugin-catalog-refine {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .app[data-screen] main.content .plugin-catalog-refine .select-menu { width: 100%; min-width: 0; max-width: none; }
+  .app[data-screen] main.content .plugin-catalog-refine > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .app[data-screen] .content .plugin-catalog-refine .select-menu-trigger:not(:has(+ .filter-clear)) { padding-inline: 8px; gap: 4px; }
+}
+@media (max-width: 360px) {
+  .app[data-screen] main.content .plugin-catalog-search-row .plugin-catalog-refine { grid-template-columns: 1fr; }
+}
+
+/* Use one inset for the search, stats, expanded dimensions and request footer. */
+.app[data-screen] main.content .model-runtime {
+  padding: 16px 20px;
+}
+.app[data-screen] .model-runtime-head .admin-search {
+  --filter-search-width: clamp(280px, 28vw, 440px);
+  background-color: var(--surface-1);
+}
+.app[data-screen] .model-runtime-actions .btn { min-height: 38px; padding-inline: 14px; }
+.app[data-screen] .model-runtime-compact {
+  margin-top: 14px;
+  padding-block: 14px 0;
+  border-bottom: 0;
+}
+.app[data-screen] .model-runtime-quick-stats dd { font-weight: 660; }
+.app[data-screen] .model-runtime-overview-toggle {
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--surface-1);
+  color: var(--accent);
+  font-weight: 550;
+}
+.app[data-screen] .model-runtime-overview-toggle:is(:hover, [aria-expanded="true"]) { background: var(--accent-soft); }
+.app[data-screen] .model-runtime-dimension {
+  padding: clamp(14px, 1.16vw, 20px);
+  background: linear-gradient(140deg, var(--surface-1), var(--surface));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.app[data-screen] .model-runtime .model-dimension-head { margin-bottom: 14px; }
+.app[data-screen] .model-runtime .model-dimension-head > svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+}
+.app[data-screen] .model-runtime-live .model-dimension-head > svg { color: var(--ok); background: var(--ok-soft); }
+.app[data-screen] .model-runtime-recent .model-dimension-head > svg { color: var(--c-purple); background: color-mix(in srgb, currentColor 10%, transparent); }
+.app[data-screen] .model-catalog-summary > .btn { margin-top: 10px; align-self: flex-start; }
+.app[data-screen] .model-runtime-history { row-gap: 22px; }
+.app[data-screen] .model-runtime-services { margin-top: 16px; padding-top: 12px; }
+@media (max-width: 760px) {
+  .app[data-screen] main.content .model-runtime { padding: 12px 14px; }
+  .app[data-screen] .model-runtime-actions .btn { padding-inline: 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-screen] .model-runtime-overview-toggle svg { transition: transform 380ms cubic-bezier(.22, .8, .2, 1); }
+  .app[data-screen] :is(.model-runtime-overview-body, .model-runtime-services-body):not([hidden]) {
+    animation: hub-fade 320ms cubic-bezier(.22, .8, .2, 1);
+  }
+}
+
+.app[data-screen] .account-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+.app[data-screen] .account-settings :is(.cap-login, .cap-actions) { padding-inline: 20px; }
+.app[data-screen] .account-settings .cap-fields { gap: 14px; }
+.app[data-screen] .account-settings .cap-fields :is(label, .select-menu) { min-width: 0; }
+.app[data-screen] .account-settings .cap-fields .select-menu-trigger {
+  width: 100%;
+  min-height: 38px;
+  padding-inline: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+}
+.app[data-screen] .account-settings .cap-fields .select-menu-trigger:hover { border-color: var(--accent); }
+.app[data-screen] main.content .legal-main {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
+  border-radius: 16px;
+}
+.app[data-screen] .mail-section-head h3 > svg { color: var(--accent); }
+.app[data-screen] .mail-layout .mail-card-heading { min-height: 36px; }
+
+/* Chart segments, keys and tooltip labels must agree for every reporting period. */
+.app[data-screen] .content :is(.oi-seg, .oi-legend i).bad {
+  background-color: var(--hub-failed);
+  background-image: linear-gradient(to top, var(--hub-shade), transparent);
+}
+.app[data-screen] .content :is(.oi-seg, .oi-legend i).ok { background: var(--hub-complete); }
+.app[data-screen] .content :is(.oi-seg, .oi-legend i).pending { background: var(--hub-pending); }
+.app[data-screen] .content .oi-stat.tone-crit { --trend-color: var(--hub-failed-text); }
+.app[data-screen] .content .oi-stat-sub .oi-crit { color: var(--crit); }
+.app[data-screen] .oi-automation .oi-tip .pending { color: var(--warn); }
+.app[data-screen] .oi-automation .oi-tip .ok { color: var(--hub-complete-text); }
+.app[data-screen] .oi-automation :is(.oi-tip .bad, .oi-err-row > em) { color: var(--hub-failed-text); }
+.app[data-screen] .oi-automation .oi-count, .app[data-screen] .oi-failure-modal-head em {
+  color: var(--hub-failed-text);
+  background: color-mix(in srgb, var(--hub-failed) 17%, var(--surface));
+}
+.app[data-screen] .oi-fail-card {
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--hub-failed) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--hub-failed) 19%, var(--line));
+}
+.app[data-screen] .oi-fail-list { padding-inline-end: 8px; overscroll-behavior: contain; }
+.app[data-screen] .oi-automation { scroll-margin-top: 108px; }
+.app[data-screen] .oi-bars .oi-tip { border-radius: 10px; box-shadow: var(--hub-lift); }
+.app[data-screen] .content :is(.oi-fail-detail, .oi-health-badge, .oi-fail-head em) { border-radius: 8px; }
+
+.app[data-screen] .content :is(.btn, .f-in, .f-sel, .select-menu, .select-menu-trigger, .rc-search,
+  .oi-search-field, .select-menu-popover, .select-menu-option, .ugc-filterbar > label, .admin-filter-field, .seg .s) {
+  border-radius: 9px;
+}
+.app[data-screen] .content :is(.admin-filterbar, .ugc-filterbar, .toolbar, .seg) { border-radius: 12px; }
+.app[data-screen] .content .btn-primary {
+  background: linear-gradient(115deg, var(--action-fill), #485cdb);
+  box-shadow: 0 3px 9px #4564e521;
+  border-color: transparent;
+  color: white;
+}
+.app[data-screen] .content .btn-primary:not(:disabled):hover { filter: brightness(1.08); }
+.app[data-screen] .content table thead th { background: var(--surface-1); color: var(--ink-3); }
+.app[data-screen] .content table tbody tr:hover td { background-color: color-mix(in srgb, var(--accent) 4%, var(--surface)); }
+.app[data-screen] .content :is(table, .gov-ledger, .ops-ledger, .oi-metrics) { font-variant-numeric: tabular-nums; }
+
+@media (min-width: 1101px) {
+  .app[data-screen] .sidebar > .brand { padding: 18px; min-height: 76px; gap: 10px; }
+}
+@media (max-width: 1350px) {
+  .app[data-screen] .content :is(.gov-metric, .ops-ledger > article)::after { width: 19%; opacity: .72; }
+}
+@media (max-width: 1100px) {
+  .app[data-screen] .sidebar > .brand { min-height: 54px; padding: 8px 14px; }
+  .hub-ribbon::after { display: none; }
+  .app[data-screen] .topbar-inner { min-height: 72px; gap: 8px; padding-block: 10px; }
+  .app[data-screen] .content :is(.gov-metric, .ops-ledger > article)::after { width: 22%; }
+}
+@media (max-width: 750px) {
+  .app[data-screen] .page-summary { display: none; }
+  .app[data-screen] .page-title h1 { font-size: calc(19px * var(--scale-display, 1)); }
+  .app[data-screen] .topbar-inner { min-height: 60px; flex-wrap: nowrap; padding-block: 8px; }
+  .app[data-screen] .page-title { grid-template-columns: minmax(0, 1fr); }
+  .app[data-screen] .page-route { display: none; }
+  .app[data-screen] .top-actions { gap: 6px; }
+  .app[data-screen] .content :is(.gov-metric, .ops-ledger > article)::after { display: none; }
+  .app[data-screen] main.content :is(.gov-metric, .ops-ledger > article, .oi-stat, .ugc-metric) { padding: 12px; }
+}

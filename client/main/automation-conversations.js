@@ -431,7 +431,7 @@ function createWorker({ identityOf, request, journal, conversation, catalog, loc
   return { tick, stop() { stopped = true; } };
 }
 
-function install({ app, ipcMain, identityOf, conversation, platformConnections, safeStorage }) {
+function install({ app, ipcMain, identityOf, conversation, platformConnections, safeStorage, launchReady }) {
   require('./automation-preflight.cjs').install({ app, ipcMain, identityOf, platformConnections });
   const localAutomationModels = require('./local-automation-model-store.cjs');
   localAutomationModels.configure({ app, safeStorage: safeStorage || require('electron').safeStorage });
@@ -443,7 +443,8 @@ function install({ app, ipcMain, identityOf, conversation, platformConnections, 
     poller?.wake();
     return { ok: !!poller };
   });
-  app.whenReady().then(() => {
+  // A macOS update can roll back until local launch acknowledgement succeeds.
+  (launchReady || app.whenReady()).then(() => {
     if (stopped) return;
     worker = createWorker({ identityOf: () => identityOf(app),
       installation: require('./local-schedule-installation').createLocalScheduleInstallation(app),

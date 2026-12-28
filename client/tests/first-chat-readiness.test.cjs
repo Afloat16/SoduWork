@@ -6,59 +6,57 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 function fixture() {
   const text = {}, button = { dataset: {}, addEventListener(_name, handler) { this.click = handler; } };
   const notice = { querySelector: tag => tag === 'span' ? text : button };
-  const state = { runtime: { ok: true }, model: 'empty', owner: 'first', location: 'local', now: 1000 };
-  const reports = [], opened = [], timers = [];
+  const state = { runtime: { ok: true }, model: 'empty', location: 'local' };
+  const opened = [], checks = [];
   const context = {
-    Date: { now: () => state.now },
-    setTimeout(callback) { timers.push(callback); return 1; },
-    ComposeRuntime: { availability: () => state.runtime, location: () => state.location },
-    ComposeModelPicker: { modelReadiness: () => state.model },
+    ComposeRuntime: { availability: () => state.runtime, location: () => state.location,
+      refreshAccess: () => checks.push('runtime') },
+    ComposeModelPicker: { modelReadiness: () => state.model,
+      refresh: force => checks.push(['models', force]) },
+    document: { getElementById: id => ({ click: () => opened.push(id) }) },
     WorkspaceHost: { open: name => opened.push(name) },
-    SoduWorkAPI: { clientAuthSnapshot: () => ({ state: 'active', user: { id: state.owner } }),
-      taskStorageKey: () => state.owner,
-      reportFirstChatReadiness: async (...args) => { reports.push(args); return state.wait || true; } },
   };
   context.window = context;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/first-chat-readiness.js'), 'utf8'), context);
   const api = context.FirstChatReadiness;
   api.bind({ querySelector: () => notice });
-  return { state, api, button, reports, opened, notice, async flush() {
-    while (timers.length) { timers.shift()(); await new Promise(resolve => setImmediate(resolve)); }
-  } };
+  return { state, api, button, checks, opened, notice, click: () => button.click({ currentTarget: button }) };
 }
 
-test('known missing selections expose settings and uncertain runtime checks do not block native defaults', async () => {
-  const { api, state, reports, flush, notice, button, opened } = fixture();
+test('local checks direct missing selections to settings and block sending until resolved', () => {
+  const { api, state, notice, opened, click } = fixture();
   assert.equal(api.canStart(), false);
-  button.click({ currentTarget: button });
-  assert.deepEqual(opened, ['models']);
-  await flush();
-  assert.deepEqual(reports, [['first', true, false]]);
-  state.runtime = { ok: false }; state.model = 'ready'; api.checked();
-  assert.equal(button.dataset.action, 'agents');
+  click();
+  state.model = 'choose'; api.paint();
   assert.equal(api.canStart(), false);
-  state.runtime = { ok: false, unverified: true }; state.model = 'native'; api.checked();
-  assert.equal(button.dataset.action, 'retry');
-  assert.equal(api.canStart(), true);
-  await flush();
-  assert.deepEqual(reports.at(-1), ['first', null, null]);
-  state.runtime = { ok: true }; state.model = 'ready'; api.checked();
+  click();
+  state.runtime = { ok: false }; state.model = 'ready'; api.paint();
+  assert.equal(api.canStart(), false);
+  click();
+  assert.deepEqual(opened, ['models', 'cpModelBtn', 'agents']);
+  state.runtime = { ok: true }; api.paint();
   assert.equal(notice.hidden, true);
+  assert.equal(api.canStart(), true);
 });
 
-test('a pending report is followed by the new owner, unchanged observations refresh only after a new check', async () => {
-  const { api, state, reports, flush } = fixture();
-  let finish;
-  state.wait = new Promise(resolve => { finish = resolve; });
-  await flush();
-  state.owner = 'second'; state.model = 'checking'; api.checked(); await flush();
-  assert.equal(reports.length, 1);
-  state.wait = null; finish(true);
-  await new Promise(resolve => setImmediate(resolve)); await flush();
-  assert.deepEqual(reports[1], ['second', true, null]);
-  state.now += 120000; api.paint(); await flush();
-  assert.equal(reports.length, 2);
-  api.checked(); await flush(); api.paint(); await flush();
-  assert.deepEqual(reports[2], ['second', true, null]);
-  assert.equal(reports.length, 3);
+test('uncertain checks allow native defaults and offer a retry without a desktop account', () => {
+  const { api, state, button, notice, checks, click } = fixture();
+  state.runtime = { ok: false, checking: true }; state.model = 'checking'; api.paint();
+  assert.equal(api.canStart(), true);
+  assert.equal(notice.hidden, true);
+  state.runtime = { ok: false, unverified: true }; state.model = 'native'; api.paint();
+  assert.equal(button.dataset.action, 'retry');
+  assert.equal(api.canStart(), true);
+  click();
+  assert.deepEqual(checks, ['runtime', ['models', true]]);
+  state.runtime = { ok: true }; state.model = 'unknown'; api.paint();
+  assert.equal(button.dataset.action, 'retry');
+  assert.equal(api.canStart(), true);
+});
+
+test('an unavailable cloud runtime does not direct users to local settings', () => {
+  const { api, state, notice } = fixture();
+  state.location = 'cloud'; state.runtime = { ok: false }; state.model = 'ready'; api.paint();
+  assert.equal(api.canStart(), false);
+  assert.equal(notice.hidden, true);
 });

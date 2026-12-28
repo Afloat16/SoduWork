@@ -80,9 +80,11 @@
     const entry = cancelOnly ? undefined : registry.get(kind);
     const pending = request && entry?.pending;
     let prompt, question, choices, textHandler, fieldInput, validate, timer, installed, hint, closed = false;
-    let approving = false, compact = false, restoreComposer;
+    let approving = false, compact = false, restoreComposer, closeReview;
     const controls = new Map();
     function clearControls() {
+      closeReview?.();
+      closeReview = undefined;
       for (const input of controls.values()) input.value = '';
       controls.clear();
       restoreComposer?.();
@@ -117,14 +119,13 @@
         row.source?.(false);
         row.source = null;
       }
-      const result = message('ai', [t(title), detail && t(detail)].filter(Boolean).join(' '));
       // A receipt may exit the creator or return to its parent. Keep the
-      // status visible until the next real turn without leaving a live action.
+      // status until the next turn, unless the installed card is the receipt.
       session = undefined;
       if (done) receipt?.();
-      if (!session && root.isConnected && turn(ctx)?.key === key) {
+      if ((title || detail) && !session && root.isConnected && turn(ctx)?.key === key) {
         session = row;
-        paint(result);
+        paint(message('ai', [t(title), detail && t(detail)].filter(Boolean).join(' ')));
       } else {
         row.source?.(false);
         root.remove();
@@ -301,27 +302,33 @@
       item.append(grid);
       group.append(next);
     }
-    function show(title, detail, options, onText, cancellable, field, form) {
+    function show(title, detail, options, onText, cancellable, { field, form, review } = {}) {
       if (!current()) return;
       if (!Array.isArray(options) || options.some(option =>
         typeof option?.id !== 'string' || !option.id || option.id === 'cancel' || typeof option.label !== 'string' ||
         typeof option.run !== 'function' || option.aliases && (!Array.isArray(option.aliases) ||
           option.aliases.some(alias => typeof alias !== 'string'))) || onText && typeof onText !== 'function')
         throw new TypeError('Invalid creator prompt');
-      const item = node('div', 'nask-ui show');
+      const item = node('div', review ? '' : 'nask-ui show');
       question = options.length || onText ? t(title) : '';
-      item.append(node('b', '', t(title)));
-      if (detail) item.append(request?.kind === 'confirm' ? confirmation(request, detail) : node('i', '', t(detail)));
       choices = [...options];
       textHandler = onText;
       fieldInput = validate = null;
       if (cancellable) choices.push({ id: 'cancel', label: request?.paused ? '结束本次请求' : '取消', aliases: ['cancel', '退出'], run: cancel });
-      const group = node('div', 'nask-btns');
       clearControls();
-      if (form) privateForm(item, group, form);
-      if (field && onText) fieldControl(item, group, field, title);
-      for (const choice of choices) button(item, group, choice);
-      if (choices.length) item.append(group);
+      if (review) {
+        // Keep the same single-use choices and expiry for the modal and typed replies.
+        item.hidden = true;
+        closeReview = review(() => { if (current() && prompt === item) cancel(); });
+      } else {
+        item.append(node('b', '', t(title)));
+        if (detail) item.append(request?.kind === 'confirm' ? confirmation(request, detail) : node('i', '', t(detail)));
+        const group = node('div', 'nask-btns');
+        if (form) privateForm(item, group, form);
+        if (field && onText) fieldControl(item, group, field, title);
+        for (const choice of choices) button(item, group, choice);
+        if (choices.length) item.append(group);
+      }
       const focus = manual && !composer()?.value?.trim() && (fieldInput || controls.values().next().value);
       paint(item);
       if (focus) focus.focus({ preventScroll: true });
@@ -378,8 +385,8 @@
         sync(ctx, list, true);
       },
       compact() { compact = true; },
-      form: (title, detail, form, options = []) => show(title, detail, options, null, true, null, form),
-      ask: (title, detail, options = [], onText, field) => show(title, detail, options, onText, true, field),
+      form: (title, detail, form, options = []) => show(title, detail, options, null, true, { form }),
+      ask: (title, detail, options = [], onText, field, review) => show(title, detail, options, onText, true, { field, review }),
       busy: (title, cancellable = false) => show(title, '', [], null, cancellable),
     };
     async function run(fn) {
@@ -396,8 +403,10 @@
       clearTimeout(timer);
       manual = true;
       clearControls();
-      if (!compact && question) root.insertBefore(message('ai', question), prompt);
-      if (!compact && reply) root.insertBefore(message('user', reply), prompt);
+      if (!compact && !prompt?.hidden) {
+        if (question) root.insertBefore(message('ai', question), prompt);
+        if (reply) root.insertBefore(message('user', reply), prompt);
+      }
       void run(fn);
     }
     function explain(text) {

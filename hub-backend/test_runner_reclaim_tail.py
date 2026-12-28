@@ -35,6 +35,66 @@ class RunnerReclaimTailTests(unittest.TestCase):
         (folder / "meta.json").write_text(json.dumps({**meta, **values}), encoding="utf-8")
         return folder / "events.jsonl"
 
+    def test_idle_history_is_compact_and_only_requested_pages_are_decoded(self):
+        rows = [{"seq": n, "kind": "say", "text": f"测试 {n}", "tool": {"args": ["x" * 200]}}
+                for n in range(1, 1025)]
+        payload = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+        for destination in ("local", "hub"):
+            self.journal(destination, seq=len(rows), eventDestination=destination).write_bytes(payload)
+        local_base.reclaim()
+        for ref in ("local", "hub"):
+            with self.subTest(ref=ref):
+                tail = local_base._RUNS[ref]["lines"]
+                self.assertIsInstance(tail, local_history_tail.PackedTail)
+                self.assertLess(sum(map(len, tail.pages)), len(payload) // 4)
+                self.assertEqual(tail[-3:], rows[-3:])
+                self.assertEqual(list(reversed(tail)), rows[::-1])
+                with patch.object(json, "loads", wraps=json.loads) as decode:
+                    ai_local.console_list_sync({})
+                    self.assertEqual(decode.call_count, 0)
+                    page = ai_local.session_sync({"historyRead": True}, ref, since=509, limit=5)
+                    self.assertEqual(page["items"], rows[509:514])
+                    self.assertLessEqual(decode.call_count, 2)
+                self.assertIs(local_base._RUNS[ref]["lines"], tail)
+                local_base._record_event(ref, {"kind": "user", "text": "continue"})
+                self.assertEqual(len(tail), 1024)
+                self.assertEqual(ai_local.session_sync({}, ref, since=1023)["last"], 1025)
+                self.assertTrue(Path(self.tmp, ref, "events.jsonl").read_bytes().startswith(payload))
+
+    def test_packed_page_preserves_deferred_evidence_and_rejects_changed_bytes(self):
+        path = self.journal("mixed", seq=256)
+        rows = [{"seq": n, "kind": "say", "text": str(n)} for n in range(1, 257)]
+        rows[128]["text"] = "large" * 3000
+        payload = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+        path.write_bytes(payload)
+        with patch.object(local_history_tail, "CACHE_BYTES", 8192):
+            local_base.reclaim()
+        tail = local_base._RUNS["mixed"]["lines"]
+        self.assertIsInstance(tail, local_history_tail.PackedTail)
+        self.assertIsInstance(tail[128], local_history_tail.DeferredEvent)
+        self.assertEqual(ai_local.session_sync({}, "mixed", 127, 3)["items"], rows[127:130])
+        path.write_bytes(payload.replace(b"large", b"other", 1))
+        self.assertFalse(ai_local.session_sync({"historyRead": True}, "mixed", 128, 1)["ok"])
+
+    def test_compaction_skips_live_turns_and_cannot_replace_a_concurrent_append(self):
+        rows = [{"seq": n, "text": "test"} for n in range(1, 257)]
+        run = local_base._RUNS["race"] = {"seq": len(rows), "state": "running", "lines": rows}
+        local_base.compact_settled_tail()
+        self.assertIs(run["lines"], rows)
+        run["state"] = "done"
+        compact = local_history_tail.compact
+
+        def resume(snapshot):
+            local_base._record_event("race", {"kind": "user", "text": "follow-up"})
+            return compact(snapshot)
+
+        with patch.object(local_history_tail, "compact", side_effect=resume):
+            local_base.compact_settled_tail()
+        self.assertIs(run["lines"], rows)
+        local_base.compact_settled_tail()
+        self.assertIsInstance(run["lines"], local_history_tail.PackedTail)
+        self.assertEqual(run["lines"][-1]["text"], "follow-up")
+
     def test_archived_followup_keeps_public_badge_and_attachment_after_cold_reclaim(self):
         ref = "archived-badge"
         archive = self.journal(ref)

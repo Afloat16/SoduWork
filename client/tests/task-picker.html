@@ -23,6 +23,7 @@ header.page-head{padding:24px 32px;border-bottom:1px solid var(--line);font-weig
 <script src="../core/requirement-session-context.js"></script>
 <script src="../components/requirements/requirement-session-choice.js"></script>
 <script src="../components/panels/chat-collaboration.js"></script>
+<script src="../components/panels/chat-send-queue.js"></script>
 <script src="../components/panels/chat-task-start.js"></script>
 <script src="../components/panels/chat-task-controller.js"></script>
 <script>
@@ -48,7 +49,9 @@ const ctx={_collabTasks:new Map(),_collabStarts:new Set(),_collabPicker:{open:fa
  _render:()=>{view.render(controller._collabState());document.querySelector('#queue').replaceChildren(...sent.map(s=>{const n=document.createElement('div');n.textContent=s.options.taskTitle;return n}))}};
 function petSay(text){document.getElementById('status').textContent=text}
 const controller=ChatTaskController.create(ctx),view=ChatCollaboration.create({host:document.getElementById('host'),onAction:controller._collabAction});
-document.querySelector('#add').onclick=()=>controller._openTaskPicker();
+Object.assign(ctx,{_collabView:view,_collabAction:controller._collabAction,_openTaskPicker:controller._openTaskPicker});
+const queueController=ChatSendQueue.create(ctx);
+document.querySelector('#add').onclick=()=>queueController._queueAction('add');
 function resetFixture(){controller._collabAction('picker-close');tasks=structuredClone(seed);sent=[];bindings=[];offline=false;failDetail=false;delayDetail=0;
  ctx._collabTasks.clear();ctx._collabStarts.clear();ctx._activeCollabTaskId='';ctx._collaborationTaskId='';ctx._collaborationTask={};
  ctx._sessionId='chat-a';ctx._ref='chat-a';ctx._viewEpoch++;ctx._sessionOptions={adapterId:'pi'};ctx._render()}

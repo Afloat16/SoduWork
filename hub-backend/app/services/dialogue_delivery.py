@@ -19,11 +19,15 @@ else:  # The source ACP bridge also runs as a standalone script.
 FORMATS = {
     "image": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"},
     "png": {".png"}, "jpeg": {".jpg", ".jpeg"}, "svg": {".svg"}, "webp": {".webp"}, "gif": {".gif"},
+    "html": {".html", ".htm"},
     "pdf": {".pdf"}, "word": {".doc", ".docx"}, "excel": {".xls", ".xlsx"},
     "slides": {".ppt", ".pptx", ".odp"}, "csv": {".csv"},
     "docx": {".docx"}, "xlsx": {".xlsx"}, "pptx": {".pptx"}, "md": {".md", ".markdown"}, "txt": {".txt"},
     "document": {".md", ".txt", ".doc", ".docx", ".pdf", ".odt", ".html"},
 }
+# Keep a single inventory for a page and a separately requested image.
+FORMATS.update({"html+" + kind: FORMATS["html"] | suffixes for kind, suffixes in FORMATS.items()
+                if suffixes < FORMATS["image"]})
 _FORMATS = (
     ("png", r"\bpng\b"), ("jpeg", r"\bjpe?g\b"), ("svg", r"\bsvg\b"), ("webp", r"\bwebp\b"), ("gif", r"\bgif\b"),
     ("pdf", r"\bpdf\b"), ("word", r"\b(?:doc|word)\b"), ("docx", r"\bdocx\b"),
@@ -34,10 +38,24 @@ _FORMATS = (
     ("document", r"(?:报告|文档|文本)(?:文件|附件)|(?:报告|文档).*下载|\b(?:document file|report file)\b"),
 )
 _DRAW = re.compile(r"^(?:(?:请|帮我|给我|麻烦|帮忙|再|能不能|可以)\s*)*(?:绘制|画(?:一|个|张|只|幅)|画出)|"
-                   r"^(?:please\s+)?(?:draw|paint|illustrate)\s+", re.I)
+                   r"^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:draw|paint|illustrate)\s+", re.I)
+_PAGE = r"(?:\b(?:html5?|htm|web\s*page)\b|网页)"
+_DRAW_PAGE = re.compile(
+    r"(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,，;；\n]|\b(?:as|in|using|with|into)\s+)"
+    r"\s*(?:为|成|是|[:：]|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?"
+    r"(?:[^\s,，;；。]{1,80}\.)?" + _PAGE + r"|" + _PAGE + r"\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b)"
+    r"|[\u4e00-\u9fff]\s+html5?\s*[。.!]?\s*$", re.I | re.ASCII)
+_SEPARATE = re.compile(r"分别|各一份|各一个|\b(?:both|separately)\b", re.I)
+_IMAGE_FORMAT = r"\b(?:png|jpe?g|gif|webp|svg)\b"
+_JOIN = r"\s*(?:和|与|及|、|and\b)\s*"
+_PAGE_PAIR = re.compile(_PAGE + _JOIN + _IMAGE_FORMAT + "|" + _IMAGE_FORMAT + _JOIN + _PAGE, re.I | re.ASCII)
+_SVG_EXPORT = re.compile(r"(?:导出|保存|输出|存)(?:成|为)?\s*svg\b|\bsvg\s*格式|"
+                         r"\b(?:as|in|export|save|separate)\s+(?:an?\s+)?svg\b", re.I | re.ASCII)
+_HOME_PLAN = re.compile(r"户型(?:平面)?图|(?:室内|住宅|公寓|家装|房屋|家居).{0,30}(?:平面图|布局图)|"
+                        r"(?:residential|house|home|apartment|interior)[ -]+(?:design[ -]+)?floor[ -]?plan", re.I)
 _MAKE = re.compile(r"生成|制作|创建|导出|另存|保存|输出|写一份|\b(?:create|make|generate|export|save|write)\b", re.I)
 _INLINE = re.compile(r"怎么|如何|为什么|解释|举例|提示词|不要(?:生成|创建|画|文件)|无需文件|只(?:要|用)文字|"
-                     r"字符画|纯文本|代码|云文档|在线文档|教程|阅读器|生成器|编辑器|转换器|ASCII|emoji|mermaid|"
+                     r"字符画|纯文本|代码|html5?\s*(?:源码|code\b)|云文档|在线文档|教程|阅读器|生成器|编辑器|转换器|ASCII|emoji|mermaid|"
                      r"\b(?:viewer|reader|editor|converter|generator|code snippet)\b|how (?:to|do|can)|explain|prompt for|"
                      r"do not|don't|inline|text only|google (?:docs|drive)|draw (?:a|the) conclusion", re.I)
 _CLAIM = re.compile(r"(?:已(?:经)?|成功)(?:为你|帮你)?(?:生成|绘制|导出|创建|保存|画好|做好|制作完成)|"
@@ -154,6 +172,17 @@ class OpenCodeScratchImages:
         return links, published
 
 
+def _drawing_page(request):
+    # Preserve output instructions directly following a reference, as in Pi.
+    positive = re.sub(r"\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)", "", request, flags=re.I | re.ASCII)
+    positive = re.sub(r"(?:参考|根据|\b(?:from|based on)\b)"
+                      r"(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,，;；。!?\n])*", "", positive, flags=re.I)
+    positive = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)[^,，;；。!?\n]*", "", positive, flags=re.I)
+    plan = _HOME_PLAN.search(positive) and not re.search(
+        r"办公|商铺|厂房|商场|酒店|施工图|office|commercial|hotel|\b(?:cad|dxf|dwg)\b", positive, re.I | re.ASCII)
+    return positive if plan or _DRAW_PAGE.search(positive) or _PAGE_PAIR.search(positive) else ""
+
+
 def requested(run):
     if run.get("conversationMode") != "adaptive" or run.get("goalTurnOwned"):
         return ""
@@ -163,15 +192,30 @@ def requested(run):
     if user.get("kind") != "user":
         return ""
     text = str(user.get("full") or user.get("text") or "").strip()
-    if not text or len(text) > 2048 or _INLINE.search(text):
+    if not text or len(text) > 2048:
         return ""
     drawing = _DRAW.search(text)
     verb = drawing or _MAKE.search(text)
     if verb:
-        # Match only one unambiguous output type. A source format mentioned in
-        # a conversion must not impose an additional local-output contract.
+        # Only an explicit request for separate files needs two outputs.
+        # References and excluded formats must not add delivery requirements.
         output = re.split(r"根据|参考|\b(?:using|from|based on)\b", text[verb.start():], maxsplit=1, flags=re.I)[0]
+        if drawing:
+            output = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)\s*" + _IMAGE_FORMAT,
+                            "", output, flags=re.I | re.ASCII)
         kinds = [kind for kind, pattern in _FORMATS if re.search(pattern, output, re.I | re.ASCII)]
+        if (drawing or "image" in kinds or _PAGE_PAIR.search(output)) and (page := _drawing_page(text[verb.start():])):
+            separate = _SEPARATE.search(text) and _PAGE_PAIR.search(page)
+            # SVG describes an HTML page's artwork unless a standalone export was requested.
+            if not separate and _DRAW_PAGE.search(page) and not _SVG_EXPORT.search(page):
+                page = re.sub(r"\bsvg\b", "", page, flags=re.I | re.ASCII)
+            text = re.sub(r"\binline\s+svg\b|不要生成\s*" + _IMAGE_FORMAT, "", text, flags=re.I | re.ASCII)
+            kinds = [kind for kind, pattern in _FORMATS if kind not in {"image", "document"}
+                     and re.search(pattern, page, re.I | re.ASCII)] or ["html"]
+            if len(kinds) == 1 and separate:
+                kinds = ["html+" + kinds[0]]
+        if _INLINE.search(text):
+            return ""
         specific = [kind for kind in kinds if not any(FORMATS[other] < FORMATS[kind] for other in kinds)]
         if specific:
             return specific[0] if len(specific) == 1 else ""
@@ -239,14 +283,21 @@ def _mentions(prose, name, relative):
     return bool(re.search(r"(?<![\w./-])(?:\./)?(?:" + choices + r")(?![\w/-]|\.[a-zA-Z0-9])", prose))
 
 
-def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None):
+def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None, published_image=False):
+    if not kind or len(answer) > 256 * 1024:
+        return [], ""
     claimed = correcting or claims_delivery(answer)
-    if not kind or (not claimed and not writes):
+    targets, prose = _destinations(answer)
+    if kind.startswith("html") and not claimed and not _NEGATIVE.search(answer):
+        # A completed page is often announced with just a link and "Done".
+        complete = re.search(r"已(?:经)?完成|完成了|\b(?:done|completed)\b", prose, re.I)
+        local_link = any(not re.match(r"^(?:[a-z][\w+.-]*:)?//", name, re.I)
+                         and Path(name).suffix.lower() in FORMATS[kind] for name in targets)
+        claimed = (complete and local_link) or ("+" in kind and bool(writes or published_image))
+    if not claimed and not writes:
         return [], ""
     if correcting and answer and (_NEGATIVE.search(answer) or
                                  (not claims_delivery(answer) and answer.rstrip().endswith(("?", "？")))):
-        return [], ""
-    if len(answer) > 256 * 1024:
         return [], ""
     try:
         root = _root(cwd, key)
@@ -269,8 +320,10 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
             continue
     prefix = ".soduwork-drafts/%s/" % key if key else ""
     # A label such as [puppy.png](missing.png) cannot vouch for its destination.
-    targets, prose = _destinations(answer)
-    verified, links = False, []
+    remaining, links = set(kind.split("+")), []
+    if published_image:
+        # The scratch collector only publishes verified, requested PNG/GIF files.
+        remaining.difference_update({"image", "png", "gif"})
     inconclusive = False
     budget = 16 * 1024 * 1024
     image_digests = image_digests or {}
@@ -294,10 +347,10 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
             continue
         if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
             continue
-        verified = True
+        remaining = {part for part in remaining if target.suffix.lower() not in FORMATS[part]}
         # Only successful writes handled by this bridge can supply an unnamed file.
         if not linked and not any(ord(c) < 32 for c in name):
             links.append(_link(name))
-    if verified or inconclusive or after is None:
+    if not remaining or inconclusive or after is None:
         return links, ""
     return [], LINK_REQUEST if changed else CORRECTION

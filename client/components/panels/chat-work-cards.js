@@ -6,14 +6,20 @@
   const json = value => JSON.parse(JSON.stringify(value));
   const actionId = id => id === 'work.task.create' ? 'work.requirement.create' : id;
   const selectionFields = ['adapterId', 'modelName', 'modelLabel', 'reasoningEffort', 'thinkingLevel'];
+  const validMode = mode => ['standard', 'readonly', 'full'].includes(mode);
   function selectionOf(value) {
     const selected = Object.fromEntries(selectionFields.map(name => [name,
       typeof value?.[name] === 'string' ? value[name] : (name === 'adapterId' ? 'pi' : '')]));
     if (value?.modelProviderId) selected.modelProviderId = value.modelProviderId;
+    // This is the requested mode for a future first send. Neither an access
+    // policy nor a one-time consent is serializable as a draft choice.
+    const mode = value?.requestedAccessMode || value?.accessMode;
+    if (validMode(mode)) selected.requestedAccessMode = mode;
     return selected;
   }
   const validSelection = value => value && typeof value === 'object' && !Array.isArray(value) &&
-    Object.keys(value).every(name => selectionFields.includes(name) || (name === 'modelProviderId' && typeof value[name] === 'string')) &&
+    Object.keys(value).every(name => selectionFields.includes(name) || (name === 'modelProviderId' && typeof value[name] === 'string') ||
+      (name === 'requestedAccessMode' && validMode(value[name]))) &&
     selectionFields.every(name => typeof value[name] === 'string');
   const savedLabels = {
     title: '标题', note: '说明', pendingChange: '补充要求', check: '验收标准', checklist: '验收标准',
@@ -25,8 +31,8 @@
     enabled: '启用', flow: '工作流', status: '状态', result: '处理结果', warn: '提示',
   };
   const savedValues = {
-    priority: { urgent: '紧急', high: '高', normal: '普通', low: '低' },
-    kind: { requirement: '需求', task: '任务', bug: '缺陷' },
+    priority: { urgent: '紧急', critical: '紧急', high: '高', normal: '普通', low: '低' },
+    kind: { requirement: '需求', task: '任务', bug: '缺陷', other: '其它' },
     visibility: { related: '仅相关人可见', team: '团队可见' },
     status: { todo: '待办', doing: '进行中', done: '已完成', cancelled: '已取消' },
     every: { once: '仅一次', hourly: '每小时', daily: '每天', weekly: '每周', monthly: '每月', custom: '自定义' },
@@ -97,16 +103,35 @@
         record.state?.phase === 'succeeded' && String(record.state.receipt?.id || '') === String(taskId) &&
         !record.state.receipt.gone && (!record.state.ownerScope || record.state.ownerScope === scope()));
     }
-    const draftActive = () => !localView && !ctx._ref && !!ctx._sessionId && ctx._snap?.workOnly === true;
+    const ownsDraft = record => owned(record) && draftSelections.get(key(record.owner, record.sessionId)) === record;
+    function activeDraft() {
+      if (ctx._ref || ctx._snap?.workOnly !== true || !ctx._sessionId || (localView && !localView.draft)) return null;
+      const record = draftSelections.get(key(scope(), String(ctx._sessionId)));
+      return localView && localView.draft !== record ? null : record;
+    }
+    const draftActive = () => Boolean(activeDraft());
     function draftRecord(sessionId, selection, revision = 0, dirty = false) {
       const record = {owner:scope(), scopeEpoch, sessionId:String(sessionId), selection:selectionOf(selection),
         revision, dirty, version:0, pending:null, error:''};
       draftSelections.set(key(record.owner, record.sessionId), record); return record;
     }
+    function applyDraftSelection(record) {
+      const { requestedAccessMode, ...selection } = record.selection;
+      const options = ctx._sessionOptions;
+      if (options.accessMode !== requestedAccessMode || options.adapterId !== selection.adapterId) {
+        delete options.accessConsentId;
+        delete options.accessDraftId;
+      }
+      if (requestedAccessMode) options.accessMode = requestedAccessMode;
+      else delete options.accessMode;
+      Object.assign(options, {modelProviderId:''}, selection);
+      ctx._model = selection.modelName ? {id:selection.modelName, label:selection.modelLabel || selection.modelName} : null;
+      ctx._snap = { ...ctx._snap, adapterId:selection.adapterId,
+        modelSelection:{name:selection.modelName, providerId:selection.modelProviderId || '', model:ctx._model} };
+    }
     function captureSelection() {
-      if (!draftActive()) return null;
-      const record = draftSelections.get(key(scope(), String(ctx._sessionId))) ||
-        draftRecord(ctx._sessionId, ctx._sessionOptions, 0, true);
+      const record = activeDraft();
+      if (!record) return null;
       const selected = selectionOf(ctx._sessionOptions);
       if (JSON.stringify(selected) !== JSON.stringify(record.selection)) {
         record.selection = selected; record.version++; record.dirty = true;
@@ -114,33 +139,35 @@
       return record;
     }
     async function persistSelection(record) {
-      if (!owned(record)) return false;
+      if (!ownsDraft(record)) return false;
       if (record.pending) {
         await record.pending;
         if (record.pending || (record.dirty && !record.error)) return persistSelection(record);
-        return !record.error && !record.dirty && owned(record);
+        return !record.error && !record.dirty && ownsDraft(record);
       }
       if (!record.dirty) return !record.error;
-      const version = record.version, selection = {...record.selection};
+      const version = record.version;
+      record.writing = {selection:{...record.selection}, revision:record.revision};
       record.pending = (async () => {
         try {
           const api = ctx._api();
           if (!api?.saveWorkDraftSelection) throw Error('当前客户端无法保存会话模型选择，请重新启动更新后的客户端');
-          const result = await api.saveWorkDraftSelection(record.sessionId, {selection, revision:record.revision});
-          if (!owned(record)) return;
+          const result = await api.saveWorkDraftSelection(record.sessionId, record.writing);
+          if (!ownsDraft(record)) return;
           if (!result?.ok || !validSelection(result.draftSelection) || !Number.isSafeInteger(result.draftSelectionRevision) ||
               result.draftSelectionRevision <= record.revision)
             throw Object.assign(Error(result?.reason || '会话模型选择没有确认写入'), {code:result?.code});
           record.revision = result.draftSelectionRevision; record.error = ''; record.errorCode = '';
           record.dirty = record.version !== version;
         } catch (error) {
+          if (!ownsDraft(record)) return;
           record.error = String(error?.message || error); record.errorCode = error?.code || ''; record.dirty = true;
           if (current(record)) { tell('会话模型选择尚未保存：' + record.error + '。原选择已保留，请重试发送。'); ctx._paintBar?.(); }
-        }
+        } finally { record.writing = null; }
       })();
       await record.pending; record.pending = null;
       if (record.dirty && !record.error) return persistSelection(record);
-      return !record.error && !record.dirty && owned(record);
+      return !record.error && !record.dirty && ownsDraft(record);
     }
     async function saveDraftSelection() {
       const record = captureSelection();
@@ -202,7 +229,7 @@
           if (!result?.ok) throw Error(result?.reason || '会话存储没有确认写入');
           record.revision = result.card?.revision || record.revision;
           record.createdAt = result.card?.createdAt || record.createdAt;
-          if (result.display && localView) {
+          if (result.display && localView && viewSession === record.sessionId) {
             localView.saved.set(record.id, result.display);
             // A closed editor must be authorized again on the next click.
             const visible = localView?.records.get(record.id);
@@ -234,6 +261,7 @@
       if (snapshot) update(active, snapshot);
     }
     function detach() {
+      global.WorkAutomationView?.closeDetail?.();
       void saveDraftSelection();
       navigation++;
       capture();
@@ -244,7 +272,8 @@
     async function restoreRequirement(record) {
       const state = record.state || {}, receipt = state.receipt;
       const epoch = ctx._viewEpoch, nav = navigation;
-      const eligible = () => !record.sharedOnDevice && current(record) && epoch === ctx._viewEpoch && nav === navigation &&
+      const eligible = () => !record.sharedOnDevice && !ctx._snap?.sharedOnDevice &&
+        (!ctx._snap?.localReplica || ctx._snap.execution?.canContinueOnDevice === true) && current(record) && epoch === ctx._viewEpoch && nav === navigation &&
         record.actionId === 'work.requirement.create' && state.phase === 'succeeded' && receipt?.id && !receipt.gone &&
         (!state.ownerScope || state.ownerScope === scope()) && !ctx._collabTasks?.has(receipt.id) &&
         !global.ChatCollaborationStore?.isQueueRemoved?.(record.sessionId, receipt.id);
@@ -269,11 +298,10 @@
       const session = {...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId:ctx._sessionId,
         model:ctx._workModel?.() || ctx._sessionOptions?.modelName || '', ...ctx._snap?.requirementContext};
       if (global.RequirementSessionContext?.compatibility(task, session)) return;
-      // A saved receipt supplies pending work, never an execution request. Live
-      // conversations persist via the existing authorized bind API; drafts
-      // acquire their native binding only when their first Agent opens.
+      // A receipt only queues work. Drafts and resumable history previews
+      // acquire a native binding on explicit dispatch, never on save.
       ctx._bindCollaborationTask?.(receipt.id, task.title || receipt.title || state.draft?.title || '',
-        {persist:Boolean(ctx._ref), taskMeta:task});
+        {persist:Boolean(ctx._ref && !ctx._snap?.localReplica), taskMeta:task});
     }
     async function restoreRequirements() {
       // Passive readers already display saved receipts and any authorized task bindings.
@@ -352,7 +380,8 @@
           return id;
         }
         ctx._sessionId = String(result.sessionId); ctx._draftKey = ctx._sessionId;
-        ctx._snap ||= result.snapshot || {status: 'idle', messages: [], tools: [], workOnly: true};
+        // A model or runtime switch can already have painted a partial draft.
+        ctx._snap = {status:'idle', messages:[], tools:[], ...result.snapshot, ...ctx._snap, workOnly:true};
         draftRecord(ctx._sessionId, selected, result.draftSelectionRevision || 0,
           !Number.isSafeInteger(result.draftSelectionRevision));
         if (result.presence?.cwd) ctx._wd = {dir: result.presence.cwd, name: '工作区'};
@@ -452,30 +481,55 @@
       if (slot) pageSlots.set(record, slot);
       localView.records.set(card.id, record);
     }
+    function keepDraft(record, {draftSelection, draftSelectionRevision}) {
+      if (!record) return false;
+      if (record.revision > draftSelectionRevision) return true;
+      if (record.revision === draftSelectionRevision) return Boolean(record.pending || record.dirty);
+      // A device page can see the intermediate write before its IPC reply. Keep
+      // queued edits only when the revision and all fields match that write.
+      const write = record.writing;
+      if (!write || write.revision + 1 !== draftSelectionRevision || !validSelection(write.selection)) return false;
+      // Match the native writer's whitespace normalization and adapter default.
+      return [...selectionFields, 'modelProviderId', 'requestedAccessMode'].every(name => {
+        const field = write.selection[name]?.trim() || (name === 'adapterId' ? 'pi' : '');
+        return field === (draftSelection[name] || '');
+      });
+    }
     function showLocalHistory(value) {
       if (!value?.sessionId || value.sessionId !== String(ctx._sessionId)) return false;
       const saved = new Map((value.cards || []).map(card => [card.id, card]));
       navigation++;
       active = null; viewSession = value.sessionId; sharedView = false;
       localView = { saved, records: new Map(), workOnly: value.workOnly, warning: value.warning };
+      if (value.workOnly && !ctx._ref && validSelection(value.draftSelection) &&
+          Number.isSafeInteger(value.draftSelectionRevision) && value.draftSelectionRevision > 0) {
+        const latest = draftSelections.get(key(scope(), viewSession));
+        localView.draft = keepDraft(latest, value) ? latest :
+          draftRecord(viewSession, value.draftSelection, value.draftSelectionRevision);
+        applyDraftSelection(localView.draft);
+      }
       for (const card of saved.values()) showSavedRecord(card);
       return true;
     }
-    async function editSaved(record) {
+    async function openSaved(record, button) {
       if (!current(record) || !cardHost(record)) return;
       const nav = navigation, epoch = ctx._viewEpoch, owner = scope(), authEpoch = scopeEpoch;
       const valid = () => nav === navigation && epoch === ctx._viewEpoch && owner === scope() &&
         authEpoch === scopeEpoch && current(record);
       const result = await ctx._api().editWorkCard(record.sessionId, record.id, record.revision);
       if (!valid() || !cardHost(record)) return;
-      if (!result?.ok) throw Error(result?.code === 'WORK_CARD_FORBIDDEN' ? '无权操作' :
-        result?.reason || '当前无法操作，请稍后重试');
+      if (!result?.ok) throw Object.assign(Error(result?.reason || '当前无法操作，请稍后重试'), { code: result?.code });
       const value = result.card;
       if (result.sessionId !== record.sessionId || value?.id !== record.id || value.actionId !== record.actionId ||
           (value.revision || 0) !== record.revision) throw Error('工作卡片已变化，请重新打开会话');
       if (isRequirement(record) && value.state?.phase === 'succeeded' && value.state.receipt?.id &&
           !value.state.receipt.gone && global.RequirementsDetail?.open)
         return global.RequirementsDetail.open(value.state.receipt.id);
+      if (record.actionId === 'work.automation.create' &&
+          (record.state.phase === 'succeeded' || value.state?.phase === 'succeeded')) {
+        if (value.state?.phase !== 'succeeded') throw Error('工作卡片已变化，请重新打开会话');
+        return global.WorkAutomationView.openDetail(value.state, button);
+      }
       const files = (value.files || []).map(file => new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))],
         file.name, {type: file.type, lastModified: file.lastModified}));
       const editor = { ...value, files, owner, scopeEpoch, sessionId: record.sessionId, version: navigation };
@@ -591,11 +645,8 @@
           // Keep that newer choice and its pending write instead of the older reply.
           const record = latest && (latest !== pendingSelection || latest.version !== readVersion) ? latest
             : draftRecord(sessionId, selected, result.draftSelectionRevision || 0, !result.draftSelection);
-          Object.assign(ctx._sessionOptions, {modelProviderId:''}, record.selection);
-          ctx._model = record.selection.modelName ? {id:record.selection.modelName,
-            label:record.selection.modelLabel || record.selection.modelName} : null;
-          ctx._snap = {status: 'idle', messages: [], tools: [], workOnly: true, adapterId:record.selection.adapterId,
-            modelSelection:{name:record.selection.modelName, providerId:record.selection.modelProviderId || '', model:ctx._model}};
+          ctx._snap = {status: 'idle', messages: [], tools: [], workOnly: true};
+          applyDraftSelection(record);
           global.ChatChrome?.resume(result.presence?.title || ctx._sessionOptions?.chatTitle || '工作记录');
           global.ChatChrome?.identify(sessionId);
           if (result.presence?.cwd) ctx._wd = {dir: result.presence.cwd, name: '工作区'};
@@ -606,7 +657,7 @@
             // Another window may already have initialized this archive. Its
             // runtime now owns the selection; pending draft options must neither
             // trigger another draft write nor override the authoritative resume.
-            for (const name of [...selectionFields, 'modelProviderId']) delete ctx._sessionOptions[name];
+            for (const name of [...selectionFields, 'modelProviderId', 'accessMode', 'accessConsentId', 'accessDraftId']) delete ctx._sessionOptions[name];
             ctx._model = null; ctx._snap = {...ctx._snap, workOnly:false};
             for (const name of ['adapterId', 'displayName', 'modelSelection', 'thinking']) delete ctx._snap[name];
           }
@@ -676,50 +727,110 @@
         paintRecord(record, slot);
       }
     }
-    function paintSaved(record, row, expanded) {
-      const { draft, proposal, receipt, error, phase } = record.state;
+    // Reuse the live receipt templates without mounting a singleton editor,
+    // reading the current account's tasks or attaching submission handlers.
+    function paintReceipt(record, row, values) {
+      const { phase, receipt } = record.state;
+      if (phase !== 'succeeded' || !receipt || !isInline(record) || (receipt.gone && !isRequirement(record))) return null;
+      const requirement = isRequirement(record);
+      const renderer = requirement ? global.ComposeDraftSubmit : global.WorkAutomationSheet;
+      if (!renderer?.renderReceipt || (requirement && !ctx.esc)) return null;
+      const append = (parent, className) => {
+        const node = document.createElement('div');
+        node.className = className; parent.appendChild(node);
+        return node;
+      };
+      const prefix = requirement ? 'wes' : 'waz';
+      row.className = 'nchat-work-record pui-surface pui-surface-inline ' + prefix + '-plugin-surface';
+      const layer = append(row, prefix + '-layer entered' + (requirement ? ' is-task is-inline is-complete' : ''));
+      const body = append(append(layer, prefix + '-sheet'), prefix + '-body');
+      const title = values.title || record.prompt;
+      if (requirement) {
+        renderer.renderReceipt(append(body, 'wes-task-host cp-draft show'), {
+          ...receipt, title, priority: values.priority, kind: values.kind, esc: ctx.esc,
+          variant: 'sheet', persistent: true, historyOnly: true,
+        });
+      } else {
+        renderer.renderReceipt(body, { ...values, title }, { name: values.assigneeName }, null, { historyOnly: true });
+      }
+      return body;
+    }
+    function savedDetails(record, values, expanded) {
       const details = document.createElement('details'); details.className = 'nchat-work-saved';
-      details.open = expanded ?? Boolean(localView.workOnly);
+      details.open = expanded;
       const summary = document.createElement('summary'); summary.textContent = '已保存的内容';
       const fields = document.createElement('dl');
-      const add = (label, value) => {
+      const add = (label, value, name) => {
         const term = document.createElement('dt'), description = document.createElement('dd');
         term.textContent = label; description.dataset.userContent = '';
-        description.textContent = Array.isArray(value) ? value.join('\n') : String(value);
+        if (name === 'tags' && Array.isArray(value)) {
+          description.className = 'nchat-work-tags';
+          for (const tag of value) {
+            const chip = document.createElement('span'); chip.className = 'rq-tag-chip';
+            chip.textContent = tag; description.appendChild(chip);
+          }
+        } else if (['check', 'checklist', 'acceptance', 'acceptanceCriteria'].includes(name) && Array.isArray(value)) {
+          description.className = 'cp-cks';
+          value.forEach((item, index) => {
+            const line = document.createElement('div'); line.className = 'cp-ck';
+            const number = document.createElement('span'); number.className = 'cp-ck-n';
+            number.textContent = String(index + 1);
+            const text = document.createElement('span'); text.textContent = item;
+            line.append(number, text); description.appendChild(line);
+          });
+        } else description.textContent = Array.isArray(value) ? value.join('\n') : String(value);
         fields.append(term, description);
       };
-      const values = { ...draft, ...proposal, ...receipt };
       for (const [name, label] of Object.entries(savedLabels)) {
         const value = values[name];
         if (value === null || value === undefined || value === '') continue;
-        const labels = savedValues[name];
+        const labels = name === 'kind' ? { ...savedValues.kind, ...global.Requirements?.kinds } : savedValues[name];
         add(label, typeof value === 'boolean' ? value ? '是' : '否' :
-          labels && Object.hasOwn(labels, value) ? labels[value] : value);
+          labels && Object.hasOwn(labels, value) ? labels[value] : value, name);
       }
       if (record.files?.length) add('附件', record.files.map(file => file.name));
-      if (error) add('上次操作提示', error);
-      if (fields.childElementCount) details.append(summary, fields);
+      if (record.state.error) add('上次操作提示', record.state.error);
+      if (!fields.childElementCount) return null;
+      details.append(summary, fields);
+      return details;
+    }
+    function paintSaved(record, row, expanded, status, title) {
+      const { draft, proposal, receipt, phase } = record.state;
+      const values = { ...draft, ...proposal, ...receipt };
+      const body = paintReceipt(record, row, values);
+      if (!body) row.append(status, title);
+      const details = body ? null : savedDetails(record, values, expanded ?? Boolean(localView.workOnly));
       if (!isInline(record) || (phase === 'succeeded' && receipt?.gone)) {
-        if (fields.childElementCount) row.appendChild(details);
+        if (details) row.appendChild(details);
         return;
       }
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'sw-btn sw-btn-subtle';
-      button.textContent = phase === 'succeeded' ? isRequirement(record) ? '查看需求' : '管理自动化' :
-        phase === 'cancelled' ? '查看记录' : phase === 'submitting' ? '确认保存结果' : '继续编辑';
+      const button = body ? body.querySelector('[data-cp-history-open],[data-waz-open]') : document.createElement('button');
+      if (!body) {
+        button.type = 'button'; button.className = 'sw-btn sw-btn-subtle';
+        button.textContent = phase === 'succeeded' ? isRequirement(record) ? '查看需求' : '查看自动化' :
+          phase === 'cancelled' ? '查看记录' : phase === 'submitting' ? '确认保存结果' : '继续编辑';
+      }
       const feedback = document.createElement('span'); feedback.setAttribute('role', 'status');
       feedback.hidden = true;
       button.onclick = async () => {
         if (!current(record) || button.disabled) return;
         button.disabled = true; feedback.hidden = true;
-        try { await editSaved(record); }
+        try { await openSaved(record, button); }
         catch (error) {
           if (!current(record)) return;
-          feedback.textContent = error?.status === 403 ? '无权操作' : String(error?.message || '当前无法操作，请稍后重试');
+          const denied = error?.code === 'WORK_CARD_FORBIDDEN' || error?.status === 403;
+          if (denied && phase === 'succeeded' && global.SoduWorkNotifications?.localToast) {
+            const message = isRequirement(record) ? '当前账号无权查看此需求，请切换账号后重试。' : '当前账号无权查看此自动化，请切换账号后重试。';
+            global.SoduWorkNotifications.localToast(global.SoduWorkI18n?.t?.(message) || message, 4000);
+            return;
+          }
+          feedback.textContent = denied ? '无权操作' : String(error?.message || '当前无法操作，请稍后重试');
           feedback.hidden = false;
         } finally { button.disabled = false; }
       };
-      row.append(button, feedback);
-      if (fields.childElementCount) row.appendChild(details);
+      if (body) button.parentElement.appendChild(feedback);
+      else row.append(button, feedback);
+      if (details) row.appendChild(details);
     }
     function paintRecord(record, destination) {
       // A requirement is prepared asynchronously. Keep its transcript slot empty
@@ -729,7 +840,11 @@
           !cardHost(record)?.querySelector('.pui-surface')) return;
       if (active === record && (!isRequirement(record) || cardHost(record)?.querySelector('.pui-surface'))) return;
       if (!destination) return;
-      const version = (record.historyOnly ? 'history:' : '') + String(record.version || 0) + ':' + String(record.revision || 0);
+      // Closing a form paints before the queued write settles. A successful
+      // flush can leave both revisions unchanged, but must unblock the action.
+      const saving = record.closed && (record.pending || (record.dirty && !record.error));
+      const saveState = saving ? 'saving' : record.closed && record.error ? 'retry' : '';
+      const version = (record.historyOnly ? 'history:' : '') + String(record.version || 0) + ':' + String(record.revision || 0) + ':' + saveState;
       if ((isInline(record) || record.historyOnly) && destination.dataset.workCardVersion === version &&
           destination.querySelector('.nchat-work-record')) return;
       const expanded = record.historyOnly ? destination.querySelector('.nchat-work-saved')?.open : undefined;
@@ -753,9 +868,11 @@
         if (record.state.receipt?.gone) status.textContent = '已删除';
         if (record.state.phase === 'submitting') status.textContent = '上次提交尚未确认';
         if (record.state.phase === 'submitted') status.textContent = '已提交';
-        row.append(prompt, status, title);
-        paintSaved(record, row, expanded);
+        const turnPrompt = isInline(record) && global.PluginUIHost?.turnPrompt;
+        if (!turnPrompt) row.appendChild(prompt);
+        paintSaved(record, row, expanded, status, title);
         destination.appendChild(row);
+        if (turnPrompt && record.prompt) turnPrompt(row, prefix.textContent + record.prompt);
         return;
       }
       const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
@@ -769,13 +886,20 @@
       // A closed editor with a pending or failed write must not reopen its old
       // form. Let the user retry the durable write first, then require a fresh
       // explicit edit authorization from the passive projection.
-      if (record.closed && (record.pending || record.dirty || record.error)) {
-        open.textContent = record.pending ? '正在保存' : '重试保存';
-        open.disabled = Boolean(record.pending);
+      if (saveState) {
+        open.textContent = saving ? '正在保存' : '重试保存';
+        open.disabled = Boolean(saving);
         open.onclick = () => {
           if (record.pending) return;
           record.error = '';
           void persist(record);
+        };
+      } else if (!record.sharedOnDevice && record.actionId === 'work.automation.create' && record.state.phase === 'succeeded') {
+        open.textContent = '查看自动化';
+        open.disabled = Boolean(record.state.receipt?.gone);
+        open.onclick = () => {
+          if (!current(record) || !cardHost(record)) return;
+          global.WorkAutomationView.openDetail(record.state, open);
         };
       } else open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
       row.append(prompt, status, title, open); destination.appendChild(row);
@@ -809,6 +933,13 @@
       scopeEpoch++; navigation++;
       for (const list of sessions.values()) for (const record of list.values()) clearTimeout(record.timer);
       active = null; sharedView = false; sessions.clear(); draftSelections.clear();
+      if (viewSession && viewSession === String(ctx._sessionId) && !ctx._ref && ctx._snap?.workOnly) {
+        if (localView) localView.draft = null;
+        ctx._sessionOptions = { passiveHistory:true, adapterId:'pi' };
+        ctx._model = null;
+        ctx._snap = { ...ctx._snap, adapterId:'pi', modelSelection:null };
+        ctx._paintBar?.();
+      }
       if (localView && viewSession === String(ctx._sessionId)) {
         const previous = localView.records;
         localView.records = new Map();
@@ -818,7 +949,7 @@
       } else { viewSession = ''; localView = null; }
     }
     return {prepare, restore, restoreActive, restoreRequirements, showLocalHistory, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
-      saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};
+      draftActive, saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};
   }
   global.ChatWorkCards = {create};
 })(window);

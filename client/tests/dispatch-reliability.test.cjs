@@ -135,8 +135,6 @@ test('confirmed coworker handoff drops only the handed-off task and closes the d
   assert.equal(ctx.detailId, null);
 });
 
-test('AI work area distinguishes ACK confirmation from a running session', () => {
-  assert.match(read('components', 'panels', 'panels-desk-agent.js'), /dispatching: \{ name: '正在确认', short: '确认中'/);
-  assert.match(read('components', 'panels', 'panels-aidesk-office.js'), /\['dispatching', 'running'\]\.includes\(_dkOfficePhase\(t\)\)/);
+test('task trace indicates uncertain dispatch', () => {
   assert.match(read('components', 'panels', 'task-trace-view.js'), /'ai\.dispatch_uncertain'/);
 });

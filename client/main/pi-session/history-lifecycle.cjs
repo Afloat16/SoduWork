@@ -8,7 +8,7 @@ function create({ app, session, accountHistory, BrowserWindow }) {
   async function nativeRow(id) {
     return session.archivedConversation?.(app, id, { nativeOnly: true, strict: true, metadataOnly: true }) || null;
   }
-  async function authorize(id, { allowMissing = false } = {}) {
+  async function authorize(id, { allowMissing = false, cloudRow = null } = {}) {
     if (typeof id !== 'string' || !id.trim() || id.length > 512) throw Error('会话标识无效');
     const captured = access.actor(app);
     const connection = value => JSON.stringify([String(value?.identity?.hub || '').replace(/\/+$/, ''),
@@ -46,6 +46,14 @@ function create({ app, session, accountHistory, BrowserWindow }) {
       }
       nativeId = id;
     }
+    // A directory-only chat has no native ownership sidecar. Only an exact
+    // projection from the authenticated cloud directory can supply that proof.
+    // Never override a mismatched local owner with a directory match.
+    if (cloudRow?.remoteProjection === true) {
+      if (!owned && originalError?.code !== 'HISTORY_OWNER_MISSING') throw originalError;
+      access.assertOwner(app, id, captured, cloudRow);
+      owned = true;
+    }
     let accountOnly = Boolean(projection?.id === id && !nativeId);
     let missing = null, cacheOnly = false;
     if (allowMissing && !accountOnly && (owned || (!row && originalError?.code === 'HISTORY_OWNER_MISSING'))) {
@@ -67,7 +75,7 @@ function create({ app, session, accountHistory, BrowserWindow }) {
     }
     if (!owned) throw originalError || Error('无法确认这条会话属于当前账号，请切回原账号');
     const aliasIds = cacheOnly ? [id] : [...new Set([id, nativeId,
-      ...(account?.aliasIds || []), ...(missing?.aliasIds || [])].filter(Boolean))];
+      ...(account?.aliasIds || []), ...(missing?.aliasIds || []), ...(cloudRow?.historyAliasIds || [])].filter(Boolean))];
     const ensureIdle = () => {
       guard();
       for (const alias of aliasIds) {
@@ -75,7 +83,7 @@ function create({ app, session, accountHistory, BrowserWindow }) {
       }
     };
     return Object.assign(guard, { captured, row, nativeId, account, readScope: captured.readScope, aliasIds, ensureIdle, accountOnly, cacheOnly,
-      missingContent: missing?.missing === true,
+      missingContent: missing?.missing === true, cloudTaskId: cloudRow?.taskId,
       async commit(action) {
         ensureIdle();
         const result = accountHistory && !cacheOnly ? await accountHistory.setLifecycle(id, action)

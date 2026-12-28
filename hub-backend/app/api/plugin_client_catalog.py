@@ -10,11 +10,11 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -22,7 +22,7 @@ from .. import automation_models as am
 from ..auth import verify_claims
 from ..db import get_session
 from ..deps import current_client
-from ..models import Client, OrgUnit, User
+from ..models import Client, User
 from ..services import (
     audit,
     conversation_reads,
@@ -70,7 +70,7 @@ async def _client_actor(session: AsyncSession, client: Client):
     from types import SimpleNamespace
 
     user = await session.get(User, str(client.user_ref or "")) if client.user_ref else None
-    if user is None or not user.is_active or not user.org_id:
+    if user is None or not user.is_active or user.account_deleted_at or not user.org_id:
         raise HTTPException(status_code=403, detail="当前 SoduWork 尚未绑定企业账号和组织，不能提交企业插件")
     return SimpleNamespace(
         id=user.id, user_id=user.id, client_id=client.id,
@@ -92,7 +92,7 @@ async def _cloud_data_ready(item):
 
 
 async def _catalog_item(session: AsyncSession, actor, plugin_id: str) -> dict:
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     client = await session.get(Client, actor.client_id)
     snapshot = await plugin_service.client_catalog(
         session, actor.org_id, "", actor.user_id,
@@ -116,7 +116,8 @@ async def client_plugin_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     actor = await _client_actor(session, client)
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    # The desktop catalog uses company visibility even for users with a global admin role.
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     return await plugin_service.client_catalog(
         session, actor.org_id, actor.id, actor.user_id,
         visible_org_ids=visible_orgs, client=client)
@@ -137,7 +138,7 @@ async def client_plugin_recommendations(
     actor = await _client_actor(session, client)
     if surface not in plugin_marketplace.RECOMMENDATION_SURFACES:
         raise HTTPException(status_code=422, detail="未知的推荐位置")
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     items = await plugin_marketplace.active_recommendations(
         session, visible_orgs, surface)
     return {"items": items}
@@ -540,40 +541,56 @@ async def client_plugin_audience_candidates(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """Active members and teams in the submitter's organization subtree."""
+    """List the same company audience accepted when the version is submitted."""
     actor = await _client_actor(session, client)
-    scope = await rbac.subtree_org_ids(session, actor.org_id)
-    org_rows = list((await session.execute(select(OrgUnit).where(
-        OrgUnit.id.in_(scope or {"__none__"})
-    ).order_by(OrgUnit.sort, OrgUnit.created_at))).scalars().all())
-    orgs = {row.id: row for row in org_rows}
+    return await plugin_audience.candidates(session, actor.org_id)
 
-    def org_path(org_id: str | None) -> str:
-        names, seen, current = [], set(), str(org_id or "")
-        while current and current not in seen:
-            seen.add(current)
-            row = orgs.get(current)
-            if row is None:
-                break
-            names.append(str(row.name or "")[:64])
-            current = str(row.parent_id or "")
-        return " / ".join(reversed([name for name in names if name]))[:240]
 
-    rows = list((await session.execute(select(User).where(
-        User.org_id.in_(scope or {"__none__"}), User.is_active.is_(True)
-    ).order_by(User.display_name, User.username))).scalars().all())
-    return {"items": [{
-        "id": row.id,
-        "name": str(row.display_name or row.username)[:64],
-        "username": str(row.username or "")[:64],
-        "orgId": str(row.org_id or ""),
-        "orgPath": org_path(row.org_id),
-    } for row in rows[:500]], "orgUnits": [{
-        "id": row.id,
-        "name": str(row.name or "")[:64],
-        "parentId": str(row.parent_id or ""),
-        "path": org_path(row.id),
-    } for row in sorted(org_rows, key=lambda item: (org_path(item.id), item.sort))[:500]]}
+@router.get("/plugins/publisher-identity")
+async def client_publisher_identity(
+    source_plugin_id: str = Query("", alias="sourcePluginId", max_length=64),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Resolve the account from the session and trust scope from the editable source."""
+    actor = await _client_actor(session, client)
+    org_id, base = actor.org_id, None
+    if source_plugin_id:
+        source = await session.get(am.Plugin, source_plugin_id)
+        if source is None:
+            raise HTTPException(403, "原插件不存在或没有编辑权限")
+        try:
+            await plugin_access.require_edit(session, source, actor.user_id)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        org_id = source.org_id
+        base = await plugin_access.edit_base_id(session, source.id, actor.user_id)
+    return {
+        "publisherId": actor.user_id,
+        "publisherName": actor.display_name,
+        "orgId": org_id,
+        "baseVersionId": base,
+        "keys": await plugin_signatures.account_keys(session, actor.user_id, org_id),
+        "capabilities": {"deviceSigning": True, "cloudSigning": False},
+    }
+
+
+async def _check_publication(session, actor, body, draft, *, submitting=False):
+    source = await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+    publisher = body.get("publisher") if isinstance(body.get("publisher"), dict) else {}
+    if any(item.get("signerKind", "device") != "device" for item in (body, publisher)):
+        raise HTTPException(400, "当前仅支持设备签名，云端签名需要单独授权")
+    base = body.get("baseVersionId")
+    if base is None:
+        return  # Older desktop clients do not send a base version.
+    if not source or not isinstance(base, str) or not base:
+        raise HTTPException(400, "请指定原插件和基准版本")
+    if submitting:
+        # Serialize the final check with approval and revocation of the source version.
+        from ..services import plugin_lifecycle_notifications
+        await plugin_lifecycle_notifications.lock_plugin(session, source)
+    if base != await plugin_access.edit_base_id(session, source.id, actor.user_id):
+        raise HTTPException(409, "原插件版本已变化，请刷新并核对最新版本后再提交")
 
 
 @router.post("/plugins/personal-publish")
@@ -614,7 +631,7 @@ async def publish_personal_archive(file: UploadFile = File(...), metadata: str =
 
 async def _publish_snapshot(session, actor, body, draft, package=None, parsed=None):
     try:
-        await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+        await _check_publication(session, actor, body, draft, submitting=True)
         visibility = plugin_audience.normalize(body.get("visibility"))
         publisher = body.get("publisher") if isinstance(body.get("publisher"), dict) else None
         if parsed is None:
@@ -629,7 +646,8 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
             source_name=str(draft.get("name") or draft.get("key") or "personal-plugin"),
             publisher_candidate=publisher,
             source_plugin_id=str(draft.get("sourcePluginId") or ""))
-        proof = await plugin_signatures.inspect(session, parsed, actor.org_id)
+        # An editor may now belong to a different department than the source plugin.
+        proof = await plugin_signatures.inspect(session, parsed, out["plugin"]["orgId"])
         preview = plugin_packages.public_summary(parsed, proof)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
@@ -646,6 +664,7 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
         session, actor, "plugin.personal_publish", "plugin", plugin["id"], plugin["name"],
         {"template": str(draft.get("template") or ""), "state": "quarantined",
          "visibility": visibility, "audienceCount": count,
+         "publisherId": actor.user_id, "baseVersionId": body.get("baseVersionId"),
          "publisherKeyId": str(dict(publisher or {}).get("keyId") or "")[:64],
          "publisherCandidate": bool(publisher)})
     return {"ok": True, "created": out["created"], "plugin": plugin,
@@ -663,7 +682,7 @@ async def client_plugin_signing_payload(
     actor = await _client_actor(session, client)
     draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
     try:
-        await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+        await _check_publication(session, actor, body, draft)
         parsed = plugin_packages.parse(plugin_drafts.build(draft))
         payload = plugin_signatures.prepare_payload(
             parsed, body.get("keyId"), body.get("signedAt"))

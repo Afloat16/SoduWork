@@ -390,8 +390,8 @@ async def sync_app_recommendation(session: AsyncSession, plugin_id: str, org_id:
 
 
 async def active_recommendations(session: AsyncSession, org_ids: set[str],
-                                 surface: str, limit: int = 3) -> list[dict]:
-    """Filter historical non-app placements before applying the display limit."""
+                                 surface: str, limit: int | None = None) -> list[dict]:
+    """Return all eligible placements unless an internal caller requests a subset."""
     now = datetime.now(timezone.utc)
     placement = am.PluginRecommendation
     condition = (
@@ -420,7 +420,7 @@ async def active_recommendations(session: AsyncSession, org_ids: set[str],
             continue
         seen.add(row.target_id)
         out.append(_recommendation_public(row))
-        if len(out) >= max(1, min(int(limit), 10)):
+        if limit is not None and len(out) >= max(1, int(limit)):
             break
     return out
 

@@ -56,6 +56,26 @@ test('定向受众优先展示接口返回的真实成员数量', () => {
   assert.equal(state.audience, '指定 2 位成员')
 })
 
+test('saved use rules take precedence over the version audience without changing workflow bindings', () => {
+  const input = {
+    plugin: { catalogPolicy: { installation: 'available' }, bindings: [{ versionId: 'v1', enabled: true }] },
+    version: version({ trustState: 'approved', enabled: true, visibility: 'users', audienceCount: 2 }),
+  }
+  for (const [useMode, label] of [
+    ['inherit', '指定 2 位成员'], ['organization', '全公司成员'], ['users', '指定人员'],
+    ['org_units', '指定团队 / 部门'], ['none', '已禁止成员使用'],
+  ]) {
+    const state = buildPluginDistributionState({ ...input, useMode })
+    assert.equal(state.audience, label)
+    assert.equal(state.catalogOpen, useMode !== 'none')
+    assert.equal(state.taskOpen, useMode !== 'none')
+    assert.equal(state.bindings.length, 1)
+    if (useMode === 'none') assert.equal(state.next, '已禁止成员使用')
+  }
+  input.plugin.catalogPolicy.installation = 'not_available'
+  assert.equal(buildPluginDistributionState({ ...input, useMode: 'organization' }).catalogOpen, false)
+})
+
 test('撤销版本始终成为阻断态并给出恢复方向', () => {
   const state = buildPluginDistributionState({
     plugin: { bindings: [{ id: 'b1', versionId: 'v1', enabled: true }] },

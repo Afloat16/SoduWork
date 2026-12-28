@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { assertNoLinks } = require('../plugin-resources');
+const CAPTURE_RETRY_DELAY_MS = 75;
 
 const captureMessages = new Set([
   '会话成果保存时历史已变化',
@@ -130,7 +131,21 @@ async function freezeTurn(handle, journal, messages, report) {
   try {
     await handle.captureArtifactTurn(journal);
   } catch (error) {
-    report(captureMessages.has(error?.message) ? error.message : '本轮成果归档失败。请在会话生成目录中查看原文件。');
+    const concurrent = error?.code === 'HISTORY_CONCURRENT_UPDATE' || error?.message === '会话成果保存时历史已变化';
+    if (concurrent) {
+      await new Promise(resolve => setTimeout(resolve, CAPTURE_RETRY_DELAY_MS));
+      try {
+        // Retry the archive write only. The completed model turn is never rerun.
+        await handle.captureArtifactTurn(journal);
+        return;
+      } catch (retryError) {
+        error = retryError;
+      }
+    }
+    const message = captureMessages.has(error?.message) ? error.message :
+      error?.code === 'HISTORY_CONCURRENT_UPDATE' ? '会话成果保存时历史已变化' :
+        '本轮成果归档失败。请在会话生成目录中查看原文件。';
+    report(message);
   }
 }
 

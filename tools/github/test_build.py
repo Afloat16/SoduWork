@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -55,6 +56,7 @@ class BuildTests(unittest.TestCase):
                 patch.object(build.platform, 'machine', return_value='x86_64'), \
                 patch.object(build.shutil, 'which', return_value='/fixture/tool'), \
                 patch.object(build.linux_signing, 'settings') as settings, \
+                patch.object(build, 'download_baselines', return_value=self.root / 'baselines.json'), \
                 patch.object(build.linux_signing, 'sign_packages', side_effect=lambda *args: events.append(('sign',))), \
                 patch.object(build, 'run', side_effect=run):
             build.package_native(self.ctx, 'linux', self.root)
@@ -117,11 +119,39 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn('SODUWORK_MAC_RELEASE', env)
         self.assertNotIn('SODUWORK_MAC_REAL_KEYCHAIN', env)
 
+    def test_windows_signing_settings_are_checked_before_downloads(self):
+        with patch.dict(build.os.environ, {}, clear=True), patch.object(build.platform, 'system', return_value='Windows'), \
+                patch.object(build.platform, 'machine', return_value='AMD64'), patch.object(build, 'prepare_python') as prepare, \
+                patch.object(build, 'download_baselines') as baselines, self.assertRaisesRegex(ValueError, 'sslTrus'):
+            build.package_native(self.ctx, 'windows', self.root)
+        prepare.assert_not_called()
+        baselines.assert_not_called()
+
+    def test_native_preparation_overlaps_and_invalid_baseline_prevents_signing(self):
+        ready = threading.Barrier(3, timeout=5)
+
+        def baseline(*args):
+            ready.wait()
+            raise ValueError('baseline digest differs')
+
+        def install(*args, **kwargs):
+            self.assertEqual(args, ('npm.cmd', 'ci'))
+            ready.wait()
+
+        with patch.object(build.platform, 'system', return_value='Windows'), \
+                patch.object(build.platform, 'machine', return_value='AMD64'), patch.object(build, 'windows_credentials'), \
+                patch.object(build, 'prepare_python', side_effect=lambda *_: ready.wait()), \
+                patch.object(build, 'download_baselines', side_effect=baseline), patch.object(build, 'run', side_effect=install), \
+                patch.object(build, 'build_signed_windows') as signed, self.assertRaisesRegex(ValueError, 'baseline digest'):
+            build.package_native(self.ctx, 'windows', self.root)
+        signed.assert_not_called()
+
     def test_windows_build_selects_verified_upstream_portable_git_in_mirror_only_mode(self):
         with patch.dict(build.os.environ, SODUWORK_INTERNAL_BUILD='', SODUWORK_PORTABLE_GIT_MIRROR=''), \
                 patch.object(build, 'ROOT', self.root), patch.object(build, 'prepare_python'), \
                 patch.object(build.platform, 'system', return_value='Windows'), \
                 patch.object(build.platform, 'machine', return_value='AMD64'), \
+                patch.object(build, 'windows_credentials'), patch.object(build, 'download_baselines'), \
                 patch.object(build, 'run'), patch.object(build, 'build_signed_windows') as signed:
             build.package_native(self.ctx | {'component': 'client'}, 'windows', self.root)
         signed.assert_called_once()

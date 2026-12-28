@@ -67,11 +67,14 @@
 /* Groups. */
 .skin-section{margin-bottom:20px}
 .skin-section:last-child{margin-bottom:0}
+.skin-section-head{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  margin-bottom:clamp(12px,1.55cqi,22px);
+}
 .skin-section-title{
   display:flex;align-items:center;gap:8px;
   padding:4px 8px;
   font-size:var(--ui-font-16,16px);font-weight:600;color:var(--ink);
-  margin-bottom:10px;
 }
 .skin-section-title .hint{
   font-size:var(--ui-font-13,13px);font-weight:400;color:var(--ink-3);
@@ -266,7 +269,7 @@
 #skinBody{container:skin-picker / inline-size}
 #skinBody .skin-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(12px,1.2cqi,20px)}
 #skinBody .skin-section-title{
-  padding:0;margin:0 0 clamp(12px,1.55cqi,22px);gap:10px;
+  padding:0;gap:10px;
   font-size:max(13px,calc(clamp(16px,1.8cqi,23px) * var(--font-scale,1)));font-weight:700;
 }
 #skinBody .skin-section-title::before{content:"";height:1.25em;width:.32em;border-radius:4px;background:var(--section-marker,var(--accent))}
@@ -291,8 +294,10 @@
 :is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9;--scene-bg:#fff0eb}
 /* theme-allow: Jade illustration swatches */
 :is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce;--scene-bg:#eef2ed}
-/* theme-allow: Companion illustration swatches */
-:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9;--scene-bg:#eaf5ff}
+/* theme-allow: Aurora Shell illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{
+  --a:#55baff;--b:#50ddd4;--c:#b497ff;--d:#ffb8a2;--scene-bg:#eaf3ff;
+}
 
 .skin-hero{
   position:relative;display:flex;align-items:center;box-sizing:border-box;
@@ -305,14 +310,19 @@
    spheres, cubes and boxes stay physically proportioned at every window size. */
 .skin-hero .skin-scene{
   position:absolute;inset:0;object-fit:cover;object-position:right center;
+  transform:translate3d(var(--skin-hero-shift-x,0%),var(--skin-hero-shift-y,0%),0)
+    scale(var(--skin-hero-scale-x,var(--skin-hero-scale,1)),var(--skin-hero-scale-y,var(--skin-hero-scale,1)));
+  transform-origin:right center;
 }
-/* The glass sphere has a lighter focal point in the source artwork. Give the
-   image a little breathing room while keeping the surrounding artwork filled. */
-.skin-hero[data-id="bear-vivid"] .skin-scene{
-  inset-block:6%;height:88%;object-fit:cover;object-position:right center;
+/* The generated hero scenes have different focal-object bounds. These small
+   adjustments keep their visual center and scale consistent without changing
+   the artwork canvas or the copy column. */
+.skin-hero[data-id="bear-ruby"]{
+  --skin-hero-scale:1.08;--skin-hero-shift-x:2%;--skin-hero-shift-y:-3%;
 }
+.skin-hero[data-id="jade-orb"]{--skin-hero-scale:1.04;--skin-hero-shift-x:3%}
 /* Keep the remaining material focal points slightly farther to the right in
-   the split layout. The branded companion artwork keeps its original framing. */
+   the split layout. Aurora Shell keeps its original framing. */
 .skin-hero:not([data-id="bear-vivid"]):not([data-id="soduwork-signature"]) .skin-scene{
   object-position:80% center;
 }
@@ -351,9 +361,13 @@
   cursor:pointer;overflow:hidden;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
   background:var(--scene-bg);
 }
-.skin-choice .skin-scene{
-    height:auto;aspect-ratio:1.94;object-fit:cover;object-position:center bottom;
+.skin-scene-frame{
+  position:relative;display:block;width:100%;aspect-ratio:1.94;overflow:hidden;flex:none;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--a) 16%,var(--scene-bg)),var(--scene-bg));
+  border-radius:14px 14px 0 0;
 }
+/* Each card already includes the matching sidebar icon, foreground and shadow. */
+.skin-scene-frame .skin-scene{object-fit:cover;object-position:center bottom}
 .skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
 .skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
@@ -378,7 +392,7 @@
 @container skin-picker (max-width:920px){#skinBody .skin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container skin-picker (max-width:675px){
   #skinBody .skin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .skin-caption .skin-colors,.skin-brand{display:none}
+  .skin-caption .skin-colors{display:none}
   .skin-in-use{padding:5px 10px;gap:6px}
   .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
   .skin-hero .skin-scene{
@@ -394,30 +408,43 @@
 /* Keep typography relative to the actual artwork column. The source has
    generous side margins, so crop those before cropping the illustration. */
 .appearance-top {
-  display:grid; grid-template-columns:minmax(0,1fr) clamp(380px,36cqi,446px);
+  display:grid; grid-template-columns:minmax(0,1fr);
   gap:20px; margin-bottom:22px;
 }
 #skinPreview { container:skin-preview / inline-size; display:grid; align-items:center }
 #skinPreview .skin-hero {
   width:100%; height:100%; min-height:24cqi; max-height:36cqi;
 }
-#skinPreview .skin-brand { display:none }
-#skinBody .display-prefs {
-  display:grid; padding:0 18px;
-  border:1px solid var(--line); border-radius:16px; background:var(--bg-0);
+#skinBody .skin-display-controls { display:flex;align-items:center;gap:10px;min-width:0; }
+#skinBody .skin-display-control { display:flex;align-items:center;gap:7px;min-height:30px;padding-left:12px;border-left:1px solid var(--line-2,var(--line)); }
+#skinBody .skin-display-label { color:var(--ink-3);font-size:var(--ui-font-12,12px);white-space:nowrap; }
+#skinBody .skin-display-control .seg { padding:2px; }
+#skinBody .skin-display-control .seg button { min-width:29px;min-height:27px;padding:3px 7px;font-size:var(--ui-font-12,12px); }
+#skinBody .skin-display-motion { cursor:pointer; }
+#skinBody .skin-display-motion:has(input:disabled) { cursor:default; }
+#skinBody .skin-display-motion.pref-switch input {
+  order:0;flex:none;width:30px;height:18px;margin:0 0 0 2px;padding:2px;
+  border:1px solid color-mix(in srgb,var(--ink) 9%,transparent);
+  box-shadow:inset 0 1px 2px color-mix(in srgb,var(--ink) 12%,transparent),0 1px 1px color-mix(in srgb,var(--ink) 5%,transparent);
+  transition:background .18s ease,box-shadow .18s ease,border-color .18s ease;
 }
-#skinBody .display-heading {
-  display:flex; align-items:center;
-  min-height:48px; font-size:var(--ui-font-16,16px);
+#skinBody .skin-display-motion.pref-switch input::before {
+  width:12px;height:12px;
+  box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 22%,transparent);
+  transition:transform .18s cubic-bezier(.2,.8,.2,1),box-shadow .18s ease;
 }
-#skinBody .display-pref {
-  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
-  align-content:center; gap:4px 12px; min-height:61px; box-sizing:border-box;
-  padding:8px 0; border-top:1px solid var(--line);
+#skinBody .skin-display-motion.pref-switch input:checked::before { transform:translateX(12px); }
+#skinBody .skin-display-motion.pref-switch input:checked {
+  border-color:transparent;
+  box-shadow:inset 0 1px 2px color-mix(in srgb,var(--ink) 14%,transparent),0 2px 5px color-mix(in srgb,var(--accent) 22%,transparent);
 }
-#skinBody .display-pref .k { font-weight:600; color:var(--ink); font-size:var(--ui-font-14,14px) }
-#skinBody .display-pref .set-note { text-wrap:balance; color:var(--ink-3); font-size:var(--ui-font-12,12px); line-height:1.4 }
-#skinBody .display-pref :is(.seg,input) { grid-area:1/2/3/3 }
+#skinBody .skin-display-motion.pref-switch input:disabled { cursor:default; }
+#skinBody .skin-display-motion.pref-switch input:enabled:hover {
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),inset 0 1px 2px color-mix(in srgb,var(--ink) 12%,transparent);
+}
+#skinBody .skin-display-motion.pref-switch input:focus-visible {
+  outline:2px solid var(--accent);outline-offset:3px;
+}
 #skinBody .seg { display:flex; padding:3px; gap:2px; border-radius:9px; background:var(--bg-1) }
 #skinBody .seg button {
   flex:1; border:0; border-radius:6px; min-height:30px; min-width:34px; padding:4px 8px;
@@ -429,32 +456,29 @@
   box-shadow:0 1px 4px color-mix(in srgb,var(--ink) 16%,transparent);
 }
 #skinBody :is(button,input):focus-visible { outline:2px solid var(--accent); outline-offset:2px }
-.motion-sample {
-  width:min(144px,100%); height:6px; border-radius:6px;
-  background:linear-gradient(100deg,var(--accent),var(--boxlid-2),var(--boxlid-3),var(--boxlid-4),var(--boxlid-1),var(--accent)) 0 50% / 160% 100%;
-}
-#skinBody .display-style, #skinBody .pref-switch { min-height:51px; padding-block:7px }
-#skinBody .display-style .seg { grid-row:1 }
-#skinBody .display-style .seg button { min-width:52px }
-#skinBody .pref-switch:has(:disabled) { opacity:.55; cursor:default }
 #skinBody .seg:lang(en) button { flex:1 0 auto }
 @container skin-picker (920px < width <= 1200px) {
   .appearance-top { gap:16px }
-  #skinPreview .skin-hero { max-height:53cqi }
-  #skinBody .display-prefs { padding-inline:14px }
-  #skinBody .display-pref { gap:3px 8px; padding-block:5px }
-  #skinBody .display-pref:lang(en) .seg { grid-row:1 }
-  #skinBody .display-pref:lang(en) .set-note { grid-column:1/-1 }
+  /* Keep the featured artwork's 1303:306 canvas intact in the narrow
+     side-by-side layout. A stretched hero makes object-fit:cover crop the
+     artwork's left window into the copy column on small Retina viewports. */
+  #skinPreview .skin-hero {
+    height:auto;min-height:0;max-height:none;aspect-ratio:1303 / 306;
+  }
+  #skinBody .skin-display-controls { gap:8px; }
 }
 @container skin-picker (max-width:920px) {
   .appearance-top { grid-template-columns:minmax(0,1fr); gap:16px }
   #skinPreview .skin-hero { height:auto; min-height:max(136px,23.48cqi); max-height:none }
+  #skinBody .skin-section-head { align-items:flex-start; flex-wrap:wrap; }
+  #skinBody .skin-display-controls { width:100%; padding-left:8px; }
 }
 @container skin-picker (max-width:675px) {
   #skinPreview .skin-hero { min-height:clamp(120px,27cqi,154px) }
-  #skinBody .display-prefs { padding:0 14px }
+  #skinBody .skin-display-controls { padding-left:0; }
 }
 @container skin-picker (max-width:415px) {
-  #skinBody .display-pref:not(.pref-switch) { grid-template-columns:1fr }
-  #skinBody .display-pref .seg { grid-area:auto; order:1; margin-top:4px }
+  #skinBody .skin-display-controls { gap:7px; }
+  #skinBody .skin-display-control { padding-left:8px; }
+  #skinBody .skin-display-label { font-size:var(--ui-font-12,12px); }
 }

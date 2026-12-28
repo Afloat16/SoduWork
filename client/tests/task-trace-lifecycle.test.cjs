@@ -42,7 +42,7 @@ function fixture() {
   const container = () => ({ isConnected: true, firstElementChild: {}, innerHTML: '',
     querySelectorAll: () => [], querySelector: () => null });
   return { api: context.TaskExecutionJourney, rail: context.TaskTraceRailView, container,
-    context, listeners,
+    context, listeners, timers,
     calls: () => calls, set: value => { current = value; },
     hold() { let release; held = new Promise(resolve => { release = resolve; }); return release; },
     change: () => listeners.get('soduwork-work-task-change')({ detail: { taskId: 'task-1' } }),
@@ -120,6 +120,38 @@ test('forced remount bypasses fresh cache and a toggle mount keeps the same requ
   assert.equal(f.calls(), 2);
   assert.match(root.innerHTML, /<h3>等待开始<\/h3>/);
   f.api.unmount(root);
+});
+
+test('unmounted task timelines have a bounded reuse window and expire without another read', async () => {
+  const f = fixture(), root = f.container();
+  async function visit(taskId) {
+    await f.api.mount(root, { taskId, refreshMs: 0 });
+    f.api.unmount(root);
+  }
+  for (let i = 0; i < 40; i++) await visit('task-' + i);
+  assert.equal(f.timers.size, 24);
+  await visit('task-39');
+  assert.equal(f.calls(), 40, 'fresh trace is reused');
+  await visit('task-0');
+  assert.equal(f.calls(), 41, 'oldest completed trace was evicted');
+  await f.flush();
+  assert.equal(f.timers.size, 0, 'cache goes idle');
+  await visit('task-39');
+  assert.equal(f.calls(), 42, 'even recent tasks were released by the expiry timers');
+});
+
+test('cache expiry during a forced refresh keeps the in-flight request shared', async () => {
+  const f = fixture(), root = f.container(), other = f.container();
+  await f.api.mount(root, { taskId: 'task-1', refreshMs: 0 });
+  const release = f.hold();
+  const refresh = f.api.mount(root, { taskId: 'task-1', refreshMs: 0, force: true });
+  await f.flush();
+  const joined = f.api.mount(other, { taskId: 'task-1', refreshMs: 0 });
+  release();
+  await Promise.all([refresh, joined]);
+  assert.equal(f.calls(), 2);
+  f.api.unmount(root);
+  f.api.unmount(other);
 });
 
 test('forced remount after a task change cannot reuse the pre-change in-flight response', async () => {

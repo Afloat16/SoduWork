@@ -181,6 +181,14 @@ async function checkCatalogUsage({ win, js, waitFor, sleep, screenshot, changeLo
       await waitFor('!document.querySelector(".profile-menu")', 'language menu closed before chart navigation')
       await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
       await waitFor('document.querySelector(".usage-governance")?.getAttribute("aria-busy") === "false" && document.querySelectorAll(".ugc-plot .ugc-bar").length === 30', 'usage trend data settled')
+      await js('document.querySelector(".ugc-scene-list button").focus()')
+      for (const pressed of [true, false]) {
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' })
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' })
+        await waitFor(`document.querySelector('.usage-governance[aria-busy="false"] .ugc-scene-list button')?.ariaPressed === '${pressed}'`, 'toggle usage scene')
+        const focused = await js('document.activeElement === document.querySelector(".ugc-scene-list button")')
+        record('usage scene keeps focus after toggling ' + pressed + ' ' + locale, focused, { pressed, focused })
+      }
       const chartFocus = await js('(' + function () {
         const chart = document.querySelector('.ugc-plot svg')
         chart.scrollIntoView({ block: 'center' })

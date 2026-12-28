@@ -36,6 +36,76 @@ function response(status, body) {
   return { ok: status >= 200 && status < 300, status, text: async () => body || '' };
 }
 
+function inboxApi(inbox, capability, roster) {
+  const requests = [];
+  const api = load(async url => {
+    const route = new URL(url).pathname.split('/team/')[1];
+    requests.push(route);
+    const data = await {inbox, capability, tasks: roster}[route];
+    return data ? response(200, JSON.stringify(data)) : response(403, '{}');
+  }, {}, true);
+  return { api, requests };
+}
+
+test('current inbox membership is authoritative, even when empty or malformed', async () => {
+  for (const members of [[], [{userId:'u', hasBox:true}], null]) {
+    const { api, requests } = inboxApi({items:[{id:'t'}], members});
+    const inbox = await api.getTeamInbox();
+    assert.equal(JSON.stringify(inbox.members), JSON.stringify(members));
+    assert.deepEqual(requests, ['inbox']);
+  }
+});
+
+test('old Hub inbox only projects manager-scoped eligible assignees', async () => {
+  const { api, requests } = inboxApi({items:[{id:'t'}]}, {canManage:true}, {
+    canManage:true, tasks:[{id:'private'}], members:[
+      {userId:'u', name:'User', hasBox:true, color:'red'},
+      {userId:'disabled', name:'Other', hasBox:false},
+      {userId:'invalid', hasBox:'false'},
+    ],
+  });
+  const inbox = await api.getTeamInbox();
+  assert.deepEqual(requests, ['inbox', 'capability', 'tasks']);
+  assert.deepEqual(JSON.parse(JSON.stringify(inbox)), {
+    items:[{id:'t'}], members:[{userId:'u', name:'User', hasBox:true}],
+  });
+});
+
+test('old Hub claims survive missing permissions, revoked grants and roster failures', async () => {
+  const members = [{userId:'u', hasBox:true}];
+  for (const [capability, roster, authorized] of [
+    [null, null, false],
+    [{canManage:false}, {members}, false],
+    [{canManage:'false'}, {members}, false],
+    [{canManage:true}, {canManage:false, members}, true],
+    [{canManage:true}, null, true],
+  ]) {
+    const {api, requests} = inboxApi({items:[{id:'t'}]}, capability, roster);
+    const inbox = await api.getTeamInbox();
+    assert.equal(inbox.items[0].id, 't');
+    assert.equal(inbox.members.length, 0);
+    assert.deepEqual(requests, authorized ? ['inbox', 'capability', 'tasks'] : ['inbox', 'capability']);
+  }
+  for (const items of [[], [{id:'t', repositoryIssue:true}]]) {
+    const {api, requests} = inboxApi({items}, {canManage:true}, {members});
+    await api.getTeamInbox();
+    assert.deepEqual(requests, ['inbox']);
+  }
+});
+
+test('switching Hubs during legacy permission and roster reads drops the whole previous inbox', async () => {
+  for (const beforeRoster of [true, false]) {
+    const delayed = Promise.withResolvers();
+    const {api, requests} = inboxApi({items:[{id:'old'}]}, beforeRoster ? delayed.promise : {canManage:true}, delayed.promise);
+    const pending = api.getTeamInbox();
+    await new Promise(resolve => setImmediate(resolve));
+    api.setHubEnvironment('development', 'http://localhost:9080');
+    delayed.resolve({canManage:true, members:[{userId:'old', hasBox:true}]});
+    assert.equal(await pending, null);
+    assert.deepEqual(requests, beforeRoster ? ['inbox', 'capability'] : ['inbox', 'capability', 'tasks']);
+  }
+});
+
 test('session read failures preserve Hub reachability and expose a retryable timeout', async () => {
   let mode = 'online';
   const api = load(async (_url, options) => {
@@ -229,7 +299,7 @@ test('定时任务断网向页面交付错误，不伪装成空清单', async ()
 test('localized task errors retain the Hub status, code and original diagnostic', async () => {
   for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR']) {
     for (const [key, send] of [
-      ['hub.input.inbox', api => api.createTeamTask({ title: 'fixture' })],
+      ['hub.input.due', api => api.createAssignedTask({ title: 'fixture', due: 'invalid' })],
       ['hub.input.comment_length', api => api.addTaskComment('fixture', 'text', [])],
     ]) {
       const api = load(async () => ({

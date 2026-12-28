@@ -9,8 +9,26 @@
   if (!api) return;
 
   const mounts = new WeakMap();
+  const requests = new Map();
   const cache = new Map();
   const CACHE_MS = 1800;
+  const CACHE_LIMIT = 24;
+
+  // Completed traces can include the whole task timeline. Release them even
+  // when no view reopens the task. Expiry must never evict an active request.
+  function forget(taskId) {
+    const old = cache.get(taskId);
+    if (old) clearTimeout(old.expiry);
+    cache.delete(taskId);
+  }
+
+  function remember(taskId, value) {
+    forget(taskId);
+    if (!value) return;
+    if (cache.size >= CACHE_LIMIT) forget(cache.keys().next().value);
+    const expiry = setTimeout(() => cache.delete(taskId), CACHE_MS);
+    cache.set(taskId, { value, at: Date.now(), expiry });
+  }
 
   function disclosureState(root) {
     return new Map([...root.querySelectorAll('details[data-tfd-open]')]
@@ -26,24 +44,20 @@
   }
 
   async function fetchTrace(taskId, force) {
-    const old = cache.get(taskId);
-    if (old && old.promise) {
-      if (!force) return old.promise;
+    const pending = requests.get(taskId);
+    if (pending) {
+      if (!force) return pending.promise;
       // A task change may replace a mounted view while an older request is pending.
-      if (!old.followup) old.followup = old.promise.catch(() => null).then(() => fetchTrace(taskId, true));
-      return old.followup;
+      if (!pending.followup) pending.followup = pending.promise.catch(() => null).then(() => fetchTrace(taskId, true));
+      return pending.followup;
     }
-    if (!force && old && old.value && Date.now() - old.at < CACHE_MS) return old.value;
-    const previous = old && old.value;
+    const old = cache.get(taskId);
+    if (!force && old && Date.now() - old.at < CACHE_MS) return old.value;
     const promise = Promise.resolve(SoduWorkAPI.taskTrace(taskId)).then((value) => {
-      cache.set(taskId, { value, at: Date.now() });
+      remember(taskId, value);
       return value;
-    }).catch((error) => {
-      if (previous) cache.set(taskId, { value: previous, at: old.at || 0 });
-      else cache.delete(taskId);
-      throw error;
-    });
-    cache.set(taskId, { value: previous, promise, at: (old && old.at) || 0 });
+    }).finally(() => requests.delete(taskId));
+    requests.set(taskId, { promise });
     return promise;
   }
 

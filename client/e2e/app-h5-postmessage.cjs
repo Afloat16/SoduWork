@@ -16,7 +16,7 @@ app.setPath('userData', path.join(root, 'profile')); app.disableHardwareAccelera
 app.on('window-all-closed', () => {});
 const report = { ok: false, cases: [], boundary: 'Real Chromium cross-origin postMessage, production native app/composer IPC, H5 SDK and title bar. Deterministic composer admission fixture; real model/MCP/PG tested separately.' };
 const servers = [], views = [], windows = [];
-let host, childOrigin, deniedOrigin;
+let host, childOrigin, deniedOrigin, capabilityContext, plugins;
 const sdk = fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.js'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (check, label) => { for (let i = 0; i < 400; i++) { if (await check()) return; await delay(25); } throw Error('Timed out: ' + label); };
@@ -50,7 +50,15 @@ app.whenReady().then(async () => {
   const caps = ['context.read', 'conversation.send', 'composer.control', 'settings.read', 'settings.write'];
   const plugin = require('../main/personal-plugins').create(app, { key: 'h5-settings-test', name: 'H5 settings test', version: '0.1.0', template: 'app', description: 'Cross-origin fixture', instructions: 'Fixture only', ui: { contributions: [{ id: 'h5', title: 'H5', slot: 'workspace.navigation', source: { type: 'external', url: origin, bridge: { version: 1, capabilities: caps } } }] } }).plugin;
   require('../main/app-settings-store.cjs').configure({ app, safeStorage, ownerOf: () => 'h5-fixture-owner' });
-  require('../main/work-preview').install({ app, ipcMain,
+  const preview = require('../main/work-preview');
+  const { Context } = require('@cordisjs/core');
+  capabilityContext = new Context();
+  plugins = require('../main/desktop-plugins/manager.cjs').createDesktopPlugins(capabilityContext);
+  capabilityContext.set('soduWorkAgentRuntime', { describe: () => null });
+  require('../main/desktop-plugins/capability-service.cjs').register(plugins);
+  require('../main/desktop-plugins/jiyong-bridge.cjs').register(plugins, preview.dispatchAppRequest);
+  await plugins.idle();
+  preview.install({ app, ipcMain, capabilityContext,
     BrowserWindow: Object.assign(function (options) { const win = new BrowserWindow(options); windows.push(win); return win; }, { fromWebContents: wc => BrowserWindow.fromWebContents(wc) }),
     WebContentsView: function (options) {
       const view = new WebContentsView(options); views.push(view);
@@ -70,6 +78,16 @@ app.whenReady().then(async () => {
   await js(host.webContents, 'window.hostLocale="en-US"');
   assert.equal((await frame(childOrigin).executeJavaScript('soduWorkApp.context.get()')).locale, 'en-US');
   report.cases.push('Host interface locale crosses the existing permission-checked native context and authorized H5 postMessage bridge.');
+  for (const id of ['jiyong-bridge', 'capability-service']) {
+    plugins.setEnabled(id, false);
+    await plugins.idle();
+    const disabled = await js(application.webContents, 'soduWorkAppBridge.context.get()');
+    assert.equal(disabled.code, 'APP_BRIDGE_UNAVAILABLE');
+    plugins.setEnabled(id, true);
+    await plugins.idle();
+    assert.equal((await frame(childOrigin).executeJavaScript('soduWorkApp.context.get()')).locale, 'en-US');
+  }
+  report.cases.push('Disabling the Cordis app bridge or its capability provider closes access. Both recover without reloading the page.');
   const sent = await frame(childOrigin).executeJavaScript('soduWorkApp.chat.send({text:"Cross-origin task",requestId:"cross-once"})');
   assert.equal(sent.accepted, true);
   assert.equal((await frame(childOrigin).executeJavaScript('soduWorkApp.chat.send({text:"Cross-origin task",requestId:"cross-once"})')).ok, true);
@@ -100,6 +118,8 @@ app.whenReady().then(async () => {
   report.ok = true;
 }).catch(error => { report.error = String(error.stack || error); }).finally(async () => {
   host?.destroy(); windows.forEach(win => { if (!win.isDestroyed()) win.destroy(); });
+  await plugins?.dispose();
+  await capabilityContext?.stop();
   for (const server of servers) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
   const output = path.resolve(__dirname, '../../outputs/app-h5-postmessage-20261020'); fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report)); app.exit(report.ok ? 0 : 1);

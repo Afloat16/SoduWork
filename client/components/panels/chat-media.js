@@ -4,6 +4,16 @@
   const tr = value => global.SoduWorkI18n?.translateText(value) || value;
   const { url, spec, declaration, localDeclaration } = global.SoduWorkMediaDeclaration ||
     (typeof require === 'function' ? require('../../core/media-declaration.js') : {});
+  // Reserve the same space before an artifact ID exists as during decoding.
+  // No src, file path or interactive target until the index confirms a match.
+  function placeholder(doc) {
+    const frame = doc.createElement('span');
+    frame.className = 'nmedia-frame nmedia-placeholder';
+    frame.dataset.mediaDiagnostic = 'pending';
+    frame.setAttribute('role', 'status');
+    frame.setAttribute('aria-label', tr('正在读取图片…'));
+    return frame;
+  }
   function card(doc, type, title) {
     const figure = doc.createElement('figure'); figure.className = 'nmedia-item nmedia-' + type;
     figure.dataset.mediaState = 'idle';
@@ -17,7 +27,7 @@
       media.setAttribute('autoplay', ''); media.setAttribute('loop', ''); media.setAttribute('playsinline', '');
     } else { media.alt = title; media.decoding = 'async'; }
     const status = doc.createElement('span'); status.className = 'nmedia-status'; status.setAttribute('role', 'status');
-    const retry = doc.createElement('button'); retry.type = 'button'; retry.className = 'nmedia-retry';
+    const retry = doc.createElement('button'); retry.type = 'button'; retry.className = 'sw-btn nmedia-retry';
     retry.textContent = tr('重新加载'); retry.hidden = true;
     frame.append(media, status, retry); figure.append(frame);
     return figure;
@@ -62,12 +72,14 @@
       if (split && !data && !local) return;
       if (split) label.remove();
       if (!data) {
-        const notice = document.createElement('span');
-        notice.className = 'noutput-image-missing';
-        notice.setAttribute('role', 'status');
-        notice.dataset.mediaDiagnostic = local ? 'pending' : 'invalid';
-        notice.textContent = tr(local ? '正在读取图片…' : '媒体声明格式无效');
+        const notice = local ? placeholder(document) : document.createElement('span');
         if (local) notice.dataset.localMediaDeclaration = source;
+        else {
+          notice.className = 'noutput-image-missing';
+          notice.setAttribute('role', 'status');
+          notice.dataset.mediaDiagnostic = 'invalid';
+          notice.textContent = tr('媒体声明格式无效');
+        }
         (pre || code).replaceWith(notice);
         return;
       }
@@ -171,18 +183,19 @@
     const media = figure.querySelector('img,video');
     if (!media || bindings.has(media)) return;
     const state = { visible: !global.IntersectionObserver }; bindings.set(media, state);
-    figure.dataset.mediaState = 'loading';
     const status = figure.querySelector('.nmedia-status'), retry = figure.querySelector('.nmedia-retry');
     const failed = () => {
       if (!figure.isConnected) return;
       const address = url(figure.dataset.mediaUrl);
       figure.dataset.mediaState = 'error';
+      status.removeAttribute('aria-label');
       status.textContent = tr('媒体加载失败') + (address ? ' · ' + new URL(address).host : '');
       retry.hidden = false;
     };
     const ready = () => {
       if (!figure.isConnected) return;
       figure.dataset.mediaState = 'ready'; status.textContent = ''; retry.hidden = true;
+      status.removeAttribute('aria-label');
       if (media.tagName === 'VIDEO') play(media);
     };
     media.addEventListener(media.tagName === 'VIDEO' ? 'loadeddata' : 'load', ready);
@@ -193,14 +206,18 @@
     retry.onclick = event => {
       event.preventDefault(); event.stopPropagation();
       if (figure.dataset.mediaState === 'paused') { figure.dataset.mediaState = 'ready'; retry.hidden = true; play(media); }
-      else { media.removeAttribute('src'); figure.dataset.mediaState = 'loading'; status.textContent = ''; retry.hidden = true; assign(); }
+      else { media.removeAttribute('src'); assign(); }
     };
-    const assign = () => Promise.resolve().then(source).then(src => {
-      if (!figure.isConnected) return;
-      if (!src) throw Error('Unavailable media');
-      media.src = src;
-      if (media.tagName === 'VIDEO') { media.load(); play(media); }
-    }).catch(failed);
+    const assign = () => {
+      figure.dataset.mediaState = 'loading'; status.textContent = ''; retry.hidden = true;
+      if (media.tagName === 'IMG') status.setAttribute('aria-label', tr('正在读取图片…'));
+      return Promise.resolve().then(source).then(src => {
+        if (!figure.isConnected) return;
+        if (!src) throw Error('Unavailable media');
+        media.src = src;
+        if (media.tagName === 'VIDEO') { media.load(); play(media); }
+      }).catch(failed);
+    };
     if (media.tagName === 'VIDEO') track(media);
     assign();
   }
@@ -232,7 +249,7 @@
   function same(current, next) {
     return current?.dataset?.chatMedia && current.dataset.chatMedia === next?.dataset?.chatMedia;
   }
-  const api = { url, spec, declaration, localDeclaration, card, remoteGroup, prepare, hydrate, load, same, createImageQueue };
+  const api = { url, spec, declaration, localDeclaration, placeholder, card, remoteGroup, prepare, hydrate, load, same, createImageQueue };
   global.ChatMedia = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

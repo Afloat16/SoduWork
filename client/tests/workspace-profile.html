@@ -18,6 +18,7 @@ window.SoduWorkAPI={
   hubBase:()=> 'http://isolated.invalid',
   hubConfig:()=>({}),
   clientAuthPolicy:async()=>({allowSelfRegistration:false}),
+  clientAuthMe:async()=>({user:{displayName:'张三',username:'fixture-user'}}),
   registerClient:async()=>({ok:true,user:{displayName:'张三',username:'fixture-user'}})
 };
 </script>

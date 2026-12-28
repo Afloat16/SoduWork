@@ -6,6 +6,9 @@
 .nchat-work-record > strong { grid-column: 1; overflow-wrap: anywhere; }
 .nchat-work-record > span { grid-column: 1 / -1; color: var(--ink-3); font-size: var(--font-min-readable,14.5px); }
 .nchat-work-record > button { grid-column: 2; align-self: center; }
+.nchat-work-record.pui-surface { display: block; padding: 0; overflow-wrap: anywhere; }
+.nchat-work-record.pui-surface .nchat-work-saved { margin-top: 12px; color: var(--ink-3); font-size: var(--ui-font-13, 13px); }
+.nchat-work-record.pui-surface [role=status] { color: var(--ink-3); }
 .nchat-work-saved { grid-column: 1 / -1; min-width: 0; }
 .nchat-work-saved summary { cursor: pointer; color: var(--ink-2); width: fit-content; }
 .nchat-work-saved summary:hover { color: var(--accent); }
@@ -13,4 +16,7 @@
 .nchat-work-saved dl { display: grid; grid-template-columns: minmax(4em, auto) minmax(0, 1fr); gap: 8px 16px; margin: 12px 0 0; }
 .nchat-work-saved dt { color: var(--ink-3); }
 .nchat-work-saved dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.nchat-work-saved .nchat-work-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.nchat-work-saved .cp-ck > :last-child { min-width: 0; }
+.nchat-work-record .cp-acts:empty { display: none; }
 @media (max-width: 600px) { .nchat-work-record { grid-template-columns: 1fr; } .nchat-work-record > button { grid-column: 1; justify-self: start; } }

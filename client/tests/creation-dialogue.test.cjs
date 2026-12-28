@@ -1,5 +1,6 @@
 'use strict';
 const { test } = require('node:test');
+const { File } = require('node:buffer');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
@@ -26,7 +27,8 @@ function fixture() {
     SoduWorkCreation: { current: () => ({ kind: 'connector' }), enabled: () => true,
       restricted: () => !!ctx.locked, pluginId: () => 'local:mcp-studio' },
   };
-  const sandbox = { window, Event, URLSearchParams, setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
+  const sandbox = { window, Event, URLSearchParams, File, atob,
+    setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
   for (const file of ['../../core/creator-registry', '../../core/connector-setup', 'connector-config', '../../core/connector-database-input',
     'connector-chat-guide', 'package-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/' + file + '.js'), 'utf8'), sandbox);
@@ -195,7 +197,11 @@ test('package deliveries wait for a click even after the current turn settles an
       calls.push(manifest.template);
       return { ok: true, manifest };
     };
-    f.window.SoduWorkAPI.preflightMySkill = async () => calls.push('upload');
+    f.window.SoduWorkAPI.preflightMySkill = async () => {
+      calls.push('check');
+      return { ok: true, skill: { name: 'test', checksum: 'a'.repeat(64) } };
+    };
+    f.window.SoduWorkAPI.mySkills = async () => ({ skills: [] });
     const card = { dataset: { pluginDraftRevision: 'v1', skillPackage: String(skill) }, style: {} };
     const button = { dataset: { installPluginDraft: 'version:package', pluginDraftRef: 'local' },
       closest: selector => selector === '#nchatList' ? f.list : selector === entry.artifact.selector ? button :
@@ -210,16 +216,169 @@ test('package deliveries wait for a click even after the current turn settles an
     f.sync();
     await new Promise(resolve => setImmediate(resolve));
     const expected = [['local', 'version:package', 'v1']];
-    if (!skill) expected.push(template);
+    expected.push(skill ? 'check' : template);
     assert.deepEqual(calls, expected);
     const choice = f.root.children.at(-1).children.at(-1).children[0];
-    assert.equal(choice.dataset.creationChoice, skill ? 'preflight' : 'install');
+    assert.equal(choice.dataset.creationChoice, 'install');
     assert.equal(card.style.display, 'none');
     f.send('取消');
     f.sync();
     assert.equal(card.style.display, '');
     assert.deepEqual(calls, expected);
   }
+});
+
+test('plugin review closes with its owner and cannot replay a stale click or typed confirmation', async () => {
+  for (const mode of ['scope', 'session', 'timeout', 'cancel', 'typed', 'click']) {
+    const f = fixture(), draft = { key: 'orders', name: 'Orders', version: '1.0.0', template: 'app' };
+    const calls = [];
+    let choose, dismiss;
+    f.window.soduWorkAPI = {
+      conversationSession: { pluginDraft: async () => ({ ok: true, body: draft }) },
+      personalPlugins: { list: async () => ({ items: [] }) },
+    };
+    f.window.SoduWorkAPI.preflightPluginDraft = async manifest => ({ ok: true, manifest, capabilities: { network: true } });
+    f.window.SoduWorkAPI.createPluginDraft = async body => {
+      calls.push('install');
+      return { ok: true, plugin: { ...body, pluginId: 'local:orders' } };
+    };
+    f.window.SoduWorkCapabilities = {
+      reviewPluginDraft(review, accept, cancel) {
+        assert.equal(review.preview.manifest, draft);
+        assert.match(review.access, /网络访问/);
+        choose = accept;
+        dismiss = cancel;
+        return () => calls.push('close');
+      },
+      tryPlugin(item) { calls.push(item.pluginId); },
+    };
+    const card = { dataset: { pluginDraftRevision: 'revision', skillPackage: 'false' }, style: {} };
+    const button = { dataset: { installPluginDraft: 'artifact', pluginDraftRef: 'local' },
+      closest: selector => selector === '#nchatList' ? f.list : card };
+    f.list.querySelectorAll = () => [button];
+    f.dialogue.open(f.ctx, button);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(card.style.display, 'none');
+    if (mode === 'scope') f.changeOwner();
+    if (mode === 'session') { f.ctx._ref = 'different'; f.sync(); }
+    if (mode === 'timeout') f.timeout();
+    if (mode === 'cancel') dismiss();
+    if (mode === 'typed') assert.ok(f.send('仅安装'));
+    if (mode === 'click') choose(true);
+    choose(true);
+    assert.equal(f.send('安装并打开'), false);
+    await new Promise(resolve => setImmediate(resolve));
+    const done = mode === 'typed' || mode === 'click';
+    const expected = mode === 'click' ? ['close', 'install', 'local:orders'] : done ? ['close', 'install'] : ['close'];
+    assert.deepEqual(calls, expected, mode);
+    assert.equal(f.receipts, Number(done));
+    assert.equal(card.style.display, '');
+    assert.equal(f.dialogue.active(f.ctx), false);
+    if (done) assert.equal(f.root.isConnected, false);
+  }
+});
+
+const flushReview = () => new Promise(resolve => setImmediate(resolve));
+async function skillReview(existing) {
+  const f = fixture(), dialogs = [], checks = [], installs = [];
+  const skill = { name: 'orders', checksum: 'a'.repeat(64) };
+  const preview = { ok: true, skill, files: [{ path: 'SKILL.md' }] };
+  const skillPackage = { name: 'orders.skill', base64: Buffer.from([0, 128, 255]).toString('base64') };
+  f.window.soduWorkAPI = { conversationSession: { pluginDraft: async () => ({ ok: true, kind: 'skill', skillPackage }) } };
+  Object.assign(f.window.SoduWorkAPI, {
+    async preflightMySkill(file) { checks.push(file); return preview; },
+    async mySkills() { return { skills: existing ? [{ ...skill, scope: 'personal', ...existing }] : [] }; },
+    async importMySkill(file) { installs.push(file); return { ok: true, enabled: true, skill }; },
+  });
+  f.window.SoduWorkCapabilities = {
+    reviewSkillDraft(review, choose, cancel) {
+      const dialog = { review, choose, cancel, closed: 0 };
+      dialogs.push(dialog);
+      return () => { dialog.closed++; };
+    },
+  };
+  const card = { dataset: { pluginDraftRevision: 'revision', skillPackage: 'true' }, style: {} };
+  const { artifact, pluginId } = f.window.SoduWorkCreatorRegistry.get('skill');
+  f.window.SoduWorkCreation.current = () => ({ kind: 'skill' });
+  f.user.plugins = [pluginId];
+  const button = { dataset: { installPluginDraft: 'artifact', pluginDraftRef: 'local' },
+    closest(selector) {
+      if (selector === '#nchatList') return f.list;
+      if (selector === artifact.selector) return this;
+      return selector === '.nplugin-draft' ? card : null;
+    } };
+  f.list.querySelectorAll = selector => selector === artifact.selector ? [button] : [];
+  assert.ok(f.dialogue.openTarget(f.ctx, button));
+  await flushReview();
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].review.preview, preview);
+  assert.equal(dialogs[0].review.file, checks[0]);
+  assert.equal(checks.length, 1);
+  return { f, dialogs, checks, installs, preview, card };
+}
+
+test('the direct skill review rejects late callbacks after cancellation, expiry or navigation', async () => {
+  for (const mode of ['cancel', 'timeout', 'scope', 'session']) {
+    const { f, dialogs, checks, installs, card } = await skillReview();
+    const dialog = dialogs[0];
+    if (mode === 'cancel') dialog.cancel();
+    if (mode === 'timeout') f.timeout();
+    if (mode === 'scope') f.changeOwner();
+    if (mode === 'session') { f.ctx._ref = 'different'; f.sync(); }
+    dialog.choose();
+    assert.equal(f.send('安装并启用'), false);
+    await flushReview();
+    assert.equal(dialog.closed, 1, mode);
+    assert.equal(checks.length, 1, mode);
+    assert.equal(installs.length, 0);
+    assert.equal(f.receipts, 0);
+    assert.equal(card.style.display, '');
+    assert.equal(f.callbacks.size, 0);
+  }
+});
+
+test('typed and clicked approvals install only the locally reviewed bytes once', async () => {
+  for (const typed of [true, false]) {
+    const { f, dialogs, checks, installs } = await skillReview();
+    const { choose } = dialogs[0];
+    if (typed) assert.ok(f.send('安装并启用'));
+    else choose();
+    choose();
+    assert.equal(f.send('安装并启用'), false);
+    await flushReview();
+    assert.equal(dialogs[0].closed, 1);
+    assert.equal(checks.length, 1);
+    assert.equal(installs.length, 1);
+    assert.deepEqual([...new Uint8Array(await checks[0].arrayBuffer())], [0, 128, 255]);
+    assert.equal(installs[0], checks[0]);
+    assert.equal(f.receipts, 1);
+  }
+});
+
+test('an installed, disabled or built-in skill opens a read-only review', async () => {
+  for (const [existing, label] of [[{ enabled: true }, '已安装并启用'], [{ enabled: false }, '已安装（未启用）'],
+    [{ builtIn: true }, '不能覆盖内置技能']]) {
+    const { f, dialogs, installs } = await skillReview(existing);
+    assert.equal(dialogs[0].choose, null);
+    assert.equal(dialogs[0].review.label, label);
+    assert.equal(f.send('安装并启用'), false);
+    dialogs[0].cancel();
+    await flushReview();
+    assert.equal(dialogs[0].closed, 1);
+    assert.equal(installs.length, 0);
+    assert.equal(f.receipts, existing.enabled ? 1 : 0);
+  }
+});
+
+test('closing an installed skill preview cannot confirm a version replaced elsewhere', async () => {
+  const existing = { enabled: true };
+  const { f, dialogs, installs, card } = await skillReview(existing);
+  existing.checksum = 'b'.repeat(64);
+  dialogs[0].cancel();
+  await flushReview();
+  assert.equal(f.receipts, 0);
+  assert.equal(installs.length, 0);
+  assert.equal(card.style.display, '');
 });
 
 test('verified database drafts receive only the current user address and never borrow an assistant or prior account', () => {

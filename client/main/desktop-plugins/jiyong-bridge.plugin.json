@@ -1,0 +1,8 @@
+{
+  "id": "jiyong-bridge",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "enabledByDefault": true,
+  "required": ["soduWorkCapabilities"],
+  "optional": ["soduWorkAgentRuntime"]
+}

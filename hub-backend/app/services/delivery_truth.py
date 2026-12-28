@@ -70,7 +70,7 @@ def artifact_manifest(artifact: am.ArtifactVersion | None) -> dict:
                                                "detail": "代码版本缺少提交指纹"}],
             "counts": {"primary": 1, "supporting": 0, "evidence": 0, "internal": 0},
         }
-    manifest = dict(artifact.manifest or {})
+    manifest = dict(artifact.manifest) if isinstance(artifact.manifest, dict) else {}
     if manifest.get("schemaVersion") and all(key in manifest for key in ("primary", "problems")):
         # Reclassify desktop captures in the view while retaining the frozen receipt.
         categories = ("primary", "supporting", "evidence", "internal")
@@ -337,6 +337,91 @@ async def _direct_truth(session: AsyncSession, task: models.Task,
     return can_complete, view_state, blockers, current
 
 
+async def _office_project_allows_review(session: AsyncSession, task: models.Task) -> bool:
+    """A project may group office work without imposing any engineering workflow."""
+    event = models.TaskEvent
+    reset = select(event.at).where(
+        event.task_id == task.id, event.kind == "status.reset_from_done"
+    ).order_by(event.at.desc()).limit(1).scalar_subquery()
+    project = (await session.execute(select(models.Project.id, reset).where(
+        models.Project.id == task.project_id, models.Project.repo_url == "", models.Project.ext_project_id == "",
+        ~select(models.Repo.id).where(models.Repo.project_id == task.project_id).exists(),
+        ~select(am.ExecutionSession.id).where(am.ExecutionSession.task_id == task.id).exists(),
+        ~select(am.PluginBinding.id).where(
+            am.PluginBinding.project_id == task.project_id, am.PluginBinding.enabled.is_(True)).exists(),
+        ~select(am.ProjectAutomationProfile.project_id).where(
+            am.ProjectAutomationProfile.project_id == task.project_id,
+            am.ProjectAutomationProfile.enabled.is_(True)).exists()))).one_or_none()
+    if not project:
+        return False
+    # Reopening retains the prior approval. Legacy rows can have an end time but no reset event.
+    reopened = project[1]
+    if reopened:
+        return _dt(task.reviewed_at) > _dt(reopened)
+    return task.status == "done" or not task.actual_end_at
+
+
+async def _reviewed_office_delivery(session: AsyncSession, task: models.Task,
+                                    facts: dict, manifest: dict) -> bool:
+    """Recognize only the current, approved native file delivery."""
+    if not isinstance(task, models.Task) or not isinstance(task.work_routing, dict):
+        return False
+    routing = task.work_routing
+    contract = routing.get("outputContract")
+    if (task.kind != "requirement" or not task.project_id or task.repo_id or task.ext_repo
+            or task.origin in {"github_issue", "gitlab_issue"}
+            or not isinstance(task.requirement_content, dict) or task.requirement_content.get("sourceIssue")
+            or task.status not in {"doing", "done"} or not task.reviewed_at
+            or (task.status == "doing" and task.archived_at)
+            or not isinstance(contract, dict) or contract.get("kind") != "office-artifact"
+            or routing.get("executionContext") or routing.get("issueDelivery") or routing.get("reworkPending")
+            or routing.get("workflowBindingId") or routing.get("selectedWorkflowBindingId")
+            or routing.get("selectedStrategy") in ("workflow", "plugin")):
+        return False
+    turn = routing.get("conversationTurn")
+    if (not isinstance(turn, dict) or turn.get("executor") != "native" or turn.get("state") != "completed"
+            or turn.get("deliveryIssue") or any(not isinstance(turn.get(key), str) or not turn[key].strip()
+                                               for key in ("conversationId", "turnId"))):
+        return False
+    ref = "conversation:" + turn["conversationId"]
+    artifact = facts["artifact"]
+    if (not artifact or artifact.kind != "files" or artifact.state != "reviewed"
+            or not artifact.checksum or artifact.source_ref != ref
+            or not isinstance(manifest.get("primary"), list) or not manifest["primary"] or manifest.get("problems")
+            or not isinstance(manifest.get("supporting"), list)
+            or manifest.get("files") != manifest["primary"] + manifest["supporting"]
+            or delivery_manifest.unique_output_source(manifest) != ref):
+        return False
+    # The approval must belong to this exact frozen version, not a previous submission.
+    reviews = [row for row in facts["approvals"] if row.status not in {"cancelled", "revoked"}]
+    if (len(reviews) != 1 or reviews[0].action != "review" or reviews[0].status != "approved"
+            or not isinstance(reviews[0].context, dict) or reviews[0].context.get("workflowRunId")
+            or any(row.status == "pending" for row in facts["taskApprovals"])):
+        return False
+    if not await _office_project_allows_review(session, task):
+        return False
+    # Several turns can share the same conversation. Match the approved files to the completed turn.
+    files = {item["id"]: item["sha256"] for item in manifest["files"]
+             if isinstance(item.get("id"), str) and item["id"].strip()}
+    if len(files) != len(manifest["files"]):
+        return False
+    attachment = models.Attachment
+    rows = await session.execute(select(attachment.id, attachment.evidence_meta["sha256"].as_string()).where(
+        attachment.task_id == task.id, attachment.role == "output", attachment.source_ref == ref,
+        attachment.id.in_(files), attachment.evidence_meta["identifier"].as_string() == turn["turnId"]))
+    if {file_id: digest for file_id, digest in rows} != files:
+        return False
+    if task.status == "doing":
+        # A new execution can be reserved before any run or session exists.
+        # Only check eligible open tasks. The project query ruled out sessions.
+        from . import dispatch_attempts
+        from .conversation_turns import _workflow_starting
+        if (await dispatch_attempts.existing_many(session, {task.id: task.status}, execution_states={})
+                or await _workflow_starting(session, task.id)):
+            return False
+    return True
+
+
 async def evaluate(session: AsyncSession, task: models.Task) -> dict:
     """Return the shared delivery facts consumed by clients and write-time completion gates."""
     facts = await _facts(session, task)
@@ -354,17 +439,18 @@ async def evaluate(session: AsyncSession, task: models.Task) -> dict:
         # Ordinary tasks outside automatic execution remain manually completable.
         can_complete, state, current = True, "manual", {}
     from . import managed_work_route
-    explicit_direct = managed_work_route.direct_requested({
-        "executionContext": dict(task.work_routing or {}).get("executionContext"),
-    })
-    # Mandatory project workflows apply only to tasks with an actual code repository.
-    # A mistakenly assigned repository-change contract alone must not block completion.
-    # New tasks normalize that contract when stored.
-    # This guard also protects historical and alternate creation paths.
+    routing = getattr(task, "work_routing", None)
+    routing = routing if isinstance(routing, dict) else {}
+    explicit_direct = managed_work_route.direct_requested({"executionContext": routing.get("executionContext")})
+    # Only native conversations without any workflow or direct execution records
+    # can use the reviewed office-file exception to the project gate.
     has_engineering = bool(getattr(task, "project_id", None)
                            or str(getattr(task, "repo_id", "") or "").strip())
-    if (managed_work_route.is_managed(task) and has_engineering
-            and authority != "workflow" and not explicit_direct):
+    project_gate = (managed_work_route.is_managed(task) and has_engineering
+                    and authority != "workflow" and not explicit_direct)
+    reviewed_office = (project_gate and authority == "manual"
+                       and await _reviewed_office_delivery(session, task, facts, manifest))
+    if project_gate and not reviewed_office:
         # A pushed branch, uploaded archive or manually toggled status cannot
         # substitute for the project's review, merge, deployment and acceptance chain.
         can_complete = False
@@ -390,7 +476,7 @@ async def evaluate(session: AsyncSession, task: models.Task) -> dict:
             "需求被标成已完成，但当前成果、审批或发布事实还不支持办结。", "inspect"))
     return {
         "schemaVersion": SCHEMA_VERSION, "authority": authority, "state": state,
-        "canComplete": bool(can_complete), "complete": complete,
+        "canComplete": bool(can_complete), "complete": complete, "reviewedOfficeDelivery": reviewed_office,
         "expectedTaskStatus": expected, "statusConsistent": consistent,
         "blockers": blockers, "current": current,
         "artifact": ({"id": artifact.id, "seq": artifact.seq, "kind": artifact.kind,

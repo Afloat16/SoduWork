@@ -47,6 +47,128 @@ test('offline list is a recoverable error, not a false empty state',async()=>{
   assert.match(ctx._collabPicker.error,/重试/);
   assert.equal(ctx._collabPicker.loading,false);
 });
+test('the pending list follows a history attachment and uses its restored project context', async () => {
+  const { ctx, controller } = harness([{ id: 'todo', status: 'todo', projectId: 'restored' }]);
+  ctx._ref = '';
+  const pending = controller._openTaskPicker();
+  ctx._ref = 'attached';
+  ctx._snap.requirementContext = { projectId: 'restored', projectName: 'Restored project' };
+  await pending;
+  assert.equal(ctx._collabPicker.loading, false);
+  assert.equal(ctx._collabPicker.context.projectId, 'restored');
+  assert.equal(ctx._collabPicker.tasks[0].projectName, 'Restored project');
+});
+
+test('a failed list read during history hydration is retryable on the same conversation', async () => {
+  const { ctx, controller, window } = harness([], { getTasksSnapshot: async () => { throw Error('offline'); } });
+  ctx._snap.devicePage = true;
+  const pending = controller._openTaskPicker();
+  ctx._ref = 'preview';
+  ctx._snap = { localReplica: true, execution: { readOnly: true, canContinueOnDevice: true },
+    requirementContext: { projectId: 'restored' } };
+  await pending;
+  assert.equal(ctx._collabPicker.loading, false);
+  assert.match(ctx._collabPicker.error, /重试/);
+  window.SoduWorkAPI.getTasksSnapshot = async () => ({ online: true, items: [{ id: 'todo', status: 'todo' }] });
+  await controller._collabAction('picker-retry');
+  assert.equal(ctx._collabPicker.tasks[0].id, 'todo');
+  assert.equal(ctx._collabPicker.context.projectId, 'restored');
+  assert.equal(ctx._collabPicker.error, undefined);
+});
+
+test('a pending picker cannot follow another conversation, a reopened view or another account', async () => {
+  for (const change of ['session', 'epoch', 'account']) {
+    let owner = 'owner-a', paints = 0;
+    const { ctx, controller } = harness([{ id: 'stale', status: 'todo' }], { taskStorageKey: () => owner });
+    ctx._render = () => paints++;
+    const pending = controller._openTaskPicker();
+    if (change === 'session') ctx._sessionId = 'other';
+    if (change === 'epoch') ctx._viewEpoch++;
+    if (change === 'account') owner = 'owner-b';
+    await pending;
+    assert.equal(paints, 1, change);
+    assert.equal(ctx._collabPicker.tasks.length, 0, change);
+  }
+});
+
+test('replacing a device page during confirmation releases the picker without binding or sending', async () => {
+  const { ctx, controller, bindings, sent } = harness([{ id: 'todo', status: 'todo' }]);
+  ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  await controller._openTaskPicker();
+  const pending = controller._collabAction('select-task', { taskId: 'todo' });
+  ctx._ref = 'full-preview';
+  ctx._snap = { ...ctx._snap, devicePage: false };
+  assert.equal(await pending, false);
+  assert.equal(ctx._collabPicker.submitting, false);
+  assert.match(ctx._collabPicker.error, /重试/);
+  await controller._collabAction('picker-retry');
+  assert.equal(ctx._collabPicker.tasks[0].id, 'todo');
+  assert.deepEqual(bindings, []);
+  assert.deepEqual(sent, []);
+});
+
+test('picker shows requirements before resolving project names even when repositories are named',async()=>{
+  let resolveProjects;
+  const task={id:'t',title:'编写项目说明',projectId:'p',repoName:'web',status:'todo'};
+  const {ctx,controller}=harness([task],{getProjects:()=>new Promise(resolve=>{resolveProjects=resolve})});
+  await controller._openTaskPicker();
+  const picker=ctx._collabPicker;
+  assert.equal('scope' in picker,false);
+  assert.equal(picker.loading,false);
+  assert.equal(picker.tasks[0].repoName,'web');
+  resolveProjects([{id:'p',name:'客户体验项目'}]);
+  await new Promise(setImmediate);
+  assert.equal(ctx._collabPicker,picker);
+  assert.equal(picker.tasks[0].projectName,'客户体验项目');
+  assert.equal(task.projectName,undefined);
+});
+
+test('a project name arriving after a handle change still enriches the open list', async () => {
+  let resolveProjects;
+  const { ctx, controller } = harness([{ id: 'todo', status: 'todo', projectId: 'project' }], {
+    getProjects: () => new Promise(resolve => { resolveProjects = resolve; }),
+  });
+  await controller._openTaskPicker();
+  ctx._ref = 'preview';
+  resolveProjects([{ id: 'project', name: 'Project name' }]);
+  await new Promise(setImmediate);
+  assert.equal(ctx._collabPicker.tasks[0].projectName, 'Project name');
+});
+
+test('picker skips the directory for tasks with known projects and handles a lookup failure',async()=>{
+  let calls=0;
+  const task={id:'t',status:'todo',projectId:'p',repoName:'web',workRouting:{projectName:'Design'}};
+  const {ctx,controller}=harness([{id:'t2',status:'todo',projectId:'p'},task],{getProjects:async()=>{calls++;throw Error('offline')}});
+  await controller._openTaskPicker({context:{projectId:'p'}});
+  assert.equal(ctx._collabPicker.tasks[0].projectName,'Design');
+  assert.equal(ctx._collabPicker.context.projectName,'Design');
+  assert.equal(calls,0);
+  controller._collabAction('picker-close');
+  delete task.workRouting;
+  await controller._openTaskPicker();
+  assert.equal(calls,1);
+  assert.equal(ctx._collabPicker.error,undefined);
+  assert.equal(ctx._collabPicker.tasks[1].id,'t');
+});
+
+test('a late directory response cannot repaint a dismissed picker or a different conversation',async()=>{
+  for(const close of [true,false]){
+    let resolveProjects,renders=0;
+    const {ctx,controller}=harness([{id:'t',projectId:'p',status:'todo'}],{
+      getProjects:()=>new Promise(resolve=>{resolveProjects=resolve})
+    });
+    ctx._render=()=>renders++;
+    await controller._openTaskPicker();
+    const request=ctx._collabPicker;
+    if(close)controller._collabAction('picker-close');
+    else ctx._sessionId='conversation-b';
+    const before=renders;
+    resolveProjects([{id:'p',name:'Stale'}]);
+    await new Promise(setImmediate);
+    assert.equal(renders,before);
+    assert.notEqual(request.tasks[0].projectName,'Stale');
+  }
+});
 
 test('starter close returns only once and a task-list retry retains its return callback', async () => {
   let closes = 0, reads = 0;
@@ -55,7 +177,9 @@ test('starter close returns only once and a task-list retry retains its return c
     return { online: true, items: [] };
   } });
   await controller._openTaskPicker({ onClose: () => closes++ });
-  await controller._openTaskPicker();
+  await controller._collabAction('picker-retry');
+  assert.equal(reads, 2);
+  assert.equal(closes, 0);
   controller._collabAction('picker-close');
   controller._collabAction('picker-close');
   assert.equal(closes, 1);
@@ -75,6 +199,20 @@ test('repeated opens retain one pending list request and the loaded picker',asyn
   await controller._openTaskPicker();
   assert.equal(calls,1);assert.equal(renders,2);assert.equal(ctx._collabPicker,request);
   assert.equal(request.loading,false);assert.equal(request.tasks[0].id,'a');
+});
+
+test('the add action toggles an already open picker instead of reopening it',async()=>{
+  let reads=0, closes=0;
+  const {ctx,controller}=harness([{id:'a',status:'todo'}],{getTasksSnapshot:async()=>{ reads++; return {online:true,items:[{id:'a',status:'todo'}]}; }});
+  await controller._openTaskPicker({onClose:()=>{closes++;}});
+  assert.equal(ctx._collabPicker.open,true);
+  await controller._collabAction('add-task');
+  assert.equal(ctx._collabPicker.open,false);
+  assert.equal(reads,1);
+  assert.equal(closes,1);
+  await controller._collabAction('add-task');
+  assert.equal(ctx._collabPicker.open,true);
+  assert.equal(reads,2);
 });
 
 test('late list results cannot reopen a closed picker or replace a newer request',async()=>{
@@ -186,7 +324,7 @@ test('two project requirements preserve native conversation, model, directory an
   ctx._workModel=()=> 'chosen';
   for(const row of rows){
     await controller._openTaskPicker();
-    assert.equal(ctx._collabPicker.scope,'related');
+    assert.equal('scope' in ctx._collabPicker,false);
     assert.equal(await controller._collabAction('select-task',{taskId:row.id}),true);
   }
   assert.deepEqual(sent.map(row=>row.options.taskId),['a','b']);

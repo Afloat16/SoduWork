@@ -20,11 +20,15 @@
   font-style:normal;font-size:max(var(--font-min-readable, 14.5px), 9.5px);font-weight:680}
 .nplugin-chip>i>svg,.nplugin-option-icon>svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .nplugin-chip .cap-plugin-custom-icon,.nplugin-option-icon .cap-plugin-custom-icon{display:block;width:100%;height:100%;padding:3px;box-sizing:border-box;object-fit:contain}
-.nplugin-chip>span{max-width:min(184px,42vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nplugin-chip>span,.nplugin-extension>span{max-width:min(184px,42vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nplugin-chip>small{display:none}
+.nplugin-chip>small.nplugin-stale{display:inline;color:var(--ink-3)}
 .nplugin-chip>button{appearance:none;display:grid;place-items:center;width:19px;height:19px;padding:0;border:0;border-radius:50%;
   background:transparent;color:var(--ink-5);font:400 var(--ui-font-15, 15px)/1 var(--font-ui);cursor:pointer}
 .nplugin-chip>button:hover{background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink-2)}
+.nplugin-chip>button.nplugin-extension{display:inline-flex;gap:6px;width:auto;min-height:24px;padding:0 5px 0 2px;border-radius:6px;font:inherit;color:inherit}
+.nplugin-chip>button.nplugin-extension::after{content:"";width:5px;height:5px;flex:none;border:solid var(--accent);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.nplugin-chip>button.nplugin-extension:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .nplugin-chip.is-action{border-color:color-mix(in srgb,var(--accent) 24%,var(--line));background:color-mix(in srgb,var(--accent) 5%,var(--bg-0))}
 .nplugin-chip.is-action>i{background:color-mix(in srgb,var(--accent) 14%,var(--bg-0));color:var(--accent)}
 .nmate-menu{position:fixed;z-index:1800;left:var(--nplugin-left,16px);top:var(--nplugin-top,auto);bottom:var(--nplugin-bottom,auto);width:min(410px,calc(100vw - 32px));

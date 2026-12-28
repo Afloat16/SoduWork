@@ -4,6 +4,7 @@
     creationStarter: true,
     get _rememberComposeDraft() { return _rememberComposeDraft; },
     get makeDraft() { return submitStarter; },
+    get questionEpoch() { return _composeViewSeq; },
     get _openRequirementPicker() { return _openRequirementPicker; },
     get _attachments() { return _attachments; }, set _attachments(value) { _attachments = value; },
     get _loadCapabilities() { return _loadCapabilities; },
@@ -99,6 +100,7 @@
   let _menuSelectionSeq = 0;
   let _composeViewSeq = 0;
   let _submittingView = null;
+  let _requirementPickerOpen = false;
   let _closeRequirementPicker = () => {};
   // Every navigation from the history list gets its own ticket.  A user can
   // click A and then B before the first IPC open has returned; the native
@@ -106,6 +108,7 @@
   // late A promise from running task-focus/toast work against B's view.
   let _chatOpenSeq = 0;
   let _pluginSelectTask = Promise.resolve();
+  let _pendingEntryPluginId = '';
   let _pluginSelectError = '';
   let _entryPluginEditId = "";
   let _entryContextPrompts = []; _entryPluginEditId = ""; // Entry-point materials go to the Agent without filling the user's composer.
@@ -471,6 +474,8 @@
     }, 40);
   }
   function advanceStarterView() {
+    _pluginMention?.dismissQuestions?.();
+    _pendingEntryPluginId = '';
     _composeViewSeq++;
     if (_submittingView !== null) {
       _submittingView = null;
@@ -565,6 +570,7 @@
     if (!current()) return false;
     if (!_accessExplicit && accessPreference) _mode = accessPreference.mode;
     if (_pluginSelectError) return false;
+    if (homeDraft && !homeDraft.isCurrent()) return false;
     const selectedPlugins = _pluginMention ? _pluginMention.selected() : [];
     const resolveSeq = ++_pluginResolveSeq;
     let initialPlugins = [];
@@ -579,10 +585,13 @@
         const prepared = await _pluginMention.resolve(
           chatId || '', (intentOptions && intentOptions.projectId) || '', text, {
             attachmentNames: _attachments ? _attachments.names() : [],
+            inputText: homeDraft?.text ?? text,
           });
         if (!prepared) return false;
         if (!current()) return false;
         initialPlugins = prepared.items;
+        // Keep explicit answers for retries. Inferred values belong to the submitted text only.
+        if (homeDraft) homeDraft = { ...homeDraft, plugins: _pluginMention.draft?.() };
         text = prepared.text || text;
       }
     } catch (error) {
@@ -685,6 +694,7 @@
   }
   async function _openRequirementPicker() {
     const p = _panel(), button = p.querySelector('.cp-requirement-dock [data-queue-action="add"]');
+    if (_requirementPickerOpen) { _closeRequirementPicker(); return; }
     if (button?.disabled || p.dataset.stage !== 'compose' || !global.NativeChat?.openTaskPicker) return;
     if (global.ComposeExecution?.value?.() === 'cloud') {
       global.petSay?.('云端需求请在需求池安排执行'); return;
@@ -732,7 +742,8 @@
       // Reuse the task picker above the untouched starter; mount the chat only after explicit confirmation.
       _closeRequirementPicker();
       const surface = ComposeSurface.requirementPickerHost(p, button);
-      const remove = () => { surface.destroy(); _closeRequirementPicker = () => {}; };
+      _requirementPickerOpen = true;
+      const remove = () => { _requirementPickerOpen = false; surface.destroy(); _closeRequirementPicker = () => {}; };
       _closeRequirementPicker = () => { NativeChat.closeTaskPicker(surface.host); remove(); };
       const canConfirm = isCurrent => {
         if (!isCurrent() || !ready() || supportsAccess() !== accessSupported || JSON.stringify(selection(accessSupported)) !== selectionKey) {
@@ -759,6 +770,7 @@
     } finally { if (button) button.disabled = false; }
   }
   async function submitStarter() {
+    if (_pluginMention?.focusPendingQuestions?.()) return;
     const view = _composeViewSeq;
     if (_submittingView === view) return;
     _submittingView = view;
@@ -783,7 +795,8 @@
     const submittedIdentities = submittedFiles.map(fileIdentity);
     const submittedSkills = _skillPicker?.selected() || [];
     const creators = global.SoduWorkCreation;
-    const chatMode = !creators || (_intent?.current?.(originalText)?.mode || 'chat') === 'chat';
+    const inChatMode = () => (_intent?.current?.(originalText)?.mode || 'chat') === 'chat';
+    const chatMode = !creators || inChatMode();
     const creation = creators?.prepare(context, originalText, submittedFiles,
       !_entryContextPrompts.length && chatMode && originalText === submittedInput);
     if (creation === false) return;
@@ -792,20 +805,33 @@
       global.petSay?.('请先退出创建再切换对话模式');
       return;
     }
-    const sameHomeDraft = () => {
-      const files = _attachments?.files?.() || [];
-      return (!creatorCurrent || creatorCurrent()) && (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
-        files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
-        JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills);
-    };
     const message = creators?.submission?.(creation, originalText) ?? originalText;
     if (message === false) return;
     const typed = global.ComposeSkills?.submission?.(message, _skillPicker?.selected())?.text || message;
     const hasAttachments = Boolean(_attachments && _attachments.has());
-    if (!typed.trim() && !hasAttachments) return;
+    // A plugin-only send needs visible transcript text, never a synthetic field value.
+    const pluginOnly = !typed.trim() && !hasAttachments;
+    const pluginOnlyText = () => inChatMode() && !creation?.kind && global.ComposeExecution?.value() !== 'cloud'
+      ? _pluginMention?.pluginOnlyText?.() : '';
+    const pluginText = pluginOnly && pluginOnlyText();
+    if (pluginOnly && !pluginText) return;
+    const pluginSelection = () => {
+      const ids = (_pluginMention?.selected?.() || []).map(item => item.pluginId);
+      // A trial launched from the catalog may still be loading when Send is pressed.
+      if (_pluginMention?.select && _pendingEntryPluginId && !ids.includes(_pendingEntryPluginId)) ids.push(_pendingEntryPluginId);
+      return JSON.stringify(ids);
+    };
+    const submittedPlugins = pluginSelection();
+    const sameHomeDraft = () => {
+      const files = _attachments?.files?.() || [];
+      return (!creatorCurrent || creatorCurrent()) && (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
+        files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
+        JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills) &&
+        submittedPlugins === pluginSelection() && (!pluginOnly || pluginOnlyText() === pluginText);
+    };
     if (!await _readyDirectoryPreferences() || !sameHomeDraft()) return;
     _menuSelectionSeq++;
-    const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
+    const text = typed.trim() ? typed : pluginText || '请查看并处理我附上的文件。';
     const inputPreparation = {
       userText: typed,
       ...( !typed.trim() && submittedFiles.length ? { fallback: true } : {}),
@@ -816,7 +842,7 @@
       if (accepted) { _clearComposeDraft(); if (input) { input.value = ''; input.style.height = ''; } }
       return;
     }
-    const submitViewSeq = _composeViewSeq;
+    const submitViewSeq = _composeViewSeq, submitSetup = _setupRevision;
     const submitOwner = global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
     const submitAdapter = global.ComposeRuntime?.value?.() || 'pi';
     if (submitAdapter === 'freehand' && ['task', 'schedule', 'goal'].includes(_intent?.current(text)?.mode)) {
@@ -834,8 +860,21 @@
       await global.ComposeRuntime?.ready?.();
       if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return;
     }
-    const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined);
+    const submittedAccess = global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined;
+    const submittedBridge = draftBridge(submittedAccess);
+    // An unselected permission follows the device preference. An explicit
+    // choice is a request, never a grant for a future task.
+    const workAccess = _accessExplicit && submittedAccess ? { accessMode: submittedAccess } : {};
+    const workSelection = () => {
+      const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
+      return { adapterId: submitAdapter, ...workAccess, modelName: selection.modelName || '',
+        modelLabel: global.ComposeModelPicker?.label?.() || selection.modelName || '',
+        reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '',
+        // Identical model names across providers are distinct picker rows.
+        modelProviderId: selection.providerId || '' };
+    };
     global.ComposeModelPicker?.retryUnavailableNativeCatalog?.();
+    if (pluginOnly && !sameHomeDraft()) return;
     const routed = await ComposeWorkActions.route({
       text, hasAttachments, attachments: _attachments, pluginMention: _pluginMention,
       bindingContext: { repoId: _workspace.repoId, projectId: _workspace.projectId,
@@ -845,21 +884,14 @@
         await global.ComposeRuntime?.ready?.();
         if (!currentWorkEntry()) return false;
         const ready = await global.ComposeModelPicker?.ready?.();
-        if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return false;
+        if (submitSetup !== _setupRevision || !currentWorkEntry() || !allowDraftAccess(submitAdapter)) return false;
         if (ready === false) { global.petSay?.(global.ComposeModelPicker?.unavailableReason?.() || '默认模型暂不可用，请选择其他模型'); return false; }
-        const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
-        return { adapterId: submitAdapter, modelName: selection.modelName || '',
-          modelLabel: global.ComposeModelPicker?.label?.() || selection.modelName || '',
-          reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '',
-          // Identical model names across providers are distinct picker rows; carry
-          // the picked provider so the session opens the checked row, not a
-          // name-only match that can land on another provider's model.
-          modelProviderId: selection.providerId || '' };
+        return workSelection();
       },
       isCurrent: currentWorkEntry,
     });
     if (routed.handled) return; // The route owns early clearing and failure recovery.
-    if (!currentWorkEntry()) return;
+    if (!currentWorkEntry() || (pluginOnly && !sameHomeDraft())) return;
     const attachmentContext = routed.attachmentContext;
     const intent = _intent ? _intent.current(text) : { mode: 'chat' };
     if (['schedule', 'task'].includes(intent.mode) &&
@@ -891,7 +923,7 @@
       if (!allowDraftAccess(submitAdapter)) return;
       const p = _panel();
       global.ComposeSurface.setStage(p, 'chat');
-      if (global.NativeChat && typeof NativeChat.prepare === 'function') NativeChat.prepare();
+      global.NativeChat?.prepare?.(workSelection());
       if (global.ComposeDraft) {
         ComposeDraft.open(text, Object.assign(submittedBridge, { workIntent: intent, attachmentContext }));
       }
@@ -1051,6 +1083,7 @@
       if (Array.isArray(q.initialFiles) && q.initialFiles.length) _attachments?.add(q.initialFiles, 'library');
       if (!q.initialPlugins?.length && q.pluginId && _pluginMention && typeof _pluginMention.select === 'function') {
         const selectionSeq = _pluginSelectSeq;
+        _pendingEntryPluginId = String(q.pluginId);
         const selection = Promise.resolve().then(() => {
           if (selectionSeq !== _pluginSelectSeq) return null;
           return _pluginMention.select(String(q.pluginId), () => selectionSeq === _pluginSelectSeq, { keepText: true });
@@ -1060,12 +1093,15 @@
           _pluginSelectError = String(error && error.message || '插件没有选中，请重试');
           if (typeof petSay === 'function') petSay(_pluginSelectError);
           return null;
+        }).finally(() => {
+          if (selectionSeq === _pluginSelectSeq) _pendingEntryPluginId = '';
         });
       }
     }
     if (!q.chatId && global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
     if (q.fileOpen?.file && global.NativeChat) {
-      global.ComposeDirectoryPreferences?.stop();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat'); setTab();
       const accessMode = global.AccessPreferences?.snapshot?.().mode === 'readonly' ? 'readonly' : 'standard';
       return NativeChat.enter('', '', {
@@ -1091,6 +1127,7 @@
         // A sidebar project or task badge describes the row. The archive supplies
         // the actual bindings when it opens; business entries carry an explicit task.
         passiveHistory: !q.taskId && !q.taskRef,
+        ...(q.historyBadge && q.applicationRoute?.deviceHistory && !q.taskId && !q.taskRef ? { historyBadge: q.historyBadge } : {}),
         ...(q.restoreRef ? { restoreRef: q.restoreRef } : {}),
         ...(q.applicationRoute ? { applicationRoute: q.applicationRoute } : {}),
         taskSession, chatTitle: q.chatTitle || '', projectId: q.projectId || '', repoId: q.repoId || '',
@@ -1132,9 +1169,9 @@
     }
     const taskSources = new Set(['task-create', 'task-list', 'incoming-task', 'task-open', 'task-retry', 'task-add']);
     if (q.taskId && (taskSession || taskSources.has(String(q.source || '')))) {
-      global.ComposeDirectoryPreferences?.stop();
       if (chatOpenSeq !== _chatOpenSeq) return false;
-      _accessConsent?.reset();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat');
       setTab();
       if (!global.NativeChat || typeof NativeChat.openTask !== 'function') {
@@ -1170,8 +1207,8 @@
       });
     }
     if (q.taskMode === 'create' && global.NativeChat && global.WorkEntrySheet) {
-      global.ComposeDirectoryPreferences?.stop();
-      _accessConsent?.reset();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat');
       NativeChat.prepare();
       setTab();

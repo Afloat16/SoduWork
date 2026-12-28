@@ -6,8 +6,8 @@ user so they can relay the result. Automatic external writeback requires a separ
 this implementation records the receipt and reminds the registering user.
 
 Each completion records a TaskEvent with kind='receipt' for the timeline and receipt dashboard.
-Call after committing the done status in tasks.update_task, tasks.sync, or
-team.set_team_task_status. closer_box_id identifies the device that completed the task
+Call after committing the done status in tasks.update_task or tasks.sync.
+closer_box_id identifies the device that completed the task
 and suppresses redundant internal notifications.
 """
 import logging

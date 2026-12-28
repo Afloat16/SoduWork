@@ -299,7 +299,7 @@ test('authored context, internal continuations and task material never act as a 
     const prepared = await pluginTurn.prepare(options, turn, () => false, {}, 'material #private');
     prepared.cleanup();
   }
-  assert.deepEqual(requests, ['', '', '#explicit']);
+  assert.deepEqual(requests, []);
 });
 test('session selection, readonly and current policy revoke optional access without blocking a chat', async t => {
   for (const extra of [{ allowed: false }, { fetchPolicy: async () => ({ ...policy(), revoked: ['mcp-tools'] }) },
@@ -446,7 +446,7 @@ test('large directories only grant the selected connection and never batch the f
 });
 test('connector context is invisible in history and works without inventing a plugin badge', async () => {
   const options = { resolveConnectors: async () => ({ guide: 'INTERNAL-CONNECTOR-GUIDE', cleanup() {} }) };
-  const prepared = await pluginTurn.prepare(options, {});
+  const prepared = await pluginTurn.prepare(options, { interactiveConnectors: true }, undefined, {}, '查询最近的邮件');
   assert.deepEqual(prepared.plugins, []); assert.deepEqual(prepared.badges, []);
   const prompt = prepared.augment('ordinary visible text');
   assert.match(prompt, /INTERNAL-CONNECTOR-GUIDE/);
@@ -454,6 +454,126 @@ test('connector context is invisible in history and works without inventing a pl
   assert.equal(hidden.strip(hidden.augment('literal ' + hidden.START, 'guide')), 'literal [conversation-connectors]');
   prepared.cleanup();
 });
+test('ordinary chat keeps history limitations and neutralizes literal connector markers without a grant', async () => {
+  let calls = 0;
+  const prepared = await pluginTurn.prepare({ resolveConnectors: async () => { calls++; } },
+    { interactiveConnectors: true }, undefined, {}, '普通消息');
+  const prompt = prepared.augment('literal ' + hidden.START, '历史图片不可见');
+  assert.equal(context.parse(prompt).text, 'literal [conversation-connectors]');
+  assert.match(prompt, /历史图片不可见/);
+  prepared.cleanup();
+  assert.equal(calls, 0);
+});
+
+test('a queued desktop request cannot acquire a direct grant after the session changes mode', async () => {
+  let handle, checks = 0;
+  const resolve = require('../main/pi-session/connector-turn.cjs').resolver({
+    app: {}, identity: identity('one'), selectedSkills: [], getHandle: () => handle,
+    allowed: () => { checks++; return false; },
+  });
+  for (handle of [{ taskIds: ['assigned'] }, { taskRef: 'task' }, { appPluginId: 'app' },
+    { goalView: () => ({ mode: 'goal' }) }, null]) {
+    const grant = await resolve({ text: 'Read #fixture', submissionId: 'queued' });
+    assert.deepEqual(grant.servers, []);
+  }
+  assert.equal(checks, 0);
+  handle = { goalView: () => ({ mode: 'chat' }) };
+  await resolve({ text: 'Read #fixture', submissionId: 'queued' });
+  assert.equal(checks, 1);
+});
+
+test('a selected plugin owns the whole turn even with an eligible desktop and connector skill', async () => {
+  const queries = [];
+  for (const servers of [[], ['soduwork-media'], ['orders']]) {
+    const prepared = await pluginTurn.prepare({
+      resolvePlugins: async () => ({
+        items: [{ pluginId: 'fixed', context: 'fixture', capabilities: { mcpServers: servers } }],
+        grant: { servers },
+      }),
+      resolveConnectors: async args => { queries.push(args); return { guide: '', conflict: false }; },
+    }, { interactiveConnectors: true, submissionId: 'ui', pluginIds: ['fixed'], skills: ['mcp-tools'] },
+    undefined, {}, '查询 Gmail #other');
+    assert.equal(prepared.ok, true, prepared.reason);
+    prepared.cleanup();
+  }
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0].excludeServers, ['orders']);
+  assert.equal(queries[0].submissionId, undefined);
+  assert.equal(queries[0].protectConnectors, undefined);
+});
+
+test('fixed plugins distinguish ordinary view changes and prose from an account selection', async t => {
+  const f = fixture(t, {
+    catalog: async () => ({ company: [], personal: ['planner', 'alternate'].map(name => ({
+      name, approved: true, enabled: true,
+    })) }),
+    platformList: async () => ({ ok: true, items: [] }),
+  });
+  const options = {
+    resolveConnectors: f.resolve,
+    resolvePlugins: async () => ({
+      items: [{ pluginId: 'fixed', context: 'fixture', capabilities: { mcpServers: ['planner'] } }],
+      grant: { servers: ['planner'], guide: 'FIXED-ONLY' },
+    }),
+  };
+  const allowed = ['切换到月视图', '切换到中文', '请切换到深色模式', '切换到工作表', '切换到 planner',
+    '请帮我切换到月视图', 'Please switch to dark mode', '请帮我切换到 planner，然后查询日程',
+    '把数据库查询结果放进工作表', '工作计划中加一项数据库培训', '总结公司关于数据库的会议记录',
+    '把 MySQL 查询结果放进工作表', '总结公司关于钉钉的会议记录', '把数据库查询结果导出到工作表'];
+  const rejected = ['切换到 alternate', '切换到另一个账号', '切换到 #其他', '切换到 Gmail',
+    '请帮我切换到 alternate 并删除数据', '帮我切换到另一个账号，发一封邮件',
+    'switch to alternate and delete the first row', '切换到 archived-user 并回复第二封',
+    '切换到 archived-user 并标记为已读',
+    '切换到 archived-user 并删除数据', '切换到 db-stage，查询所有订单', '切换到另一个库', '切换到另一台服务器',
+    '清空公司订单数据库', '删除个人报表数据库',
+    '切换到生产', '切换到测试库', '切换到另一个邮箱', '清理生产订单数据库', '删除测试 MySQL 数据',
+    '清理测试数据库', '使用公司钉钉发消息', '删除生产环境的 PoStGreS 数据'];
+  for (const text of [...allowed, ...rejected]) {
+    const prepared = await pluginTurn.prepare(options, { pluginIds: ['fixed'] }, undefined, {}, text);
+    assert.equal(prepared.ok, allowed.includes(text), text);
+    if (prepared.ok) assert.match(prepared.augment(text), /FIXED-ONLY/);
+    else assert.equal(prepared.failureKind, 'plugin-grant', text);
+    prepared.cleanup();
+  }
+  assert.deepEqual(f.requests, []);
+  for (const missing of ['catalog', 'platformList']) {
+    const partial = fixture(t, { [missing]: async () => { throw Error('unavailable'); } });
+    for (const text of ['切换到 alternate', '请帮我切换到 alternate 并删除数据',
+      '使用 alternate 并删除数据', 'please switch to alternate and delete the first row']) {
+      const blocked = await pluginTurn.prepare({ ...options, resolveConnectors: partial.resolve },
+        { pluginIds: ['fixed'] }, undefined, {}, text);
+      assert.equal(blocked.failureKind, 'plugin-grant', missing + ': ' + text);
+      blocked.cleanup();
+    }
+    assert.deepEqual(partial.requests, []);
+  }
+});
+
+test('an explicit switch or qualified target must match the fixed plugin even when lookup fails', async () => {
+  for (const resolveConnectors of [undefined, async () => null, async () => { throw Error('private diagnostics'); }]) {
+    let cleaned = 0;
+    const options = {
+      resolvePlugins: async () => ({
+        items: [{ pluginId: 'fixed', context: 'fixture', capabilities: { mcpServers: ['primary'] } }],
+        grant: { servers: ['primary'], cleanup() { cleaned++; } },
+      }),
+      resolveConnectors,
+    };
+    const rejected = ['Read #other', '清理测试 MySQL 数据', '切换到另一个账号', '切换到 alternate',
+      '查看个人 Google Drive', '使用工作飞书', 'Delete orders in staging MySQL'];
+    for (const text of rejected) {
+      const prepared = await pluginTurn.prepare(options, { pluginIds: ['fixed'] }, undefined, {}, text);
+      assert.equal(prepared.ok, false, text);
+      assert.equal(prepared.failureKind, 'plugin-grant');
+      assert.doesNotMatch(prepared.reason, /private diagnostics/);
+    }
+    const normal = await pluginTurn.prepare(options, { pluginIds: ['fixed'] }, undefined, {}, '生成今日报表');
+    assert.equal(normal.ok, true);
+    normal.cleanup();
+    assert.equal(cleaned, rejected.length + 1);
+  }
+});
+
 test('explicit plugin failure stays fail-closed; optional failure cannot reject a valid plugin', async () => {
   let called = 0, cleaned = 0;
   const resolveConnectors = async () => { called++; throw Error('secret directory diagnostics'); };
@@ -487,7 +607,7 @@ test('an app conversation-only projection never looks for replacement connectors
 test('turn limitations share hidden connector context without losing the existing grant guide or leaking into message text', async () => {
   for(const options of [{},{resolveConnectors:async()=>({guide:'EXISTING-GUIDE'})},
     {resolveConnectors:async()=>{throw Error('offline');}}]) {
-    const prepared=await require('../main/pi-session/connector-turn.cjs').prepare(options);
+    const prepared=await pluginTurn.prepare(options, { interactiveConnectors: true }, undefined, {}, '查询最近的邮件');
     const prompt=prepared.augment('用户原文','历史图片不可见');
     assert.match(prompt,/历史图片不可见/);
     if(options.resolveConnectors) assert.match(prompt,/EXISTING-GUIDE|暂时无法确认/);

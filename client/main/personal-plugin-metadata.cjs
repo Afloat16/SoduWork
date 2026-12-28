@@ -18,6 +18,9 @@ async function update({app,identityOf,pluginId,options}) {
   const parts=v=>/^(\d+)\.(\d+)\.(\d+)/.exec(v).slice(1).map(BigInt);
   const highest=saved.versions.map(v=>parts(v.version)).sort((a,b)=>{for(let n=0;n<3;n++)if(a[n]!==b[n])return a[n]>b[n]?-1:1;return 0;})[0];
   const version=highest[0]+'.'+highest[1]+'.'+(highest[2]+1n);
-  return personal.create(app,{...installed.localDraft,author,...(appCategory != null ? {appCategory} : {}),version});
+  // A new local version has no fresh Hub snapshot. An open review keeps its own pinned base.
+  const draft = { ...installed.localDraft };
+  delete draft.baseVersionId;
+  return personal.create(app,{...draft,author,...(appCategory != null ? {appCategory} : {}),version});
 }
 module.exports={update};

@@ -33,6 +33,7 @@ function fixture(overrides = {}) {
     get innerHTML() { return this.html; }
     querySelector(selector) {
       if (selector === '[data-rq-trace]' && !this.html.includes('data-rq-trace')) return null;
+      if (selector === '[data-rq-approval-card]' && !this.children.get('.rq-detail-content')?.html.includes('data-rq-approval-card')) return null;
       if (selector === '[data-rq-extension-error]' && !this.children.has(selector)) return null;
       if (!this.children.has(selector)) this.children.set(selector, new Node());
       return this.children.get(selector);
@@ -80,6 +81,140 @@ test('notification detail loads pending approvals without requiring the board to
  await f.api.open('a');
  assert.equal(loaded,true);
  assert.match(f.content().innerHTML,/current-review:review-a/);
+});
+
+function companionCards(f) {
+  const revealed = [];
+  f.context.TaskTraceApproval = {
+    html: rows => 'Pending ' + rows[0].id,
+    bind(slot, state) {
+      slot.scrollIntoView = () => revealed.push(slot);
+      const card = slot.querySelector('[data-tfd-approval-id]');
+      card.hidden = !state.directApi;
+      f.authorize = details => {
+        state.opts.onApprovalDetails?.(state.trace.approvals[0].id, details);
+        card.hidden = !details?.assignment;
+      };
+    },
+  };
+  return revealed;
+}
+
+test('companion links reveal only the current authorized review, once the hidden card is ready', async () => {
+  const approvals = deferred();
+  const f = fixture({ getTask: async id => ({ ...task(id), status: 'doing', canReview: true }) });
+  f.context.TaskApprovalInbox = { refresh: () => approvals.promise };
+  f.context.RequirementsBoard.context = () => ({
+    approvals: new Map([['a', { id: 'review-a', action: 'review', status: 'pending' }]]),
+  });
+  const revealed = companionCards(f);
+  const opening = f.api.open('a', { focusApproval: true });
+  await new Promise(setImmediate);
+  assert.equal(revealed.length, 0);
+  approvals.resolve();
+  await opening;
+  assert.equal(revealed.length, 0);
+  f.authorize({ assignment: {} });
+  await Promise.resolve();
+  assert.deepEqual(revealed, [f.active().querySelector('[data-rq-approval-card]')]);
+  await f.api.refresh('a');
+  await f.api.open('a');
+  f.authorize({ assignment: {} });
+  await f.api.open('a', { focusApproval: true });
+  f.authorize(null);
+  await f.api.open('a', { focusApproval: true });
+  const late = f.authorize;
+  await f.api.open('already-resolved', { focusApproval: true });
+  late({ assignment: {} });
+  assert.doesNotMatch(f.content().innerHTML, /data-rq-approval-card|rqLoadRetry/);
+  f.context.TaskApprovalInbox.refresh = async () => { throw Error('offline'); };
+  await f.api.open('a', { focusApproval: true });
+  f.authorize({ assignment: {} });
+  await Promise.resolve();
+  assert.match(f.active().querySelector('[data-rq-error]').textContent, /验收状态暂时无法读取/);
+  assert.equal(revealed.length, 1);
+});
+
+test('a task refresh transfers companion navigation only to the same pending review', async () => {
+  const target = { focusApproval: true, reviewRequestId: 'gate', reviewArtifactId: 'v1' };
+  const row = { ...task('a'), status: 'doing', canReview: true, reviewRequestId: 'gate', reviewArtifactId: 'v1' };
+  const approval = { id: 'gate', action: 'review', artifactVersionId: 'v1' };
+  const f = fixture({ getTask: async () => ({ ...row }) });
+  f.context.RequirementsBoard.context = () => ({ approvals: new Map([['a', approval]]) });
+  const revealed = companionCards(f);
+  const allowed = { assignment: {}, artifactVersionId: 'v1' };
+  await f.api.open('a', target);
+  const first = f.authorize;
+  await f.api.refresh('a');
+  first(null);
+  first(allowed);
+  await Promise.resolve();
+  assert.equal(revealed.length, 0, 'the superseded response neither scrolls nor cancels the current card');
+  f.authorize(allowed);
+  await Promise.resolve();
+  assert.equal(revealed.length, 1);
+  await f.api.refresh('a');
+  f.authorize(allowed);
+  await Promise.resolve();
+  assert.equal(revealed.length, 1, 'a later refresh preserves the reading position');
+
+  for (const change of [{ reviewRequestId: 'other' }, { reviewArtifactId: 'v2' }, { canReview: false }]) {
+    await f.api.open('a', target);
+    Object.assign(row, change);
+    await f.api.refresh('a');
+    f.authorize(allowed);
+    Object.assign(row, { reviewRequestId: 'gate', reviewArtifactId: 'v1', canReview: true });
+    await f.api.refresh('a');
+    f.authorize(allowed);
+    await Promise.resolve();
+    assert.equal(revealed.length, 1, 'a changed target cancels the original click');
+  }
+  for (const details of [null, { ...allowed, myDecision: 'approved' }, { ...allowed, artifactVersionId: 'v2' }]) {
+    await f.api.open('a', target);
+    f.authorize(details);
+    await f.api.refresh('a');
+    f.authorize(allowed);
+    await Promise.resolve();
+    assert.equal(revealed.length, 1, 'denied, decided or superseded assignments cancel navigation');
+  }
+  await f.api.open('a', { ...target, reviewRequestId: 'previous' });
+  f.authorize(allowed);
+  await f.api.open('a', { ...target, reviewArtifactId: 'v0' });
+  f.authorize(allowed);
+  await f.api.open('a', { focusApproval: true, reviewRequestId: 'direct:a' });
+  f.authorize(allowed);
+  await Promise.resolve();
+  assert.equal(revealed.length, 1, 'a stale companion link must not scroll to a different review');
+});
+
+test('a late inbox record reveals only the requested review after verifying assignment', async () => {
+  const row = { ...task('a'), status: 'done', requirementStage: 'reviewing', canReview: true,
+    reviewRequestId: 'gate', reviewArtifactId: 'v1' };
+  const f = fixture({ getTask: async () => ({ ...row }) });
+  const approvals = new Map();
+  f.context.RequirementsBoard.context = () => ({ approvals });
+  const revealed = companionCards(f);
+  for (const id of ['obsolete', 'gate']) {
+    approvals.clear();
+    await f.api.open('a', { focusApproval: true, reviewRequestId: 'gate', reviewArtifactId: 'v1' });
+    assert.doesNotMatch(f.content().innerHTML, /data-rq-approval-card/, 'do not offer direct acceptance while waiting for the inbox');
+    approvals.set('a', { id, action: 'review', artifactVersionId: 'v1' });
+    f.events['soduwork-approvals-changed']();
+    await new Promise(setImmediate);
+    assert.equal(revealed.length, 0);
+    f.authorize({ assignment: {}, artifactVersionId: 'v1' });
+    await Promise.resolve();
+    assert.equal(revealed.length, id === 'gate' ? 1 : 0);
+  }
+});
+
+test('companion navigation reveals a creator-direct review without waiting for a Hub approval', async () => {
+  const f = fixture({ getTask: async id => ({ ...task(id), status: 'done', canReview: true, requirementStage: 'delivered' }) });
+  const revealed = companionCards(f);
+  await f.api.open('a', { focusApproval: true, reviewRequestId: 'direct:a' });
+  assert.equal(revealed.length, 1);
+  await f.api.open('a', { focusApproval: true, reviewRequestId: 'prior-formal-review' });
+  assert.equal(revealed.length, 1, 'a formal review shortcut cannot fall through to creator-direct review');
 });
 
 test('closing a notification drawer while approvals load prevents late resurrection', async () => {
@@ -271,6 +406,63 @@ test('locked definitions retain separately authorized review and material operat
   assert.doesNotMatch(f.active().querySelector('.rq-detail-footer').innerHTML,/data-rq-edit/);
   f.click('[data-rq-submit-review]'); await new Promise(setImmediate);
   assert.ok(f.calls.some(row=>row[0]==='notice' && /已提交验收/.test(row[1])));
+});
+
+test('approved office work closes only the version offered by the Hub, without dispatch or review', async () => {
+  const response = deferred(), requested = [];
+  const f = fixture({
+    getTask: async id => ({...task(id), status: 'doing', reviewedAt: 100, projectId: 'office',
+      canContinueExecution: true, canSubmitReview: true, reviewedOfficeArtifactId: 'frozen-v1',
+      workRouting: {outputContract: {kind: 'office-artifact'}}}),
+    completeReviewedTask: (...args) => { requested.push(args); return response.promise; },
+  });
+  await f.api.open('article');
+  assert.match(f.content().innerHTML, /已验收 · 待办结/);
+  const footer = f.active().querySelector('.rq-detail-footer').innerHTML;
+  assert.match(footer, /data-rq-complete-reviewed="frozen-v1">办结需求/);
+  assert.match(footer, /data-rq-chat/);
+  assert.doesNotMatch(footer, /data-rq-submit-review/);
+  assert.deepEqual(requested, []);
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'older'});
+  await new Promise(setImmediate);
+  assert.deepEqual(requested, []);
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'frozen-v1'});
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'frozen-v1'});
+  assert.deepEqual(requested, [['article', 'frozen-v1']]);
+  response.resolve({ id: 'article', status: 'done' });
+  await new Promise(setImmediate);
+  assert.equal(f.active(), undefined);
+  assert.ok(f.calls.some(row => row[0] === 'notice' && row[1] === '需求已办结'));
+});
+
+test('a rejected office completion stays open, and refreshed authority removes the action', async () => {
+  let id = 'v1';
+  const f = fixture({
+    getTask: async key => ({...task(key), status: 'doing', reviewedAt: 100,
+      canContinueExecution: true, reviewedOfficeArtifactId: id}),
+    completeReviewedTask: async () => { id = ''; throw Object.assign(Error('stale'), { status: 409 }); },
+  });
+  await f.api.open('article');
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'v1'});
+  await new Promise(setImmediate);
+  assert.doesNotMatch(f.active().querySelector('.rq-detail-footer').innerHTML, /data-rq-complete-reviewed/);
+  assert.ok(!f.calls.some(row => row[0] === 'notice'));
+  assert.equal(f.active().querySelector('[data-rq-error]').textContent, 'stale');
+  const listRow = {status:'doing', reviewedAt:100, canSubmitReview:true, workRouting:{
+    outputContract:{kind:'office-artifact'}, conversationTurn:{executor:'native',state:'completed'}}};
+  assert.equal(Requirements.canSubmitReview(listRow), false);
+  assert.equal(Requirements.canCompleteReviewed(listRow), false);
+  assert.equal(Requirements.canSubmitReview({...listRow, actualEnd:100}), true);
+  assert.equal(Requirements.canSubmitReview({...listRow, reviewSubmission:{ok:true}}), true);
+  const manual = {...listRow, workRouting:{...listRow.workRouting, executionSubmissionMode:'manual'}};
+  assert.equal(Requirements.canSubmitReview(manual), true);
+  const nextTurn = fixture({getTask: async key => ({...task(key), ...manual, reviewSubmission:{ok:true, candidates:[]}})});
+  await nextTurn.api.open('follow-up');
+  assert.match(nextTurn.active().querySelector('.rq-detail-footer').innerHTML, /data-rq-submit-review/);
+  const ready = {status:'doing', reviewedAt:100, reviewedOfficeArtifactId:'v1', canContinueExecution:true};
+  for (const change of [{readOnly:true}, {canContinueExecution:false}, {archivedAt:123}, {status:'done'},
+    {maintenanceBlocked:true}, {workRouting:{reworkPending:{}}}, {canViewExecution:false}, {ai:{state:'running'}}])
+    assert.equal(Requirements.canCompleteReviewed({...ready, ...change}), false);
 });
 
 test('no-delivery work exposes manual submission in More even with a stale auto mode', async () => {

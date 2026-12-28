@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { createLocalScheduleInstallation } = require('../main/local-schedule-installation');
+const { createLocalScheduleInstallation, macUpgradeIdentity } = require('../main/local-schedule-installation');
 const distribution = require('../main/distribution.cjs');
 
 function fixture(t) {
@@ -81,6 +81,136 @@ test('macOS Finder replacements rotate the last reset ID even after opening an u
   const unconfirmed = f.open('1.13.3');
   assert.ok(unconfirmed.resetId);
   assert.notEqual(unconfirmed.resetId, old.resetId);
+});
+
+function stageMacUpdate(f) {
+  const staged = path.join(f.root, 'staged', 'Fixture.app');
+  f.write(path.join(staged, 'Contents', 'MacOS', 'Fixture'));
+  const receipt = macUpgradeIdentity(f.bundle, staged, '1.13.1', '1.13.2', f.profile);
+  assert.ok(receipt);
+  const file = path.join(f.profile, 'client-updates', 'macos-continuity.json');
+  function swap() {
+    fs.renameSync(f.bundle, f.bundle + '-old');
+    fs.renameSync(staged, f.bundle);
+    f.write(file, JSON.stringify(receipt));
+  }
+  return { receipt, file, swap };
+}
+
+test('macOS managed replacement preserves the exact schedule reset and consumes its own receipt', t => {
+  for (const registered of [false, true]) {
+    const f = fixture(t);
+    if (registered) f.write(path.join(f.profile, 'device-auth.json'));
+    const old = f.open('1.13.1', { now: () => 1000 });
+    assert.equal(Boolean(old.resetId), registered);
+    const update = stageMacUpdate(f);
+    update.swap();
+    assert.equal(old.isCurrent(), false);
+    // No pending.json is needed, even if the Hub already confirmed this update.
+    const next = f.open('1.13.2', { now: () => 3000 });
+    assert.equal(next.isCurrent(), true);
+    assert.equal(next.resetId, old.resetId);
+    assert.equal(next.resetAgeMs(), registered ? 2000 : undefined);
+    assert.equal(fs.existsSync(update.file), false);
+    assert.equal(f.open('1.13.2').resetId, old.resetId);
+    f.write(update.file, JSON.stringify(update.receipt));
+    f.replaceBundle();
+    assert.notEqual(f.open('1.13.2').resetId, old.resetId);
+  }
+});
+
+test('a macOS handoff cannot authorize another copy, version, location or profile state', t => {
+  for (const mismatch of ['from', 'to', 'version', 'targetVersion', 'location', 'resetId', 'binary', 'removed', 'malformed']) {
+    const f = fixture(t);
+    const old = f.open();
+    const update = stageMacUpdate(f);
+    if (Object.hasOwn(update.receipt, mismatch)) update.receipt[mismatch] = randomUUID();
+    if (mismatch === 'removed') {
+      fs.renameSync(f.bundle, f.bundle + '-missing');
+      assert.equal(old.isCurrent(), false);
+      fs.renameSync(f.bundle + '-missing', f.bundle);
+    }
+    update.swap();
+    if (mismatch === 'binary') {
+      fs.renameSync(f.executable, f.executable + '-retired');
+      f.write(f.executable);
+    }
+    if (mismatch === 'malformed') f.write(update.file, '{');
+    const next = f.open('1.13.2');
+    assert.equal(next.isCurrent(), true, mismatch);
+    assert.ok(next.resetId, mismatch);
+    assert.equal(fs.existsSync(update.file), false, mismatch);
+  }
+});
+
+test('macOS managed upgrades require an observed source installation and a distinct, newer target', t => {
+  const f = fixture(t);
+  const issue = (candidate, target = '1.13.2') =>
+    macUpgradeIdentity(f.bundle, candidate, '1.13.1', target, f.profile);
+  const candidate = path.join(f.root, 'other', 'Fixture.app');
+  f.write(path.join(candidate, 'Contents', 'MacOS', 'Fixture'));
+  assert.equal(issue(candidate), null);
+  f.open();
+  assert.equal(issue(f.bundle), null);
+  assert.equal(issue(candidate, '1.13.1'), null);
+  assert.equal(issue(candidate, '1.12.0'), null);
+  assert.ok(issue(candidate));
+  f.replaceBundle();
+  assert.equal(issue(candidate), null);
+});
+
+test('a linked macOS replacement receipt cannot preserve schedules or remove its target',
+  { skip: process.platform === 'win32' }, t => {
+    const f = fixture(t);
+    f.open();
+    const update = stageMacUpdate(f);
+    update.swap();
+    const elsewhere = path.join(f.root, 'unrelated.json');
+    fs.renameSync(update.file, elsewhere);
+    fs.symlinkSync(elsewhere, update.file);
+    assert.ok(f.open('1.13.2').resetId);
+    assert.deepEqual(JSON.parse(fs.readFileSync(elsewhere, 'utf8')), update.receipt);
+  });
+
+test('a busy source profile stops macOS staging until its schedule identity can be read', t => {
+  const f = fixture(t);
+  f.write(path.join(f.profile, 'device-auth.json'));
+  const old = f.open();
+  assert.ok(old.resetId);
+  const state = path.join(f.profile, 'local-schedule-installation.json');
+  const read = fs.readFileSync;
+  let busy = true;
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    if (busy && file === state) throw Object.assign(new Error('Busy fixture'), { code: 'EBUSY' });
+    return read.call(this, file, ...args);
+  });
+  assert.throws(() => stageMacUpdate(f), { code: 'EBUSY' });
+  assert.equal(old.isCurrent(), true);
+  busy = false;
+  const update = stageMacUpdate(f);
+  update.swap();
+  assert.equal(f.open('1.13.2').resetId, old.resetId);
+});
+
+test('a busy schedule profile retries a completed macOS replacement without losing its receipt', t => {
+  const f = fixture(t);
+  f.open();
+  const update = stageMacUpdate(f);
+  update.swap();
+  const state = path.join(f.profile, 'local-schedule-installation.json');
+  const rename = fs.renameSync;
+  let busy = true;
+  t.mock.method(fs, 'renameSync', function (from, to) {
+    if (busy && to === state) throw Object.assign(new Error('Busy fixture'), { code: 'EBUSY' });
+    return rename.call(this, from, to);
+  });
+  const next = f.open('1.13.2');
+  assert.equal(next.isCurrent(), false);
+  assert.equal(fs.existsSync(update.file), true);
+  busy = false;
+  assert.equal(next.isCurrent(), true);
+  assert.equal(next.resetId, null);
+  assert.equal(fs.existsSync(update.file), false);
 });
 
 test('launching from Trash or App Translocation cannot claim or replace the installed profile identity', t => {

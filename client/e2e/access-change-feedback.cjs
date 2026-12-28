@@ -20,6 +20,7 @@ if (typeof electron === 'string') {
   const acc = require('../main/pi-session/event-stream').create();
   const js = code => win.webContents.executeJavaScript(code, true);
   const snapshot = () => ({ ...control.view(acc.snapshot()), ...live.access.snapshot(), adapterId: 'pi', displayName: 'Pi',
+    modelSelection: { name: 'fixture-model', model: { id: 'fixture-model', label: 'Local fixture' } },
     execution: { running }, nextAccessPolicy: changes.pending(), accessControl: {
       schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'readonly', 'full'], canChangeDuringSession: true, changeTakesEffect: 'current-turn' } });
   function publish() {
@@ -61,7 +62,8 @@ if (typeof electron === 'string') {
     ipcMain.handle('pi-session-open', () => ({ ok: true, ref: 'access-feedback', sessionId: live.session.sessionId,
       adapterId: 'pi', displayName: 'Pi', cwd: fixture.workspace, model: { label: 'Local fixture' }, snapshot: snapshot() }));
     ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot: snapshot() }));
-    for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
+    for (const [channel, value] of Object.entries({ 'pi-session-open-application': { ok: true, handled: false },
+      'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
       'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [] }, 'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true } })) ipcMain.handle(channel, () => value);
     const source = path.join(__dirname, 'fixtures/workbench-annotations.html'), scripts = [];
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_, attrs, body) => {

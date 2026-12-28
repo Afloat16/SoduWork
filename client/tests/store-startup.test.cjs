@@ -86,22 +86,44 @@ test('opening preferences silently reconciles a stale pending theme and retries 
   assert.deepEqual(messages, []);
 });
 
-test('a remote skin patch wins over an older config fetch and refreshes the originating window', async () => {
+test('legacy appearance pushes cannot invalidate an in-flight personal settings read', async () => {
   const config = deferred(), calls = [];
   const f = fixture({ online: true, getConfig: () => config.promise,
     getTasksSnapshot: async () => ({ online: true, items: [] }) });
   f.context.refreshSkinAppearance = previous => calls.push(previous);
-  const previous = f.Store.cfg._lastSkinId;
   await f.Store.init();
   const messages = [];
   f.context.petSay = message => messages.push(message);
-  f.Store.applyServerEvent({ type: 'config.patch', patch: { character: 'diamond', theme: 'vivid',
-    tube: 'glass', _lastSkinId: 'diamond-ice', _defaultLogoVersion: 1 } });
-  assert.deepEqual(messages, ['管理员更新了设置～']);
-  config.resolve({ character: 'box', _lastSkinId: 'box-biz' }); await settle();
-  assert.equal(f.Store.cfg.character, 'diamond');
-  assert.deepEqual(calls, [previous]);
-  assert.equal(JSON.parse(f.values.get('soduwork_work_cfg_v5'))._lastSkinId, 'diamond-ice');
+  const personal = { character: 'diamond', theme: 'vivid', tube: 'glass',
+    _lastSkinId: 'diamond-ice', _defaultLogoVersion: 1, remind: 'strong' };
+  const before = JSON.stringify(f.Store.cfg), revision = f.Store._cfgRevision;
+  for (const [key, value] of Object.entries(personal)) {
+    f.Store.applyServerEvent({ type: 'config.patch', patch: { uiScale: 'large', [key]: value } });
+    assert.equal(JSON.stringify(f.Store.cfg), before, key);
+    assert.equal(f.Store._cfgRevision, revision, key);
+  }
+  assert.deepEqual(messages, []);
+  assert.deepEqual(calls, []);
+  config.resolve({ character: 'box', _lastSkinId: 'box-biz', remind: 'off' }); await settle();
+  assert.equal(f.Store.cfg.character, 'box');
+  assert.equal(f.Store.cfg.remind, 'off');
+  assert.equal(JSON.parse(f.values.get('soduwork_work_cfg_v5'))._lastSkinId, 'box-biz');
+});
+
+test('supported administrative settings and maintenance commands remain available', async () => {
+  const config = deferred(), calls = [];
+  const f = fixture({ online: true, getConfig: () => config.promise,
+    getTasksSnapshot: async () => ({ online: true, items: [] }) });
+  await f.Store.init();
+  f.context.location.reload = () => calls.push('reload');
+  f.context._otaUpdate = () => calls.push('update');
+  f.Store.applyServerEvent({ type: 'config.patch', patch: { uiScale: 'large' } });
+  config.resolve({ uiScale: 'small' }); await settle();
+  assert.equal(f.Store.cfg.uiScale, 'large');
+  f.Store.applyServerEvent({ type: 'command', action: 'apply-update' });
+  f.Store.applyServerEvent({ type: 'command', action: 'reload' });
+  f.timers.findLast(timer => timer.ms === 400).fn();
+  assert.deepEqual(calls, ['update', 'reload']);
 });
 
 function fixture(api, seed, options) {
@@ -655,9 +677,9 @@ test('a locale changed after startup is protected from a late Hub patch', async 
   f.values.set('soduwork_work_cfg_v5_locale', 'ja-JP');
   f.values.set('soduwork_work_cfg_v5_locale_explicit', '1');
   f.Store.cfg.locale = 'ja-JP';
-  f.Store._applyConfigPatch({ locale: 'en-US', theme: 'remote' });
+  f.Store._applyConfigPatch({ locale: 'en-US', fontScale: 'large' });
   assert.equal(f.Store.cfg.locale, 'ja-JP');
-  assert.equal(f.Store.cfg.theme, 'remote');
+  assert.equal(f.Store.cfg.fontScale, 'large');
 });
 
 test('an unrelated save from a lagging window cannot undo a language selection', () => {
@@ -893,8 +915,8 @@ test('迟到的有效配置单独通知界面，config.patch 仍调用原脚本�
   assert.equal(f.Store.cfg.theme, 'warm'); assert.equal(f.Store.tasks[0], row);
   assert.equal(f.events.filter(event => event.type === 'soduwork-config-hydrated').length, 1);
   f.context.document.documentElement.setAttribute = (...args) => attributes.push(args);
-  f.Store.applyServerEvent({ type: 'config.patch', patch: { theme: 'dark' } });
-  assert.equal(attributes.some(([key, value]) => key === 'data-theme' && value === 'dark'), true);
+  f.Store.applyServerEvent({ type: 'config.patch', patch: { fontScale: 'large' } });
+  assert.equal(attributes.some(([key, value]) => key === 'data-theme' && value === 'warm'), true);
 });
 
 test('切换身份后的心跳恢复重新订阅推送，并且只订阅一次', async () => {

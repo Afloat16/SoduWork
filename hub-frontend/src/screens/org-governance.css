@@ -304,15 +304,14 @@
   .og-member-list article{grid-template-columns:32px minmax(0,1fr) auto}.og-role{display:none}
 }
 @media(prefers-reduced-motion:reduce){.org-governance *{transition:none!important}}
-/* Administrator-controlled client team visibility. */
-.og-scope-card{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
-  margin:0 0 14px;padding:4px 0 14px;border-bottom:1px solid var(--line)}
-.og-scope-settings{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px 14px;min-width:0}
-.og-scope-card b{font-size:max(var(--font-min-readable, 14.5px), 13px);color:var(--ink)}
-.og-scope-card>.og-summary{flex:1 1 280px;min-width:0;margin:0}
-.og-scope-seg{display:inline-flex;flex:0 1 auto;max-width:100%;flex-wrap:wrap;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);gap:2px}
-.og-scope-seg button{min-height:28px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:550}
-.og-scope-seg button.on{background:var(--surface-1);color:var(--ink);box-shadow:0 1px 2px rgba(15,23,42,.08)}
-.og-scope-seg button:disabled{opacity:.6}
-@media(max-width:1120px){.og-scope-settings{flex-basis:100%;justify-content:space-between}}
-@media(max-width:560px){.og-scope-card{gap:12px}.og-scope-seg{width:100%}.og-scope-seg button{flex:1;min-width:0;padding-inline:8px}}
+.og-directory > header small, .og-section > header p {
+  margin: 0; color: var(--ink-3); line-height: 1.55; overflow-wrap: anywhere;
+}
+.og-record-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.og-record-tools > .btn[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); }
+.og-tree-row > .chip { max-width: 7em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.og-directory > header small { font-size: 13px; margin-top: 2px; }
+.og-detail .og-facts { flex-basis: 370px; }
+.og-detail .og-facts:has(> div:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.og-detail .og-section > header { gap: 12px; }
+.og-detail .og-section > header p { margin-top: 2px; }

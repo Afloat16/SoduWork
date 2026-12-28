@@ -1,5 +1,6 @@
 'use strict';
 const context = require('./plugin-context');
+const connectorContext = require('./connector-context.cjs');
 const connectorTurn = require('./connector-turn.cjs');
 const creation = require('./creation-turn.cjs');
 const RESOURCE_BUNDLES = Symbol('trusted-plugin-resource-bundles');
@@ -10,6 +11,13 @@ function requestedIds(turn) {
   return [...new Set((Array.isArray(input.pluginIds) ? input.pluginIds :
     (input.plugins || []).map(item => item && item.pluginId))
     .map(value => String(value || '').trim()).filter(Boolean))].slice(0, context.MAX_PLUGINS);
+}
+
+function needsPreparation(options, turn, text) {
+  // Even a plain-text turn must escape literal protocol delimiters.
+  return Boolean(requestedIds(turn).length || turn.skills?.length ||
+    [context.START, context.END, connectorContext.START, connectorContext.END].some(marker => text.includes(marker)) ||
+    connectorTurn.request(options, turn, text));
 }
 
 // Pi checks the selection before it changes session state. Interactive connector
@@ -38,6 +46,11 @@ async function authorize(opts, input, ids, turnContext = {}) {
     let resolved = { items: [], resourceBundles: [] };
     // Explicit plugins require strict authorization; ordinary connector fallback must not hide plugin grant failures.
     if (ids.length) {
+      if (ids.some(require('../desktop-plugins/dsh-plugins.cjs').isSelection) &&
+          (opts.readOnly || input.internal || input.controlled || input.taskId || input.goalMode ||
+            input.source === 'automation' || opts.taskRef || opts.intent === 'goal' || opts.appContext)) {
+        throw Error('请在允许使用工具的普通对话中使用 DSH 工具');
+      }
       if (typeof opts.resolvePlugins !== 'function')
         throw new Error('当前会话没有可用的插件授权解析器，请重新打开会话');
       resolved = await opts.resolvePlugins(ids, input.projectId || '', turnContext);
@@ -92,4 +105,4 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {},
   // its prepared turn, including a rejection that has already been cleaned up.
   return result.cleanup ? result : { ...result, cleanup() {}, redact: value => String(value || '') };
 }
-module.exports = { authorize, prepare, requestedIds, RESOURCE_BUNDLES };
+module.exports = { authorize, prepare, requestedIds, needsPreparation, RESOURCE_BUNDLES };

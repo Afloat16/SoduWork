@@ -17,17 +17,24 @@ function key(code){win.webContents.sendInputEvent({type:'keyDown',keyCode:code})
 async function escape(){key('ESC');await until('!document.querySelector(".nchat-rename-dialog")');}
 async function shot(name){await delay(150);const file=path.join(root,name+'.png');fs.writeFileSync(file,(await win.webContents.capturePage()).toPNG());report.screenshots.push(file);}
 async function run(){
+  const actor=require('../tests/helpers/platform-session-fixture.cjs').identity();
+  const workOwner=require('../main/platform-connections/runtime.cjs').scope(actor);
+  require('../main/conversation/requirement-context').cachedIdentity=()=>actor;
   const rows=Array.from({length:50},(_,i)=>({id:'chat-'+i,title:i===0?'整理本周项目进展':'项目讨论与方案复核 '+(i+1),
+    workOwner,creator:{account:'one',hub:actor.hub},
     at:10000-i,adapterId:['pi','codex','opencode'][i%3],state:i===0?'running':'completed',live:i===0}));
   const bridge=require('../main/agent-runtime/pi-session-bridge');
   let missing=false, slow=false, listener;
-  const live={ref:'fixture-live',sessionId:'chat-0',cwd:root,historyRow:()=>rows[0],snapshot:()=>({messages:[]}),
+  const live={ref:'fixture-live',sessionId:'chat-0',adapterId:'pi',cwd:root,historyRow:()=>rows[0],snapshot:()=>({messages:[]}),
     status:()=> 'idle',on:fn=>{listener=fn;}};
+  // This fixture starts with a live session, normally bound during runtime open.
+  const owners=require('../main/pi-session/session-owner.cjs'),create=owners.create;
+  owners.create=options=>{const registry=create(options);registry.bind(live,actor);return registry;};
   bridge.findBySessionId=id=>id==='chat-0'?live:null;
   bridge.archivedConversation=async(_app,id)=>{if(slow)await delay(200);return missing?null:rows.find(row=>row.id===id);};
   bridge.history=async()=>({ok:true,chats:rows});
   bridge.get=ref=>ref===live.ref?live:null;
-  require('../main/pi-session/ipc').install({app,ipcMain,BrowserWindow,identityOf:()=>({hub:'http://127.0.0.1:1',clientId:'fixture'}),capabilityGrantsOf:()=>[]});
+  require('../main/pi-session/ipc').install({app,ipcMain,BrowserWindow,identityOf:()=>actor,capabilityGrantsOf:()=>[]});
   win=new BrowserWindow({show:false,width:1100,height:720,webPreferences:{preload:path.join(__dirname,'../preload.js'),
     contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
   win.webContents.on('console-message',(_e,level,message)=>{if(level>=3)report.console=(report.console||[]).concat(message);});
@@ -46,7 +53,8 @@ async function run(){
   report.cases.push('new task label');
   await until('document.querySelectorAll(".ws-chat-row").length===50');
   assert.equal(await js('document.querySelector("#wsSideScroll .ws-nav-item span").textContent'),'自动化');
-  assert.ok(await js('[...document.querySelectorAll(".ws-section-label,.ws-section-toggle")].every(el=>parseFloat(getComputedStyle(el).fontSize)===14.5)'));
+  assert.ok(await js('[...document.querySelectorAll(".ws-section-label")].every(el=>parseFloat(getComputedStyle(el).fontSize)===14.5)'));
+  assert.ok(await js('[...document.querySelectorAll(".ws-section-toggle")].every(el=>parseFloat(getComputedStyle(el).fontSize)===14)'));
   assert.ok(await js('["wsPinnedToggle","wsChatsToggle"].every(id=>{const button=document.getElementById(id);return button.tagName==="BUTTON"&&button.getAttribute("aria-expanded")==="true"&&!document.getElementById(button.getAttribute("aria-controls")).hidden})'));
   assert.ok(await js('document.querySelector("#wsPinnedBox").hidden'));
   report.cases.push('Automation is first scrolling item; group labels reduced by 1px');
@@ -58,16 +66,29 @@ async function run(){
   assert.ok(await js('[...document.querySelectorAll("#wsSideScroll .ws-nav,#wsSideScroll .ws-list-body")].every(el=>getComputedStyle(el).overflowY!=="auto")'));
   report.cases.push('one scrollport moves navigation and history while brand/new conversation/account stay fixed');
   const name='客户年度方案 · 复核完成';
-  assert.equal(await js('document.querySelectorAll(".ws-chat-rename").length'),50);
-  assert.ok(await js('[...document.querySelectorAll(".ws-chat-rename")].every(button=>button.closest(".ws-chat-menu").hidden&&button.getClientRects().length===0)'));
+  assert.equal(await js('document.querySelectorAll(".ws-chat-row .ws-chat-more[aria-haspopup=menu]").length'),50);
+  assert.equal(await js('document.querySelectorAll(".ws-chat-row .ws-chat-menu").length'),0);
+  const untouched=await js(`(()=>{
+    const stable=row('chat-9'), observer=new MutationObserver(()=>{});
+    observer.observe(stable,{attributes:true,childList:true,characterData:true,subtree:true});
+    WorkspaceShell.setActiveChat('chat-1');
+    WorkspaceShell.setActiveChat('chat-0');
+    WorkspaceShell.setChats(${JSON.stringify(rows)});
+    const unchanged=stable===row('chat-9') && !observer.takeRecords().length;
+    observer.disconnect();
+    return unchanged;
+  })()`);
+  assert.ok(untouched,'selecting another chat and refreshing identical history must not rewrite unchanged rows');
   assert.ok(await js('!document.querySelector("[data-chat-menu],[data-chat-rename],[data-chat-cloud]")'));
   win.webContents.sendInputEvent({type:'keyDown',keyCode:'R',modifiers:['control','alt']});
   win.webContents.sendInputEvent({type:'keyUp',keyCode:'R',modifiers:['control','alt']});
   await until('!!document.querySelector(".nchat-rename-dialog[open]")');
   assert.ok(await js('document.querySelector("input.nchat-rename-input").selectionEnd===document.querySelector("input.nchat-rename-input").value.length'));
   await escape();
-  report.cases.push('sidebar rename actions stay inside closed row menus; the title has no action menu and Ctrl+Alt+R still works');
+  report.cases.push('sidebar actions load on demand; the title has no action menu and Ctrl+Alt+R still works');
   await js('startRename("chat-0");typeName('+JSON.stringify(name)+')');
+  assert.equal(await js('document.querySelectorAll(".ws-chat-rename").length'),1);
+  assert.ok(await js('row("chat-0").querySelector(".ws-chat-menu").hidden'));
   assert.equal(await js('opens.length'),0);
   key('ENTER');await until('!document.querySelector(".nchat-rename-form")');
   assert.equal(await js('chatName("chat-0")'),name);
@@ -173,6 +194,10 @@ async function run(){
   assert.equal(await js('getComputedStyle(document.querySelector(".nchat-rename-input")).fontSize'),'14px');
   await shot('sidebar-edit-warm');await escape();
   report.cases.push('rename editor follows theme accent and keeps 14px input type');
+  assert.equal(await js('getComputedStyle(document.querySelector("#wsRecentBox")).display'),'none',
+    'The conversation layout hides the legacy task dock');
+  // Exercise the standalone shell's task dock separately from the joined conversation layout.
+  await js('delete document.documentElement.dataset.workspaceLayout');
   win.setSize(760,480);await delay(100);
   for (const height of [720,480,360]) {
     win.setSize(760,height);await delay(100);
@@ -219,11 +244,11 @@ async function run(){
   await js('document.querySelector("#wsRecentToggle").click()');
   report.cases.push('real mouse wheel scrolls tasks independently even at boundary; last task still opens its conversation');
   await js('WorkspaceShell.setTasks([]);document.querySelector("#wsRecentToggle").click()');
-  assert.ok(await js('document.querySelector("#wsRecent .ws-list-empty")?.textContent==="还没有任务"'));
+  assert.ok(await js('document.querySelector("#wsRecent .ws-list-empty")?.textContent==="还没有需求"'));
   assert.ok(await js('document.querySelector(".ws-side").scrollHeight<=document.querySelector(".ws-side").clientHeight'));
   await js('WorkspaceShell.setActive("settings")');
   assert.equal(await js('getComputedStyle(document.querySelector("#wsRecentBox")).display'),'none');
-  await js('WorkspaceShell.setActive("create");document.querySelector("#wsRecentToggle").focus()');
+  await js('WorkspaceShell.setActive("create");delete document.documentElement.dataset.workspaceLayout;document.querySelector("#wsRecentToggle").focus()');
   key('ENTER');
   await until('document.querySelector("#wsRecentToggle").getAttribute("aria-expanded")==="false"');
   assert.equal(await js('document.querySelector("#wsRecentToggle").getAttribute("aria-expanded")'),'false');

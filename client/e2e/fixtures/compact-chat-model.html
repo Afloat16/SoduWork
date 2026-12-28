@@ -45,7 +45,6 @@ window.contextState={_snap:{contextUsage:{input:28000}},_model:{label:'fixture-c
 window.contextRenderer=ChatMessageRenderer.create(contextState);
 window.renderContext=()=>{document.querySelector('#nchatMeta').innerHTML=contextRenderer._ctxHtml()};
 renderContext();
-document.querySelector('#nchatWdName').textContent='项目工作区';
 window.controls=ChatComposerControls.create(document.querySelector('main'),{state:()=>state,say:s=>notices.push(s),modelSelected:s=>{state.selection=s},thinkingChanged:s=>{state.thinking=s},runtimeSelected:s=>{Object.assign(state,s.snapshot);controls.render()},renderQueue(){},updateQueue(){}});
 controls.render();
 document.querySelector('#nchatSend').addEventListener('click',()=>sent.push(document.querySelector('#nchatInput').value));

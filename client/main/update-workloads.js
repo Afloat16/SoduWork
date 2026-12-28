@@ -13,16 +13,32 @@ const DRAIN_REASON =
   'SoduWork 正在等待安全升级，暂不接受新的本机工作；正在执行的内容不会被中断。';
 
 let draining = false;
+let drainReason = DRAIN_REASON;
+let pendingAttachments = 0;
+let attachmentFailed = false;
 
-function setDraining(value) {
+function setDraining(value, reason = DRAIN_REASON) {
   draining = Boolean(value);
+  drainReason = reason;
+  if (!draining) attachmentFailed = false;
   return draining;
 }
 
 function guard() {
   return draining
-    ? { ok: false, reason: DRAIN_REASON, maintenance: true }
+    ? { ok: false, reason: drainReason, maintenance: true }
     : { ok: true };
+}
+
+// Native app windows veto closing while an attachment is awaiting admission,
+// before it is visible as a conversation. Never close over an uncertain send.
+function trackAttachment(receipt) {
+  pendingAttachments++;
+  const settled = result => {
+    pendingAttachments--;
+    if (draining && !result?.accepted) attachmentFailed = true;
+  };
+  receipt.then(settled, () => settled(null));
 }
 
 function maintenanceBlockers(sessions) {
@@ -69,8 +85,13 @@ function snapshot(sessions) {
     });
   }
   blockers.push(...maintenanceBlockers(sessions));
+  if (pendingAttachments) blockers.push({
+    kind: 'app-attachment', id: 'app-attachment', title: '正在等待即用附件发送回执',
+    state: 'waiting', canStop: false, resumable: false,
+  });
   return {
-    safe: blockers.length === 0,
+    safe: blockers.length === 0 && !attachmentFailed,
+    deferReason: attachmentFailed ? '未确认即用附件是否发送成功。请在即用窗口核对后再安装。' : '',
     draining,
     activeCount: blockers.length,
     blockers,
@@ -100,6 +121,7 @@ async function stop(sessions, ref) {
 module.exports = {
   DRAIN_REASON,
   guard,
+  trackAttachment,
   setDraining,
   snapshot,
   stop,

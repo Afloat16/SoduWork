@@ -108,6 +108,16 @@ test('a live policy or an actual approval channel determines the current chat pe
   }
 });
 
+test('a confirmed live permission updates the chat cache immediately and ignores stale acknowledgements', t => {
+  const f = fixture(t), remembered = [];
+  f.ctx._rememberConversationSnapshot = (id, snapshot) => remembered.push([id, snapshot.accessPolicy.mode]);
+  f.options.accessChanged({ snapshot: { accessPolicy: { mode: 'full', revision: 3 } } });
+  f.options.accessChanged({ snapshot: { accessPolicy: { mode: 'standard', revision: 2 } } });
+  assert.deepEqual(remembered, [['public-chat', 'full']]);
+  assert.equal(f.root.querySelector('#nchatModeName').textContent, '完全访问');
+  assert.equal(f.ctx._snap.messages[0].text, 'Original answer');
+});
+
 test('unsent fork selections keep the visible thinking level after a model change', t => {
   const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.js'), 'utf8');
   const method = source.slice(source.indexOf('    localForkSelection(id)'), source.indexOf('    readingPosition:'));
@@ -123,7 +133,7 @@ test('unsent fork selections keep the visible thinking level after a model chang
   }
 });
 
-test('a history preview shows its own saved mode during discovery without granting access', async t => {
+test('verified history shows the current conversation’s mode while discovery only gates editing', async t => {
   const f = fixture(t);
   const pending = [];
   f.ctx._api = () => ({ runtimes: () => new Promise(resolve => pending.push(resolve)) });
@@ -141,10 +151,12 @@ test('a history preview shows its own saved mode during discovery without granti
   };
   show('pi', 'full');
   assert.equal(label(), '完全访问');
+  assert.equal(f.root.querySelector('#nchatMode').dataset.permissionIcon, 'shieldAlert');
   show('opencode', 'readonly');
   assert.equal(label(), '只读');
   show('pi', 'full', 'opencode');
-  assert.equal(label(), '权限未确认');
+  assert.equal(label(), '', 'A pending read cannot display the previous choice or a transient error');
+  assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'true');
   show('pi', 'standard');
   assert.equal(label(), '默认权限');
   const latest = pending.pop();
@@ -153,7 +165,228 @@ test('a history preview shows its own saved mode during discovery without granti
   assert.equal(label(), '默认权限');
   latest({ ok: true, availableRuntimes: [] });
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '默认权限');
+  assert.equal(f.state().accessControl, null);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'false');
+});
+
+test('slow device labels never flash a cached permission and settle even after a failed read', async t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', devicePage: true, localReplica: true,
+    execution: { readOnly: true, canContinueOnDevice: true } });
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  const slow = Promise.withResolvers();
+  f.ctx._api = () => ({ snapshot: () => slow.promise });
+  f.ctx._ref = '';
+  f.ctx._snap = { adapterId: 'pi', previewAccessMode: 'readonly', accessPolicy: { mode: 'full' },
+    nextAccessPolicy: { mode: 'standard' } };
+  f.ctx._paintBar();
+  assert.equal(label(), '');
+  assert.equal(f.state().accessPolicy, undefined);
+  assert.equal(f.state().nextAccessPolicy, undefined);
+  f.ctx._ref = 'device';
+  f.ctx._snap = { adapterId: 'pi', devicePage: true, localReplica: true,
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  const reading = f.window.ChatComposerBindings.refreshDeviceLabels(f.ctx);
+  f.ctx._paintBar();
+  assert.equal(label(), '');
+  assert.equal(f.state().accessPolicy, null);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  slow.resolve({ ok: true, labels: { previewAccessMode: 'standard' } });
+  await reading;
+  assert.equal(label(), '默认权限');
+  f.ctx._ref = 'new-ref';
+  delete f.ctx._snap.previewAccessMode;
+  f.ctx._api = () => ({ snapshot: async () => { throw Error('unavailable'); } });
+  const failed = f.window.ChatComposerBindings.refreshDeviceLabels(f.ctx);
+  f.ctx._paintBar();
+  assert.equal(label(), '');
+  await failed;
   assert.equal(label(), '权限未确认');
+});
+
+test('device labels and details can settle in either order without displaying an intermediate permission', async t => {
+  const f = fixture(t), bindings = f.window.ChatComposerBindings;
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  const button = f.root.querySelector('#nchatMode');
+  const start = ref => {
+    f.ctx._ref = ref;
+    f.ctx._snap = { adapterId: 'pi', devicePage: true, localReplica: true, previewAccessMode: 'full',
+      execution: { readOnly: true, canContinueOnDevice: true } };
+    bindings.beginDeviceAccess(f.ctx);
+    f.ctx._paintBar();
+    assert.equal(label(), '');
+    assert.equal(button.getAttribute('aria-busy'), 'true');
+    assert.equal(button.dataset.permissionIcon, 'shield');
+  };
+  f.ctx._api = () => ({ snapshot: async () => ({ ok: true, labels: { previewAccessMode: 'standard' } }) });
+  start('first');
+  await bindings.refreshDeviceLabels(f.ctx);
+  assert.equal(label(), '', 'the authorized view is still pending');
+  start('second');
+  bindings.finishDeviceAccess(f.ctx, 'first');
+  assert.equal(label(), '', 'a previous read must not end the current wait');
+  const labels = bindings.refreshDeviceLabels(f.ctx);
+  bindings.finishDeviceAccess(f.ctx, 'second');
+  assert.equal(label(), '', 'a late label is still pending');
+  await labels;
+  assert.equal(label(), '默认权限');
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+  assert.equal(f.state().accessPolicy, null);
+  start('live');
+  bindings.finishDeviceAccess(f.ctx, 'live');
+  assert.equal(label(), '完全访问', 'a failed activation ends the wait on the original page');
+  start('details');
+  f.ctx._ref = 'verified';
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true,
+    ownerHistoryPreview: true, continuationAccess: { adapterId: 'pi', mode: 'readonly' } } };
+  f.ctx._paintBar();
+  bindings.finishDeviceAccess(f.ctx, 'details');
+  assert.equal(label(), '只读');
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+});
+
+test('an owner archive never turns a display label or a default into an execution policy', async t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true, previewAccessMode: 'full',
+    execution: { canContinueOnDevice: true, ownerHistoryPreview: true, legacyAccess: true } });
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  assert.equal(label(), '旧版权限');
+  assert.equal(f.options.draft.active(), false);
+  assert.equal(f.state().accessPolicy, undefined);
+  assert.equal(f.state().accessControl, undefined);
+  assert.equal(await f.options.draft.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  assert.equal(f.options.draft.selectModel('another', 'Another').ok, false);
+  delete f.ctx._snap.execution.legacyAccess;
+  f.ctx._snap.execution.continuationAccess = { adapterId: 'codex', mode: 'full' };
+  f.ctx._paintBar();
+  assert.equal(label(), '权限未确认');
+  f.ctx._snap.execution.continuationAccess.adapterId = 'pi';
+  f.ctx._paintBar();
+  assert.equal(label(), '完全访问');
+  assert.equal(f.state().accessPolicy, undefined);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+});
+
+test('owner details keep the pending picker labels without granting access or changing the archive', t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true, modelSelection: { name: 'saved' },
+    execution: { canContinueOnDevice: true, ownerHistoryPreview: true, continuationAccess: { adapterId: 'pi', mode: 'full' } } });
+  f.ctx._sessionOptions.ownerPendingChoice = {
+    accessMode: 'readonly', deviceModelSelected: true, selection: { name: 'chosen' } };
+  f.ctx._paintBar();
+  assert.equal(f.root.querySelector('#nchatModeName').textContent, '只读');
+  assert.equal(f.state().selection.name, 'chosen');
+  assert.equal(f.state().accessPolicy, undefined);
+  assert.equal(f.ctx._snap.modelSelection.name, 'saved');
+  assert.equal(f.ctx._snap.execution.continuationAccess.mode, 'full');
+  Object.assign(f.ctx._sessionOptions.ownerPendingChoice, { deviceRuntimeSelected: true, adapterId: 'codex' });
+  assert.equal(f.state().adapterId, 'codex');
+  f.ctx._snap.modelSelection.model = { missing: true };
+  assert.equal(f.state().ownerModelRecovery, true);
+  assert.equal(f.state().adapterId, 'pi');
+  assert.equal(f.state().selection.name, 'saved');
+});
+
+test('owner history opens pickers only on its own verified native handle', async t => {
+  for (const selector of ['#nchatMode', '#nchatRuntime', '#nchatModel .nmodel-button']) {
+    const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true,
+      execution: { readOnly: true, canContinueOnDevice: true, ownerHistoryPreview: true } });
+    const button = f.root.querySelector(selector), clicks = [];
+    button.isConnected = true;
+    button.click = () => clicks.push(f.ctx._ref);
+    const activate = () => button.events.get('click')[0].callback({
+      currentTarget: button, preventDefault() {}, stopImmediatePropagation() {},
+    });
+    f.ctx._ensure = async () => false;
+    await activate();
+    assert.deepEqual(clicks, []);
+    const opening = Promise.withResolvers();
+    f.ctx._ensure = async () => opening.promise;
+    const stale = activate();
+    f.ctx._viewEpoch++;
+    opening.resolve(true);
+    await stale;
+    assert.deepEqual(clicks, []);
+    f.ctx._ensure = async (id, ref) => {
+      assert.equal(id, 'public-chat');
+      assert.equal(ref, 'same-ref');
+      f.ctx._ref = 'native';
+      f.ctx._snap = { adapterId: 'pi', accessPolicy: { mode: 'standard' } };
+      return true;
+    };
+    await activate();
+    assert.deepEqual(clicks, ['native']);
+  }
+});
+
+test('the permission picker verifies a text-only page or joins its existing preview before offering full access', async t => {
+  for (const scenario of ['text-only', 'joining', 'account switch', 'refused']) {
+    const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true, devicePage: true, previewAccessMode: 'full',
+      execution: { readOnly: true, canContinueOnDevice: true } });
+    const button = f.root.querySelector('#nchatMode'), clicks = [];
+    button.isConnected = true;
+    button.click = () => clicks.push(f.ctx._ref);
+    const verified = Promise.withResolvers();
+    const policy = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'readonly', 'full'] };
+    f.ctx._api = () => ({ runtimes: async () => ({ ok: true, runtimes: [{ id: 'pi', accessControl: policy }] }) });
+    if (scenario === 'joining')
+      f.ctx._openingTask = Object.assign(verified.promise, { previewRef: f.ctx._ref, previewOnly: true });
+    f.ctx._ensure = async (...args) => {
+      assert.notEqual(scenario, 'joining');
+      assert.deepEqual(args.slice(0, 4), ['public-chat', 'same-ref', '', '']);
+      assert.equal(args[4].previewOnly, true);
+      return verified.promise;
+    };
+    const pending = button.events.get('click')[0].callback({ currentTarget: button, preventDefault() {}, stopImmediatePropagation() {} });
+    assert.deepEqual(clicks, []);
+    assert.equal(f.state().accessPolicy, null);
+    if (scenario === 'account switch') f.ctx._draftScopeEpoch = 2;
+    if (scenario !== 'refused') {
+      f.ctx._ref = 'verified';
+      f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true,
+        continuationAccess: { adapterId: 'pi', mode: 'standard' } } };
+    }
+    verified.resolve(scenario !== 'refused');
+    await pending;
+    assert.deepEqual(clicks, scenario === 'account switch' ? [] : [f.ctx._ref]);
+    if (scenario === 'account switch') continue;
+    f.options.draft.prepareAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state().accessControl.modes.includes('full'), scenario !== 'refused');
+    assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  }
+});
+
+test('a verified legacy Pi archive never displays a new-chat mode or enables full access', async t => {
+  const f = fixture(t);
+  const control = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'readonly', 'full'] };
+  f.ctx._api = () => ({ runtimes: async () => ({ ok: true, runtimes: [{ id: 'pi', accessControl: control }] }) });
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true, legacyAccess: true } };
+  f.ctx._paintBar();
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  assert.equal(label(), '旧版权限');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '旧版权限');
+  assert.equal(f.state().accessPolicy, null);
+  assert.equal(f.state().accessControl.modes.includes('full'), false);
+});
+
+test('a relocated workspace keeps plain text editable but cannot submit or receive files until verified', t => {
+  const f = fixture(t), input = f.root.querySelector('#nchatInput');
+  f.window.ChatStatus = { needsWorkspaceRelocation: () => true };
+  f.ctx._send = () => assert.fail('a draft cannot run before relocation');
+  input.value = 'unfinished';
+  input.events.get('keydown')[0].callback({ key: 'Enter', preventDefault: () => assert.fail('allow a newline') });
+  f.root.querySelector('#nchatSend').events.get('click')[0].callback();
+  let prevented = 0;
+  const paste = types => input.events.get('paste')[0].callback({ clipboardData: { types },
+    preventDefault() { prevented++; }, stopImmediatePropagation() {} });
+  paste(['text/plain']);
+  assert.equal(prevented, 0);
+  paste(['Files']);
+  assert.equal(prevented, 1);
+  assert.equal(input.value, 'unfinished');
 });
 
 test('a loaded device page does not project the account default as an archive permission', async t => {
@@ -170,6 +403,53 @@ test('a loaded device page does not project the account default as an archive pe
   f.ctx._sessionOptions.accessMode = 'readonly';
   f.ctx._paintBar();
   assert.equal(f.state().accessPolicy.mode, 'readonly');
+});
+
+test('late device labels refresh the composer without granting access or overwriting a newer selection', async t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', devicePage: true, localReplica: true,
+    execution: { readOnly: true, canContinueOnDevice: true } });
+  const saved = { name: 'saved', providerId: 'archive', model: { id: 'saved', label: 'Saved' } };
+  const chosen = { name: 'chosen', model: { id: 'chosen', label: 'Chosen' } };
+  const refresh = () => f.window.ChatComposerBindings.refreshDeviceLabels(f.ctx);
+  let resolve;
+  f.ctx._api = () => ({ snapshot: (ref, options) => {
+    assert.equal(ref, 'same-ref');
+    assert.equal(options.readLabels, true);
+    return new Promise(done => { resolve = () => done({ ok: true, labels: {
+      modelSelection: saved, previewAccessMode: 'full', accessPolicy: { mode: 'full' } } }); });
+  } });
+  const paint = t.mock.method(f.ctx, '_paintBar');
+  const old = refresh();
+  f.ctx._viewEpoch++;
+  resolve(); await old;
+  assert.equal(paint.mock.callCount(), 0);
+  const opening = Promise.withResolvers();
+  f.ctx._openingTask = Object.assign(opening.promise, { previewRef: 'same-ref' });
+  const current = refresh();
+  resolve();
+  await new Promise(done => setImmediate(done));
+  assert.equal(paint.mock.callCount(), 0, 'a label must not change the selection during a pending archive read');
+  opening.resolve(false);
+  await current;
+  f.ctx._openingTask = null;
+  assert.equal(paint.mock.callCount(), 1);
+  assert.equal(f.state().selection.name, 'saved');
+  assert.equal(f.ctx._sessionOptions.archivedModelName, 'saved');
+  assert.equal(f.root.querySelector('#nchatModeName').textContent, '完全访问');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  assert.equal(f.ctx._snap.accessPolicy, undefined);
+  assert.equal(f.state().accessPolicy, null);
+  const changed = refresh();
+  f.options.modelSelected(chosen);
+  f.ctx._sessionOptions.accessMode = 'readonly';
+  resolve(); await changed;
+  assert.equal(f.state().selection.name, 'chosen');
+  assert.equal(f.state().previewAccessMode, 'readonly');
+  assert.equal(f.state().accessPolicy, null);
+  const switched = refresh();
+  f.select('qwen');
+  resolve(); await switched;
+  assert.equal(f.ctx._snap.previewAccessMode, undefined);
 });
 
 test('a draft rechecks the chosen runtime on click, even when the open picker still lists it', async t => {

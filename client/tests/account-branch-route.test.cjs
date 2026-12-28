@@ -12,10 +12,10 @@ const { identity } = require('./helpers/platform-session-fixture.cjs');
 const auth = require('../main/device-auth');
 const { scope } = require('../main/platform-connections/runtime.cjs');
 
-async function fixture(t, { synced = true, legacyOnly = false, storageMode = 'legacy' } = {}) {
+async function fixture(t, { hasAccountCopy = true, legacyOnly = false, storageMode = 'legacy' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'account-branch-'));
   const app = { getPath: () => root }, actor = identity();
-  let current = actor, item = synced ? { id: 'acct-fixture', sourceSessionId: 'native',
+  let current = actor, item = hasAccountCopy ? { id: 'acct-fixture', sourceSessionId: 'native',
     storageMode, sourceClientId: actor.clientId, title: 'Keep my work', state: 'completed', revision: 1,
     lifecycleRevision: 0, archived: false, deleted: false } : null;
   let stale = false;
@@ -45,7 +45,7 @@ async function fixture(t, { synced = true, legacyOnly = false, storageMode = 'le
     return response(true, { items: item ? [{ ...item }] : [], cursor: item?.revision || 0, hasMore: false });
   };
   const bridge = createPiSessionBridge({ app, sessionModule: sessions, runnerAdapters: [] });
-  const sync = createSync({ app, enabled: !legacyOnly, legacyOnly, identityOf: async () => current,
+  const sync = createSync({ app, legacyOnly, identityOf: async () => current,
     store: createStore(path.join(root, 'outbox.json')), fetch,
     resolveNativeSource: (row, id) => nativeSource.resolve({ app, session: bridge, item: row, identity: id }) });
   bridge.setExternalHistory({ history: options => sync.history(options) });
@@ -83,13 +83,15 @@ test('a revision conflict during branch creation reports the change to the calle
   assert.equal(f.branches.length, 1, 'the rejected request still reached the Hub branch route');
 });
 
-test('an unsynced local conversation cannot create a branch', async t => {
-  const f = await fixture(t, { synced: false });
-  const result = await f.branch('native', { instruction: 'Continue the work' });
-  assert.equal(result.ok, false);
-  assert.ok(result.reason.includes('同步'), result.reason);
-  assert.equal(f.branches.length, 0);
-});
+for (const legacyOnly of [true, false]) {
+  test('no upload or branch without a saved account copy, legacyOnly=' + legacyOnly, async t => {
+    const f = await fixture(t, { hasAccountCopy: false, legacyOnly });
+    const result = await f.branch('native', { instruction: 'Continue the work' });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, '未找到可用于创建分支的历史会话');
+    assert.deepEqual(f.writes, []);
+  });
+}
 
 test('desktop legacy reader branches only from a saved Hub copy and never uploads native history', async t => {
   for (const storageMode of ['legacy', 'endpoint']) {

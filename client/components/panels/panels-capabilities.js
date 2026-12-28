@@ -24,7 +24,7 @@
   const loadErrors = new Map();
   let skillEditRevision = 0, connectorEditRevision = 0;
   let connectorScope = 0;
-  let awaitingConnectorAccount = false;
+  const awaitingAccount = new Set();
   const ICON = {
     plugins: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h5a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v4h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6z"/></svg>',
     connections: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-4-2 2.5-2.5a4.25 4.25 0 0 1 6 6L17 13m-4 4-2.5 2.5a4.25 4.25 0 0 1-6-6L7 11"/></svg>',
@@ -87,7 +87,7 @@
       isActive: skillPanelActive,
       isDirty: dirty,
       selection: function () { return [...enabled]; },
-      saveSelection: function (selection) { return SoduWorkAPI.setMySkills(selection); },
+      saveSelection: function (selection) { return SoduWorkAPI.setMySkills(selection, data?.skills); },
       onSaved: function (selection, result, unchanged) {
         saved = new Set(Array.isArray(result?.enabled) ? result.enabled : selection);
         if (unchanged) enabled = new Set(saved);
@@ -195,10 +195,13 @@
     }
     async function read(section, fetch, apply) {
       if (onlySection && onlySection !== section) return;
-      if (section === 'connections') {
-        // The plugin page can open before the desktop restores its account.
-        awaitingConnectorAccount = !!SoduWorkAPI.clientAuthSnapshot && !SoduWorkAPI.clientAuthSnapshot()?.user?.id;
-        if (awaitingConnectorAccount) return;
+      if (section === 'skills' || section === 'connections') {
+        // Both directories include local records owned by the restored account.
+        if (SoduWorkAPI.clientAuthSnapshot && !SoduWorkAPI.clientAuthSnapshot()?.user?.id) {
+          awaitingAccount.add(section);
+          return;
+        }
+        awaitingAccount.delete(section);
       }
       const edited = () => section === 'connections' && connectorEdits !== connectorEditRevision;
       try {
@@ -448,8 +451,11 @@
       ? '<span class="sk-count" id="capSkillSaveState" title="' + h(skillState.error) + '">' +
         (skillState.error ? '自动保存失败' :
           (skillState.saving || dirty() ? '正在自动保存…' : '已自动保存')) + '</span>' : '';
-    actions.innerHTML = catalogRefreshAction + (tab === 'market' ?
-      '<button class="btn-mini" id="capMyPlugins">我的插件<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>' :
+    if (tab === 'market') { actions.replaceChildren(); return; }
+    const extensions = tab === 'plugins' && window.soduWorkAPI?.dshExtensions?.request &&
+      document.documentElement.dataset.deskPanel === 'workspace' && window.__deskPanel !== 'preferences'
+      ? '<button type="button" id="capDshExtensions" class="sw-btn" aria-haspopup="dialog">DSH 扩展</button>' : '';
+    actions.innerHTML = extensions + catalogRefreshAction + (
       skillRefreshAction + saveState +
       '<div class="cap-add-wrap"><button class="btn-mini primary cap-add-button" id="capAddButton" ' +
         (guided || connection ? '' : 'aria-expanded="false" aria-controls="capAddMenu"') + '>' + ICON.plus +
@@ -463,19 +469,13 @@
         (guided ? '' : '<button data-cap-add="plugin-create"><b>制作插件</b><span>让 SoduWork 整理工作方法并先在本机试用</span></button>') +
         '<button data-cap-add="plugin-import"><b>导入插件</b><span>从包或会话成果安装到本机</span></button>') +
       '</div></div>');
+    document.getElementById('capDshExtensions')?.addEventListener('click', () => openDshExtensions());
     const refresh = document.getElementById('capCatalogRefresh');
     if (refresh) {
       syncCatalogRefreshButton(pluginSync && pluginSync.isRunning());
       refresh.addEventListener('click', function () {
         pluginCatalogSync().refresh({ manual: true });
       });
-    }
-    if (tab === 'market') {
-      document.getElementById('capMyPlugins').addEventListener('click', () => {
-        panel().querySelector('[data-cap-tab="plugins"]').click();
-        panel().querySelector('.cap-tab.on').focus({ preventScroll: true });
-      });
-      return;
     }
     const skillRefresh = document.getElementById('capSkillRefresh');
     if (skillRefresh) skillRefresh.addEventListener('click', function () {
@@ -500,6 +500,30 @@
         else if (action === 'skill-import') chooseSkillPackage();
       });
     });
+  }
+
+  // Keep the native DSH profile separate from the Agent Plugin catalog and its refresh cycle.
+  function openDshExtensions(pluginId) {
+    const layer = openModal('DSH 扩展', '启用并运行扩展后，可以在会话中单独使用它的工具。',
+      '<div class="cap-dsh">加载中…</div>', '<div class="cap-dsh-runtime"></div>');
+    const badge = document.createElement('span');
+    badge.className = 'cap-dsh-labs';
+    badge.textContent = '实验室';
+    layer.querySelector('#capModalTitle').append(badge);
+    const root = layer.querySelector('.cap-dsh');
+    return window.SoduWorkDshExtensions.mount(root, layer.querySelector('.cap-dsh-runtime'),
+      window.soduWorkAPI.dshExtensions, h, {
+        pluginId,
+        compose(id) {
+          // The composer resolves the live catalog again. Never send a prompt
+          // on behalf of the user or write over the regular home draft.
+          const payload = { newSession: true, pluginTrial: true, pluginId: id };
+          closeModal();
+          if (window.WorkspaceHost?.open) return WorkspaceHost.open('create', payload);
+          closeCapabilityPanel();
+          openComposePanel(payload);
+        },
+      });
   }
 
   function canCreate(kind) {
@@ -537,7 +561,7 @@
         viewRevision++; tab = 'market'; query = ''; render();
       },
       createWithAgent: async function (existingDraft, pluginId) {
-        if (existingDraft?.template === "app" && (pluginId || existingDraft.sharedMedia && existingDraft.sourcePluginId)) {
+        if (existingDraft?.template === "app" && (pluginId || existingDraft.sourcePluginId)) {
           try { await window.PluginBuilderEntry.editApp(pluginId || existingDraft.sourcePluginId, existingDraft); closeModal(); }
           catch (error) { say(errorText(error, "没有打开即用改进会话")); }
           return;
@@ -623,8 +647,6 @@
             newSession: true,
             pluginId: item.pluginId,
             pluginTrial: true,
-            prefill: '请使用「' + String(item.name || '这个插件') +
-              '」完成下面的工作：\n\n',
           };
           if (window.WorkspaceHost && typeof WorkspaceHost.open === 'function') {
             WorkspaceHost.open('create', payload);
@@ -846,13 +868,13 @@
       mcp, data, companyMcp, query, matches, h, ICON, sectionTitle, empty,
       isCurrent, clearSearch,
       refresh: () => isCurrent() && loadCurrent('connections'),
-      onTagsSaved: (kind, id, tags) => {
+      onTagsSaved: (kind, id, tags, localRevision) => {
         connectorEditRevision++;
-        connectorController().applyTags(kind, id, tags);
+        connectorController().applyTags(kind, id, tags, localRevision);
       },
-      onNameSaved: (id, name) => {
+      onNameSaved: (id, name, localRevision) => {
         connectorEditRevision++;
-        connectorController().applyName(id, name);
+        connectorController().applyName(id, name, localRevision);
       },
       openMcpEditor, createConnection, capabilityEditors, editorContext, openModal, closeModal,
       getMcp: () => mcp, toggle: (kind, id) => { connectorEditRevision++; connectorController().toggle(kind, id); },
@@ -885,10 +907,12 @@
     return connectorSync;
   }
   window.addEventListener('soduwork-device-auth', () => {
-    if (awaitingConnectorAccount && panel()?.classList.contains('show')) void loadCurrent('connections');
+    if (awaitingAccount.size && panel()?.classList.contains('show')) {
+      for (const section of [...awaitingAccount]) void loadCurrent(section);
+    }
   });
   window.addEventListener('soduwork-data-scope-changed', () => {
-    awaitingConnectorAccount = false;
+    awaitingAccount.clear();
     loadRevision++; viewRevision++; connectorScope++;
     catalogReady = false; loadErrors.clear();
     loadFlight = null; data = null; mcp = null; runtimeSkills = new Map(); runtimeRevision++; query = '';
@@ -939,6 +963,8 @@
   function openModal(title, sub, body, foot) {
     viewRevision++;
     const layer = ensureModal();
+    layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
+    layer._cancelPluginReview?.();
     layer.classList.remove('cap-hub-drawer');
     layer._publicationClose = null;
     if (layer.pluginPresentationCleanup) layer.pluginPresentationCleanup.abort();
@@ -970,7 +996,9 @@
     viewRevision++;
     if (layer) {
       const publicationClose = layer._publicationClose;
+      layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
       layer._publicationClose = null;
+      layer._cancelPluginReview?.();
       layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
       layer.hidden = true;
       layer._skillView?.cancel?.();
@@ -1083,6 +1111,27 @@
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {
+    openDshExtensions,
+    reviewSkillDraft: (review, choose, cancel) => capabilityEditors().reviewSkillDraft(review, choose, cancel),
+    reviewPluginDraft(review, choose, cancel) {
+      // Use the local import UI only. The conversation owns revalidation and the write.
+      const layer = window.SoduWorkCapabilityPlugins.openLocalReview(review.preview, pluginContext(), review);
+      const only = layer.querySelector('#capLocalOnly'), launch = layer.querySelector('#capLocalInstall');
+      function release() {
+        layer._cancelPluginReview = null;
+        only.onclick = launch.onclick = null;
+      }
+      function dismiss() { release(); cancel(); }
+      layer._cancelPluginReview = dismiss;
+      only.onclick = () => choose(false);
+      launch.onclick = () => choose(true);
+      return () => {
+        if (layer._cancelPluginReview !== dismiss) return;
+        release();
+        closeModal();
+      };
+    },
+    tryPlugin: item => pluginContext().tryPlugin(item),
     openPlatform: (key, item, onConnected) => SoduWorkConnectorDirectory.openPlatform(key, connectorDirectoryContext(), item, onConnected),
     async openConnectorDirectory() {
       const scope = SoduWorkAPI.taskStorageKey();

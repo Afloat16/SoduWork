@@ -34,6 +34,32 @@ const guard = row => ({ expectedRevision: row.replicaRevision, expectedTransferI
   expectedCatalogRevision: row.revision });
 const archive = (messages, complete = true) => ({ snapshot: { messages, tools: [] }, coverage: { complete } });
 
+test('a text-only hint is valid only for the exact snapshot and transcript it describes', t => {
+  const { store, update } = fixture(t);
+  const [row] = store.register([{ id: 'archive', cwd: '/missing' }]);
+  const messages = [user('Read the attachment'), reply('Reviewed')];
+  const save = body => assert.equal(store.saveDeviceHistory(row.id, body, guard(row)).ok, true);
+  const page = () => store.localHistoryWindow(row.id);
+  save(archive(messages));
+  assert.equal(page().hasDetails, false);
+  // A pre-upgrade archive has no marker. Reading must not silently drop its records.
+  update('DELETE FROM local_history_plain WHERE replica=?', row.id);
+  assert.equal(page().hasDetails, true);
+  for (const body of [
+    archive([{ ...messages[0], attachments: [{ name: 'private.txt' }] }, messages[1]]),
+    { snapshot: { messages, tools: [{ name: 'private-tool', after: 1 }] }, coverage: { complete: true } },
+    { ...archive(messages), localArtifactHistory: { root: '/private-path' } },
+  ]) {
+    save(body);
+    assert.equal(page().hasDetails, true);
+    assert.doesNotMatch(JSON.stringify(page().items), /private/);
+  }
+  save(archive(messages));
+  assert.equal(page().hasDetails, false);
+  store.saveConversationTranscript(row.id, [...messages, user('Follow up')], guard(row));
+  assert.equal(page().hasDetails, true);
+});
+
 test('local keyset pages include private, task and card rows, exclude copies and preserve alias lifecycle', t => {
   const { store } = fixture(t);
   const protectedRows = [
@@ -149,6 +175,171 @@ test('snapshot-only and reclassified conversations show public prose without too
     assert.equal(latest.partial, true);
     assert.notEqual(latest.pageRevision, page.pageRevision);
   }
+});
+
+test('a late timing receipt invalidates only the display page and never enters recovery text', t => {
+  const { store, query } = fixture(t);
+  const [row] = store.register([{ id: 'receipt' }]);
+  const messages = [{ ...user('Question'), sentAt: '2026-01-01T12:00:00Z', completedAt: 99 },
+    { ...reply('Answer'), sentAt: 22, completedAt: 'private', stopReason: 'private', usage: { token: 'private' } }];
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  const first = store.localHistoryWindow(row.id);
+  assert.equal(first.source, 'transcript');
+  assert.equal(first.items[0].sentAt, Date.parse(messages[0].sentAt));
+  assert.equal(first.items[1].completedAt, undefined);
+  const digest = store.conversationTranscriptDigest(row.id);
+  messages[1].completedAt = first.items[0].sentAt + 23000;
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  const updated = store.localHistoryWindow(row.id, { ifRevision: first.pageRevision });
+  assert.notEqual(updated.pageRevision, first.pageRevision);
+  assert.equal(updated.items[1].completedAt, messages[1].completedAt);
+  assert.equal(updated.items[0].completedAt, undefined);
+  assert.equal(updated.items[1].sentAt, undefined);
+  assert.equal(store.conversationTranscriptDigest(row.id), digest);
+  assert.deepEqual(store.conversationTranscript(row.id), [user('Question'), reply('Answer')]);
+  assert.doesNotMatch(JSON.stringify(query('SELECT * FROM conversation_transcript')), /private/);
+});
+
+test('a verified native tail can finish the display without changing independent recovery text', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'late-native' }]);
+  const messages = [{ ...user('Draw'), sentAt: 1000 }, { ...reply('Checking'), completedAt: 2000 }];
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  const before = store.localHistoryWindow(row.id), digest = store.conversationTranscriptDigest(row.id);
+  const body = archive([...messages, { role: 'assistant', stopReason: 'toolUse',
+    blocks: [{ kind: 'toolcall', toolCall: { id: 'draw', args: 'private' } }] }]);
+  body.snapshot.tools = [{ after: 2, id: 'draw', state: 'unknown' }];
+  body.snapshot.turnMetrics = [{ fromMessage: 0, toMessage: 2, outcome: 'interrupted', elapsedMs: 1400 }];
+  store.saveDeviceHistory(row.id, body, guard(row));
+  const after = store.localHistoryWindow(row.id, { ifRevision: before.pageRevision });
+  assert.equal(after.source, 'transcript');
+  assert.equal(after.items.at(-1).stopReason, 'toolUse');
+  assert.deepEqual(after.turnMetrics, [{ fromMessage: 0, toMessage: 1, outcome: 'interrupted', elapsedMs: 1400 }]);
+  assert.doesNotMatch(JSON.stringify(after), /private/);
+  store.saveConversationTranscript(row.id, [user('Draw'), reply('Checking')], guard(row));
+  const replayed = store.localHistoryWindow(row.id);
+  assert.deepEqual(replayed.items, after.items);
+  assert.deepEqual(replayed.turnMetrics, after.turnMetrics);
+  assert.equal(replayed.pageRevision, after.pageRevision);
+  assert.equal(store.conversationTranscriptDigest(row.id), digest);
+  assert.deepEqual(store.conversationTranscript(row.id), [user('Draw'), reply('Checking')]);
+  store.saveConversationTranscript(row.id, [messages[0], { ...messages[1], completedAt: 3000 }], guard(row));
+  const newer = store.localHistoryWindow(row.id);
+  assert.equal(newer.items[1].completedAt, 3000);
+  assert.equal(newer.items[1].stopReason, undefined);
+  assert.equal(newer.turnMetrics, undefined);
+});
+
+test('late native receipts cannot replace another turn or override a newer terminal state', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'stale-native' }]);
+  const prompt = { ...user('Retry'), sentAt: 5000 };
+  const answer = { ...reply('Checking'), completedAt: 7000 };
+  store.saveConversationTranscript(row.id, [prompt, answer], guard(row));
+  for (const [request, result, complete] of [
+    [user('Other'), answer, true], [{ ...prompt, sentAt: 1000 }, answer, true],
+    [prompt, { ...answer, completedAt: 6000 }, true], [prompt, answer, false],
+  ]) {
+    store.saveDeviceHistory(row.id, archive([request, { ...result, stopReason: 'toolUse' }], complete), guard(row));
+    const page = store.localHistoryWindow(row.id);
+    assert.equal(page.items[0].sentAt, 5000);
+    assert.equal(page.items[1].completedAt, 7000);
+    assert.equal(page.items[1].stopReason, undefined);
+  }
+  store.saveConversationTranscript(row.id, [prompt, { ...answer, stopReason: 'cancelled' }], guard(row));
+  store.saveDeviceHistory(row.id, archive([prompt, { ...answer, stopReason: 'toolUse' }]), guard(row));
+  assert.equal(store.localHistoryWindow(row.id).items[1].stopReason, 'cancelled');
+});
+
+test('late native timing fills both missing timestamps on the same text', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'native-time' }]);
+  store.saveConversationTranscript(row.id, [user('Draw'), reply('Done')], guard(row));
+  store.saveDeviceHistory(row.id, archive([{ ...user('Draw'), sentAt: 1000 },
+    { ...reply('Done'), completedAt: 9000 }]), guard(row));
+  const page = store.localHistoryWindow(row.id, { limit: 1 });
+  assert.equal(page.turnStartedAt, 1000);
+  assert.equal(page.items[0].completedAt, 9000);
+});
+
+test('a late submission time refreshes the last turn without rewriting the verified dialogue', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'prompt-time' }]);
+  const messages = [user('Draw'), { ...reply('Done'), completedAt: 9000 }];
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  const first = store.localHistoryWindow(row.id);
+  const digest = store.conversationTranscriptDigest(row.id);
+  messages[0].sentAt = 1000;
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  const page = store.localHistoryWindow(row.id, { ifRevision: first.pageRevision });
+  assert.equal(page.items[0].sentAt, 1000);
+  assert.equal(page.items[1].completedAt, 9000);
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  assert.equal(store.localHistoryWindow(row.id, { ifRevision: page.pageRevision }).unchanged, true);
+  messages[0].sentAt = 500;
+  store.saveConversationTranscript(row.id, messages, guard(row));
+  assert.equal(store.localHistoryWindow(row.id).items[0].sentAt, 1000);
+  assert.equal(store.conversationTranscriptDigest(row.id), digest);
+});
+
+test('projection preserves tool boundaries and remaps receipts across hidden messages', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'compact' }]);
+  const tool = { kind: 'toolcall', toolCall: { id: 'tool', args: 'private' } };
+  const body = archive([
+    user('draw'), reply('I will check'), { role: 'assistant', blocks: [tool] },
+    user('retry'), { role: 'assistant', blocks: [{ kind: 'thinking', text: 'private' }] },
+    { role: 'assistant', blocks: [tool, { kind: 'text', text: 'Ready' }] },
+    user('try again'), reply('Working'),
+  ]);
+  body.snapshot.tools = [{ after: 5, id: 'tool', state: 'done' }, { after: 7, id: 'other', state: 'done' }];
+  body.snapshot.turnMetrics = [
+    { fromMessage: 0, toMessage: 2, elapsedMs: 1000, outcome: 'interrupted' },
+    { fromMessage: 3, toMessage: 5, elapsedMs: 4000, diagnostic: 'private' },
+    { fromMessage: 6, toMessage: 8, elapsedMs: 5000 },
+  ];
+  store.saveDeviceHistory(row.id, body, guard(row));
+  const page = store.localHistoryWindow(row.id);
+  assert.deepEqual(page.items.map(item => item.stopReason), [undefined, 'toolUse', undefined, undefined, undefined, 'toolUse']);
+  assert.deepEqual(page.turnMetrics, [
+    { fromMessage: 0, toMessage: 1, elapsedMs: 1000, outcome: 'interrupted' },
+    { fromMessage: 2, toMessage: 3, elapsedMs: 4000 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(page), /private/);
+});
+
+test('a hidden draft or reasoning tail blocks final presentation without marking recovery text as a draft', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'draft' }]);
+  const messages = [{ ...user('draw'), sentAt: 1000 }, { ...reply('Checking'), completedAt: 3000 }];
+  for (const tail of [
+    { done: false, blocks: [] },
+    { done: true, blocks: [{ kind: 'thinking', text: 'private' }] },
+    { done: true, blocks: [{ kind: 'text', text: '', done: false }], stopReason: 'length' },
+    { done: true, blocks: [], usage: { output: 5 } },
+  ]) {
+    store.saveConversationTranscript(row.id, [...messages, { role: 'assistant', ...tail }], guard(row));
+    const page = store.localHistoryWindow(row.id);
+    assert.equal(page.items.at(-1).done, Boolean(tail.usage || tail.stopReason));
+    assert.equal(page.items.at(-1).stopReason, tail.stopReason);
+    assert.deepEqual(store.conversationTranscript(row.id, { includeDraftState: true }), [user('draw'), reply('Checking')]);
+  }
+});
+
+test('snapshot text index preserves safe message timestamps after a device-history reopen', t => {
+  const { store } = fixture(t);
+  const [row] = store.register([{ id: 'timed' }]);
+  const saved = [
+    { role: 'user', text: 'question', sentAt: 1000 },
+    { role: 'assistant', text: 'answer', completedAt: 5000 },
+  ];
+  store.saveDeviceHistory(row.id, archive(saved), guard(row));
+  const page = store.localHistoryWindow(row.id);
+  assert.equal(page.items[0].sentAt, 1000);
+  assert.equal(page.items[1].completedAt, 5000);
+  assert.equal(page.items[0].completedAt, undefined);
+  assert.equal(page.items[1].sentAt, undefined);
+  assert.equal(store.localHistoryWindow(row.id, { before: 2, limit: 1 }).items[0].completedAt, 5000);
 });
 
 test('legacy snapshots and missing display pages use only the selected verified snapshot without repairing on read', t => {

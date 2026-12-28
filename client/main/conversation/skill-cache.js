@@ -105,7 +105,7 @@ function _localMap(dirs, wanted) {
   }
   return out;
 }
-function _entries(data) {
+function _entries(data, { verify = false } = {}) {
   if (!Buffer.isBuffer(data) || !data.length || data.length > MAX_BYTES) {
     throw new Error('Skill 包为空或超过 30MB');
   }
@@ -118,6 +118,9 @@ function _entries(data) {
   const count = data.readUInt16LE(eocd + 10);
   const offset = data.readUInt32LE(eocd + 16);
   if (!count || count > MAX_FILES || offset >= eocd) throw new Error('Skill 包目录无效');
+  if (verify && (count > 300 || data.readUInt32LE(eocd + 4) !== 0 || data.readUInt16LE(eocd + 8) !== count ||
+      data.readUInt32LE(eocd + 12) + offset !== eocd ||
+      data.readUInt16LE(eocd + 20) + eocd + 22 !== data.length)) throw Error('技能包文件过多或目录损坏');
   const out = [];
   const portablePaths = new Set();
   let cursor = offset;
@@ -157,17 +160,28 @@ function _entries(data) {
     const localExtra = data.readUInt16LE(local + 28);
     const start = local + 30 + localName + localExtra;
     if (start + packed > data.length) throw new Error('Skill 包内容越界');
+    // User-selected archives have no separately authenticated bundle digest.
+    // Bind each extracted member to the same local header and CRC as its directory entry.
+    if (verify && (start + packed > offset || size > MAX_BYTES - unpacked || data.readUInt16LE(cursor + 34) !== 0 ||
+        !Buffer.from(name).equals(data.subarray(cursor + 46, cursor + 46 + nameLength)) ||
+        !Buffer.from(name).equals(data.subarray(local + 30, local + 30 + localName)) ||
+        data.readUInt16LE(local + 6) !== flags || data.readUInt16LE(local + 8) !== method ||
+        (!(flags & 8) && !data.subarray(local + 14, local + 26).equals(data.subarray(cursor + 16, cursor + 28))) ||
+        ((mode & 0xf000) && (mode & 0xf000) !== (name.endsWith('/') ? 0x4000 : 0x8000)) ||
+        (name.endsWith('/') && size))) throw Error('技能包文件头或目录无效');
     let body = Buffer.alloc(0);
     if (!name.endsWith('/')) {
       const source = data.subarray(start, start + packed);
-      body = method === 8 ? zlib.inflateRawSync(source, { maxOutputLength: MAX_BYTES }) : Buffer.from(source);
+      body = method === 8 ? zlib.inflateRawSync(source, { maxOutputLength: verify ? Math.max(1, size) : MAX_BYTES }) : Buffer.from(source);
       if (body.length !== size) throw new Error('Skill 包文件长度校验失败');
+      if (verify && zlib.crc32(body) !== data.readUInt32LE(cursor + 16)) throw Error('技能包文件校验失败');
       unpacked += body.length;
       if (unpacked > MAX_BYTES) throw new Error('Skill 包解压后超过 30MB');
     }
     out.push({ name, body, mode: mode & 0o777 });
     cursor = end;
   }
+  if (verify && cursor !== eocd) throw Error('技能包中央目录损坏');
   return out;
 }
 

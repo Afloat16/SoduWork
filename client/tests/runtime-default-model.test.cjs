@@ -147,6 +147,34 @@ test('a fresh segment requires the current account selection even when it carrie
   assert.ok(calls.every(call => call.name === 'selected-now' && call.allowHistorical === false));
 });
 
+test('historical Pi and Runner lookups reject partial or substituted rows without trying the default', async t => {
+  const calls = [];
+  let reply;
+  t.mock.method(require('../main/local-model-privacy.cjs'), 'prepare', async () => {});
+  const pi = require('../main/pi-session/session-open').create({
+    loadSdk: async () => ({ ok: true, sdk: {} }), _openTiming() {},
+    goalContract: { normalize: () => ({ intent: 'chat' }) },
+    modelConfig: { prepare: async (_app, _identity, name, options) => { calls.push({ name, ...options }); return reply; } },
+  });
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: runtimeCatalog.runtime('qwen'),
+    runnerRuntime: { rpc: async () => { throw Error('Unexpected execution'); } },
+    modelConfig: { fetchModel: async (_identity, name, _timeout, _fetch, _reload, _agent, options) => {
+      calls.push({ name, ...options }); return reply;
+    } } });
+  const invalid = [null, {}, { id: 'different-default' }, { id: 'original', quotaProvider: 'other' },
+    { id: 'original', historical: true, key: 'history-only' }];
+  for (const model of invalid) {
+    reply = { ok: true, model };
+    const selected = { ref: 'archived', cwd: os.tmpdir(), modelName: 'original', resumedConversation: true,
+      ...(model?.id === 'original' ? { modelProviderId: 'bound' } : {}) };
+    assert.equal((await pi.open({ app: {}, identity, ...selected })).code, 'LOCAL_HISTORY_MODEL_UNAVAILABLE');
+    await assert.rejects(adapter.createSession({ runtimeId: 'archived', identity, native: { runner: { openOptions: selected } } }),
+      error => error.code === 'RUNNER_MODEL_UNAVAILABLE');
+  }
+  assert.equal(calls.length, invalid.length * 2);
+  assert.ok(calls.every(call => call.name === 'original' && call.allowHistorical && !call.ignoreAgentPreference));
+});
+
 test('every Runner gateway adapter resolves its own default at open and after model changes; account runtimes bypass it', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-default-'));
   try {

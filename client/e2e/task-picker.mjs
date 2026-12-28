@@ -1,20 +1,44 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn} from 'node:child_process';
-import {CdpPage,listPages,delay} from './lib/cdp.mjs';
+import {CdpPage,waitForPage,delay} from './lib/cdp.mjs';
+const browser=process.env.CHROME_PATH || ({
+ darwin:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+ win32:'C:/Program Files/Google/Chrome/Application/chrome.exe',
+})[process.platform] || 'google-chrome';
 const out=path.resolve(process.argv[2]||'task-picker-evidence');fs.mkdirSync(out,{recursive:true});
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-task-picker-'));
 let chrome,page;const checks=[];
 const check=(name,ok)=>{checks.push({name,ok:Boolean(ok)});if(!ok)throw Error(name)};
-async function click(selector){const point=await page.run(s=>{const n=document.querySelector(s);if(!n||n.disabled||n.hidden)throw Error('unavailable '+s);n.scrollIntoView({block:'nearest'});const r=n.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}},selector);for(const type of ['mouseMoved','mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...point,button:type==='mouseMoved'?'none':'left',clickCount:type==='mouseMoved'?0:1})}
-async function open(){await click('#add');await page.waitFor(()=>document.querySelector('.ncollab-picker')&&!ctx._collabPicker.loading)}
+async function click(selector){
+ const point=await page.run(s=>{
+  const n=document.querySelector(s);
+  if(!n||n.disabled||n.hidden)throw Error('unavailable '+s);
+  n.scrollIntoView({block:'nearest',behavior:'instant'});
+  const r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  if(!n.contains(document.elementFromPoint(x,y)))throw Error('obscured '+s);
+  return{x,y};
+ },selector);
+ for(const type of ['mouseMoved','mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...point,button:type==='mouseMoved'?'none':'left',clickCount:type==='mouseMoved'?0:1});
+ // The collaboration panel defers repaint until the click after pointerup.
+ await page.run(()=>new Promise(resolve=>setTimeout(resolve,0)));
+}
+async function open(){
+ await click('#add');
+ await page.waitFor(()=>!ctx._collabPicker.loading&&document.querySelector('.ncollab-picker')?.getAnimations().length===0);
+}
 async function type(text){await click('[data-collab-search]');await page.call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2,commands:['selectAll']});await page.call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',modifiers:2});await page.call('Input.insertText',{text})}
 async function shot(name){await delay(180);const r=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(r.data,'base64'))}
 try{
- chrome=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=1200,920','about:blank'],{windowsHide:true,stdio:'ignore'});
+ chrome=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=1200,920','about:blank'],{windowsHide:true,stdio:'ignore'});
  let port;for(let i=0;i<100;i++){try{port=Number(fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]);if(port)break}catch{}await delay(100)}
- page=await CdpPage.connect((await listPages(port))[0]);await page.call('Page.navigate',{url:new URL('../tests/task-picker.html',import.meta.url).href});await page.waitFor(()=>window.ready);
+ if(!port)throw Error('The isolated browser did not start');
+ page=await CdpPage.connect(await waitForPage(port,target=>target.url==='about:blank'));await page.call('Page.navigate',{url:new URL('../tests/task-picker.html',import.meta.url).href});await page.waitFor(()=>window.ready);
  const before=await page.run(()=>{const r=document.querySelector('#nchatInput').getBoundingClientRect();return{x:r.x,width:r.width}});
  await open();
  check('仅显示待办，排除执行中、完成、已排队',await page.run(()=>document.querySelectorAll('.ncollab-picker-row').length===5&&!document.querySelector('[data-collab-task-select="running"]')));
+ check('没有项目上下文时无需下拉筛选',await page.run(()=>!document.querySelector('[data-collab-project-scope]')));
+ await click('#add');
+ check('再次点击添加按钮关闭选择器',await page.run(()=>!document.querySelector('.ncollab-picker')&&!ctx._collabPicker.open));
+ await open();
  check('打开时搜索自动获得焦点，未选择不能提交',await page.run(()=>document.activeElement.matches('[data-collab-search]')&&document.querySelector('[data-collab-picker-submit]').disabled));
  check('非模态选择面板不改变对话宽度',await page.run(b=>{const r=document.querySelector('#nchatInput').getBoundingClientRect();return r.x===b.x&&r.width===b.width&&document.querySelector('.ncollab-picker').getAttribute('aria-modal')==='false'},before));
  await click('[data-collab-task-select="design"]');check('选择只预览确认，不直接派活',await page.run(()=>sent.length===0&&!document.querySelector('[data-collab-picker-submit]').disabled&&document.querySelector('[data-collab-task-select="design"]').getAttribute('aria-checked')==='true'));
@@ -27,9 +51,10 @@ try{
    const token=(name,property='color')=>{probe.style[property]='var('+name+')';return getComputedStyle(probe)[property]};
    const result={
     accent:style('.ncollab-picker-mark').color===token('--accent'),
-    button:style('.ncollab-picker-submit').backgroundColor===token('--accent'),
+    button:style('.ncollab-picker-submit').color===token('--accent'),
     checked:style('[aria-checked="true"] .ncollab-picker-radio').backgroundColor===token('--accent'),
-    soft:style('[aria-checked="true"]').backgroundColor===token('--accent-soft','backgroundColor'),
+    clear:style('[aria-checked="true"]').backgroundColor===getComputedStyle(probe).backgroundColor,
+    soft:style('.ncollab-picker-mark').backgroundColor===token('--accent-soft','backgroundColor'),
     paper:style('.ncollab-picker').backgroundColor===token('--bg-0'),
     ink:style('.ncollab-picker-head h2').color===token('--ink'),
     muted:style('.ncollab-picker-copy small').color===token('--ink-3'),
@@ -49,13 +74,13 @@ try{
  await click('[data-collab-task-select="design"]');
  const hover=await page.run(()=>{const r=document.querySelector('[data-collab-picker-submit]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}});
  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...hover,button:'none'});await delay(160);
- check('主按钮悬停色随主题变化',await page.run(()=>{const n=document.createElement('i');n.style.color='var(--accent-hover)';document.body.appendChild(n);const expected=getComputedStyle(n).color;n.remove();return getComputedStyle(document.querySelector('[data-collab-picker-submit]')).backgroundColor===expected}));
- const compact=[18,14,14,13];
+ check('主按钮悬停色随主题变化',await page.run(()=>{const n=document.createElement('i');n.style.color='var(--accent-soft)';document.body.appendChild(n);const expected=getComputedStyle(n).color;n.remove();return getComputedStyle(document.querySelector('[data-collab-picker-submit]')).backgroundColor===expected}));
+ const compact=[16,14,14,13];
  await page.run(()=>{window.retainedRow=document.querySelector('[aria-checked="true"]')});
  for(const [name,scale] of [['small',.88],['large',1.15]]){
   await page.run(scale=>document.documentElement.style.setProperty('--font-scale',scale),scale);
   const sizes=await page.run(()=>['.ncollab-picker-head h2','.ncollab-picker-copy b','[data-collab-search]','[data-collab-picker-submit]'].map(s=>parseFloat(getComputedStyle(document.querySelector(s)).fontSize)));
-  check(name+' picker 保持紧凑字号且不随全局缩放放大 '+JSON.stringify({compact,sizes}),sizes.every((n,i)=>Math.abs(n-compact[i])<.03));
+  check(name+' picker 按主题字号缩放，最小为12px '+JSON.stringify({compact,sizes}),sizes.every((n,i)=>Math.abs(n-Math.max(12,compact[i]*scale))<.03));
   check(name+' 字号没有低于12px的文字或横向溢出',await page.run(()=>{const p=document.querySelector('.ncollab-picker');return p.scrollWidth<=p.clientWidth&&[...p.querySelectorAll('*')].filter(n=>n.textContent.trim()&&n.getClientRects().length).every(n=>parseFloat(getComputedStyle(n).fontSize)>=12)}));
   await shot('font-'+name);
  }
@@ -68,10 +93,10 @@ try{
  check('切换主题和字号不重建选择、不丢失任务',await page.run(()=>retainedRow===document.querySelector('[aria-checked="true"]')&&document.querySelector('[aria-checked="true"]').getAttribute('data-collab-task-select')==='design'&&sent.length===0));
 
  check('全部可见文字至少12px',await page.run(()=>Array.from(document.querySelectorAll('.ncollab-picker *')).filter(n=>n.textContent.trim()&&n.getClientRects().length).every(n=>parseFloat(getComputedStyle(n).fontSize)>=12)));
- const pickerRect=await page.run(()=>document.querySelector('.ncollab-picker').getBoundingClientRect().top);
+ const pickerBottom=await page.run(()=>document.querySelector('.ncollab-picker').getBoundingClientRect().bottom);
  await type('经营');check('搜索按任务名称筛选，隐藏选择不再可提交',await page.run(()=>document.querySelectorAll('.ncollab-picker-row:not([hidden])').length===1&&document.querySelector('[data-collab-picker-submit]').disabled));
  await type('示例社区');check('支持工程名称搜索',await page.run(()=>document.querySelectorAll('.ncollab-picker-row:not([hidden])').length===2));
- check('搜索时面板与搜索框位置不跳动',await page.run(top=>document.querySelector('.ncollab-picker').getBoundingClientRect().top===top,pickerRect));
+ check('搜索时面板底部保持锚定且搜索框保持焦点',await page.run(bottom=>document.querySelector('.ncollab-picker').getBoundingClientRect().bottom===bottom&&document.activeElement.matches('[data-collab-search]'),pickerBottom));
  await type('完全不存在');check('搜索无结果提示',await page.run(()=>!document.querySelector('[data-collab-no-match]').hidden));await shot('search-empty');
  await page.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
  check('Escape关闭并将焦点归还添加任务',await page.run(()=>!document.querySelector('.ncollab-picker')&&document.activeElement.id==='add'));
@@ -93,7 +118,7 @@ try{
  check('第二项沿用同一会话和原任务发送入口',await page.run(()=>sent[1].options.taskId==='interview'&&ctx._collabTasks.get('interview').queueState==='queued'&&ctx._sessionId==='chat-a'));
  await page.run(()=>{resetFixture();offline=true});await open();check('断网显示重试，不伪装空列表',await page.run(()=>Boolean(document.querySelector('[data-collab-picker-retry]'))));await shot('offline');
  await page.run(()=>offline=false);await click('[data-collab-picker-retry]');await page.waitFor(()=>document.querySelectorAll('.ncollab-picker-row').length===5);check('重试恢复待办列表',true);
- await page.run(()=>{resetFixture();tasks=tasks.filter(t=>t.status!=='todo')});await open();check('无待办明确空态',await page.run(()=>document.querySelector('.ncollab-picker').textContent.includes('暂无可添加的待办')));check('无待办空态隐藏无用筛选',await page.run(()=>!document.querySelector('[data-collab-project-scope]')));await shot('no-pending');
+ await page.run(()=>{resetFixture();tasks=tasks.filter(t=>t.status!=='todo')});await open();check('无待办明确空态',await page.run(()=>document.querySelector('.ncollab-picker').textContent.includes('暂无需求')));await shot('no-pending');
  await page.run(()=>{resetFixture();tasks=Array.from({length:45},(_,i)=>({id:'many-'+i,title:'后续待办 '+i,status:'todo'}))});await open();await type('后续待办 44');
  check('超过20条的任务也能搜索到',await page.run(()=>document.querySelectorAll('.ncollab-picker-row:not([hidden])').length===1&&document.querySelector('.ncollab-picker-row:not([hidden])').textContent.includes('44')));
  await page.run(()=>resetFixture());await open();await click('[data-collab-task-select="design"]');await page.run(()=>failDetail=true);await click('[data-collab-picker-submit]');await page.waitFor(()=>document.querySelector('.ncollab-picker-error'));

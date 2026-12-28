@@ -834,7 +834,12 @@
     const trace = state.trace || {};
     const taskId = ((trace.task || {}).id) || ((trace.card || {}).taskId) || state.opts.taskId;
     if (action === 'task') return openTask(taskId);
-    if (action === 'live') return typeof openAIDeskEntry === 'function' ? openAIDeskEntry(taskId) : openTask(taskId);
+    if (action === 'live') {
+      if (typeof openTaskConversation === 'function') {
+        return openTaskConversation(taskId, '', {source: 'task-live', navigation: true});
+      }
+      return openTask(taskId);
+    }
     if (action === 'approval-inline-focus') {
       const block = root.querySelector('.tfd-inline-approval');
       const form = block && block.querySelector('.tfd-inline-approval-form');

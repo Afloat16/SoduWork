@@ -105,7 +105,6 @@ export default {
   "换一个筛选条件或清空搜索词。": "Change a filter or clear the search.",
   "Runner 执行机": "Runner devices",
   "已下发（在线，已送达）": "Sent and delivered to the online device",
-  "已保存（离线，上线后生效）": "Saved; takes effect when the device comes online",
   "设备当前离线，通知未送达，请设备上线后重试": "The device is offline; the notification was not delivered. Retry when it comes online.",
   "设备当前离线，指令未送达，请设备上线后重试": "The device is offline; the command was not delivered. Retry when it comes online.",
   "升级请求失败：": "Upgrade request failed:",

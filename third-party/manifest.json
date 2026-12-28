@@ -57,12 +57,12 @@
       "sha256": "8e75fc0e776c62ccadb8178ece8d3daa9ba7601fb0a49b2dfb0ea9a7a5c0aa07"
     },
     {
-      "id": "diff2html",
-      "name": "diff2html",
-      "license": "MIT",
-      "source": "https://github.com/rtfpessoa/diff2html/tree/41fdbdb9cb226a88b5eeafe5231121a7eea91983",
-      "path": "client/vendor/markdown/LICENSE.diff2html",
-      "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+      "id": "pierre-diffs",
+      "name": "@pierre/diffs",
+      "license": "Apache-2.0",
+      "source": "https://www.npmjs.com/package/@pierre/diffs/v/1.7.3",
+      "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+      "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
     },
     {
       "id": "marked",
@@ -197,10 +197,10 @@
   "piVersion": "1.10.0",
   "vendored": [
     {
-      "name": "diff2html",
-      "version": "3.4.56",
-      "path": "client/vendor/markdown/diff2html.min.js",
-      "sha256": "a2110a09cee157bd5466da77be02107ac81a0baa2bc1f3fe81aac8183314598e"
+      "name": "@pierre/diffs",
+      "version": "1.7.3",
+      "path": "client/vendor/markdown/pierre-diffs.min.js",
+      "sha256": "1c14415ab958de52552bdd6b449b257edce0c5d77105906940546c9a972e2c17"
     },
     {
       "name": "Matt Pocock engineering skill: code-review",

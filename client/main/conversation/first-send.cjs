@@ -15,7 +15,7 @@ const interrupted = '客户端在发送前已关闭，可恢复这条消息。';
 const uncertain = '暂时无法确认执行底座是否收到消息，请先查看原会话。';
 const attemptOf = row => row.attemptId || row.intentId;
 const isProvenRefusal = value => value?.notSent === true || (value?.retrySafe === true &&
-  ['plugin-validation', 'plugin-grant', 'skill-selection'].includes(value.failureKind));
+  ['plugin-validation', 'plugin-grant', 'skill-selection', 'image-input'].includes(value.failureKind));
 
 // Only the ordinary new-chat entry uses this journal. The runtime still owns
 // permission prompts, model resolution, plugin preparation and turn admission.
@@ -220,6 +220,8 @@ function create({ root, actor, assertCurrent, open, send, received, notify, inte
       throw Error('首条消息内容或附件无效');
     if (creation.containsTemplate(text, turn, options) || items.length && await attachments.hasCredentialFile(items))
       return { ok: false, notSent: true, reason: creation.templateWarning };
+    const refused = creation.rejectPrivateInput(text, turn, options);
+    if (refused) return refused;
     const ids = (turn.plugins || []).map(item => String(item.pluginId || item).trim());
     let checkedItems = items;
     // The first-send journal persists a retryable draft before opening a
@@ -232,7 +234,12 @@ function create({ root, actor, assertCurrent, open, send, received, notify, inte
       catch (error) { return { ok: false, notSent: true, reason: error.message }; }
       await assertCurrent(context);
     }
-    const savedTurn = { ...select(turn, ['skills', 'sentAt', 'projectId', 'inputPreparation']),
+    // Only retain the public text and fallback flag consumed by the IPC sender.
+    const preparation = turn.inputPreparation;
+    const savedTurn = { ...select(turn, ['skills', 'sentAt', 'projectId']),
+      ...(typeof preparation?.userText === 'string' ? { inputPreparation: {
+        userText: preparation.userText, ...(typeof preparation.fallback === 'boolean' ? { fallback: preparation.fallback } : {}),
+      } } : {}),
       ...(turn.clearPluginSelection === true ? { clearPluginSelection: true } : {}),
       plugins: ids.map(pluginId => ({ pluginId })) };
     const sidebarProjectId = String(raw.sidebarProjectId || '').trim().slice(0, 256);

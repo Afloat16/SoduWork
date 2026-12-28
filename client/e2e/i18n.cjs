@@ -64,13 +64,12 @@ async function run() {
   assert.equal(await js('document.querySelector("#entry").value'), '未提交的草稿');
   assert.equal(await js('document.activeElement.id'), 'entry');
   report.cases.push('repeated toggles preserve input, focus and click handlers');
-  await js(`document.body.innerHTML='<div id="mcNew" style="display:none"></div>';window.tasks=[{id:'ui-word',title:'保存（有会话）abcdefghijklmnopqrstuvwxyz0123456789'}];window.esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));void 0;`);
-  await js(read('components/panels/console-multi.js') + '\nvoid 0;');
-  await js(`_MC.meta={known:{taskId:'ui-word',title:tasks[0].title}};_mcTick=()=>{};_mcToggleNew(true);SoduWorkI18n.setLocale('en-US')`); await tick();
-  assert.equal(await js('document.querySelector("#mcNewTask option").textContent'), '保存（有会话）abcdefghijklmnopqrstuvwxyz0123456 (has chat)');
-  await js('_mcCreate();SoduWorkI18n.setLocale("zh-CN")'); await tick();
-  assert.equal(await js('_MC.extra[0].title'), '保存（有会话）abcdefghijklmnopqrstuvwxyz0123456789');
-  report.cases.push('multi-console task names stay verbatim and retain their full source after selection');
+  const taskTitle = '保存 · 删除 · abcdefghijklmnopqrstuvwxyz0123456789';
+  await js(`SoduWorkI18n.setWindowTitle('控制台', ${JSON.stringify(taskTitle)});SoduWorkI18n.setLocale('en-US')`); await tick();
+  assert.equal(await js('document.title'), 'SoduWork · Console · ' + taskTitle);
+  await js(`SoduWorkI18n.setLocale('zh-CN')`); await tick();
+  assert.equal(await js('document.title'), 'SoduWork · 控制台 · ' + taskTitle);
+  report.cases.push('task console titles preserve the full issue name across language changes');
   // Render production settings markup and CSS in an isolated renderer.
   const desk = read('desk.html');
   const settings = desk.slice(desk.indexOf('<div class="panel" id="settingsPanel">'), desk.indexOf('<div class="skin-manager"'));
@@ -80,14 +79,17 @@ async function run() {
   await js(`const localeSelect=document.querySelector('#localeSelect');localeSelect.value='en-US';SoduWorkI18n.setLocale(localeSelect.value)`); await tick();
   report.missing.settings = await js(`SoduWorkI18n.getMissing().filter(s=>s!=='简体中文')`);
   assert.deepEqual(report.missing.settings, [], 'settings contain untranslated UI');
+  assert.equal(await js('document.querySelector("#firstRunEdit").textContent'), 'Edit preferences');
   await js(`(()=>{const select=document.querySelector('#localeSelect');select.value='ja-JP';SoduWorkI18n.setLocale(select.value);})()`); await tick();
   assert.equal(await js('SoduWorkI18n.getLocale()'), 'ja-JP');
   assert.equal(await js('document.querySelector("#localeSelect").value'), 'ja-JP');
   assert.equal(await js('document.querySelector("#settingsLanguageLabel").textContent'), '表示言語');
+  assert.equal(await js('document.querySelector("#firstRunEdit").textContent'), '設定を編集');
   await js(`(()=>{const select=document.querySelector('#localeSelect');select.value='ko-KR';SoduWorkI18n.setLocale(select.value);})()`); await tick();
   assert.equal(await js('SoduWorkI18n.getLocale()'), 'ko-KR');
   assert.equal(await js('document.querySelector("#localeSelect").value'), 'ko-KR');
   assert.equal(await js('document.querySelector("#settingsLanguageLabel").textContent'), '인터페이스 언어');
+  assert.equal(await js('document.querySelector("#firstRunEdit").textContent'), '설정 편집');
   await js('SoduWorkI18n.setLocale("en-US")'); await tick();
   report.cases.push('Japanese and Korean settings selections persist in the native locale select and translate the settings label');
   await shot('settings-en');

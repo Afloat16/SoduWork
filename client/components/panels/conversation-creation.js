@@ -13,6 +13,7 @@
   const owner = () => global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
   const field = ctx => global.document.getElementById(ctx.creationStarter ? 'cpInput' : 'nchatInput');
   const activeKind = ctx => Object.keys(pluginIds).find(key => ctx._snap?.activePlugins?.includes(pluginIds[key]));
+  const packageCreator = kind => kind === 'plugin' || kind === 'skill';
   const draftKey = ctx => views.get(ctx)?.key || 'new';
   function restricted(ctx) {
     const options = ctx._sessionOptions || {}, snap = ctx._snap || {};
@@ -160,7 +161,13 @@
         state = sessionState(ctx);
       }
       const inherited = activeKind(ctx);
-      if (!state && inherited) state = { kind: inherited, inherited: true };
+      if (!state && inherited) {
+        // A first send can finish after the user navigates away, before its
+        // native session ID was available to persist the consumed selection.
+        const user = packageCreator(inherited) && ctx._snap.messages?.findLast(row => row.role === 'user');
+        const submitted = user?.plugins?.some(item => (item?.pluginId || item) === pluginIds[inherited]);
+        state = submitted ? { exit: true, completed: true } : { kind: inherited, inherited: true };
+      }
       if (!state) return;
       views.set(ctx, state);
       paint(ctx, state);
@@ -168,7 +175,18 @@
     if (!state.inherited && state.savedId !== ctx._sessionId) sessionState(ctx, state);
   }
   function sent(ctx, state) {
-    if (!state?.exit || views.get(ctx) !== state) return;
+    if (!state || views.get(ctx) !== state) return;
+    if (packageCreator(state.kind)) {
+      // Package creators describe one turn. Keep the exit until the host
+      // confirms its active selection changed, without restoring old picks
+      // or stealing focus from a newer draft.
+      const cleared = { exit: true, completed: true };
+      views.set(ctx, cleared);
+      sessionState(ctx, cleared);
+      ctx._pluginMention?.setCreator?.(null);
+      return;
+    }
+    if (!state.exit) return;
     // A queue receipt is not a selection change. Keep clearing on subsequent
     // messages until the runtime snapshot confirms the transition.
     state.sent = true;

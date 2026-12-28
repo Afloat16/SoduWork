@@ -243,6 +243,14 @@ test('ordinary enabled automation receipts with empty provenance remain ordinary
   assert.doesNotMatch(html, /草稿|尚未启用|来源需求/);
 });
 
+test('passive automation receipts omit editor commands and incomplete schedule fields', () => {
+  const { context } = fixture();
+  const html = context.WorkAutomationCardState.savedHtml({title:'晨间提醒', id:'schedule', enabled:true},
+    null, null, String, {historyOnly:true});
+  assert.match(html, /waz-saved.*晨间提醒.*data-waz-open/);
+  assert.doesNotMatch(html, /undefined|data-waz-edit|data-waz-pause|可继续发送/);
+});
+
 test('automation option loading preserves managed and native model choices', async () => {
   const f = fixture();
   f.api.taskExecutionOptions = async () => ({

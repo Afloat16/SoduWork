@@ -4,14 +4,19 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import runner_hub, runner_registry
-
 
 DETAIL_KEY = "updateMaintenance"
 LEASE_SECONDS = 90
+RELEASE_DISABLED = "该客户端版本已停用，请重新检查更新"
+# Linux waits up to ten minutes for pkexec while the Runner still heartbeats.
+# Windows allows 10s for helper startup, 120s for exit and 20s for child cleanup.
+INSTALL_LEASE_SECONDS = {"linux": 10 * 60 + LEASE_SECONDS, "win32": 180}
 QUIESCE_SECONDS = 2
 ACTIVE_SESSION_STATES = {"queued", "dispatching", "running", "waiting_external"}
 MAX_VISIBLE_BLOCKERS = 12
@@ -27,6 +32,12 @@ def _now() -> datetime:
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def installation_lease(platform: str) -> str:
+    """Start a fresh deadline after verification and helper preparation."""
+    seconds = INSTALL_LEASE_SECONDS.get(platform, LEASE_SECONDS)
+    return _iso(_now() + timedelta(seconds=seconds))
 
 
 def _datetime(value: object) -> datetime | None:
@@ -159,6 +170,29 @@ async def _sweep_stale_sessions(
             ))
 
 
+async def preserve_manual_drain(session: AsyncSession, row: am.RunnerNode) -> None:
+    """An explicit operator pause supersedes a temporary update pause."""
+    # Admin mode changes already own the Runner lock. Recovery owns the
+    # attempt first, so never wait here for an attempt being recovered.
+    try:
+        attempts = await session.scalars(select(models.ClientUpdateAttempt).where(
+            models.ClientUpdateAttempt.client_id == row.client_id,
+            models.ClientUpdateAttempt.state.in_(("waiting", "installing")),
+        ).with_for_update(nowait=True))
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":  # PostgreSQL lock_not_available
+            raise
+        raise ValueError("升级状态正在变更，请稍后重试暂停接单") from exc
+    for attempt in attempts:
+        maintenance = (attempt.detail or {}).get(DETAIL_KEY)
+        if not isinstance(maintenance, dict) or not isinstance(maintenance.get("previousModes"), dict):
+            continue
+        previous = dict(maintenance["previousModes"])
+        if row.id in previous:
+            previous.pop(row.id)
+            attempt.detail = {**attempt.detail, DETAIL_KEY: {**maintenance, "previousModes": previous}}
+
+
 async def release(session: AsyncSession, attempt: models.ClientUpdateAttempt) -> None:
     """Release only modes owned by this update; explicit operator changes win."""
     detail = dict(attempt.detail or {})
@@ -166,12 +200,13 @@ async def release(session: AsyncSession, attempt: models.ClientUpdateAttempt) ->
     previous = maintenance.get("previousModes")
     previous = previous if isinstance(previous, dict) else {}
     for runner_id in maintenance.get("runnerIds") or []:
-        row = await session.get(am.RunnerNode, str(runner_id))
-        if row is None or row.dispatch_mode != "draining":
+        wanted = previous.get(str(runner_id))
+        if wanted not in ("accepting", "disabled"):
             continue
-        wanted = str(previous.get(str(runner_id)) or "accepting")
-        if wanted not in runner_registry.MODES:
-            wanted = "accepting"
+        row = await session.get(am.RunnerNode, str(runner_id), with_for_update=True)
+        if (row is None or row.client_id != attempt.client_id or row.management_state
+                or row.dispatch_mode != "draining"):
+            continue
         await runner_registry.set_mode(session, row.id, wanted)
     detail.pop(DETAIL_KEY, None)
     attempt.detail = detail
@@ -181,18 +216,29 @@ async def expire_for_client(session: AsyncSession, client_id: str) -> int:
     """Recover a drain lease after a client crash or abandoned update."""
     rows = list((await session.execute(select(models.ClientUpdateAttempt).where(
         models.ClientUpdateAttempt.client_id == client_id,
-        models.ClientUpdateAttempt.state == "waiting",
-    ))).scalars().all())
+        models.ClientUpdateAttempt.state.in_(("waiting", "installing")),
+    ).with_for_update())).scalars().all())
     now = _now()
     released = 0
     for attempt in rows:
         maintenance = (attempt.detail or {}).get(DETAIL_KEY)
+        # A legacy installation may never have acquired an update lease.
+        if attempt.state == "installing" and not isinstance(maintenance, dict):
+            continue
         lease_until = _datetime(maintenance.get("leaseUntil")) \
             if isinstance(maintenance, dict) else None
         if lease_until is not None and lease_until > now:
             continue
+        # Read committed release status after locking the attempt. Do not
+        # take a release lock here: withdrawal takes those locks in reverse.
+        enabled = await session.scalar(select(models.ClientRelease.enabled).where(
+            models.ClientRelease.id == attempt.release_id))
         await release(session, attempt)
-        attempt.state = "downloaded" if int(attempt.progress or 0) >= 100 else "available"
+        if not enabled:
+            attempt.state = "failed"
+            attempt.error = RELEASE_DISABLED
+        else:
+            attempt.state = "downloaded" if int(attempt.progress or 0) >= 100 else "available"
         released += 1
     return released
 
@@ -220,8 +266,11 @@ async def prepare(
     previous = maintenance.get("previousModes")
     previous = dict(previous) if isinstance(previous, dict) else {}
     for runner_id, row in runner_rows.items():
-        previous.setdefault(runner_id, str(row.dispatch_mode or "accepting"))
-        await runner_registry.set_mode(session, runner_id, "draining")
+        # Disabled and already-draining nodes need no intervention. Track
+        # only modes changed by this attempt so release cannot enable them.
+        if not row.management_state and row.dispatch_mode == "accepting":
+            previous[runner_id] = row.dispatch_mode
+            await runner_registry.set_mode(session, runner_id, "draining", update_drain=True)
 
     started_at = _datetime(maintenance.get("startedAt")) or now
     lease_until = now + timedelta(seconds=LEASE_SECONDS)

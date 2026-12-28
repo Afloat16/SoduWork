@@ -54,7 +54,7 @@ async function fixture(t, { accountAlias = true, protectedRow = false } = {}) {
     // Use the production authenticated mapper. A bare sourceSessionId is not
     // sufficient to make the account record an alias of the local archive.
     sync = require('../main/conversation/account-sync').create({ app,
-      identityOf: () => account === 'a' ? actor : identity('two'), store: { jobs: () => [] },
+      identityOf: () => account === 'a' ? actor : identity('two'),
       resolveNativeSource: (item, identity) => require('../main/conversation/account-native-source.cjs').resolve({
         app, identity, item, session: { archivedConversation: (_app, id) => history.resolve(id) } }),
       fetch: async () => new Response(JSON.stringify({ items: [

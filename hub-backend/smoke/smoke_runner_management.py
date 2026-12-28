@@ -475,7 +475,8 @@ def test_contract():
         < start_runner.index("spawn(spec.bin")
     )
     chk("启动·客户端标记先规范写回再拉起 Runner",
-        "soduwork-client" in runtime and "_writeConfig(app, encoded)" in read_config
+        "soduwork-client" in runtime
+        and 0 <= read_config.find("_persistConfig(app, encoded, encodedFile)") < read_config.find("return clean;")
         and "const cfg = _readConfig(app)" in start_runner
         and "spawn(spec.bin" in start_runner
         and read_before_spawn

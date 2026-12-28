@@ -1,11 +1,12 @@
 'use strict';
-// Ordinary turns use directory and policy reads. Only a targeted request can trigger an interactive probe.
+// Only a targeted request can trigger an interactive probe.
 const { scope } = require('./platform-connections/runtime.cjs');
 const { fetchWithDeviceAuthRetry } = require('./device-auth-request');
 const grants = require('./pi-session/plugin-grant');
 const personal = require('./personal-connectors/index.cjs');
 const tags = require('../core/connector-tags');
 const credentials = require('../core/creation-credentials');
+const { hasBinding, requiresBindingCheck } = require('./conversation/connector-intent.cjs');
 const routing = require('./conversation/connector-routing.cjs');
 const selections = require('./conversation/connector-selection.cjs');
 const writes = require('./conversation/connector-write.cjs');
@@ -39,9 +40,6 @@ function names(catalog, excluded = []) {
 const NO_TARGET = '本轮未能确认标签对应的可用连接器。请先让用户确认标签或连接名称，不要索取凭据，不得改用其他账号、默认连接、插件授权或历史配置。';
 const NATIVE = ['dingtalk', 'wecom'];
 const CONTINUE = '沿用本会话上次选中的连接。根据上次结果核对具体对象，目标不唯一或缺少标识时先询问，不要凭序号猜测标识。';
-function hasBinding(turn) {
-  return turn.excludePlatforms?.length || turn.excludeServers?.some(name => name !== 'soduwork-media');
-}
 function requestsTarget(turn) {
   const text = turn.text.normalize('NFKC').trim();
   if (tags.hashtags(text).length) return true;
@@ -151,7 +149,7 @@ function resolver(options) {
   return (turn = {}) => require('./platform-connections/command-broker.cjs').during(async register => {
     const wrap = (value, ticket = '') => require('./agent-runtime/process-grants').attach(value,
       ticket ? [{ value: ticket, replacement: '[hidden]' }] : []);
-    const unverified = Boolean(hasBinding(turn) && turn.text && tags.hashtags(turn.text.normalize('NFKC')).length);
+    const unverified = requiresBindingCheck(turn);
     const empty = (guide, conflict = unverified) => wrap({ guide, conflict, servers: [], cleanup() {}, redact: value => String(value || '') });
     if (!turn.text?.trim()) return empty('');
     // Read-only sessions have no terminal; connectors must not bypass SessionSpec permissions.
@@ -296,7 +294,10 @@ function resolver(options) {
       }
       // Issuing native guidance creates a real CLI capability. Never ask for
       // default accounts or a directory-wide MCP lease on an unrelated turn.
-      if (!choice) return empty(listed.status === 'rejected' ? UNAVAILABLE : '');
+      if (!choice) {
+        if (unverified && directory && platforms) return empty('', requiresBindingCheck(turn, { unmatched: true }));
+        return empty(listed.status === 'rejected' ? UNAVAILABLE : '');
+      }
       selectionSignal = receipt?.claim();
       if (choice.native) {
         const platform = await wait(Promise.resolve().then(() =>

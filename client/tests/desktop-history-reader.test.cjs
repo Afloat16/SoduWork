@@ -45,6 +45,7 @@ test('desktop only pages device history without identity, private runtime state 
   assert.equal(first.sessionId, 'device');
   assert.match(first.ref, /^device-page-/);
   assert.equal(first.snapshot.execution.readOnly, true);
+  assert.equal(first.snapshot.hasDeviceDetails, true);
   assert.equal(first.snapshot.messages.length, 40);
   assert.equal(first.snapshot.history.messageStart, 58);
   assert.doesNotMatch(JSON.stringify(first), /private/);
@@ -65,6 +66,31 @@ test('desktop only pages device history without identity, private runtime state 
   assert.equal((await reader.request(event, first.ref, { messageEnd: 58 })).ok, false);
   assert.equal((await reader.request(event, first.ref, { messageLimit: 40 })).ok, false);
   assert.equal(f.replays(), 0);
+});
+
+test('desktop replay keeps the preceding turn anchor without reopening the runtime or leaking receipts between pages', async t => {
+  const { reader, store, event, replays } = fixture(t);
+  const [row] = await store.register([{ id: 'timed' }]);
+  const saved = messages(42);
+  saved[2].sentAt = 2000;
+  saved[3].completedAt = 7000;
+  saved[41].stopReason = 'toolUse';
+  saved.push({ role: 'assistant', text: 'Still writing', done: false });
+  await store.saveDeviceHistory(row.id, { snapshot: { messages: saved, tools: [],
+    turnMetrics: [{ fromMessage: 40, toMessage: 42, outcome: 'interrupted', elapsedMs: 15000 }] },
+    coverage: { complete: true } }, guard(row));
+  const { ref, snapshot } = await reader.request(event, row.id);
+  assert.equal(snapshot.history.messageStart, 3);
+  assert.equal(snapshot.hasDeviceDetails, undefined);
+  assert.equal(snapshot.history.leadingUserSentAt, 2000);
+  assert.equal(snapshot.messages[0].completedAt, 7000);
+  assert.equal(snapshot.messages.at(-2).stopReason, 'toolUse');
+  assert.equal(snapshot.messages.at(-1).done, false);
+  assert.equal(snapshot.turnMetrics[0].outcome, 'interrupted');
+  const older = await reader.request(event, ref, { messageEnd: 3, messageLimit: 40 });
+  assert.equal(older.snapshot.turnMetrics, undefined);
+  assert.equal(older.snapshot.history.nextIsUser, undefined);
+  assert.equal(replays(), 0);
 });
 
 test('authorized downloads keep legacy sidebar origins without claiming native aliases or foreign copies', async t => {
@@ -133,6 +159,37 @@ test('a work-only view and idle prefetch never recover the native session, and a
   assert.equal(old.snapshot.messages.at(-1).text, 'line 7');
   assert.deepEqual(reads, ['old']);
   assert.deepEqual(cards, ['form', 'old']);
+});
+
+test('a slow Pi label read follows the already visible text and stays bound to its original view and revision', async t => {
+  const { reader, store, event, app } = fixture(t);
+  const cwd = app.getPath('userData'), directory = path.join(cwd, 'pi-agent', 'sessions');
+  fs.mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, 'pending.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'session', id: 'pending' }));
+  const [row] = await store.register([{ id: 'pending', path: file, cwd, adapterId: 'pi' }]);
+  await store.saveConversationTranscript(row.id, messages(2), guard(row));
+  let finish;
+  const slow = new Promise(resolve => { finish = resolve; });
+  const reads = t.mock.method(require('../main/pi-session/archive-history'), 'readSummary', () => slow);
+  const first = await reader.request(event, row.id);
+  assert.equal(first.snapshot.messages[1].text, 'line 1');
+  assert.equal(first.snapshot.previewAccessMode, undefined);
+  assert.equal(first.labelsPending, true);
+  const query = { readLabels: true };
+  assert.equal((await reader.request({ ...event, sender: new EventEmitter() }, first.ref, query)).ok, false);
+  const labels = reader.request(event, first.ref, query);
+  const closed = await reader.request(event, row.id);
+  const stale = reader.request(event, closed.ref, query);
+  await reader.request(event, closed.ref, { release: true });
+  const policy = require('../main/access-control/policy').create('full', cwd);
+  finish({ id: row.id, accessPolicy: policy, lastAccessPolicy: policy, modelName: 'saved' });
+  assert.deepEqual(await labels, { ok: true, labels: { previewAccessMode: 'full',
+    modelSelection: { name: 'saved', model: { id: 'saved', label: 'saved' } } } });
+  assert.equal((await stale).ok, false);
+  assert.equal(reads.mock.callCount(), 1);
+  await store.saveConversationTranscript(row.id, messages(4), guard(row));
+  assert.equal((await reader.request(event, first.ref, query)).ok, false);
 });
 
 test('a page opened before a profile change cannot be returned afterwards', async t => {

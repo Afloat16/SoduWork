@@ -21,10 +21,14 @@ if (typeof electron === 'string') {
     win = new BrowserWindow({ show: false, width: 1000, height: 800, skipTaskbar: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     await win.loadFile(path.join(__dirname, 'fixtures/long-conversation.html'));
+    for (const file of ['core/media-declaration.js', 'components/panels/chat-media.js']) {
+      await win.webContents.executeJavaScript(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'));
+    }
     if (baseline) {
-      const source = require('node:child_process').execFileSync('git', ['show', 'HEAD:client/components/panels/chat-message-renderer.js'], {
-        cwd: path.resolve(__dirname, '../..'), encoding: 'utf8', windowsHide: true,
-      });
+      const source = ['chat-markdown', 'chat-message-renderer'].map(name =>
+        require('node:child_process').execFileSync('git', ['show', 'HEAD:client/components/panels/' + name + '.js'], {
+          cwd: path.resolve(__dirname, '../..'), encoding: 'utf8', windowsHide: true,
+        })).join('\n');
       await win.webContents.executeJavaScript(source + '\nrenderer.reset(); window.renderer = ChatMessageRenderer.create(ctx); void 0;');
     }
     report.results = await win.webContents.executeJavaScript(`(async () => {
@@ -37,6 +41,13 @@ if (typeof electron === 'string') {
       ctx._snap.messages.push({ role: 'assistant', done: false, usage: { output: 1 }, blocks: [
         { index: 0, kind: 'thinking', done: true, text: 'Live reasoning' }, { index: 1, kind: 'text', done: false, text: 'Streaming answer' }] });
       const list = document.querySelector('#nchatList');
+      let fullHydrations = 0, textHydrations = 0;
+      const hydrate = ChatMedia.hydrate;
+      ChatMedia.hydrate = root => {
+        if (root === list) fullHydrations++;
+        if (root.matches('.ntext')) textHydrations++;
+        hydrate(root);
+      };
       let rebuilds = 0, metrics = 0, inputs = 0;
       const original = ChatTools.patchList; ChatTools.patchList = (...args) => { rebuilds++; return original(...args); };
       ctx._refreshTurnMetrics = () => { metrics++; };
@@ -52,7 +63,7 @@ if (typeof electron === 'string') {
       historicalObserver.observe(history, { subtree: true, childList: true, characterData: true });
       toolObserver.observe(tool, { subtree: true, childList: true, characterData: true });
       const sample = async (usage) => {
-        const before = { rebuilds, historyMutations, toolMutations, transcriptMutations }, times = [];
+        const before = { rebuilds, historyMutations, toolMutations, transcriptMutations, fullHydrations, textHydrations }, times = [];
         for (let i = 0; i < 120; i++) {
           if (usage) { ctx._snap.usage.output++; ctx._snap.messages.at(-1).usage.output++; }
           else ctx._snap.messages.at(-1).blocks.at(-1).text += ' next';
@@ -63,6 +74,7 @@ if (typeof electron === 'string') {
         await Promise.resolve();
         const sorted = times.toSorted((a, b) => a - b);
         return { rebuilds: rebuilds - before.rebuilds, historyMutations: historyMutations - before.historyMutations,
+          fullHydrations: fullHydrations - before.fullHydrations, textHydrations: textHydrations - before.textHydrations,
           toolMutations: toolMutations - before.toolMutations, transcriptMutations: transcriptMutations - before.transcriptMutations, mutations:mutationDetails.slice(before.transcriptMutations),
           totalMs: times.reduce((a, b) => a + b, 0),
           maxMs: sorted.at(-1), p95Ms: sorted[Math.floor(sorted.length * .95)] };
@@ -93,8 +105,27 @@ if (typeof electron === 'string') {
         rebuilds: rebuilds - beforeLong, wallMs: performance.now() - longStart };
       ctx._snap.status = 'idle'; ctx._snap.messages.at(-1).done = true; ctx._snap.messages.at(-1).blocks[0].done = true; renderer._render();
       long.finalComplete = list.querySelector('[data-chat-node="message:1999"] .ntext').textContent.trim() === ctx._snap.messages.at(-1).blocks[0].text.trim();
+      // Exercise the DOM patch on a growing formatted response independently of
+      // Markdown parsing and the provider's token rate. Keep the live tail selected.
+      const md = ChatMarkdown.create(ctx), target = document.createElement('div');
+      const prefix = '**Item** with *emphasis* and [label](#part).\\n\\n'.repeat(500) + 'Last';
+      target.innerHTML = md.rich(prefix); list.append(target);
+      const tail = target.querySelector('.nmd').lastElementChild.firstChild, range = document.createRange();
+      range.setStart(tail, 1); range.setEnd(tail, 3);
+      let prefixVisits = 0;
+      const first = target.querySelector('strong'), same = ChatMedia.same;
+      ChatMedia.same = (a, b) => { if (a === first) prefixVisits++; return same(a, b); };
+      const times = [];
+      for (let i = 1; i <= 20; i++) {
+        const next = target.cloneNode(false); next.innerHTML = md.rich(prefix + ' token'.repeat(i));
+        const start = performance.now(); md._patchStreamNode(target, next); times.push(performance.now() - start);
+      }
+      ChatMedia.same = same;
+      const rich = { prefixVisits, retained: target.querySelector('strong') === first && target.querySelector('.nmd').lastElementChild.firstChild === tail,
+        selected: range.toString(), updated: tail.data === 'Last' + ' token'.repeat(20),
+        medianMs: times.toSorted((a, b) => a - b)[10], totalMs: times.reduce((a, b) => a + b, 0) };
       return { text, usage, metrics, inputs,
-        retainedInput: document.activeElement === input && input.value === 'draft', toolUpdated,
+        retainedInput: document.activeElement === input && input.value === 'draft', toolUpdated, rich,
         finalAnswer, retainedHistoricalTextNode, long };
     })()`);
     if (!baseline) {
@@ -102,7 +133,14 @@ if (typeof electron === 'string') {
         assert.equal(report.results[mode].rebuilds, 0, mode + ' does not rebuild the transcript');
         assert.equal(report.results[mode].historyMutations, 0, mode + ' leaves historical thinking untouched');
         assert.equal(report.results[mode].toolMutations, 0, mode + ' leaves unchanged tool output untouched');
+        assert.equal(report.results[mode].fullHydrations, 0, mode + ' does not rescan historical media');
       }
+      assert.ok(report.results.text.textHydrations > 0, 'changed live text still binds its media');
+      assert.equal(report.results.usage.textHydrations, 0);
+      assert.equal(report.results.rich.prefixVisits, 0, 'unchanged paragraph descendants skip JavaScript patching');
+      assert.equal(report.results.rich.retained, true);
+      assert.equal(report.results.rich.selected, 'as');
+      assert.equal(report.results.rich.updated, true);
       assert.equal(report.results.retainedHistoricalTextNode, true);
       assert.equal(report.results.retainedInput, true);
       assert.equal(report.results.inputs, 240);

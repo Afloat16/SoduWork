@@ -31,6 +31,31 @@ function saved({ local = 'native-a', remote = 'remote-a', project = 'project-a',
     manualOrder: { recent: false, projects: { [project]: true } } };
 }
 
+test('legacy manual order is released independently in device and account storage by the next send', () => {
+  const rows = Array.from('abcdef', (id, i) => ({ id, createdAt: 100 + i }));
+  const previous = { version: 1, recent: ['a', 'b', 'c'], rows,
+    projects: [{ id: 'project-one', name: 'One', chatIds: ['d', 'e', 'f'] }],
+    manualOrder: { recent: true, projects: { 'project-one': true } } };
+  const f = fixture({ [key('a')]: JSON.stringify(previous) });
+  f.catalog(rows.map(row => ({ id: row.id, historyAliasIds: ['alias-' + row.id] })), rows);
+  const order = user => {
+    const view = f.open(user).view(rows);
+    return [view.recent, view.projects[0].items].map(items => plain(items).map(row => row.id).join(''));
+  };
+  assert.deepEqual(order('a'), ['abc', 'def']);
+  f.open('a').recordSend('alias-b', 200);
+  assert.deepEqual(order('a'), ['bca', 'def']);
+  f.open('a').recordSend('alias-e', 210);
+  assert.deepEqual(order('a'), ['bca', 'efd']);
+  for (const storageKey of [localKey, key('a')]) {
+    const { manualOrder } = JSON.parse(f.values.get(storageKey));
+    assert.equal(manualOrder.recent, false);
+    assert.deepEqual(manualOrder.projects, {});
+  }
+  assert.deepEqual(order('b'), ['cba', 'fed'], 'send times are private to the sending account');
+  assert.deepEqual(order('a'), ['bca', 'efd']);
+});
+
 test('verified device history merges local organization across A/B/A and keeps cloud metadata scoped', () => {
   const a = JSON.stringify(saved({ local: 'old-alias' }));
   const b = JSON.stringify(saved({ local: 'native-b', remote: 'remote-b', project: 'project-b', name: 'Local B' }));

@@ -50,6 +50,10 @@ window.soduWorkAPI={conversationSession:{
  probe:async(id)=>{fixtureCalls.push(['probe',id]);return{ok:true,
   accessControl:{supported:true,schema:'soduwork.access-policy/v1',modes:['standard','readonly','full']}}},
  runtimes:async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes,missing:[],checkedAt:Date.now()}),
+ onRuntimesChanged:listener=>{
+   window.addEventListener('agent-runtimes-changed',listener);
+   return ()=>window.removeEventListener('agent-runtimes-changed',listener);
+ },
  deleteHistory:async(id)=>{fixtureCalls.push(['delete',id]);return{ok:false,cancelled:true}},
  archiveHistory:async(id)=>{fixtureCalls.push(['archive',id]);return{ok:false,cancelled:true}},
  history:async()=>({ok:true,chats:[]})

@@ -411,7 +411,7 @@ test('ordinary history previews read only visible cards and discard obsolete rea
   assert.equal(observer.observed.size, cards.length);
   observer.show(cards.slice(0, 12)); await flush();
   assert.deepEqual(reads.map(x => x.id), ['p0', 'p1', 'p2', 'p3']);
-  assert.ok(reads.every(x => x.mode === 'image-full' && x.ref === 'chat'));
+  assert.ok(reads.every(x => x.mode === 'image' && x.ref === 'chat'));
   observer.show(cards.slice(4, 7), false);
   cards[7].isConnected = false;
   cards[8].closest('[data-output-image]').dataset.outputVersion = 'replaced';
@@ -429,6 +429,32 @@ test('ordinary history previews read only visible cards and discard obsolete rea
   observer.show(cards); reads.forEach(x => x.resolve(reply)); await flush();
   assert.equal(reads.length, 5);
   assert.equal(await cards[2].preview, '');
+});
+
+test('visible task pictures share an in-flight ticket list, then refresh it on retry', async t => {
+  const previous = { ChatMedia: global.ChatMedia, SoduWorkAPI: global.SoduWorkAPI, soduWorkAPI: global.soduWorkAPI };
+  t.after(() => { links.resetDecorateCache(); Object.assign(global, previous); });
+  const files = ['A', 'B'].map(attachmentId => ({ taskId: 'task', attachmentId, artifactId: attachmentId, name: attachmentId + '.png' }));
+  const cards = files.map(file => {
+    const owner = { isConnected: true, dataset: { outputScope: 'chat', outputImage: file.artifactId } };
+    return { isConnected: true, closest: () => owner };
+  });
+  global.ChatMedia = { createImageQueue: require('../components/panels/chat-media.js').createImageQueue,
+    load(node, source) { node.read = source; } };
+  let calls = 0;
+  global.SoduWorkAPI = {
+    listAttachments: async () => {
+      calls++;
+      return files.map(({attachmentId: id}) => ({ id, role:'output', url:'/attachments/' + id + '?ticket=' + calls }));
+    },
+    attachmentUrl: row => row.url,
+  };
+  const seen = [];
+  global.soduWorkAPI = { previewAttachment(row) { seen.push(row.url); return { ok:true, mimeType:'image/png', data:'AA==' }; } };
+  links.hydrateImages({ querySelectorAll: () => cards }, files, { ref: 'chat' });
+  await Promise.all(cards.map(card => card.read()));
+  await cards[1].read();
+  assert.deepEqual(seen, ['/attachments/A?ticket=1', '/attachments/B?ticket=1', '/attachments/B?ticket=2']);
 });
 
 test('a preview interrupted by a runtime switch reauthorizes once with the same artifact identity', async () => {

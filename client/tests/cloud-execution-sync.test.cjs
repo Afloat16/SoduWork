@@ -366,6 +366,79 @@ test('directory-first sync owns a durable receipt and never republishes a hidden
   }
 });
 
+test('account hide propagates to an existing device and a clean install without replaying hidden content', async t => {
+  const row = remote(), visible = remote(2);
+  const device = await fixture(t, [row, visible]), clean = await fixture(t, [row, visible]);
+  const events = [], cloud = device.controller();
+  cloud.onSynchronized(item => events.push(item));
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  const old = (await cloud.history()).chats.find(item => item.taskId === row.receipt.taskId);
+  assert.ok(old);
+  row.hidden = true;
+  for (const [f, instance] of [[device, cloud], [clean, clean.controller()]]) {
+    f.calls.length = 0;
+    const result = await instance.synchronization.tick();
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(new URL(f.calls[0].route, 'https://fixture.invalid').searchParams.get('includeHidden'), 'true');
+    assert.equal(f.calls.some(({ route }) => route.startsWith('/cloud-execution-sync/' + row.id)), false);
+    assert.deepEqual((await f.controller().history()).chats.map(item => item.taskId), [visible.receipt.taskId]);
+  }
+  assert.deepEqual(events.filter(item => item.deleted).map(item => item.id), [old.id]);
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal(events.filter(item => item.deleted).length, 1);
+});
+
+test('fresh install creates no replay cache when the account has hidden all chats', async t => {
+  const f = await fixture(t, [{ ...remote(), hidden: true }]);
+  const cloud = f.controller();
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.deepEqual(await fs.readdir(f.root), []);
+  assert.deepEqual((await cloud.history()).chats, []);
+  assert.equal(f.calls.length, 1);
+  // A late page from a lagging server must not undo a confirmed hide.
+  f.rows[0].hidden = false;
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.deepEqual(await fs.readdir(f.root), []);
+  f.actor(identity('bob'));
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal((await cloud.history()).chats.length, 1, 'hide state never crosses an account change');
+});
+
+test('detail can acknowledge a hide after discovery without publishing a stale active row', async t => {
+  const f = await fixture(t), cloud = f.controller(), events = [];
+  cloud.onSynchronized(item => events.push(item));
+  f.intercept((_actor, route) => {
+    if (route.startsWith('/cloud-execution-sync/')) return { conversation: { ...f.rows[0], hidden: true } };
+  });
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.deepEqual(events.map(item => item.deleted), [true]);
+  assert.deepEqual((await f.controller().history()).chats, []);
+});
+
+test('failed or unverified Hub hide never commits a successful local deletion', async t => {
+  const f = await fixture(t), cloud = f.controller(), row = f.rows[0];
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  const [chat] = (await cloud.history()).chats;
+  let response;
+  f.intercept((_actor, route, options) => {
+    if (route.includes('since=2147483647')) return { ok: true, supportsHistoryHide: true,
+      conversation: row, page: { ok: true, ref: row.execution.ref, status: 'done' } };
+    if (route.endsWith('/hide')) {
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(JSON.parse(options.body), { ref: row.execution.ref });
+      if (!response) throw Error('Hub down');
+      return response;
+    }
+  });
+  for (response of [null, { ok: true, hidden: true, taskId: 'wrong' }, { ok: true, taskId: chat.taskId }]) {
+    await assert.rejects(cloud.forget(chat.id, { accountWide: true }), /Hub down|隐藏未确认/);
+    assert.deepEqual((await f.controller().history()).chats.map(item => item.id), [chat.id]);
+  }
+  response = { ok: true, hidden: true, taskId: chat.taskId };
+  assert.equal((await cloud.forget(chat.id, { accountWide: true })).ok, true);
+  assert.deepEqual((await f.controller().history()).chats, []);
+});
+
 test('another device discovers the same account cloud work with no local history', async t => {
   const f = await fixture(t); f.actor(identity('alice', 'new-device'));
   const cloud = f.controller(); await cloud.synchronization.tick();

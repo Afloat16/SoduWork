@@ -366,6 +366,22 @@ function bootView() {
   return f;
 }
 
+test('idle workspace leaves the avatar alone and repaints immediately on profile updates and remount', async () => {
+  const f = bootView(), paints = [];
+  const avatar = { set textContent(value) { paints.push(value); } };
+  f.document.querySelectorAll = selector => selector === '[data-soduwork-user-initial]' ? [avatar] : [];
+  f.init();
+  f.finishEnrollment({ ok: true, user: { id: 'fixture', displayName: 'Alice' } });
+  await f.flush();
+  assert.deepEqual(paints, ['A']);
+  await f.advance(16000);
+  assert.deepEqual(paints, ['A']);
+  f.window.dispatchEvent({ type: 'soduwork-profile-updated', detail: { id: 'fixture', displayName: 'Bob' } });
+  assert.deepEqual(paints, ['A', 'B']);
+  f.window.ClientAuth.renderIdentity();
+  assert.deepEqual(paints, ['A', 'B', 'B']);
+});
+
 test('initial restoration keeps the authentication boundary until a verified active result', async () => {
   const f = bootView(), startup = f.window.ClientAuth.bootForTest();
   assert.equal(f.gate.getAttribute('aria-labelledby'), 'soduWorkAuthRestoringTitle');

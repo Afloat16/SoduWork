@@ -96,8 +96,8 @@ if (typeof electron === 'string') {
     await click('[data-tool="write"]'); assert.equal(calls.filter(id => id === 'write').length, 1);
     report.cases.push('real file click fetches the complete receipt once and opens complete 120KB code in the right CodeMirror workbench');
     await click('[data-tool="edit"]');
-    await until('document.querySelector(".ncw-diff-body")?.textContent.includes("FINAL_MARKER = 43")');
-    assert.equal(await js('Boolean(document.querySelector(".ncw-diff-body .d2h-ins"))'), true);
+    await until('document.querySelector(".ncw-diff-body diffs-container")?.shadowRoot?.textContent.includes("FINAL_MARKER = 43")');
+    assert.equal(await js('Boolean(document.querySelector(".ncw-diff-body diffs-container").shadowRoot.querySelector("[data-line-type=change-addition]"))'), true);
     report.cases.push('edit file click opens the production right-side Diff with additions and deletions');
     await click('[data-tool="read"]');
     await until('document.querySelector(".CodeMirror")?.CodeMirror.getValue().length===' + body.length);
@@ -155,6 +155,44 @@ if (typeof electron === 'string') {
     assert.equal(await js('Boolean(document.querySelector(".ncw-dochead b")?.textContent.includes("slow.js"))'), false);
     assert.equal(await js('Boolean(document.querySelector("[data-tool-detail-status]"))'), false);
     report.cases.push('a delayed file result cannot reopen a workbench tab after switching sessions');
+    const old = { ...snapshot, status: 'idle', localReplica: true, tools: [
+      { id: 'old-edit', name: 'edit', state: 'done', after: 75, args: { path: 'old.js',
+        edits: [{ oldText: 'const version = 1;', newText: 'const version = 2;' }] } },
+    ] };
+    await js('showSnapshot(' + JSON.stringify(old) + ')');
+    await click('[data-tool="old-edit"]');
+    await until('document.querySelector(".ncw-diff-body diffs-container")?.shadowRoot?.textContent.includes("const version = 2;")');
+    assert.equal(await js('Boolean(document.querySelector("[data-wb-code-save]"))'), false);
+    await js('document.querySelector("[data-read-snapshot] [data-wb-code-view=code]").click()');
+    await until('document.querySelector(".CodeMirror")?.CodeMirror.getValue()==="const version = 2;"');
+    assert.equal(await js('Boolean(document.querySelector(".CodeMirror").CodeMirror.getOption("readOnly"))'), true);
+    report.cases.push('old edit receipts without an output index open Pierre Diffs and a read-only source snapshot');
+    const reads = [];
+    ipcMain.handle('pi-session-artifact-action', (_event, ref, id, action) => {
+      reads.push([ref, id, action]);
+      return { ok: true, text: '# Daily report\n\n| Item | Status |\n| --- | --- |\n| Preview | Ready |' };
+    });
+    await js(`ctx._ref='device-page-start';ctx._sessionId='daily';ctx._viewEpoch++;ctx._outAt='';
+      window.opens=0;
+      ctx._ensure=async(id,ref)=>{
+        if(id!=='daily'||ref!=='device-page-start')return false;
+        opens++;
+        ctx._ref='authorized-view';
+        ctx._snap={...ctx._snap,devicePage:false};
+        ctx._render();
+        return true;
+      };
+      showSnapshot({status:'idle',localReplica:true,devicePage:true,tools:[],messages:[
+        {role:'user',text:'Summary'},
+        {role:'assistant',blocks:[{kind:'text',text:'[每日简报.md](每日简报.md)'}]}
+      ]})`);
+    await click('.nmsg.ai .nmd a');
+    await until('document.querySelector(".ncw-loading") && window.opens===1');
+    await js(`ctx._outAt='ready';ctx._outs=[{name:'每日简报.md',relative:'每日简报.md',
+      artifactId:'daily-report',kind:'document',primary:true}];ctx._render()`);
+    await until('document.querySelector(".ncw-markdown table")?.textContent.includes("Ready")');
+    assert.deepEqual(reads, [['authorized-view', 'daily-report', 'read']]);
+    report.cases.push('one device history link click opens a Markdown tab through the new authorized handle');
     assert.deepEqual(await js('errors'), []);
     report.calls = calls; report.bodyChars = body.length;
     fs.writeFileSync(path.join(output, 'final.png'), (await win.webContents.capturePage()).toPNG());

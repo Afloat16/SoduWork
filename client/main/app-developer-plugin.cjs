@@ -7,12 +7,29 @@ const VALIDATION_FILES = ['main/plugin-resources.js', 'main/personal-plugin-sche
   'main/plugin-capability-names.cjs', 'core/plugin-platforms.js', 'core/plugin-icon.js',
   'core/jiyong-initialization.cjs', 'core/plugin-extensions.cjs', 'core/jiyong-contract.cjs', 'core/plugin-app-contract.cjs', 'core/plugin-package-page.cjs', 'core/plugin-shared-media.cjs', 'core/plugin-locales.js',
   'core/plugin-cover.cjs', 'core/app-window-sizing.js'];
+function authoringInstructions() {
+  return [
+    'The user selected App Developer. Build or revise the installable SoduWork app described in this conversation. Apply the latest user corrections to the current work, including on short follow-ups. A necessary clarification may finish without a draft.',
+    'A standalone HTML page is a preview. If a page already exists, preserve it and its assets and use them to package the working app. Keep the current app key, user-selected appCategory and jiyong.storage.location unless the user explicitly changes them.',
+    'Create or update soduwork-plugin-draft.json with template=app under the current delivery root, outside hidden folders. Follow references/developer/plugin-development.md. Declare a workspace.navigation entry in ui.contributions. For local HTML use source.type=package, an entry such as ui/index.html and real files listed in resources for the page and its dependencies.',
+    'For normal delivery, validate the final files with references/developer/scripts/validate.cjs using --draft and --work-root, then link the verified draft using a relative Markdown link. During a host-requested repair, leave validation to the host and do not run bundled scripts.',
+    'Report blockers honestly. Do not install the app yourself. The host installs only after the user confirms in this conversation.',
+  ].join('\n');
+}
+function appGuide() {
+  return [
+    '即用开发的 template 必须为 app。草稿顶层 mcpServers、runtimeCapabilities、skills 使用字符串数组，只填写真实能力名称。',
+    ...base.packageInstructions(),
+    'app 须提供 ui.contributions 的 workspace.navigation。external 用真实 HTTP(S) url。纯静态 H5 用 source.type=package、entry=ui/index.html，依赖列入 resources(ui/asset)，壳直接打开，无需服务或 ukey。',
+    '包内界面示例（按实际页面填写名称和路径，每个入口对应一项，最多12项）：' + base.packagedUiExample,
+    "即用窗口默认 1800×1125（16:10）并适配小屏；作者可声明顶层 appWindow 的 width/height/minWidth/minHeight/maxWidth/maxHeight 与响应规则，支持 px/vw/vh；不提供用户尺寸设置。",
+  ].join('\n');
+}
 function body(app) {
   const root = app.isPackaged ? path.join(process.resourcesPath, 'skills/app-developer') : path.resolve(__dirname, '../../skills/app-developer');
   const resource = (name, bytes, kind = 'reference') => ({ path: 'references/developer/' + name, kind, encoding: 'base64', content: Buffer.from(bytes).toString('base64') });
-  const pluginBuilder = base.body();
   return {
-    template: 'method', key: 'app-developer', name: '即用开发', version: '1.7.5',
+    template: 'method', key: 'app-developer', name: '即用开发', version: '1.7.6',
     locales: {
       'zh-CN': { name: '即用开发', description: '基于插件开发规范，制作带独立窗口、页面与 SoduWork 对话桥的即用，完成预检、安装和交互验证。' },
       'en-US': { name: 'App Developer', description: 'Build apps with dedicated windows, pages and the SoduWork conversation bridge; verify, install and test interactions.' },
@@ -41,15 +58,15 @@ function body(app) {
     ].join('\n'),
     runtimeCapabilities: ['files', 'terminal', 'browser'],
     resources: [
-      ...pluginBuilder.resources,
+      ...base.packageResources(),
       ...FILES.map(name => resource(name, fs.readFileSync(path.join(root, name)), name.startsWith('scripts/') ? 'script' : 'reference')),
       ...VALIDATION_FILES.map(name => resource('validation/' + name,
         fs.readFileSync(path.resolve(__dirname, '..', name)))),
-      resource('plugin-development.md', pluginBuilder.instructions),
+      resource('plugin-development.md', appGuide()),
       resource('sdk/soduwork-app.js', fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.js'))),
       resource('sdk/soduwork-app.d.ts', fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.d.ts'))),
       resource('sdk/README.md', fs.readFileSync(path.resolve(__dirname, '../sdk/README.md'))),
     ],
   };
 }
-module.exports = { body, FILES, VALIDATION_FILES };
+module.exports = { body, authoringInstructions, FILES, VALIDATION_FILES };

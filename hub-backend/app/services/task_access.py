@@ -352,8 +352,3 @@ async def publish_task(session: AsyncSession, task: models.Task, event_type: str
                                        arrival=arrival, by=by,
                                        notification_id=notification_id)
     await publish_events(events)
-
-
-async def publish_deleted(clients: Iterable[models.Client], tid: str) -> None:
-    for client in clients:
-        await hub.publish(client.id, {"type": "task.deleted", "id": tid}, user_id=client.user_ref or "")

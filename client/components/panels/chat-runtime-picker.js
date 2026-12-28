@@ -6,6 +6,72 @@
     const el = document.createElement(tag); if (text) el.textContent = text;
     if (className) el.className = className; return el;
   }
+  // Local discovery describes this installation. Keep selections, permission
+  // checks, cloud targets and every conversation's lifecycle out of this cache.
+  const owner = () => global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
+  const subscribers = new Set();
+  let shared;
+  function onInventoryChanged(refresh) {
+    subscribers.add(refresh);
+    return () => subscribers.delete(refresh);
+  }
+  function inventory() {
+    const key = owner();
+    if (shared?.owner !== key) shared = { owner: key, health: {}, declarations: {} };
+    return shared;
+  }
+  function reusable(result, catalogOnly = false) {
+    if (!result?.ok || result.retryable) return false;
+    const rows = catalogOnly || !Array.isArray(result.availableRuntimes) ? result.runtimes : result.availableRuntimes;
+    return Array.isArray(rows) && rows.length > 0;
+  }
+  function invalidateInventory() {
+    const { health } = inventory();
+    shared = { owner: shared.owner,
+      health: { after: !health.expired && (health.flight || health.after), force: true },
+      declarations: {} };
+    for (const refresh of subscribers) refresh();
+  }
+  // Let a late reply populate the list until a timed-out caller actually
+  // retries. A new request then owns the slot and cannot be replaced by it.
+  function releaseInventory(request) {
+    if (!request || !shared) return;
+    if (shared.health.flight === request) shared.health.expired = true;
+    if (shared.declarations.flight === request) shared.declarations = {};
+  }
+  // Declaration reads must never start or wait for a Runner probe. Superseded
+  // reads can drain but cannot restore a previous owner's choices.
+  function localInventory(api, query, fallback) {
+    const scope = inventory();
+    const catalogOnly = query?.catalogOnly === true;
+    if (!catalogOnly && scope.health.expired) scope.health = { force: true };
+    const slot = catalogOnly ? scope.declarations : scope.health;
+    if (slot.flight) return slot.flight;
+    if (slot.value && !query?.force) return Promise.resolve(slot.value);
+    const force = query?.force === true || slot.force === true;
+    const read = async () => {
+      if (slot.after) await slot.after.catch(() => {});
+      if (scope !== inventory()) return null;
+      slot.after = null;
+      const options = force ? { ...query, force: true } : query;
+      const params = catalogOnly ? options : { ...options, picker: true };
+      const result = await (api?.runtimes ? api.runtimes(params) : fallback?.(options));
+      if (scope !== inventory() || slot !== (catalogOnly ? scope.declarations : scope.health)) return null;
+      if (reusable(result, catalogOnly)) {
+        slot.expired = false;
+        slot.value = result;
+        slot.force = false;
+      }
+      return result;
+    };
+    slot.value = null;
+    slot.flight = read().finally(() => { slot.flight = null; });
+    return slot.flight;
+  }
+  global.addEventListener?.('soduwork-data-scope-changed', inventory);
+  global.addEventListener?.('soduwork-device-auth', inventory);
+  global.addEventListener?.('agent-runtimes-changed', invalidateInventory);
+  global.soduWorkAPI?.conversationSession?.onRuntimesChanged?.(invalidateInventory);
   function create(el, options) {
     const button = el.querySelector('#nchatRuntime');
     if (!button) return { render() {}, reset() {}, destroy() {} };
@@ -22,7 +88,7 @@
       const identity = state.ref || (state.draftOnly ? 'draft:' + state.draftId : '');
       if (!identity) return '';
       const cloud = state.cloudHandoff;
-      return JSON.stringify([global.SoduWorkAPI?.taskStorageKey?.('ops') || '', identity,
+      return JSON.stringify([owner(), identity, state.draftOnly ? state.draftId : null,
         cloud?.phase || '', cloud?.transferId || '', cloud?.ref || '', cloud?.target?.runnerId || '']);
     }
     function invalidateAvailability(force = false) {
@@ -36,11 +102,17 @@
         lastIdentity = identity; ref = state.ref || ''; saving = false; request = null; checkingId = '';
         invalidateAvailability(); availabilityFlight = null; refreshRequested = false; refreshAfterSelection = false;
         close(); paintMissing(null);
+        if (identity && !state.cloudHandoff && !state.draftOnly && inventory().health.value) {
+          availability = inventory().health.value;
+          paintMissing(availability);
+          options.runtimeAvailability?.(availability);
+        }
       }
       return identity;
     }
     const currentScope = identity => !life.signal.aborted && identity === lastIdentity && identity === scope();
-    const freshAvailability = () => availability?.ok && !availability.retryable && Date.now() >= availabilityAt && Date.now() - availabilityAt < 30000;
+    const freshAvailability = () => reusable(availability) &&
+      (!options.state().cloudHandoff || Date.now() >= availabilityAt && Date.now() - availabilityAt < 30000);
     function openAgents() {
       const targetRef = options.state().ref, cloud = !!options.state().cloudHandoff;
       const invoke = () => {
@@ -171,10 +243,9 @@
       }
       if (!pop.hidden) global.WorkComposer.syncRuntimePicker?.(pop, !previous);
     }
-    function loadAvailability(force = false) {
+    function loadAvailability() {
       const state = options.state(), identity = syncScope(state);
       if (!identity) return Promise.resolve(null);
-      if (force) invalidateAvailability(true);
       if (availabilityFlight) return availabilityFlight;
       if (freshAvailability()) return Promise.resolve(availability);
       // Closing the picker does not cancel its shared inventory read. Changes
@@ -185,8 +256,10 @@
           refreshRequested = false;
           let result, failure;
           try {
-            result = state.draftOnly ? await options.draft?.runtimes?.(forced)
-              : await api()?.conversationRuntimes?.(state.ref, forced ? { force: true } : undefined);
+            const query = forced ? { force: true } : undefined;
+            if (state.draftOnly) result = await options.draft?.runtimes?.(forced);
+            else if (state.cloudHandoff) result = await api()?.conversationRuntimes?.(state.ref, query);
+            else result = await localInventory(api(), query, params => api()?.conversationRuntimes?.(state.ref, params));
           } catch (error) { failure = error; }
           if (!currentScope(identity) || availabilityFlight !== job) return null;
           if (token !== availabilityGeneration) continue;
@@ -196,7 +269,7 @@
             throw failure || Error(result?.reason || tx('无法读取 Agent 列表'));
           }
           availability = result;
-          // Preserve the host probe age instead of extending its 30-second TTL.
+          // Only the remote target list uses a time-based freshness window.
           availabilityAt = Number.isFinite(result.checkedAt) && result.checkedAt > 0
             ? Math.min(Date.now(), result.checkedAt) : Date.now();
           paintMissing(result); options.runtimeAvailability?.(result); return result;
@@ -212,7 +285,9 @@
       refreshAfterSelection = false;
       const identity = syncScope();
       generation++;
-      invalidateAvailability(true);
+      // Local refreshes are forced once per shared invalidation, even if
+      // another view does not open its picker until much later.
+      invalidateAvailability(Boolean(options.state().cloudHandoff));
       paintMissing({ missing: [] });
       if (pop.hidden) return;
       renderLoading(); position();
@@ -238,10 +313,9 @@
       if (!s.devicePage && identity && !availability && !availabilityFlight) void loadAvailability().catch(() => {});
       if (!pop.hidden) position();
     }
-    on(global, 'agent-runtimes-changed', refreshAvailability);
+    const unsubscribe = onInventoryChanged(refreshAvailability);
     on(global, 'soduwork-data-scope-changed', () => syncScope());
     on(global, 'soduwork-device-auth', () => syncScope());
-    const offRuntimes = api()?.onRuntimesChanged?.(refreshAvailability);
     if (more) on(more, 'click', event => { event.stopPropagation(); close(); openAgents(); });
     on(global, 'soduwork-locale-change', () => {
       syncScope();
@@ -265,9 +339,12 @@
           : tx('请等待本轮和排队消息完成后切换 Agent')); return;
       }
       const cached = freshAvailability();
-      // Keep the same conversation's last inventory visible during ordinary expiry only.
-      // Scope changes and explicit invalidations clear availability before this point.
-      if (availability?.ok) renderPicker(availability, !cached); else renderLoading();
+      // A draft still reads its own preferences, even when the local rows can
+      // be painted synchronously from another conversation.
+      const local = !state.cloudHandoff && inventory().health.value;
+      if (availability?.ok) renderPicker(availability, !cached);
+      else if (local) renderPicker(local);
+      else renderLoading();
       pop.hidden = false; button.setAttribute('aria-expanded', 'true');
       global.WorkComposer.syncRuntimePicker?.(pop, true);
       position();
@@ -285,6 +362,10 @@
       if (lastIdentity !== scope()) { render(); return; }
       const row = event.target.closest('[data-runtime]');
       if (!row || saving || row.disabled || !pop.contains(row)) return;
+      const state = options.state();
+      if (state.busy || state.runtimeSwitching || state.cloudHandoff && state.cloudHandoff.phase !== 'committed') {
+        close(); return;
+      }
       const selectedId = row.dataset.runtime || '';
       if (selectedId === options.state().adapterId) { close(); return; }
       const token = generation, activeRef = ref, identity = lastIdentity, scopeToken = scopeGeneration;
@@ -295,10 +376,18 @@
       const status = pop.querySelector('[role=status]'); if (status) { status.hidden = false; status.textContent = tx('正在切换…'); }
       request = (async () => {
         try {
+          if (state.draftOnly && availabilityFlight) {
+            await availabilityFlight;
+            if (token !== generation || !currentScope(identity) || options.state().busy) return false;
+          }
           const result = options.state().draftOnly ? await options.draft.selectRuntime(selectedId)
             : await api().selectAgent(activeRef, selectedId);
           if (token !== generation || !currentScope(identity)) return false;
           if (result?.unavailable && availability) {
+            if (!state.cloudHandoff) {
+              inventory().health.value = null;
+              inventory().health.force = true;
+            }
             const rows = rowsFrom(availability);
             const failed = rows.find(row => row.id === selectedId);
             availability = { ...availability, retryable:true,
@@ -327,7 +416,7 @@
     on(document, 'keydown', event => { if (event.key === 'Escape' && !saving && !pop.hidden) { event.preventDefault(); close(); button.focus(); } });
     on(global, 'resize', position);
     return { render, wait: () => request || Promise.resolve(true), reset: close,
-      destroy() { close(); offRuntimes?.(); life.abort(); pop.remove(); } };
+      destroy() { close(); unsubscribe(); life.abort(); pop.remove(); } };
   }
-  global.ChatRuntimePicker = { create };
+  global.ChatRuntimePicker = { create, localInventory, onInventoryChanged, releaseInventory };
 })(window);

@@ -105,6 +105,45 @@ test('account-scoped creation restores safe routing only, then clears host inher
   assert.equal(f.api.current(f.ctx), undefined);
 });
 
+for (const kind of ['plugin', 'skill']) {
+  test(kind + ' submission consumes the creator chip and a restored session cannot reselect it', async () => {
+    const f = fixture();
+    f.api.start(f.ctx, kind);
+    const state = f.api.prepare(f.ctx, 'create', []);
+    const submitted = await f.api.resolve(f.ctx, state, 'create', []);
+    assert.equal(f.chip().pluginId, submitted.pluginId);
+    f.ctx._snap.activePlugins = [submitted.pluginId];
+    f.api.sent(f.ctx, state);
+    assert.equal(f.chip(), null);
+    f.api.reset(f.ctx); f.api.resume(f.ctx);
+    assert.equal(f.chip(), null);
+    assert.equal(f.api.prepare(f.ctx, '修改一下介绍', []).exit, true);
+    assert.equal(f.api.prepare(f.ctx, '做一个新插件', []).kind, 'plugin');
+    assert.equal(f.chip().pluginId, 'local:plugin-builder');
+  });
+}
+
+test('a late creator receipt preserves the newer selection and the live connector prompt', () => {
+  const f = fixture();
+  f.api.start(f.ctx, 'plugin');
+  const old = f.api.current(f.ctx);
+  f.api.start(f.ctx, 'connector');
+  f.api.sent(f.ctx, old);
+  f.api.sent(f.ctx, f.api.current(f.ctx));
+  assert.equal(f.chip().pluginId, 'local:mcp-studio');
+});
+
+test('reopening a submitted first turn without a stored route does not refill the composer', () => {
+  const f = fixture(), pluginId = 'local:skill-studio';
+  // The first message can be admitted after its window has been closed.
+  f.ctx._snap = { activePlugins: [pluginId], messages: [
+    { role: 'user', plugins: [{ pluginId }] }, { role: 'assistant' },
+  ] };
+  f.api.resume(f.ctx);
+  assert.ok(!f.chip());
+  assert.equal(f.api.prepare(f.ctx, '继续', []).exit, true);
+});
+
 test('a completed setup permits a new document request while manual dismissal still wins', () => {
   for (const completed of [true, false]) {
     const f = fixture();
@@ -409,7 +448,10 @@ test('ambiguous password fields cannot become message text, public tags or persi
     assert.equal(check(['local:mcp-studio'], {}, address, {})?.ok, false);
   }
   drafts._rememberConversationText('ordinary', 'ordinary draft');
-  for (const text of ['host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
+  for (const text of ['发送 password=secret 到 Gmail', 'Send Bearer synthetic-private-token now',
+    '检查用量\nToken: 123456', 'Token usage:\nToken: 123456789', '用量, token: 123456',
+    '用量，如\nToken: 123456', '显示用量：Token: 123456', '类型为\ntoken: string',
+    'host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
     'MONGO_HOST=db.invalid\nMONGO_USER=fixture', '{"host":"db.invalid","port":5432}']) {
     assert.equal(f.api.submission(undefined, text), false);
     drafts._rememberConversationText('live', text);
@@ -581,6 +623,65 @@ test('help text passes without turning connector configuration into chat', () =>
     assert.equal(f.api.prepare(f.ctx, text, []), false, text);
   for (const text of ['连接 Demo，用户名：张三', '连接 Demo https://intranet.invalid/mcp', '连接 Demo，数据库 orders'])
     assert.equal(f.api.submission(undefined, text), false, text);
+});
+
+test('only package reference material may use documented role labels and password placeholders', () => {
+  const { rejectPrivateInput, BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID } = require('../main/pi-session/creation-turn.cjs');
+  const text = '改进字幕格式';
+  const context = value => ({ contextPrompts: [value] });
+  const turn = pluginId => ({ plugins: [{ pluginId }] });
+  const reference = 'Host: Alice 和 Guest: Bob。\npassword=<YOUR_PASSWORD>';
+  for (const id of [BUILDER_ID, SKILL_STUDIO_ID]) {
+    assert.equal(rejectPrivateInput(text, turn(id), context(reference)), undefined);
+    assert.ok(rejectPrivateInput(reference, turn(id)));
+    for (const value of ['Host: db.invalid 和 Guest: Bob。', 'Host: internal', 'password=<YOUR_PASSWORD>extra',
+      JSON.stringify({ instructions: 'host=db.invalid' }), JSON.stringify({ instructions: 'IP: 192.0.2.7' }),
+      reference + '\n' + JSON.stringify({ host: 'db.invalid' }), reference + '\npassword=example']) {
+      assert.ok(rejectPrivateInput(text, turn(id), context(value)));
+    }
+  }
+  for (const id of [MCP_STUDIO_ID, 'other']) assert.ok(rejectPrivateInput(text, turn(id), context(reference)));
+});
+
+test('app creation accepts public field declarations and usage examples without allowing token assignments', () => {
+  const f = fixture();
+  vm.runInNewContext(read('panels-plugin-builder-entry'), { window: f.window });
+  const app = seed => f.window.PluginBuilderEntry.buildPayload(seed, { storageLocation: 'local' }, true);
+  f.ctx._pluginMention.restore([{ pluginId: 'local:app-developer', builtIn: true }]);
+  for (const seed of ['统计英语单词，类型为 token: string 和 count: number。', '显示模型用量，如 Token: 1000',
+    '给 API 客户端加 public token: string 类型声明']) {
+    const { prefill } = app(seed);
+    const state = f.api.prepare(f.ctx, prefill, []);
+    assert.notEqual(state, false, seed);
+    assert.equal(f.api.submission(state, prefill), prefill);
+  }
+  for (const seed of ['转发 token: 1000', '显示模型用量，如 Token: 1000-private', '显示模型用量，如 access_token: 1000',
+    '显示模型用量，如 Token: "1000"', '显示模型用量，如 Token: 1000，token=synthetic-private',
+    '设置类型为 token: string-private', '类型为 token="string"', '类型为 token: string 和 api_key=synthetic-private']) {
+    const { prefill } = app(seed);
+    assert.equal(f.api.prepare(f.ctx, prefill, []), false, seed);
+    assert.equal(f.api.submission(undefined, prefill), false);
+  }
+});
+
+test('ordinary drafts and submissions distinguish inline secrets from public examples', () => {
+  const f = fixture();
+  for (const text of ['发送 password=secret 到 Gmail', 'Send api_key=synthetic-private now',
+    '发送 token=synthetic-private 给同事', 'Bearer synthetic-private-token',
+    '发送 token = synthetic-private 到 Gmail', '发送 Bearer synthetic-private-token 到 Gmail',
+    '发送 password: synthetic-private 到 Gmail', '发送 password="synthetic(private)" 到 Gmail',
+    '发送 Authorization: Bearer synthetic-private-token 到 Gmail',
+    '发送 token: synthetic-private 到 Gmail', '使用 Authorization: synthetic-private',
+    '转发 Cookie: session=synthetic-private 到 Gmail', '发送 X-API-Key: synthetic-private 到 Gmail']) {
+    assert.equal(credentials.sensitiveSubmission(text), true);
+    assert.equal(f.api.prepare(f.ctx, text, []), false);
+  }
+  for (const text of ['Explain how pwd=x and password=example are parsed.', 'Please explain the code const token = calculate()',
+    'Explain the code const password = calculate()', 'Bearer authentication', 'Bearer authorization',
+    'Use API_KEY=<YOUR_API_KEY> in a sample', 'Usage: token=${AUTH_TOKEN}', 'Explain pwd=x '.repeat(500)]) {
+    assert.equal(credentials.sensitiveSubmission(text), false);
+    assert.equal(f.api.submission(undefined, text), text);
+  }
 });
 
 test('a controlled conversation opens an empty creator without inheriting quoted material', () => {

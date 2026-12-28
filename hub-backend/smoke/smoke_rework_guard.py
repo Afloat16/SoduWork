@@ -118,6 +118,7 @@ async def main():
             == "contract")
 
         # Prepare a repository without deployment targets.
+        s.add(am.Plugin(id="p1", key="rework-guard", name="Rework guard", enabled=True))
         s.add(models.Client(id="c-rg", name="测试机"))
         s.add(models.Repo(id="r-rg", project_id="prj", name="仓库", git_url="http://x/y.git"))
         for tid in ("t-start", "t-poll", "t-contract", "t-q", "t-q-runner", "t-q-old", "t-q-legacy"):

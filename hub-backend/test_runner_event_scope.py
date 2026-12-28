@@ -192,6 +192,52 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual([snapshot["ref"] for snapshot in snapshots], ["hub"])
         self.assertEqual([mark[0] for mark in marks], ["hub"])
 
+    def test_idle_collection_skips_projection_without_hiding_console_or_stopping_compaction(self):
+        from runner_main import Runner
+        from app.services import ai_local, local_base
+        machine = Runner.__new__(Runner)
+        machine._agent_inventory, machine._session_marks = [], {}
+        legacy = dispatch_identity.execution_ref("chat:chat-old:pi")
+        runs = {
+            legacy: {"taskId": "chat-old", "cli": "pi"},
+            "local": {"taskId": "other", "eventDestination": "local"},
+            "native": {"state": "running"},
+            "hub": {"taskId": "chat-old", "cli": "pi", "state": "running", "seq": 0},
+        }
+        with patch.dict(ai_local._RUNS, runs, clear=True), \
+                patch.object(local_base, "compact_settled_tail", wraps=local_base.compact_settled_tail) as compact, \
+                patch.object(ai_local, "ctx_pct", wraps=ai_local.ctx_pct) as project, \
+                patch.object(ai_local, "session_sync", return_value={"items": []}):
+            snapshots, advances = machine._session_snapshots()
+            self.assertEqual([item["ref"] for item in snapshots], ["hub"])
+            project.assert_called_once_with(runs["hub"])
+            machine._apply_marks(advances)
+            project.reset_mock()
+            self.assertEqual(machine._session_snapshots(), ([], []))
+            project.assert_not_called()
+            self.assertEqual(compact.call_count, 2)
+            self.assertEqual({r["ref"] for r in ai_local.console_list_sync({})["runs"]}, set(runs))
+
+    def test_snapshot_filter_preserves_silent_changes_and_fair_order(self):
+        from runner_main import Runner
+        from app.services import ai_local
+        machine = Runner.__new__(Runner)
+        machine._agent_inventory, machine._session_marks = [], {}
+        runs = {str(i): {"taskId": "task", "eventDestination": "hub",
+                         "state": "running", "seq": 0, "started": i} for i in range(14)}
+        with patch.dict(ai_local._RUNS, runs, clear=True), \
+                patch.object(ai_local, "session_sync", return_value={"items": []}):
+            first, marks = machine._session_snapshots()
+            self.assertEqual([item["started"] for item in first], list(range(13, 1, -1)))
+            self.assertEqual(machine._session_marks, {})
+            machine._apply_marks(marks)
+            for index, change in enumerate(({"executionStartedAt": 42}, {"round": 2},
+                                            {"admissionKey": "new"}, {"state": "done"}, {"seq": 1}), 2):
+                runs[str(index)].update(change)
+            second, _ = machine._session_snapshots()
+            self.assertEqual([item["started"] for item in second[:2]], [1, 0])
+            self.assertEqual(sorted(item["started"] for item in second[2:]), [2, 3, 4, 5, 6])
+
 
 class IngressTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_transport_boundaries_replace_caller_scope(self):

@@ -63,11 +63,51 @@ const adjustedBehavior = { enabled: true, follow: 'fixed', click: false, idle: t
 
 function attachWindowBridge(f) {
   f.run(`
-    window.addEventListener = () => {};
+    window.addEventListener = (name, fn) => { if (name === 'storage') window.storageChanged = fn; };
     window.soduWorkAPI = {onBroadcast(fn) {window.receive = fn;}};
   `);
   f.run(fs.readFileSync(path.join(root, 'core/win-bridge.js'), 'utf8'));
 }
+
+test('the visible pet follows the latest local choice if IPC arrives early, fails or is missed', () => {
+  const f = companionFixture({ petVisible: true, petStyleId: 'box-biz' });
+  attachWindowBridge(f);
+  f.run(`
+    const overlay = { dataset: {}, classList: { add() {}, remove() {} } };
+    document.getElementById = id => id === 'pet' ? overlay : null;
+    CompanionHost.sync = () => {
+      const item = CompanionRegistry.current(cfg);
+      overlay.dataset.companionId = item.id;
+      CompanionHost.activeId = item.renderer === 'static' ? null : item.id;
+      effects.push('host');
+    };
+    receive('cfg');
+    effects.length = 0;
+  `);
+  const notify = () => f.run(`window.storageChanged?.({ key: '${cfgKey}', storageArea: localStorage,
+    newValue: '{"petStyleId":"red-panda"}' })`);
+  for (const id of ['office-hamster', 'box-biz']) {
+    f.values.set(cfgKey, JSON.stringify({ petStyleId: id, petVisible: false, remind: 'off' }));
+    notify();
+    assert.equal(f.pet(), id);
+    assert.equal(f.run('overlay.dataset.companionId'), id);
+    assert.equal(f.Store._cfg.petVisible, true);
+    assert.equal(f.Store._cfg.remind, 'light');
+    assert.deepEqual(Array.from(f.run('effects.splice(0)')), ['visibility', 'update', 'host', 'settings']);
+    notify();
+    assert.equal(f.run('effects.length'), 0);
+  }
+  f.values.set(cfgKey, JSON.stringify({ ...f.Store._cfg, petStyleId: 'office-hamster' }));
+  f.run("window.SoduWorkI18n = { setLocale() { throw Error('interrupted'); } }");
+  assert.throws(() => f.run("receive('cfg')"), /interrupted/);
+  assert.equal(f.pet(), 'office-hamster');
+  assert.equal(f.run('overlay.dataset.companionId'), 'box-biz');
+  notify();
+  assert.equal(f.run('CompanionHost.activeId'), 'office-hamster');
+  assert.equal(f.Store._cfgRevision, 0);
+  assert.equal(f.values.has(cfgKey + '_sync_pending'), false);
+  assert.equal(f.syncs.length, 0);
+});
 
 test('companion defaults remain implicit and only the five behavior preferences survive a restart', () => {
   const f = companionFixture();
@@ -209,12 +249,10 @@ test('choosing an already saved option in a stale window refreshes its behavior 
   assert.deepEqual(Array.from(f.run('effects')), ['host', 'settings']);
 });
 
-test('a theme-only Hub patch preserves newer companion choices still awaiting WinSync', () => {
+test('merging personal theme conflicts preserves newer companion choices still awaiting WinSync', () => {
   const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults });
   f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petStyleId: 'red-panda', petBehavior: adjustedBehavior }));
-  f.Store.applyServerEvent({ type: 'config.patch', patch: {
-    _lastSkinId: 'box-biz', character: 'box', theme: 'vivid'
-  } });
+  f.Store._mergeConfigPatch({ _lastSkinId: 'box-biz', character: 'box', theme: 'vivid' });
   assert.equal(f.run('currentSkinId()'), 'box-biz');
   assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
   assert.equal(f.saved().petStyleId, 'red-panda');
@@ -238,20 +276,22 @@ test('a live interaction patch wins for its own field while keeping newer theme,
   assert.deepEqual(f.saved(), { ...newer, petBehavior: remote });
 });
 
-test('the original seven companions stay selected across theme changes and restarts', () => {
+test('themes keep their original palette and only eligible companions migrate from old themes', () => {
   for (const skin of fixture().run('SkinRegistry.getSelectableSkins()')) {
+    const expected = ['box-biz', 'soduwork-signature'].includes(skin.id) ? skin.id : 'soduwork-logo';
     const f = companionFixture({_lastSkinId: skin.id, theme: skin.palette, character: skin.character,
       petVisible: false, hubX: 230, hubY: 506});
     f.apply();
-    assert.equal(f.pet(), skin.id);
+    assert.equal(f.run('currentSkinId()'), skin.id);
+    assert.equal(f.pet(), expected);
     assert.equal(f.broadcasts(), 0);
     const theme = skin.id === 'jade-orb' ? 'box-biz' : 'jade-orb';
     f.select(theme);
-    assert.equal(f.saved().petStyleId, skin.id);
+    assert.equal(f.saved().petStyleId, expected);
     assert.equal(f.saved()._lastSkinId, theme);
     const untouched = {...f.saved(), petStyleId: 'red-panda'};
     assert.equal(f.choose('removed-companion'), false);
-    assert.equal(f.pet(), skin.id);
+    assert.equal(f.pet(), expected);
     assert.equal(f.choose('red-panda'), true);
     assert.deepEqual(f.saved(), untouched);
     assert.equal(f.broadcasts(), 2);
@@ -263,17 +303,59 @@ test('the original seven companions stay selected across theme changes and resta
   }
 });
 
+test('the new boxes share the same transparent art on the desktop and in the picker, independently of theme', () => {
+  for (const id of ['mint-mailbox', 'moonlight-box']) {
+    const f = companionFixture({ _lastSkinId: 'bear-ruby', petVisible: true, petBehavior: adjustedBehavior });
+    assert.equal(f.choose(id), true);
+    const item = f.run('CompanionRegistry.current(cfg)');
+    assert.equal(item.id, id);
+    assert.equal(item.renderer, 'static');
+    assert.equal(item.capabilities.gaze, 'none');
+    assert.equal(item.capabilities.speech, false);
+    assert.equal(item.portrait, 'assets/pet-skins/companions/' + id + '.png');
+    const png = fs.readFileSync(path.join(root, item.portrait));
+    assert.equal(png[25], 6, 'RGBA cutout');
+    assert.ok(png.readUInt32BE(16) >= 216, 'at least 3x at desktop size');
+    f.run(fs.readFileSync(path.join(root, 'components/pet/characters.js'), 'utf8'));
+    f.run("const svg = {}; document.getElementById = id => id === 'petSvg' ? svg : null; renderPetSVG()");
+    assert.ok(f.run('svg.innerHTML').includes('href="' + item.portrait + '"'));
+    assert.equal(f.run('currentSkinId()'), 'bear-ruby');
+    f.select('diamond-ice');
+    const restored = companionFixture(f.saved());
+    restored.apply();
+    assert.equal(restored.pet(), id);
+    assert.equal(restored.run('currentSkinId()'), 'diamond-ice');
+    assert.deepEqual(restored.preferences(), adjustedBehavior);
+  }
+});
+
+test('the overlay keeps the selected portrait while an animated companion is suspended', () => {
+  const f = companionFixture({ petVisible: true, petStyleId: 'soduwork-logo' });
+  f.run(fs.readFileSync(path.join(root, 'components/pet/characters.js'), 'utf8'));
+  f.run("const svg = {}; document.getElementById = id => id === 'petSvg' ? svg : null");
+  for (const item of f.run('CompanionRegistry.list()').filter(item => item.renderer !== 'static')) {
+    assert.equal(f.choose(item.id), true);
+    f.run('renderPetSVG()');
+    const html = f.run('svg.innerHTML');
+    assert.ok(html.includes('href="' + item.portrait + '"'), item.id);
+    assert.doesNotMatch(html, /soduwork-shell|icon\.png/);
+  }
+  f.choose('soduwork-logo');
+  f.run('renderPetSVG()');
+  assert.match(f.run('svg.innerHTML'), /soduwork-logo-art/);
+});
+
 test('all twelve animated companions can be chosen and restored independently of the theme', () => {
   const catalog = companionFixture().run('CompanionRegistry.list()');
   const animals = ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster'];
   const assistants = ['tianqing', 'yaochuan', 'silver-boy', 'silver-girl'];
   const pixels = ['pixel-courier', 'pixel-coder', 'pixel-bot', 'pixel-fox'];
   const ids = group => Array.from(catalog.filter(item => item.group === group), item => item.id);
-  assert.deepEqual(ids('still'), ['soduwork-logo', 'bear-vivid', 'box-biz', 'diamond-ice', 'bear-ruby', 'jade-orb']);
+  assert.deepEqual(ids('still'), ['soduwork-logo', 'box-biz', 'mint-mailbox', 'moonlight-box']);
   assert.deepEqual(ids('animal'), animals);
   assert.deepEqual(ids('assistant'), assistants);
   assert.deepEqual(ids('pixel'), pixels);
-  assert.equal(catalog.length, 18);
+  assert.equal(catalog.length, 16);
   for (const id of [...animals, ...assistants, ...pixels]) {
     const choice = catalog.find(item => item.id === id);
     assert.equal(choice.renderer, pixels.includes(id) ? 'pixel' : 'three');
@@ -296,6 +378,8 @@ test('all twelve animated companions can be chosen and restored independently of
 
 test('retired companion IDs resolve for display without rewriting saved preferences or allowing reselection', () => {
   const retired = {
+    'bear-vivid': 'soduwork-logo', 'diamond-ice': 'soduwork-logo',
+    'bear-ruby': 'soduwork-logo', 'jade-orb': 'soduwork-logo',
     penguin: 'soduwork-signature', 'floating-boy': 'yaochuan', 'floating-girl': 'tianqing',
     fairy: 'tianqing', robot: 'yaochuan', headset: 'tianqing', 'space-bot': 'yaochuan'
   };
@@ -361,17 +445,18 @@ test('new full-body choices persist by ID across restarts, live updates and them
   assert.deepEqual(next.preferences(), adjustedBehavior);
 });
 
-test('restore the legacy Hub choice before pinning it, without publishing a fresh default', async () => {
+test('a legacy Hub theme without a companion pins the logo locally without overwriting the palette', async () => {
   const f = companionFixture(null, {getConfig: async () => ({character: 'bear', theme: 'ruby'})});
   f.apply();
   assert.equal(f.pet(), 'soduwork-logo');
   assert.equal(f.broadcasts(), 0);
   f.Store._loadConfig(0);
   await f.Store._configPromise;
-  assert.equal(f.saved().petStyleId, 'bear-ruby');
+  assert.equal(f.saved().petStyleId, 'soduwork-logo');
+  assert.equal(f.run('currentSkinId()'), 'bear-ruby');
   assert.equal(f.broadcasts(), 0);
-  f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
-  assert.equal(f.pet(), 'bear-ruby');
+  f.select('box-biz');
+  assert.equal(f.pet(), 'soduwork-logo');
   f.Store._applyConfigPatch({petStyleId: 'office-hamster', petVisible: true});
   assert.equal(f.pet(), 'office-hamster');
   assert.equal(f.saved()._lastSkinId, 'box-biz');
@@ -379,11 +464,12 @@ test('restore the legacy Hub choice before pinning it, without publishing a fres
   assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
 });
 
-test('a live theme patch preserves the previous local choice before the first Hub restore', () => {
+test('a legacy live theme patch cannot override the local choice before the first Hub restore', () => {
   const f = companionFixture({_lastSkinId: 'soduwork-signature'});
   f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
-  assert.equal(f.saved().petStyleId, 'soduwork-signature');
-  assert.equal(f.run('currentSkinId()'), 'box-biz');
+  assert.deepEqual(f.saved(), {_lastSkinId: 'soduwork-signature'});
+  assert.equal(f.run('currentSkinId()'), 'soduwork-signature');
+  assert.equal(f.broadcasts(), 0);
 });
 
 test('a delayed config response cannot undo a new companion selection in the same window', async () => {
@@ -430,11 +516,19 @@ test('fresh installs show the new default without queuing a config write', () =>
   assert.equal(f.broadcasts(), 0);
 });
 
-test('remote skin configuration refreshes this window, clears old CSS and survives reopening', () => {
+test('only a personal skin choice clears the previous CSS and survives reopening', () => {
   const f = fixture();
   f.select('soduwork-signature');
   assert.ok(f.styles.has('--soduwork-pet-blue'));
-  f.run("Store.applyServerEvent({type:'config.patch',patch:{character:'box',theme:'vivid',tube:'glass',_lastSkinId:'box-biz',_defaultLogoVersion:1}})");
+  const before = f.saved(), broadcasts = f.broadcasts();
+  f.Store.applyServerEvent({type:'command', action:'set-skin', payload:{skinId:'box-biz'}});
+  f.Store.applyServerEvent({type:'config.patch', patch:{character:'box', theme:'vivid',
+    tube:'glass', _lastSkinId:'box-biz', _defaultLogoVersion:1, remind:'strong'}});
+  assert.deepEqual(f.saved(), before);
+  assert.equal(f.broadcasts(), broadcasts);
+  assert.equal(f.run('currentSkinId()'), 'soduwork-signature');
+  assert.ok(f.styles.has('--soduwork-pet-blue'));
+  f.select('box-biz');
   assert.equal(f.run('currentSkinId()'), 'box-biz');
   assert.equal(f.attributes['data-character'], 'box');
   assert.equal(f.styles.has('--soduwork-pet-blue'), false);
@@ -577,7 +671,9 @@ test('switches silently and resolves loaded extensions through the same picker c
   assert.equal(f.run('notices.length'), 0);
   assert.equal(f.saved()._lastSkinId, 'bear-ruby');
   f.run("Store.applyServerEvent({type:'config.patch',patch:{_lastSkinId:'retired'}})");
-  assert.equal(f.saved()._lastSkinId, 'soduwork-logo');
+  assert.equal(f.saved()._lastSkinId, 'bear-ruby');
+  f.select('custom-fox');
+  assert.equal(f.saved()._lastSkinId, 'custom-fox');
 });
 
 test('the theme picker restores all seven skins without changing scale', () => {

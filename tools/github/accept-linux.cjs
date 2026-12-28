@@ -39,6 +39,7 @@ async function main() {
           '-v', packages + ':/pkg:ro', '-v', path.join(contract.root, 'tools') + ':/checks:ro',
           '-v', path.join(contract.root, 'client/package.json') + ':/client/package.json:ro',
           '-v', path.join(contract.root, 'client/main/default-hub.cjs') + ':/client/main/default-hub.cjs:ro',
+          '-v', path.join(contract.root, 'client/scripts/client-build-version.cjs') + ':/client/scripts/client-build-version.cjs:ro',
           '-e', 'SODUWORK_DEFAULT_HUB_URL=' + record.defaultHubUrl,
           '-v', output + ':/evidence', '-e', 'SODUWORK_ACCEPT_UID=' + (os.userInfo().uid || 12001), image, 'sleep', 'infinity']);
         created = true;

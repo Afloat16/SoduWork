@@ -102,7 +102,6 @@ class ClientPushCompatibilityTests(unittest.TestCase):
         self.resources.enter_context(patch.object(websocket_api, "SessionLocal", self.sessions))
         self.resources.enter_context(patch("app.services.cluster_bus.bus", cluster))
         self.resources.enter_context(patch.object(native_discovery, "bus", cluster))
-        self.resources.enter_context(patch.object(native_discovery, "presence", native_discovery.Presence(cluster)))
 
         @asynccontextmanager
         async def lifespan(_app):
@@ -270,9 +269,9 @@ class ClientPushCompatibilityTests(unittest.TestCase):
         self.assertEqual(self.receive(socket), {"type": "native-discovery-ready", "protocol": 2,
                                                "topics": ["automation-inbox"]})
         socket.send_json({"t": "native-discovery", "protocol": 1, "topics": ["personal-relay"]})
+        self.quiet(socket)
+        socket.send_json({"t": "native-discovery", "protocol": 1, "topics": ["remote-screen"]})
         self.assertEqual(self.receive(socket), {"type": "native-discovery-ready", "protocol": 1})
-        self.assertTrue(self.http.portal.call(native_discovery.presence.available, "compat-pc", "alice", 1))
-        self.assertFalse(self.http.portal.call(native_discovery.presence.available, "compat-bob", "bob", 1))
         self.assertEqual(self.inbox().json(), {"items": []})
 
     def test_commit_wakes_only_target_device_and_old_http_claim_state_contract_still_works(self):

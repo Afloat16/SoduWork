@@ -29,7 +29,7 @@ async def hub():
         database_url="sqlite+aiosqlite:///" + (CONTROL / "hub.db").as_posix(),
         auth_secret="isolated-cloud-durable-e2e-not-a-production-key",
         cluster_redis_url="", redis_url="", minio_endpoint="", db_migration_mode="auto",
-        report_auto=False, repository_sync_interval_seconds=0,
+        repository_sync_interval_seconds=0,
         hub_local_execution_enabled=False, device_auth_compat=False)
     config.get_settings = lambda: settings
     from sqlalchemy import func, select

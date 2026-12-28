@@ -37,7 +37,7 @@ function fixture(cwd = 'C:/project', codeMirror = true) {
       async show(payload) { shows.push(payload); return { ok: true }; } } } };
   if (!codeMirror) delete window.CodeMirror;
   const sandbox = vm.createContext({ window, URL, setTimeout: () => 1, clearTimeout() {} });
-  for (const name of ['chat-output-links', 'chat-dom-patch', 'panels-chat-tools', 'chat-workspace-info', 'chat-workspace-controls', 'panels-chat-workspace']) {
+  for (const name of ['chat-output-links', 'chat-dom-patch', 'chat-diff', 'panels-chat-tools', 'chat-workspace-info', 'chat-workspace-controls', 'panels-chat-workspace']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels', name + '.js'), 'utf8'), sandbox);
   }
   window.ChatOutputLinks.readPreview = file => new Promise(resolve => reads.push({ file, resolve }));
@@ -65,6 +65,23 @@ const artifact = (relative = 'report.md', extra = {}) => ({ artifactId: 'publish
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>原图</text></svg>';
 const hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
 const binary = text => ({ ok: true, size: Buffer.byteLength(text), data: Buffer.from(text).toString('base64') });
+
+test('older conversation edit receipts open a read-only diff without a live file or output index', async () => {
+  const f = fixture();
+  const edit = { id: 'edit-7', name: 'edit', state: 'done', args: { path: 'src/old.js',
+    edits: [{ oldText: 'const count = 1;', newText: 'const count = 2;' }] } };
+  f.render({ localReplica: true, status: 'idle', messages: [], tools: [edit] }, []);
+  f.sandbox.document = f.window.document;
+  f.sandbox.ChatWorkbench = f.wb;
+  assert.equal(f.window.ChatTools.openSide(edit), true);
+  await f.flush();
+  assert.match(f.body.innerHTML, /<sw-code-diff/);
+  assert.match(f.body.innerHTML, /const count = 1;/);
+  assert.match(f.body.innerHTML, /const count = 2;/);
+  assert.doesNotMatch(f.body.innerHTML, /data-wb-code-save|data-wb-open-external/);
+  assert.equal(f.reads.length, 0);
+  assert.equal(f.shows.length, 0);
+});
 
 async function referenceFixture(extra = {}, name = 'diagram.SVG', originalBytes = svg) {
   const f = fixture(), calls = [], notices = [];

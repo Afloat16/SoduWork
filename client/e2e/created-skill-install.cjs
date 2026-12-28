@@ -1,6 +1,6 @@
 'use strict';
 // Exercise generated skill delivery through the production install dialog,
-// authenticated Hub catalog and both runtime resource preparation paths.
+// account-scoped local store, an independent Hub and both runtime resource preparation paths.
 const electron = require('electron');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const fixture = require('./fixtures/created-skill-history.cjs');
@@ -109,6 +109,15 @@ if (typeof electron === 'string') {
     await until(async () => (await fetch(base + '/healthz')).ok, 'isolated backend');
     const tokens = await (await fetch(base + '/fixture/auth')).json();
     identity = { hub: base, clientId: 'device-alice', session: tokens.alice };
+    const localActions = [];
+    const observedIpc = { handle(channel, handler) {
+      ipcMain.handle(channel, (event, action, ...args) => {
+        localActions.push(action);
+        return handler(event, action, ...args);
+      });
+    } };
+    require('../main/personal-skill-ipc.cjs').install({ app, ipcMain: observedIpc, identityOf: () => identity,
+      trusted: event => event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame });
     require('../main/pi-session/environment-ipc').install({ app, ipcMain, session: {}, identityOf: async () => identity,
       capabilityGrantsOf: () => [], _skillDirs: () => [], workDir: () => root, _saveConf() {}, _conf: () => ({}) });
     ipcMain.handle('created-skill-auth', () => ({ ok: true, stored: true, clientId: identity.clientId,
@@ -130,8 +139,10 @@ if (typeof electron === 'string') {
     const preload = path.join(root, 'preload.cjs');
     fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require('electron');
       contextBridge.exposeInMainWorld('soduWorkAPI', {
+        personalSkill: (action, input, owner) => ipcRenderer.invoke('personal-skill', action, input, owner),
         deviceAuthBootstrap: () => ipcRenderer.invoke('created-skill-auth'),
         personalPlugins: {
+          list: options => ipcRenderer.invoke('personal-plugin-list', options),
           preflight: body => ipcRenderer.invoke('personal-plugin-preflight', body),
           create: body => ipcRenderer.invoke('personal-plugin-create', body)
         },
@@ -144,7 +155,11 @@ if (typeof electron === 'string') {
     win = new BrowserWindow({ show: false, width: 1280, height: 1000,
       webPreferences: { preload, offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.webContents.on('console-message', event => { if (event.level === 'error') report.errors.push(event.message.slice(0, 600)); });
+    const skillRequests = [];
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (info, done) => {
+      const url = new URL(info.url);
+      if (url.pathname.startsWith('/api/v1/skills/') && url.pathname !== '/api/v1/skills/refresh')
+        skillRequests.push([info.method, url.pathname]);
       done({ cancel: !info.url.startsWith(base + '/') });
     });
     await win.loadFile(path.join(__dirname, 'fixtures/created-skill-install.html'));
@@ -178,8 +193,8 @@ if (typeof electron === 'string') {
       const delivery = document.getElementById('delivery'), message = delivery.innerHTML;
       window.showDelivery = async (ref, snapshot) => {
         const files = await ChatOutputLinks.load(soduWorkAPI.conversationSession, ref, [], []);
-        window.indexedFiles = files;
-        delivery.innerHTML = ChatOutputLinks.decorate(message, files, ref, snapshot);
+        window.indexedFiles = await ChatPluginDraftPlacement.withInstallState(files, soduWorkAPI.personalPlugins, window.SoduWorkAPI);
+        delivery.innerHTML = ChatOutputLinks.decorate(message, indexedFiles, ref, snapshot);
         return delivery.querySelectorAll('[data-install-plugin-draft]').length;
       };
       document.getElementById('delivery').onclick = event => {
@@ -251,46 +266,81 @@ if (typeof electron === 'string') {
     assert.notEqual(current.ref, firstRef);
     assert.equal(await js(`document.querySelector('[data-install-plugin-draft]').dataset.pluginDraftRef`), current.ref);
     report.cases.push('A second Electron process restores the skill action from SQLite and rebinds it after switching chats');
+    const store = require('../main/conversation/personal-skills.cjs').create({ app, identity });
+    const installed = () => store.list().skills.find(row => row.name === name);
+    async function expectInstalledSkill(id, enabled = true) {
+      assert.equal(await activate(id), 0, 'An installed package must not expose another install action');
+      await expectSkillInstallCard();
+      assert.equal(await js("document.querySelector('#delivery .nplugin-draft button:disabled')?.innerText"), '已安装');
+      assert.match(await js("document.querySelector('#delivery .nplugin-draft-copy span').innerText"),
+        enabled ? /已安装并启用/ : /可在「技能」页启用/);
+    }
+    async function reviewInstalledSkill() {
+      // Exercise the standalone review without making the installed chat card actionable.
+      await js(`openConversationPluginDraft(${JSON.stringify(current.ref)}, indexedFiles.find(file => file.skillPackage).artifactId)`);
+    }
     async function openSkillReview(cancel = false) {
       const before = await mutations();
       assert.equal(await js('document.querySelector("[data-install-plugin-draft]").textContent.trim()'), '检查并安装');
       await click('[data-install-plugin-draft]');
-      await until(() => js('!!document.querySelector("#capSkillPreflight")'), 'consent before uploading a skill');
-      assert.deepEqual(await mutations(), before, 'Review must wait for consent before uploading the archive');
+      await until(() => js('document.querySelector(".cap-skill-detail-modal #capImportDo")?.checkVisibility()'),
+        'direct skill installation dialog');
+      assert.equal(await js('!!document.getElementById("capSkillPreflight")'), false);
+      await until(() => js('document.querySelector(".cap-package-content pre")?.checkVisibility()'), 'local file preview');
+      assert.deepEqual(await mutations(), before, 'Local review must not upload the archive');
       if (cancel) {
         await click('#capModalCancel');
         await until(() => js('!document.querySelector("[data-install-plugin-draft]").disabled'), 'review unlocked');
         assert.deepEqual(await mutations(), before, 'Cancelling must not submit or install the package');
         return;
       }
-      await click('#capSkillPreflight');
-      await until(async () => (await mutations()).preflights === before.preflights + 1, 'one approved preflight');
     }
     await openSkillReview(true);
+    assert.equal(installed(), undefined);
     report.cases.push('Cancelled review does not upload the archive or install the skill');
     await openSkillReview();
     await until(() => js('document.querySelector("#capModalTitle")?.textContent === "安装技能"'), 'skill installation dialog');
     await expectInstallAction('安装并启用', false);
+    assert.equal(localActions.includes('install'), false, 'A preview must not install a skill');
     assert.equal((await request('/capabilities')).skills.some(item => item.name === name), false);
     fs.writeFileSync(path.join(out, 'install-skill.png'), (await win.webContents.capturePage()).toPNG());
     report.cases.push('Generated .skill exposes the production conversation action and opens Install Skill before saving');
     await click('#capImportDo');
-    await until(async () => (await request('/capabilities')).skills.some(item => item.name === name && item.enabled), 'personal skill import and enable');
+    await until(() => installed()?.enabled, 'local skill import and enable');
+    assert.equal((await request('/capabilities')).skills.some(item => item.name === name), false);
+    const bob = require('../main/conversation/personal-skills.cjs').create({ app,
+      identity: { hub: base, clientId: 'device-bob', session: tokens.bob } });
+    assert.equal(bob.list().skills.some(item => item.name === name), false);
     await until(() => js('!document.getElementById("capImportDo") || document.getElementById("capModalLayer").hidden'), 'installation completion');
-    const details = await request('/skills/' + name + '/details');
+    const details = store.details(name);
+    assert.equal(details.deviceOnly, true);
     assert.equal(details.scope, 'personal');
     assert.equal(details.fileCount, 2);
     assert.equal((await request('/capabilities', { session: tokens.bob })).skills.some(item => item.name === name), false);
     assert.equal(fs.existsSync(path.join(app.getPath('userData'), 'personal-plugins.json')), false);
     assert.equal((await request('/plugins/catalog')).items.some(item => item.key === name || item.key === 'skill-' + name), false);
-    assert.equal((await mutations()).imports, 1);
+    assert.equal((await mutations()).imports, 0);
     report.cases.push('Confirmation imports an enabled private skill with both files, without adding a personal or Hub plugin');
-    await openSkillReview();
+    assert.equal(await activate(otherChat), 0);
+    await expectInstalledSkill(skillChat);
+    fs.writeFileSync(path.join(out, 'installed-skill-card.png'), (await win.webContents.capturePage()).toPNG());
+    await reviewInstalledSkill();
     await expectInstallAction('已安装并启用', true);
-    assert.equal((await mutations()).imports, 1, 'Reopening an installed package must not import it again');
+    assert.equal((await mutations()).imports, 0, 'Reopening an installed package must not import it again');
     fs.writeFileSync(path.join(out, 'reopened-installed-skill.png'), (await win.webContents.capturePage()).toPNG());
     report.cases.push('Reopening the conversation card recognizes the identical enabled personal skill and disables installation');
     await click('#capModalClose');
+    const localFile = path.join(store.runtime([name])[0].path, 'references', 'rules.md');
+    const reviewedBytes = fs.readFileSync(localFile);
+    fs.writeFileSync(localFile, 'locally edited');
+    assert.equal(await activate(skillChat), 1, 'A modified local copy must remain repairable');
+    await openSkillReview();
+    await expectInstallAction('替换并启用', false);
+    assert.equal(fs.readFileSync(localFile, 'utf8'), 'locally edited');
+    await click('#capImportDo');
+    await until(() => js('document.getElementById("capModalLayer").hidden'), 'same-version repair');
+    assert.deepEqual(fs.readFileSync(localFile), reviewedBytes);
+    report.cases.push('A modified local copy can be repaired from the identical archive with explicit replacement consent');
     await js('openCapabilityPanel()');
     await click('[data-cap-tab="skills"]');
     await until(() => js(`!!document.querySelector('[data-skill-details="${name}"]')`), 'installed skill in the production Skills tab');
@@ -298,25 +348,25 @@ if (typeof electron === 'string') {
     fs.writeFileSync(path.join(out, 'installed-skill.png'), (await win.webContents.capturePage()).toPNG());
     report.cases.push('The production Skills tab lists and enables the generated skill after installation');
     await click(`[data-skill="${name}"]`);
-    await until(async () => (await request('/capabilities')).skills.some(item => item.name === name && !item.enabled), 'personal skill disabled');
+    await until(() => installed()?.enabled === false, 'personal skill disabled');
     await click('#capClose');
-    await openSkillReview();
+    await expectInstalledSkill(skillChat, false);
+    await reviewInstalledSkill();
     await expectInstallAction('已安装（未启用）', true);
-    assert.equal((await mutations()).imports, 1, 'Inspecting a disabled installed skill must not enable it');
-    assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
+    assert.equal((await mutations()).imports, 0, 'Inspecting a disabled installed skill must not enable it');
+    assert.equal(store.details(name).checksum, details.checksum);
     fs.writeFileSync(path.join(out, 'reopened-disabled-skill.png'), (await win.webContents.capturePage()).toPNG());
     await click('#capModalClose');
     await js('openCapabilityPanel()');
     await click('[data-cap-tab="skills"]');
     await until(() => js(`document.querySelector('[data-skill="${name}"]')?.getAttribute('aria-pressed') === 'false'`), 'disabled skill in catalog');
     await click(`[data-skill="${name}"]`);
-    await until(async () => (await request('/capabilities')).skills.some(item => item.name === name && item.enabled), 'installed skill re-enabled');
+    await until(() => installed()?.enabled, 'installed skill re-enabled');
     await click('#capClose');
-    assert.equal((await mutations()).imports, 1, 'Re-enabling an installed skill must not overwrite its package');
-    assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
+    assert.equal((await mutations()).imports, 0, 'Re-enabling an installed skill must not overwrite its package');
+    assert.equal(store.details(name).checksum, details.checksum);
     report.cases.push('A disabled identical skill stays installed without mutations and can be re-enabled from the Skills tab');
-    assert.equal(await activate(handle.ref), 1, 'The live conversation must also expose its installation action');
-    await expectSkillInstallCard();
+    await expectInstalledSkill(handle.ref);
     references += 'Compare the result against the original before returning it.\n';
     fs.writeFileSync(path.join(source, 'references/rules.md'), references);
     const replacementDelivery = path.join(root, 'replacement-delivery');
@@ -326,16 +376,17 @@ if (typeof electron === 'string') {
     assert.equal(await activate(handle.ref), 1, 'Review the new archive under its own revision');
     await openSkillReview();
     await expectInstallAction('替换并启用', false);
-    assert.equal((await mutations()).imports, 1, 'A same-name changed package must await replacement confirmation');
-    assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
+    assert.equal((await mutations()).imports, 0, 'A same-name changed package must await replacement confirmation');
+    assert.equal(store.details(name).checksum, details.checksum);
     fs.writeFileSync(path.join(out, 'replacement-skill.png'), (await win.webContents.capturePage()).toPNG());
     await click('#capImportDo');
-    await until(async () => (await request('/skills/' + name + '/details')).checksum !== details.checksum, 'explicit same-name replacement');
+    await until(async () => store.details(name).checksum !== details.checksum, 'explicit same-name replacement');
     await until(() => js('document.getElementById("capModalLayer").hidden'), 'replacement completion');
-    assert.equal((await mutations()).imports, 2);
-    await openSkillReview();
+    assert.equal((await mutations()).imports, 0);
+    await expectInstalledSkill(handle.ref);
+    await reviewInstalledSkill();
     await expectInstallAction('已安装并启用', true);
-    assert.equal((await mutations()).imports, 2, 'Reopening the replacement must not repeat its installation');
+    assert.equal((await mutations()).imports, 0, 'Reopening the replacement must not repeat its installation');
     await click('#capModalClose');
     report.cases.push('A same-name different-checksum package requires Replace and Enable, then reopens as already installed');
     const prepared = await js(`soduWorkAPI.sendFixture({ text: 'Apply the supplied rules', skills: [${JSON.stringify(name)}] })`);
@@ -349,8 +400,24 @@ if (typeof electron === 'string') {
     assert.notDeepEqual(originalBytes, fs.readFileSync(packagePath));
     report.cases.push('The original history card reads the exact archived package after the live workspace changes');
     await require('./fixtures/created-plugin-history.cjs').verify({ app, root, activate, click, js, until, report });
+    assert.equal(localActions.filter(action => action === 'install').length, 3);
+    assert.equal(localActions.filter(action => action === 'enable').length, 2);
+    await js('openCapabilityPanel()');
+    await click('[data-cap-tab="skills"]');
+    await click(`[data-skill-details="${name}"]`);
+    await until(() => js('document.querySelector(".cap-package-content pre")?.checkVisibility()'), 'installed file preview');
+    assert.ok(localActions.includes('details') && localActions.includes('content'));
+    await click('#capModalClose');
+    await click(`[data-remove-skill="${name}"]`);
+    await click('[data-delete-confirm]');
+    await until(() => !installed(), 'delete from the local catalog');
+    assert.equal(await activate(handle.ref), 1, 'Removing the installed replacement must restore the install action');
+    assert.deepEqual(skillRequests, [], 'Personal packages, file paths and details never go to the Hub');
+    report.cases.push('Installed details, preview and direct skill-card deletion use the local store');
     report.mutations = await mutations();
-    assert.deepEqual(report.mutations, { imports: 2, selections: 2, preflights: 5 });
+    assert.deepEqual(report.mutations, { imports: 0, selections: 0, preflights: 0, previews: 0 });
+    assert.equal((await request('/capabilities')).skills.some(item => item.name === name), false);
+    report.cases.push('No Hub preflight, file preview, import or selection write for this device-only skill');
     report.ok = true;
   }).catch(async error => {
     report.error = error.stack;

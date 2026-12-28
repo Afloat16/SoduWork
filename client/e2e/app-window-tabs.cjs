@@ -89,13 +89,20 @@ app.whenReady().then(async () => {
   await action('back'); await until(() => first.webContents.getURL() === origin + '/one', 'document back one');
   await action('back'); await until(() => first.webContents.getURL() === origin + '/', 'document back two');
   report.cases.push('Icon-only chrome, SVG back, dynamic document title, two SPA history entries and two full-document back steps.');
+  const pendingReady = new Promise(resolve => first.webContents.once('dom-ready', resolve));
   await js(first.webContents, 'const slowLink=document.createElement("a");slowLink.href="/pending-assets";document.body.append(slowLink);slowLink.click()');
+  await pendingReady;
   await until(() => first.webContents.getTitle() === 'Pending assets', 'new document with pending asset');
   assert.equal((await state()).startup, 'ready', 'internal navigation must not reopen launch splash while a resource is pending');
   assert.equal(first.getVisible(), true, 'new page stays interactive before all resources finish');
   // executeJavaScript waits for window.onload, so use Chromium input to prove
   // the still-loading document is actually usable before that event fires.
-  win.show(); win.focus(); first.webContents.focus(); await delay(100);
+  win.show(); win.focus(); first.webContents.focus();
+  await until(() => first.webContents.isFocused(), 'pending document has input focus');
+  // Wait for a composited frame before sending input, without waiting for window.onload.
+  const frame = await first.webContents.capturePage({x:0,y:0,width:160,height:80});
+  assert.ok(!frame.isEmpty() && first.webContents.isLoading(), 'frame painted while resource is pending');
+  first.webContents.sendInputEvent({type:'mouseMove',x:20,y:15});
   first.webContents.sendInputEvent({type:'mouseDown',x:20,y:15,button:'left',clickCount:1});
   first.webContents.sendInputEvent({type:'mouseUp',x:20,y:15,button:'left',clickCount:1});
   await until(() => first.webContents.getURL() === origin + '/one', 'navigate again while previous resources remain pending');
@@ -151,7 +158,7 @@ app.whenReady().then(async () => {
   for (const width of [650,1280]) {
     win.setContentSize(width,800);
     await until(() => chrome.getBounds().width === width,'title bar resize');
-    assert.equal(await js(chrome.webContents,'(() => {const b=document.getElementById("back").getBoundingClientRect(),t=document.getElementById("tabs").getBoundingClientRect(),r=document.getElementById("settings").getBoundingClientRect();return b.right<=t.left&&t.right<=r.left&&r.right<=innerWidth-(soduWorkWindowChrome.platform==="darwin"?10:150)})()'),true);
+    assert.equal(await js(chrome.webContents,'(() => {const b=document.getElementById("back").getBoundingClientRect(),t=document.getElementById("tabs").getBoundingClientRect(),r=document.getElementById("refresh").getBoundingClientRect();return b.right<=t.left&&t.right<=r.left&&r.right<=innerWidth-(soduWorkWindowChrome.platform==="darwin"?10:150)})()'),true);
     assert.equal(await js(chrome.webContents,'(() => {const region=e=>getComputedStyle(e).webkitAppRegion;return region(document.getElementById("tabs"))==="drag"&&region(document.getElementById("drag-space"))==="drag"&&document.getElementById("drag-space").getBoundingClientRect().width>=48&&[...document.querySelectorAll("button,.tab")].every(e=>region(e)==="no-drag")})()'),true);
   }
   // Render both platform layouts in real Chromium; this does not simulate macOS native controls.
@@ -160,10 +167,12 @@ app.whenReady().then(async () => {
     for (const width of [480,650,1280]) {
       win.setContentSize(width,800);
       await until(() => chrome.getBounds().width === width,'platform title bar resize');
-      const geometry = await js(chrome.webContents,'(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect(),l=rect("logo"),b=rect("back"),t=rect("tabs"),r=rect("refresh"),s=rect("settings");return {logoLeft:l.left,logoRight:l.right,backLeft:b.left,backRight:b.right,tabsLeft:t.left,tabsRight:t.right,refreshLeft:r.left,settingsRight:s.right,width:innerWidth}})()');
+      const geometry = await js(chrome.webContents,'(()=>{const rect=id=>document.getElementById(id).getBoundingClientRect(),l=rect("logo"),b=rect("back"),t=rect("tabs"),r=rect("refresh"),d=rect("drag-space");return {logoLeft:l.left,logoRight:l.right,backLeft:b.left,backRight:b.right,tabsLeft:t.left,tabsRight:t.right,refreshLeft:r.left,dragLeft:d.left,dragRight:d.right,refreshRight:r.right,width:innerWidth}})()');
       assert.equal(geometry.logoLeft,platform==='darwin'?88:10);
       assert.ok(geometry.logoRight<=geometry.backLeft && geometry.backRight<=geometry.tabsLeft && geometry.tabsRight<=geometry.refreshLeft);
-      assert.ok(geometry.settingsRight<=geometry.width-(platform==='darwin'?10:150));
+      assert.ok(geometry.tabsRight<=geometry.dragLeft && geometry.dragRight-geometry.dragLeft>=48 &&
+        geometry.dragRight<=geometry.refreshLeft && geometry.refreshRight>geometry.refreshLeft);
+      assert.ok(geometry.refreshRight<=geometry.width-(platform==='darwin'?10:150));
     }
     if (platform==='darwin') fs.writeFileSync(path.join(out,'mac-titlebar-layout.png'),(await chrome.webContents.capturePage()).toPNG());
   }

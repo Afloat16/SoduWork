@@ -56,7 +56,7 @@ if (typeof electron === 'string') {
       ['theme/variables.css','components/workspace/workspace-shell.css','components/workspace/window-menu.css'].map(file=>'<link rel="stylesheet" href="'+file+'">').join('')+
       '<style>*{box-sizing:border-box}body{margin:0;font:14px var(--font-ui)}#composePanel{padding:24px}#draft{width:90%;height:140px;margin-top:30px;border:1px solid var(--line);border-radius:14px;padding:16px;font:inherit;background:var(--bg-0);color:var(--ink)}</style><div id="composePanel" class="show"><h2>对话</h2><p>正在编辑的会话保持原位</p><textarea id="draft" aria-label="草稿"></textarea></div></html>';
     fs.writeFileSync(path.join(tmp, 'desk.html'), fixture);
-    const windowChrome = titlebar.windowOptions(client);
+    const windowChrome = titlebar.windowOptions(client, 'workspace');
     win = new BrowserWindow({ show: false, width: 1280, height: 800, ...windowChrome, webPreferences: { preload: path.join(client, 'preload.js'), offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     titlebar.attach(win, windowChrome);
     const setNativeTheme = win.setTitleBarOverlay.bind(win);
@@ -92,12 +92,24 @@ if (typeof electron === 'string') {
     await click('#draft'); win.webContents.insertText('未发送草稿 / unsent draft');
     await js(`document.querySelector('#wsSideScroll').scrollTop=120;window.savedDraft=document.querySelector('#draft');window.savedList=document.querySelector('#wsChats');void 0;`);
     const original = await geometry(); assert.equal(original.bar.bottom, 34); assert.equal(original.content.top, original.bar.bottom + 2);
-    assert.equal(await js(`getComputedStyle(document.querySelector('#workspaceShell'), '::before').backgroundColor`), 'rgb(253, 253, 253)');
-    assert.equal(await js('innerHeight') - original.content.bottom,
-      await js("parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ws-frame-bottom'))"));
+    assert.ok(await js(`(() => {
+      const shell = document.querySelector('#workspaceShell'), probe = document.createElement('div');
+      probe.style.background = 'var(--ws-joined-bg)';
+      shell.append(probe);
+      const expected = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return expected !== 'rgba(0, 0, 0, 0)' && getComputedStyle(shell, '::before').backgroundColor === expected;
+    })()`), 'The restored window uses the current conversation surface');
+    assert.equal(original.content.bottom, await js('innerHeight'));
+    assert.equal(original.content.right, await js('innerWidth'));
+    assert.ok(await js(`[getComputedStyle(document.querySelector('#composePanel')),
+      getComputedStyle(document.querySelector('#workspaceShell'), '::before')].every(style =>
+      [style.borderTopRightRadius, style.borderBottomRightRadius, style.borderRightWidth, style.borderBottomWidth]
+        .every(width => width === '0px'))`));
     await click('[data-window-sidebar]'); const hidden = await geometry();
     assert.equal(hidden.side.visible, false); assert.equal(hidden.resizer.visible, false); assert.equal(hidden.rail.visible, true);
-    assert.equal(hidden.content.left, 52); assert.equal(hidden.draft, original.draft); assert.ok(hidden.content.right > hidden.content.left);
+    assert.equal(hidden.content.left, hidden.rail.right); assert.equal(hidden.draft, original.draft);
+    assert.equal(hidden.content.right, original.content.right); assert.equal(hidden.content.bottom, original.content.bottom);
     await click('[data-window-menu="view"]'); await click('[data-window-command="sidebar"]'); const restored = await geometry();
     assert.equal(restored.content.left, original.content.left); assert.equal(restored.scroll, original.scroll); assert.equal(restored.side.visible, true);
     assert.equal(await js(`savedDraft===document.querySelector('#draft')&&savedList===document.querySelector('#wsChats')`), true);

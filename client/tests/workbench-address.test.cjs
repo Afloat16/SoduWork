@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const preview = require('../main/work-preview');
 
-function fixture() {
+function fixture(timers = {}) {
   const events = new Map(), frames = new Map(), requests = [], commands = [], copied = [];
   const document = { activeElement: null };
   let frameId = 0, onState;
@@ -43,7 +43,7 @@ function fixture() {
       command(id, action) { commands.push({ id, action }); },
     } },
   };
-  const context = vm.createContext({ window, URL, setTimeout: () => 1, clearTimeout() {} });
+  const context = vm.createContext({ window, URL, setTimeout: () => 1, clearTimeout() {}, ...timers });
   for (const file of ['chat-output-links.js', 'chat-dom-patch.js', 'panels-chat-tools.js',
     'chat-workspace-info.js', 'chat-workspace-controls.js', 'panels-chat-workspace.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels', file), 'utf8'), context, { filename: file });
@@ -147,8 +147,8 @@ test('address presentation decodes Chinese filenames, query text and fragments o
   assert.equal(displayAddress('file:///C:/work/%E4%B8%AD%20%23%25.html?q=%23%3F#part'), 'C:/work/中 #%.html?q=%23%3F#part');
 });
 
-function historyPreviewFixture() {
-  const f = fixture();
+function historyPreviewFixture(timers) {
+  const f = fixture(timers);
   const owner = { sessionId: 'chat-a', ref: '', viewEpoch: 1, outputsReady: false, cwd: 'C:/work' };
   const reply = { dataset: { messageOwner: '14', outputTask: 'task-a' } };
   const query = f.root.querySelector;
@@ -159,6 +159,78 @@ function historyPreviewFixture() {
   const render = files => f.wb.render(f.root, { messages: [], tools: [] }, files);
   return { ...f, owner, reply, source, file, render };
 }
+
+test('a text-only device page opens an immediate tab and loads the clicked Markdown revision', async () => {
+  const f = historyPreviewFixture(), reads = [];
+  const name = '每日简报-2026-12-25.md';
+  let opens = 0;
+  Object.assign(f.owner, { ref: 'device-page-start', prepareDeviceOutputs: async () => { opens++; return true; } });
+  f.reply.dataset = { messageOwner: '14', outputTask: '', deliveryCurrent: 'false' };
+  f.reply.closest = selector => selector === '[data-output-task]' ? f.reply : null;
+  f.window.soduWorkAPI.conversationSession.artifactAction = async (ref, id, op) => {
+    reads.push([ref, id, op]);
+    return { ok: true, text: '# Original Markdown' };
+  };
+  f.render([]);
+  assert.equal(f.wb.openLink(encodeURIComponent(name), { source: f.source }), true);
+  await f.flush();
+  assert.match(f.body.innerHTML, /正在准备预览/);
+  assert.equal(opens, 1);
+  assert.deepEqual(reads, []);
+  Object.assign(f.owner, { ref: 'authorized-view', outputsReady: true, prepareDeviceOutputs: undefined });
+  f.reply.dataset.deliveryTurn = 'first';
+  f.render(['second', 'first'].map(turnId => ({ name, relative: name, kind: 'document',
+    versionId: turnId, artifactId: 'version:' + turnId, turnId, archivedReadOnly: true })));
+  await new Promise(resolve => setImmediate(resolve));
+  await f.flush();
+  assert.deepEqual(reads, [['authorized-view', 'version:first', 'read']]);
+  assert.match(f.body.innerHTML, /Original Markdown/);
+});
+
+test('a rejected device detail request ends the loading indicator and the link can be retried', async () => {
+  const f = historyPreviewFixture();
+  let attempts = 0;
+  Object.assign(f.owner, { ref: 'device-page-start', prepareDeviceOutputs: async () => { attempts++; return false; } });
+  f.render([]);
+  for (let i = 1; i <= 2; i++) {
+    assert.equal(f.wb.openLink('daily.md', { source: f.source }), true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, i);
+    assert.match(f.body.innerHTML, /无法读取|无法打开/);
+    assert.doesNotMatch(f.body.innerHTML, /正在准备预览/);
+  }
+});
+
+test('device output loading is bounded and only uses a unique indexed file from the same task', async () => {
+  const timers = new Set(), reads = [];
+  const f = historyPreviewFixture({
+    setTimeout(fn, ms) { if (ms === 35000) timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  Object.assign(f.owner, { ref: 'device-page', prepareDeviceOutputs: async () => true });
+  f.reply.closest = selector => selector === '[data-output-task]' ? f.reply : null;
+  f.window.soduWorkAPI.conversationSession.artifactAction = async (ref, id) => {
+    reads.push([ref, id]);
+    return { ok: true, text: '# Daily' };
+  };
+  f.render([]);
+  const click = () => f.wb.openLink('daily.md', { source: f.source });
+  assert.equal(click(), true);
+  assert.equal(timers.size, 1);
+  for (const expire of timers) expire();
+  assert.match(f.body.innerHTML, /无法读取/);
+  assert.equal(click(), true);
+  Object.assign(f.owner, { ref: 'authorized-view', outputsReady: true, prepareDeviceOutputs: undefined });
+  const entry = { name: 'daily.md', relative: 'daily.md', kind: 'document', taskId: 'task-a', artifactId: 'daily' };
+  const other = { ...entry, taskId: 'task-b', artifactId: 'another' };
+  f.render([other, { ...entry, artifactId: 'duplicate' }, entry]);
+  await f.flush();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(reads, []);
+  f.render([other, entry]);
+  await f.flush();
+  assert.deepEqual(reads, [['authorized-view', 'daily']]);
+});
 
 test('first history click resolves the exact authorized HTML after attachment and indexing', async () => {
   const f = historyPreviewFixture();

@@ -772,7 +772,7 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
                 or not project_issue_contract.allows_issue_delivery(version.workflow)):
             raise ValueError("Issue 自动交付需要本项目的人工验收合并流程")
     from . import plugin_access
-    await plugin_access.assert_task_use(session, plugin.id, task)
+    await plugin_access.assert_task_use(session, plugin.id, task, version=version)
     capability = dict(version.capability_report or {})
     manifest = dict(version.manifest or {})
     ui = plugin_ui_contracts.public(manifest.get("ui"), manifest.get("setup"))
@@ -1070,7 +1070,7 @@ async def _start_from_evidence_unlocked(
         raise ValueError("插件版本尚未审批启用")
     inputs = _validate_workflow_inputs(version.manifest or {}, inputs or {})
     from . import plugin_access
-    await plugin_access.assert_task_use(session, plugin.id, task)
+    await plugin_access.assert_task_use(session, plugin.id, task, version=version)
     if source_run.task_id != task.id or source_run.plugin_id != plugin.id:
         raise ValueError("只能续接这条需求同一个插件的历史运行")
     if source_run.state in _ACTIVE_RUN_STATES:

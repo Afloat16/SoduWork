@@ -2,7 +2,6 @@
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("AUTH_SECRET", "isolated-requirement-policy-test-key")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -68,21 +67,6 @@ class RequirementMaintenancePolicyTests(unittest.IsolatedAsyncioTestCase):
         result = await self.call("PATCH", "tasks/shared", json={"status": "cancel"})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual((await self.call("DELETE", "tasks/shared")).status_code, 200)
-
-    async def test_team_status_cancel_reuses_maintenance_rules_under_task_lock(self):
-        from fastapi import HTTPException
-        from app.services import team
-        async with self.sessions() as session:
-            task = await session.get(models.Task, "shared")
-            task.created_by = "peer"
-            await session.commit()
-            members = [await session.get(models.User, uid) for uid in ("owner", "peer")]
-            with (patch.object(team, "_can_manage", AsyncMock(return_value=True)),
-                  patch.object(team, "_team_members", AsyncMock(return_value=(members, {}, {})))):
-                with self.assertRaises(HTTPException) as caught:
-                    await team.set_team_task_status(session, self.clients["owner"], "shared", "cancel")
-            self.assertEqual(caught.exception.status_code, 403)
-            self.assertEqual((await session.get(models.Task, "shared")).status, "todo")
 
     async def test_exact_latest_turn_terminal_event_releases_stale_routing_receipt_only(self):
         now = datetime.now(timezone.utc)

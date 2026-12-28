@@ -19,7 +19,7 @@ function fixture(t, options = {}) {
     close() { this.readyState = 3; }
   };
   t.after(() => { global.WebSocket = previousSocket; });
-  const sync = create({ app: {}, store: { jobs: () => [] }, realtime: true,
+  const sync = create({ app: {}, realtime: true,
     identityOf: async () => actor, discovery: { attach: () => ({ message() {}, close() {} }) },
     fetch: async (who, url) => {
       const after = Number(new URL(url).searchParams.get('after'));

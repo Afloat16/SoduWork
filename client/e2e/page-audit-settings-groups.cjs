@@ -152,7 +152,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   assert.deepEqual(await js('[...document.querySelectorAll(".companion-heading")].map(el => el.firstChild.textContent)'),
     ['桌角小星球', '像素小队', '萌宠事务所', '搭子工作室']);
   assert.deepEqual(await js('[...document.querySelectorAll(".companion-group")].map(el => [el.dataset.group, el.querySelectorAll(".companion-card").length])'),
-    [['still', 6], ['pixel', 4], ['animal', 4], ['assistant', 4]]);
+    [['still', 4], ['pixel', 4], ['animal', 4], ['assistant', 4]]);
   // Resolve the actual CSS URLs. A relative atlas can otherwise load in the
   // canvas preview but leave all four cards blank when used from a stylesheet.
   const cardsLoaded = await js(`Promise.all([...document.querySelectorAll('[data-group="pixel"] .companion-picture')].map(async frame => {
@@ -165,7 +165,15 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   assert.deepEqual(cardsLoaded, [true, true, true, true]);
   assert.equal(await js('document.querySelectorAll("#companionAppearance [role=switch]").length'), 0);
   const initialTheme = await js('currentSkinId()');
-  await click('[data-companion-id="jade-orb"]');
+  const stillIds = ['soduwork-logo', 'box-biz', 'mint-mailbox', 'moonlight-box'];
+  assert.deepEqual(await js('[...document.querySelectorAll("[data-group=still] .companion-card")].map(el => el.dataset.companionId)'), stillIds);
+  for (const id of stillIds) {
+    await click('[data-companion-id="' + id + '"]');
+    await until('document.querySelector(".companion-model img")?.naturalWidth > 0');
+    assert.equal(await js('currentSkinId()'), initialTheme);
+    assert.equal(await js('document.querySelector(".companion-model img").src'),
+      await js('document.querySelector(".companion-card[aria-pressed=true] img").src'));
+  }
   assert.equal(await js('document.querySelector(".companion-tabs").checkVisibility()'), false);
   assert.equal(await js('document.querySelector(".companion-actions").checkVisibility()'), false);
   assert.equal(await js('cfg.petVisible === true'), initialVisibility);

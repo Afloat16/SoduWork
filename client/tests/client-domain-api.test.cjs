@@ -330,6 +330,23 @@ test('a signed-in model picker overlaps the two local reads before contacting th
   assert.deepEqual(calls, ['local', 'hub']);
 });
 
+test('a live selection can check the device rows before the Hub responds without an extra local read', async () => {
+  const hub = Promise.withResolvers(), calls = [];
+  const f = await fixture({
+    localModels: { get: async () => {
+      calls.push('read');
+      return { providers: [{ id: 'one' }], usable: [{ name: 'local:example', providerId: 'one' }] };
+    } },
+    clientDomainRead: () => { calls.push('hub'); return hub.promise; },
+  });
+  const pending = f.api.myModels({ forSelection: true, localDefaults: false,
+    onLocalCatalog: catalog => calls.push(catalog.usable[0].providerId) });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['read', 'device:one', 'hub']);
+  hub.resolve({ ok: true, value: { providers: [], usable: [{ name: 'shared' }] } });
+  assert.deepEqual(Array.from((await pending).usable, row => row.name), ['local:example', 'shared']);
+});
+
 test('a failed device catalog cannot admit a local default or mask a concurrent identity failure', async () => {
   const f = await fixture({
     localModels: { get: async () => ({ ok: false }) },

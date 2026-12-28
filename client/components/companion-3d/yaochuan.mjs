@@ -143,7 +143,8 @@ function body({ compact }) {
 
 function face(head) {
   const paint = createFace(head, true, {
-    skin: '#ffe1c8', ear: 0xffc499, rim: '#542c27', pupil: '#341b12bd', glint: '#fff2a35e',
+    skin: '#ffe4cf', ear: 0xffc499, rim: '#542c27', pupil: '#341b12bd', glint: '#ffde7ac8',
+    cheek: '#ff744441', brow: '#283555',
     iris: [[0, '#26182e'], [0.47, '#733222'], [0.76, '#df7122'], [1, '#ffcb65']],
   })
   const headphones = joint(head, 0, 0)

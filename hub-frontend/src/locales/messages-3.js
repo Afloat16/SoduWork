@@ -215,8 +215,6 @@ export default {
   "部门信息已保存": "Department details saved",
   "部门已创建": "Department created",
   "部门没有保存：": "Department was not saved: ",
-  "部门负责人及以上": "Department managers and above",
-  "全员可见": "Visible to everyone",
   "组织目录": "Organization directory",
   "启用账号": "Active accounts",
   "新建顶级部门": "New top-level department",

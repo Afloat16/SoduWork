@@ -140,24 +140,33 @@ test('market categories filter cards independently of the global recommendation 
   for (const [key, ids] of [['alpha', ['first']], ['beta', ['second', 'ordinary']],
     ['empty', []], ['', ['first', 'second', 'ordinary']]]) {
     select(key);
-    assert.match(content.innerHTML, /cap-market-carousel/);
-    assert.equal((content.innerHTML.match(/class="cap-market-dot"/g) || []).length, 2);
-    assert.match(content.innerHTML, /1 \/ 2 · first.*2 \/ 2 · second/);
+    assert.match(content.innerHTML, /cap-market-static.*data-cap-market-open="first".*data-cap-market-open="second"/);
+    assert.doesNotMatch(content.innerHTML, /cap-market-carousel|cap-market-dot/);
     assert.doesNotMatch(content.innerHTML, /data-market-(?:prev|next|autoplay)/);
     assert.deepEqual(gridIds(content), ids);
     if (key === 'empty') assert.match(content.innerHTML, /此分类暂无你可用的插件/);
   }
 
   // With a mounted results pane, changing categories must leave the running carousel intact.
+  catalog.items.push(offer('third', 'beta', true));
+  api.renderMarket(content, '', { catalog });
+  assert.equal((content.innerHTML.match(/cap-market-hero/g) || []).length, 3);
+  assert.doesNotMatch(content.innerHTML, /cap-market-carousel|data-market-autoplay/);
+  catalog.items.push(offer('fourth', 'beta', true));
   const mounted = categoryControls();
   const results = { innerHTML: '', querySelectorAll: () => [] };
   mounted.content.querySelector = selector => selector === '.cap-market-results' ? results : null;
   directory().renderMarket(mounted.content, '', { catalog });
   const before = mounted.content.innerHTML;
+  assert.match(before, /cap-market-carousel.*cap-market-slide/);
+  assert.equal((before.match(/cap-market-hero/g) || []).length, 4);
+  assert.match(before, /data-cap-market-open="first".*data-cap-market-open="second"/);
+  assert.doesNotMatch(before, /cap-market-nav|cap-market-count/);
   mounted.select('alpha');
   assert.equal(mounted.content.innerHTML, before);
   assert.deepEqual(gridIds(results), ['first']);
 
+  catalog.items.splice(3);
   catalog.items[1].marketPolicy.featured = false;
   api.renderMarket(content, '', { catalog });
   assert.doesNotMatch(content.innerHTML, /cap-market-controls/);
@@ -327,7 +336,7 @@ test('market preserves Hub cover data and recommendation order through localizat
   const [hero, grid] = context.innerHTML.split('<div class="cap-market-list">');
   assert.match(hero, /data-cap-market-open="first"/);
   assert.match(hero, /src="data:image\/webp;base64,UklGRg=="/);
-  assert.match(hero, /1 \/ 2 · Zulu.*2 \/ 2 · Alpha &lt;beta&gt;/);
+  assert.match(hero, /cap-market-static.*Zulu.*Alpha &lt;beta&gt;/);
   assert.doesNotMatch(hero, /Pending update|Unlisted/);
   for (const id of ['unfeatured', 'update', 'first', 'second']) {
     assert.ok(grid.includes('data-cap-market-open="' + id + '"'));

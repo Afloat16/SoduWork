@@ -37,7 +37,8 @@ test('full Session and SDK flow follows the explicit retry schedule without netw
     fixture = await create(root);
     fs.writeFileSync(path.join(fixture.agentDir, 'settings.json'), JSON.stringify({
       compaction: { enabled: false },
-      retry: { enabled: true, maxRetries: 3, baseDelayMs: 100, delayScheduleMs: [20, 40, 60] },
+      // Observe each attempt beyond the 50 ms snapshot window, distinct from exponential backoff.
+      retry: { enabled: true, maxRetries: 3, baseDelayMs: 100, delayScheduleMs: [120, 180, 240] },
     }));
     await fixture.open();
     const models = JSON.parse(fs.readFileSync(path.join(fixture.agentDir, 'models.json'), 'utf8'));
@@ -71,6 +72,7 @@ test('full Session and SDK flow follows the explicit retry schedule without netw
       completion: fixture.handle.snapshot().completion,
       retry: fixture.handle.snapshot().modelRetry }));
     assert.equal(calls.length, 4);
-    assert.deepEqual(retries.map(row => row.delayMs), [20, 40, 60]);
+    assert.deepEqual(retries.map(row => row.attempt), [1, 2, 3]);
+    assert.deepEqual(retries.map(row => row.delayMs), [120, 180, 240]);
     assert.deepEqual(retries.map(row => row.max), [3, 3, 3]);
   });

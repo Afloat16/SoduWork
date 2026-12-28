@@ -52,6 +52,7 @@ async def main():
     code_delivery.merge_approved = fake_merge          # Stub Git operations to keep the test offline.
 
     async with SessionLocal() as s:
+        s.add(am.Plugin(id="p-ra", key="merge-reauth", name="Merge approval", enabled=True))
         s.add(models.Client(id="c-ra", name="测试机"))
         s.add(models.User(id="u-ra", username="boss", display_name="老板", password_hash="x"))
         s.add(models.Project(id="prj-ra", name="测试项目", owner_user_id="u-ra"))

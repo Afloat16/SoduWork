@@ -161,7 +161,7 @@ async def list_ai_projects(session: AsyncSession = Depends(get_session)):
 
     from ..services import ai_exec
     ctx = await ai_exec.load(session, force=True)
-    if not ai_exec.configured(ctx):
+    if not await ai_exec.configured_async(ctx):
         return {"projects": [], "reason": "AI 执行底座还没配"}
     p = ai_exec.provider(ctx)
     if not hasattr(p, "list_projects_sync"):

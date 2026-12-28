@@ -252,14 +252,14 @@ function LegalEditor({ uiLocale }) {
   const nextAction = tx(!complete ? '补全内容' : dirty || !state?.revision ? '保存并继续核对' : !ready ? '核对正文' : '核对发布')
   return <section className="legal-manager">
     <header className="legal-heading">
-      <h2 id="legal-document-title">{tx(names[kind])}</h2>
       <div className="legal-switch" role="group" aria-label={tx('协议与隐私政策')}>
         {Object.entries(names).map(([key, label]) => <button type="button" className="legal-document-card" key={key}
-          disabled={busy} aria-pressed={key === kind} onClick={() => { if (key !== kind) discard(() => setKind(key)) }}>{tx(label)}</button>)}
+          disabled={busy} aria-controls="legal-document-panel" aria-pressed={key === kind} onClick={() => { if (key !== kind) discard(() => setKind(key)) }}>{tx(label)}</button>)}
       </div>
       <button className="btn btn-ghost" disabled={busy} onClick={() => discard(load)}>{tx('重新加载')}</button>
     </header>
-    <section className="legal-main" aria-labelledby="legal-document-title" aria-busy={busy}>
+    <section id="legal-document-panel" className="legal-main" aria-labelledby="legal-document-title" aria-busy={busy}>
+      <h2 id="legal-document-title" aria-live="polite">{tx(names[kind])}</h2>
       <nav className="legal-tabs" aria-label={tx('协议管理')}>
         {Object.entries(panels).map(([key, label]) => <button className={'btn btn-ghost' + (panel === key ? ' active' : '')} aria-pressed={panel === key} key={key}
           disabled={busy || !state} onClick={() => visit(key)}>{tx(label)}</button>)}

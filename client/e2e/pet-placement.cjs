@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const hostOnly = process.argv.includes('--host-only');
+const pointerOnly = process.platform === 'darwin';
 function outputFile() {
   const value = process.argv.find(arg => arg.startsWith('--output='))?.slice(9) ||
     process.argv.slice(2).find(arg => !arg.startsWith('-')) ||
@@ -313,7 +314,8 @@ app.whenReady().then(async () => {
   if (!hostOnly) {
     const bubbleBeforeDrag = state.bubble;
     await pointer('mouseMove', pet.x + pet.width / 2, pet.y + pet.height / 2);
-    overlay.focus(); await delay(80);
+    if (!pointerOnly) overlay.focus();
+    await delay(80);
     await pointer('mouseDown', pet.x + pet.width / 2, pet.y + pet.height / 2, true);
     assert.equal(await js('petPointerId !== null && pet.hasPointerCapture(petPointerId)'), true);
     await pointer('mouseMove', pet.x + pet.width / 2 + 130, pet.y + pet.height / 2 - 80, true);
@@ -525,7 +527,7 @@ app.whenReady().then(async () => {
   for (const field of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(priority[0][field] - pet[field]) <= 1.5,
     'pet priority follows the actual body without hit padding: ' + field);
   setCursor(petPoint.x, petPoint.y);
-  await until(() => !ignored && overlay.isFocusable(), 'the exact pet body accepts input over the ordinary work window');
+  await until(() => !ignored && overlay.isFocusable() === !pointerOnly, 'the exact pet body accepts input over the ordinary work window');
   assert.equal(workspace.isFocused(), true, 'changing mouse hit priority does not steal workspace keyboard focus');
   report.cases.push({ name: 'the exact pet body overrides work-window mouse priority without stealing keyboard focus',
     petPriorityRects: priority, nativeIgnoreMouseEvents: ignored, workspaceFocused: workspace.isFocused() });
@@ -545,8 +547,13 @@ app.whenReady().then(async () => {
 
   await pointer('mouseMove', petPoint.x, petPoint.y);
   await until(() => !ignored, 'pet drag can start above the work window');
-  overlay.focus();
-  await until(() => overlay.isFocused(), 'native overlay focus for a captured pet drag');
+  const dragFocusStart = report.nativeFocusEvents.length;
+  if (pointerOnly) {
+    assert.equal(overlay.isFocusable(), false, 'macOS mouse capture must not require a key window');
+  } else {
+    overlay.focus();
+    await until(() => overlay.isFocused(), 'native overlay focus for a captured pet drag');
+  }
   await pointer('mouseDown', petPoint.x, petPoint.y, true);
   assert.equal(await js('petPointerId !== null && pet.hasPointerCapture(petPointerId)'), true);
   const button = await workspace.webContents.executeJavaScript('document.getElementById("underlying").getBoundingClientRect().toJSON()');
@@ -563,6 +570,11 @@ app.whenReady().then(async () => {
   await until(() => js('!dragging && petPointerId === null && __ptState().overlayDepth === 0'), 'captured pet drag releases all renderer capture state');
   cursor = globalPoint(workspace, 30, 340);
   await until(() => ignored && !overlay.isFocusable(), 'released capture restores blank-area native passthrough');
+  if (pointerOnly) {
+    assert.equal(workspace.isFocused(), true, 'macOS keeps the keyboard in the workspace through release');
+    assert.equal(overlay.isVisible(), true);
+    assert.deepEqual(report.nativeFocusEvents.slice(dragFocusStart).filter(event => event.windowId === overlay.id), []);
+  }
   workspace.focus();
   await until(() => workspace.isFocused() && !overlay.isFocused(), 'focused work window restores keyboard input after drag release');
   assert.equal(await workspace.webContents.executeJavaScript('fixtureClicks'), 0);
@@ -676,7 +688,7 @@ app.whenReady().then(async () => {
     assert.ok(cursor.x >= actualWorkBounds.x && cursor.x < actualWorkBounds.x + actualWorkBounds.width &&
       cursor.y >= actualWorkBounds.y && cursor.y < actualWorkBounds.y + actualWorkBounds.height,
     'dock press ' + (index + 1) + ' is inside the visible work window');
-    await until(() => !ignored && overlay.isFocusable(), 'native guard allows dock press ' + (index + 1));
+    await until(() => !ignored && overlay.isFocusable() === !pointerOnly, 'native guard allows dock press ' + (index + 1));
     assert.equal(workspace.isFocused(), true, 'hovering the grip keeps workspace keyboard focus');
     assert.equal(overlay.isFocused(), false);
     await pointer('mouseMove', start.x, start.y);

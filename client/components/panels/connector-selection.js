@@ -24,8 +24,10 @@
       if (!rows?.some(row => row.id === id)) return value;
       return {...value, [kind]: rows.map(row => row.id === id ? {...row, ...patch} : row)};
     }
-    function applyEdit(kind, id, patch) {
+    function applyEdit(kind, id, patch, localRevision) {
       if (kind !== 'company' && kind !== 'personal') return;
+      // Local edits rotate the revision checked against the next editor snapshot.
+      if (localRevision !== undefined) patch = {...patch, localRevision};
       const edit = {kind, id, patch};
       base = mergeEdit(base, edit);
       // Selection responses contain the full catalog, possibly older than both edits.
@@ -35,8 +37,8 @@
       }
       emit();
     }
-    function applyTags(kind, id, tags) { applyEdit(kind, id, {tags: [...tags]}); }
-    function applyName(id, name) { applyEdit('personal', id, {name}); }
+    function applyTags(kind, id, tags, localRevision) { applyEdit(kind, id, {tags: [...tags]}, localRevision); }
+    function applyName(id, name, localRevision) { applyEdit('personal', id, {name}, localRevision); }
     function reset(value) {
       editsDuringSave = null;
       epoch++; pending.clear(); running = null; error = ''; base = value || {company: [], personal: [], enabledCompany: []}; emit();
@@ -56,7 +58,11 @@
       running = Promise.resolve().then(async () => {
         try {
           while (pending.size && generation === epoch) {
-            const batch = [...pending.values()].slice(0, 50);
+            // Save device changes separately so a failed Hub retry cannot block them.
+            const changes = [...pending.values()];
+            const localIds = new Set((base.personal || []).filter(row => row.storage === 'local').map(row => row.id));
+            const local = changes.filter(item => item.kind === 'personal' && localIds.has(item.id));
+            const batch = (local.length ? local : changes).slice(0, 50);
             editsDuringSave = new Map();
             const result = await options.save(batch.map(({revision, ...item}) => item));
             if (generation !== epoch) return false;

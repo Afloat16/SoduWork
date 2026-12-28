@@ -197,14 +197,11 @@ test('real Pi first requirement opens the same work archive, persists its bindin
   stale.appendCustomEntry('soduwork.model.selection', { name: 'stale-model' });
   const recovered = await bridge.open({ app, identity: owner, cwd,
     resumePath: stale.getSessionFile(), modelName: 'stale-model' });
-  assert.equal(recovered.ok, true, recovered.reason);
-  assert.deepEqual(models.slice(-2), ['stale-model', ''],
-    'resuming an archive retries a stale explicit model with the current default');
-  assert.equal(prepareOptions.at(-1).options.ignoreAgentPreference, true,
-    'historical fallback bypasses only the stale Agent preference');
+  assert.equal(recovered.ok, false);
+  assert.equal(recovered.runtimeError, 'LOCAL_HISTORY_MODEL_UNAVAILABLE');
+  assert.equal(models.at(-1), 'stale-model');
   assert.equal(sdk.SessionManager.open(stale.getSessionFile()).getEntries().findLast(row =>
-    row.customType === 'soduwork.model.selection').data.name, 'fixture-default');
-  await recovered.session.close();
+    row.customType === 'soduwork.model.selection').data.name, 'stale-model');
 
   // Older archives may have no model-selection entry at all. The Hub can still
   // reject its retired Agent default, so historical recovery must retry with
@@ -245,10 +242,11 @@ test('real Pi first requirement opens the same work archive, persists its bindin
   mismatched.appendCustomEntry('soduwork.model.selection', { name: 'mismatch-model' });
   const mismatchOpened = await bridge.open({ app, identity: owner, cwd,
     resumePath: mismatched.getSessionFile(), modelName: 'mismatch-model' });
-  assert.equal(mismatchOpened.ok, true, mismatchOpened.reason);
-  assert.deepEqual(models.slice(-2), ['mismatch-model', ''],
-    'a resumed model that resolves to another server model also falls back to the current default');
-  await mismatchOpened.session.close();
+  assert.equal(mismatchOpened.ok, false);
+  assert.equal(mismatchOpened.runtimeError, 'LOCAL_HISTORY_MODEL_UNAVAILABLE');
+  assert.equal(models.at(-1), 'mismatch-model');
+  assert.equal(sdk.SessionManager.open(mismatched.getSessionFile()).getEntries().findLast(row =>
+    row.customType === 'soduwork.model.selection').data.name, 'mismatch-model');
 
   const ordinary = sdk.SessionManager.create(cwd, path.join(agentDir, 'sessions', 'ordinary'));
   ordinary.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'An existing conversation.' }],

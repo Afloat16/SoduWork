@@ -55,6 +55,24 @@ async def main():
     ]
     leftover = [f"{m} {p}" for (m, p) in dead if (m, p) in routes]
     chk("老流程端点全部下线", not leftover, leftover)
+    paths = {path.removeprefix("/api/v1/") for _, path in routes}
+    retired = {"work-catalog", "admin/work-catalog", "ai-desks", "ai-agent-tasks", "team/tasks", "admin/team-module-scope",
+               "daily-report", "reports", "admin/daily-reports", "admin/team-daily-reports"}
+    legacy_reads = {("GET", "/api/v1/team"), ("GET", "/api/v1/team/tasks")}
+    stale = set()
+    for method, full_path in routes - legacy_reads:
+        path = full_path.removeprefix("/api/v1/")
+        if path == "team" or any(path == prefix or path.startswith(prefix + "/") for prefix in retired):
+            stale.add((method, full_path))
+    chk("AI 团队、团队看板、简报和工作目录接口已下线，仅保留旧收件箱的两项只读兼容", not stale, stale)
+    checklist = {"first-chat-readiness", "admin/first-chat-readiness"}
+    chk("First-chat reporting and its admin list are retired", paths.isdisjoint(checklist), paths & checklist)
+    required = {("GET", "/api/v1/execution-names"), ("PUT", "/api/v1/execution-names"),
+                ("POST", "/api/v1/team/inbox/{tid}/assign"), ("POST", "/api/v1/team/inbox/{tid}/claim")}
+    chk("Renaming, assignment and claims remain available", required <= routes, required - routes)
+    kept = {"admin/positions", "team/inbox", "team/capability", "team/mates", "team/messages",
+            "tasks/assigned", "tasks/{tid}/events", "ai-consoles"}
+    chk("收件箱、协作及执行接口仍可用", kept <= paths, kept - paths)
     chk("插件引擎端点还在（别把新的误伤了）",
         any(p.endswith("/plugins/applicable") for (_m, p) in routes) and
         any("/plugin-runs" in p for (_m, p) in routes))

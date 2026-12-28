@@ -24,8 +24,13 @@ function openSettings() {
    * Reset scroll after showing the panel and again on the next frame; asynchronous binding
    * text can otherwise shift the initial view through scroll anchoring.
    */
-  panel.scrollTop = 0;
-  requestAnimationFrame(() => { panel.scrollTop = 0; });
+  const resetScroll = () => {
+    panel.scrollTop = 0;
+    const body = panel.querySelector?.('.set-body');
+    if (body) body.scrollTop = 0;
+  };
+  resetScroll();
+  requestAnimationFrame(resetScroll);
   if (typeof placeDockPopup === 'function') placeDockPopup(panel);
   if (typeof expandForOverlay === 'function') expandForOverlay();
 }
@@ -86,6 +91,7 @@ function applyPetVisible() {
   const on = cfg.petVisible === true;
   globalThis.syncCompanionLayer?.();
   p.style.display = on ? '' : 'none';
+  if (!on) globalThis.CompanionMenu?.close();
   if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
   globalThis.CompanionHost?.sync?.();
@@ -172,8 +178,9 @@ function _paintClientUpdateStatus(status) {
   const busy = progressView?.active || ['checking', 'downloading', 'waiting', 'installing'].includes(state);
   const installable = ['downloaded', 'deferred'].includes(state) &&
     Boolean(_clientUpdateState.targetVersion);
-  action.disabled = busy && state !== 'waiting';
-  action.textContent = state === 'waiting' ? '取消本次等待' :
+  action.disabled = _clientUpdateState.restartRequired === true || (busy && state !== 'waiting');
+  action.textContent = _clientUpdateState.restartRequired ? _clientUpdateText('需要重启 SoduWork') :
+    state === 'waiting' ? '取消本次等待' :
     progressView?.active ? (progressView.percent == null ? '更新进行中' : progressView.percent + '%') :
     state === 'downloading' ? (Number(_clientUpdateState.progress || 0) + '%') :
     state === 'installing' ? '正在安装' :
@@ -186,7 +193,8 @@ function _paintClientUpdateStatus(status) {
     const row = document.createElement('div');
     const mark = document.createElement('i');
     const text = document.createElement('span');
-    text.textContent = String(item && item.title || '正在执行的工作');
+    text.textContent = item?.kind === 'app-attachment' ? _clientUpdateText(item.title)
+      : String(item && item.title || '正在执行的工作');
     text.title = text.textContent;
     row.append(mark, text);
     const local = item.kind === 'conversation' && item.ref;

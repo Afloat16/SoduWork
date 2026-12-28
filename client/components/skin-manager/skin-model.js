@@ -1,6 +1,6 @@
 /* Shared skin model for the overlay and workspace: catalog, current selection, and skin application.
    The workspace-only picker lives in skin-manager.js. Keep shared state available to startup migration,
-   applyTheme(), and remote skin commands without loading the picker in the overlay. */
+   applyTheme(), and preference sync without loading the picker in the overlay. */
 
 /* ---------- Compatibility aliases: retain TUBE_STYLES / SKINS for existing callers ---------- */
 const TUBE_STYLES = (typeof SkinRegistry !== 'undefined')
@@ -30,7 +30,7 @@ const SKINS = new Proxy({}, {
 });
 
 function currentVisualStyle() {
-  return cfg.visualStyle === 'minimal' ? 'minimal' : 'flow';
+  return cfg.visualStyle === 'flow' ? 'flow' : 'minimal';
 }
 
 /* Current skin ID. */
@@ -80,7 +80,7 @@ function applyPetStyle(id) {
 }
 
 // Keep character and palette as theme selectors for existing CSS and older clients.
-function applySkin(skinId, { remote = false } = {}) {
+function applySkin(skinId) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
   if (!s || s.legacy) return;
   rememberPetStyle(cfg);
@@ -90,12 +90,11 @@ function applySkin(skinId, { remote = false } = {}) {
   cfg.tube = s.tube;
   cfg._lastSkinId = s.id;
   cfg._defaultLogoVersion = 1;
-  if (remote) saveCfg();
-  else saveCfg('_lastSkinId', 'character', 'theme', 'tube');
+  saveCfg('_lastSkinId', 'character', 'theme', 'tube');
   refreshSkinAppearance(previousSkinId);
 }
 
-// Local choices and remote config patches share the same visual effects without saving twice.
+// Local choices and preference sync share the same visual effects without saving twice.
 function refreshSkinAppearance(previousSkinId) {
   const s = SkinRegistry.getSkin(cfg._lastSkinId);
   if (previousSkinId) SkinRegistry.clearSkinCSSVars(SkinRegistry.getSkin(previousSkinId));

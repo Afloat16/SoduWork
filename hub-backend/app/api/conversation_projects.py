@@ -50,8 +50,11 @@ async def _cloud_ids(session, owner, values):
     committed_handoff = select(ConversationHandoff.id).where(
         ConversationHandoff.task_id == Task.id, ConversationHandoff.owner_user_id == owner,
         ConversationHandoff.phase == "committed").exists()
+    hidden = select(ConversationHandoff.id).where(
+        ConversationHandoff.task_id == Task.id, ConversationHandoff.owner_user_id == owner,
+        ConversationHandoff.history_hidden.is_(True)).exists()
     rows = await session.scalars(select(Task.id).where(Task.owner_user_id == owner,
-        Task.id.in_(identities), or_(Task.origin == "cloud-conversation",
+        Task.id.in_(identities), or_(and_(Task.origin == "cloud-conversation", ~hidden),
             and_(Task.origin == "conversation-handoff", committed_handoff))))
     return {"cloud-task:" + identity for identity in rows}
 

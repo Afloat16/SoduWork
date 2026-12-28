@@ -73,6 +73,7 @@ async def main():
     hub.publish = _fake_publish          # Replace only notification transport while exercising real logic.
 
     async with SessionLocal() as s:
+        s.add(am.Plugin(id="p1", key="failure-exit", name="Failure exit", enabled=True))
         s.add(models.User(id="u-fail", username="failure-owner"))
         s.add(models.User(id="u-next", username="next-device-account"))
         s.add(models.Client(id="c-fail", name="测试机", user_ref="u-fail"))

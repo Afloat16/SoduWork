@@ -51,7 +51,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
  * decorative effects.
  */
 .app{grid-template-columns:232px minmax(0,1fr);min-height:100vh;background:var(--bg)}
-.sidebar{position:sticky;top:0;height:100vh;isolation:isolate;background:var(--sidebar);border-right:0;box-shadow:none;color:var(--sidebar-ink)}
+/* Keep the profile menu above page cards but below drawers and dialogs. */
+.sidebar{position:sticky;top:0;z-index:40;height:100vh;isolation:isolate;background:var(--sidebar);border-right:0;box-shadow:none;color:var(--sidebar-ink)}
 .sidebar::before{display:none}
 .sidebar::after{display:none}
 .brand{min-height:76px;padding:20px 18px 14px;gap:11px;border-bottom:1px solid var(--sidebar-line)}
@@ -150,7 +151,7 @@ select.f-in,select.f-sel{appearance:none;padding-right:36px;background-color:var
 
 /* Preserve readable navigation phrases on small screens. */
 @media(max-width:1100px){
-  .app{grid-template-columns:1fr;align-content:start}.sidebar{position:sticky;top:0;z-index:40;height:68px;display:grid;grid-template-columns:220px minmax(0,1fr);border-right:0;border-bottom:1px solid var(--sidebar-line)}
+  .app{grid-template-columns:1fr;align-content:start}.sidebar{height:68px;display:grid;grid-template-columns:220px minmax(0,1fr);border-right:0;border-bottom:1px solid var(--sidebar-line)}
   .sidebar::after{display:none}.brand{min-height:68px;padding:14px 16px;border-bottom:0}.side-foot-wrap,.side-foot,.nav-label{display:none}
   .nav{min-width:0;flex-direction:row;align-items:center;padding:10px 12px;overflow-x:auto;overflow-y:hidden}.nav-group{display:contents}.nav-item{width:auto;min-width:max-content;min-height:38px;padding:8px 11px;white-space:nowrap}
   .topbar{top:68px}.content{padding-inline:24px}.topbar-inner{padding-inline:24px}

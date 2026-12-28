@@ -13,7 +13,7 @@ import threading
 
 CLIENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "client")
 CLIENT = os.path.normpath(CLIENT)
-PAGES = ["tests/render-skip.html", "tests/render-throttle.html", "tests/chat-task-suggestion.html",
+PAGES = ["tests/render-throttle.html", "tests/chat-task-suggestion.html",
          "tests/new-conversation.html", "tests/task-store-race.html", "tests/schedule-loading.html",
          "tests/task-execution-journey.html", "tests/output-links.html"]
 

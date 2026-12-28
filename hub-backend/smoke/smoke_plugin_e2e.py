@@ -118,7 +118,6 @@ def _isolated_hub():
             "ADMIN_PASS": ADMIN_PASS,
             "AUTH_SECRET": secrets.token_urlsafe(36),
             "SODUWORK_DATA_ROOT": str(root / "data"),
-            "REPORT_AUTO": "false",
             "POLL_INTERVAL_SECONDS": "0",
             "MINIO_ENDPOINT": "",
             "MINIO_ACCESS_KEY": "",

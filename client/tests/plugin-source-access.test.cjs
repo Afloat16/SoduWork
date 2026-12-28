@@ -71,6 +71,7 @@ test('edit-only grant can save improved drafts but cannot execute or configure a
   try {
     const made = await f.handlers.get('personal-plugin-create')(null, body);
     assert.equal(made.plugin.localDraft.sourcePluginId, 'source-plugin');
+    assert.equal(made.plugin.sourcePluginId, 'source-plugin');
     await assert.rejects(f.handlers.get('personal-plugin-resolve')(null, [made.plugin.pluginId]), /使用权限/);
     await assert.rejects(f.handlers.get('personal-plugin-configure')(null, made.plugin.pluginId, made.plugin.checksum, {}), /使用权限/);
     const detail = f.handlers.get('personal-plugin-get')(null, made.plugin.pluginId);
@@ -134,13 +135,64 @@ test('account change during authorization prevents continuing with the previous 
     fetchImpl: async () => response(true, true) }), /账号已变化/);
 });
 
-test('source lineage survives archive export and reimport', async () => {
+test('a source permission retry accepts session renewal only within the same active login', async t => {
+  const auth = require('../main/device-auth-request');
+  const session = (uid, revision) => Buffer.from(JSON.stringify({
+    typ: 'device', cid: identity.clientId, uid, revision,
+  })).toString('base64url') + '.fixture';
+  const original = { ...identity, session: session('author', 1) };
+  const renewed = { ...identity, session: session('author', 2) };
+  const login = new AbortController();
+  let live = original;
+  auth.setRequestAdmission(value => ({ identity: value, signal: login.signal }));
+  auth.setIdentityRefresher(async () => { live = renewed; return renewed; });
+  t.after(() => { auth.setIdentityRefresher(null); auth.setRequestAdmission(null); });
+  const calls = [];
+  await access.check({ sourceIds: ['source-plugin'], action: 'edit', identityOf: () => live,
+    fetchImpl: async (_url, options) => {
+      calls.push(options.headers.Authorization);
+      return calls.length === 1 ? new Response('', { status: 401 }) : response(true, true);
+    } });
+  assert.deepEqual(calls, ['Device ' + original.session, 'Device ' + renewed.session]);
+  for (const change of ['account', 'logout']) {
+    live = original;
+    await assert.rejects(access.check({ sourceIds: ['source-plugin'], action: 'edit', identityOf: () => live,
+      fetchImpl: async () => {
+        const granted = response(true, true);
+        granted.json = async () => {
+          if (change === 'logout') login.abort();
+          else live = { ...identity, session: session('another-author', 1) };
+          return { canEdit: true };
+        };
+        return granted;
+      } }), /账号已变化/);
+  }
+});
+
+test('source lineage survives export but the review base stays with its local version', async () => {
   const f = fixture(async () => response(true, true));
   try {
-    const made = personal.create(f.app, body), filePath = path.join(f.root, 'fixture.soduwork-plugin');
+    const input = { ...body, baseVersionId: 'original-version' };
+    const made = personal.create(f.app, input), filePath = path.join(f.root, 'fixture.soduwork-plugin');
+    const saved = personal.get(f.app, made.plugin.pluginId);
+    assert.equal(saved.localDraft.baseVersionId, 'original-version');
+    assert.equal(saved.checksum, personal.build(body).checksum);
+    assert.equal(personal.build(input).manifest.baseVersionId, undefined);
+    assert.equal(personal.exportDraft(f.app, made.plugin.pluginId).baseVersionId, undefined);
+    assert.equal(personal.build({ ...input, sourcePluginId: '' }).body.baseVersionId, undefined);
+    assert.throws(() => personal.build({ ...input, baseVersionId: 'x'.repeat(65) }), /版本已变化/);
+    const rawFile = path.join(f.root, 'raw.soduwork-plugin');
+    await personal.writeArchive(f.app, rawFile, saved.localDraft);
     await personal.exportToFile(f.app, { showSaveDialog: async () => ({ filePath }) }, made.plugin.pluginId);
-    const imported = personal.preflightArchive(fs.readFileSync(filePath).toString('base64'));
-    assert.equal(imported.personalDraft.sourcePluginId, 'source-plugin');
+    for (const file of [rawFile, filePath]) {
+      const bytes = fs.readFileSync(file);
+      assert.equal(bytes.includes(Buffer.from('baseVersionId')), false);
+      const imported = personal.preflightArchive(bytes.toString('base64'));
+      assert.equal(imported.personalDraft.sourcePluginId, 'source-plugin');
+      assert.equal(imported.personalDraft.baseVersionId, undefined);
+    }
+    const next = personal.create(f.app, { ...body, version: '1.1.0' });
+    assert.equal(next.plugin.localDraft.baseVersionId, undefined);
   } finally { f.close(); }
 });
 

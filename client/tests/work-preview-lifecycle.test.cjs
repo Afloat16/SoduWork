@@ -4,7 +4,7 @@ const fs = require('node:fs'), vm = require('node:vm'), path = require('node:pat
 const source = fs.readFileSync(path.join(__dirname, '../main/work-preview.js'), 'utf8');
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function fixture({ artifact, recoverPreview, input, cleanup, location, app } = {}) {
+function fixture({ artifact, recoverPreview, input, cleanup, location, app, capabilityContext } = {}) {
   let onViewMessage = () => {};
   const handlers = {}, views = [], states = [], immediates = [], windows = [], external = [], sender = new EventEmitter();
   sender.id = 11; sender.isDestroyed = () => !!sender.dead; sender.send = (...args) => states.push(args);
@@ -59,7 +59,8 @@ function fixture({ artifact, recoverPreview, input, cleanup, location, app } = {
     require: name => name === './agent-runtime/pi-session-bridge' ? { get: () => session }
       : name === './conversation/artifact-runtime' ? { recoverPreview, preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
       : requireModule(name) });
-  module.exports.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; },
+  module.exports.install({ app, ...(capabilityContext ? { capabilityContext } : {}),
+    ipcMain: { handle: (name, fn) => { handlers[name] = fn; },
     on: (name, fn) => { handlers[name] = (event, payload) => { fn(event, payload); return event.returnValue; }; } }, WebContentsView: View,
     session: { fromPartition: () => ({ on: () => {}, closeAllConnections: async () => {}, clearData: async () => cleanup?.promise, clearAuthCache: async () => {} }) },
     BrowserWindow: Window, shell: { openExternal: async url => { external.push(url); } } });
@@ -133,6 +134,160 @@ test('installed application pages open, invoke their bridge and reject a changed
   assert.equal(reopened.ok, true, reopened.reason);
   assert.equal(contents.dead, true, 'reopening must replace the previous account page');
   assert.equal(f.views.length, 2);
+});
+
+test('standalone preview hosts without Cordis keep v1 conversation open and send on Pi', async t => {
+  const store = require('../main/app-settings-store.cjs');
+  const { openOptions, sendInput } = require('../main/app-conversation-runtime.cjs');
+  const f = fixture();
+  store.configure({ ownerOf: () => 'legacy-owner' });
+  t.after(() => { f.call('destroy', ''); store.configure(undefined); });
+  const appBridge = { appId: 'plugin:local:legacy', contributionId: 'main', version: 1,
+    origin: 'https://fixture.test', capabilities: ['conversation.open', 'conversation.send'] };
+  assert.equal((await f.show({ appBridge })).ok, true);
+  const page = f.views[0].originalContents;
+  const opening = f.call('app-request', { id: 'open', method: 'conversation.open',
+    params: { title: 'Report', adapterId: 'dsh' } }, page);
+  const active = f.preview.appRequestContext({ sender: f.sender }, 'open');
+  const handle = { adapterId: openOptions(active).adapterId };
+  assert.equal(handle.adapterId, 'pi');
+  require('../main/pi-session/app-mcp-grant.cjs').bind(handle, null, active.pluginId);
+  f.call('app-response', { id: 'open', result: { ok: true, conversationId: 'report' } });
+  assert.equal((await opening).conversationId, 'report');
+  const sending = f.call('app-request', { id: 'send', method: 'conversation.send',
+    params: { conversationId: 'report', text: 'Test message' } }, page);
+  const message = sendInput(f.preview.appRequestContext({ sender: f.sender }, 'send'), handle);
+  assert.equal(message.text, 'Test message');
+  assert.equal(message.options.plugins[0].pluginId, 'local:legacy');
+  f.call('app-response', { id: 'send', result: { ok: true } });
+  assert.equal((await sending).ok, true);
+});
+
+async function desktopApp(t) {
+  const { Context } = require('@cordisjs/core');
+  const context = new Context();
+  const plugins = require('../main/desktop-plugins/manager.cjs').createDesktopPlugins(context);
+  const store = require('../main/app-settings-store.cjs');
+  let account = 'work-preview-a';
+  store.configure({ ownerOf: () => account });
+  const f = fixture({ capabilityContext: context });
+  t.after(async () => {
+    f.call('destroy', '');
+    await plugins.dispose();
+    await context.stop();
+    store.configure(undefined);
+  });
+  const adapters = new Map(['pi', 'dsh'].map(id => [id, { id, capabilities: [] }]));
+  context.set('soduWorkAgentRuntime', { describe: id => adapters.get(id) });
+  require('../main/desktop-plugins/jiyong-bridge.cjs').register(plugins, f.preview.dispatchAppRequest);
+  const appBridge = { appId: 'plugin:ops', contributionId: 'main', version: 1,
+    origin: 'https://fixture.test', capabilities: ['context.read', 'conversation.open', 'automation.create'] };
+  const opened = await f.show({ appBridge });
+  assert.equal(opened.ok, true, opened.reason);
+  const sender = f.views[0].originalContents;
+  const call = (id, input, senderFrame = sender.mainFrame) => f.handlers['work-preview-app-request'](
+    { sender, senderFrame }, { id, method: 'context.get', ...input });
+  const enable = async () => {
+    require('../main/desktop-plugins/capability-service.cjs').register(plugins);
+    await plugins.idle();
+    return context.get('soduWorkCapabilities');
+  };
+  return { f, plugins, sender, call, enable, setAccount: value => { account = value; } };
+}
+
+test('the desktop app bridge denies missing services and releases pending requests on disable or provider reload', async t => {
+  const { f, plugins, call, enable } = await desktopApp(t);
+  assert.equal((await call('offline')).code, 'APP_BRIDGE_UNAVAILABLE');
+  const service = await enable();
+  const methods = require('../main/soduwork-app-bridge-contract.cjs').METHOD_CAPABILITY;
+  const catalog = service.list({ source: 'jiyong' });
+  assert.deepEqual(catalog.map(row => [row.id, row.permission]),
+    Object.entries(methods).map(([method, permission]) => ['app.' + method, permission]));
+  const fake = await service.invoke('app.context.get', { id: 'fake', method: 'context.get' },
+    { source: 'jiyong', authorize: () => true });
+  assert.equal(fake.code, 'APP_CAPABILITY_DENIED');
+  assert.equal(f.states.some(([name]) => name === 'work-preview-app-request'), false);
+  const pending = call('first');
+  assert.equal(f.call('app-authorize', 'first').ok, true);
+  assert.equal((await call('first')).code, 'APP_DUPLICATE_REQUEST');
+  plugins.setEnabled('jiyong-bridge', false);
+  assert.equal(f.call('app-authorize', 'first').ok, false);
+  assert.equal((await pending).code, 'APP_BRIDGE_UNAVAILABLE');
+  assert.equal(service.list({ source: 'jiyong' }).length, 0);
+  const remove = service.register({ id: 'app.context.get', source: 'jiyong', permission: 'context.read' },
+    () => assert.fail('a substitute provider must never receive app traffic'));
+  assert.equal((await call('disabled')).code, 'APP_BRIDGE_UNAVAILABLE');
+  remove();
+  plugins.setEnabled('jiyong-bridge', true);
+  await plugins.idle();
+  const next = call('next');
+  plugins.reload('capability-service');
+  assert.equal((await next).code, 'APP_BRIDGE_UNAVAILABLE');
+  await plugins.idle();
+  const restored = call('restored');
+  f.call('app-response', { id: 'restored', result: { ok: true, value: 'back' } });
+  assert.equal((await restored).value, 'back');
+});
+
+test('app invocation revalidates the bound view, origin, declared permission and account across IPC', async t => {
+  const { f, sender, call, enable, setAccount } = await desktopApp(t);
+  await enable();
+  assert.equal((await call('frame', {}, {})).code, 'APP_BRIDGE_UNAVAILABLE');
+  assert.equal((await call('unknown', { method: 'dsh.exec' })).code, 'APP_REQUEST_INVALID');
+  assert.equal((await call('denied', { method: 'directory.list', source: 'jiyong', authorize: true })).code, 'APP_CAPABILITY_DENIED');
+  const pending = call('navigate');
+  sender.url = 'https://other.test/page';
+  assert.equal(f.call('app-authorize', 'navigate').ok, false);
+  f.call('app-response', { id: 'navigate', result: { ok: true, private: 'not returned' } });
+  assert.equal((await pending).code, 'APP_ORIGIN_DENIED');
+  sender.url = 'https://fixture.test/app';
+  const changed = call('account');
+  setAccount('work-preview-b');
+  f.call('app-response', { id: 'account', result: { ok: true } });
+  assert.equal((await changed).code, 'APP_ACCOUNT_CHANGED');
+});
+
+test('only main-process configuration selects the app runtime and its grant expires with the IPC request', async t => {
+  const { f, call, plugins, enable } = await desktopApp(t);
+  await enable();
+  plugins.configure('jiyong-bridge', { conversationRuntimes: { 'plugin:ops': 'dsh' } });
+  await plugins.idle();
+  const pending = call('open', { method: 'conversation.open', adapterId: 'forged', params: { title: 'Example', adapterId: 'forged' } });
+  const active = f.preview.appRequestContext({ sender: f.sender }, 'open');
+  assert.equal(active.method, 'conversation.open');
+  assert.equal(active.appId, 'plugin:ops');
+  assert.equal(active.adapterId, 'dsh');
+  assert.equal(active.params.adapterId, undefined);
+  const envelope = f.states.find(([name]) => name === 'work-preview-app-request')[1];
+  assert.equal(envelope.adapterId, undefined);
+  f.call('app-response', { id: 'open', result: { ok: true } });
+  assert.equal((await pending).ok, true);
+  assert.throws(active.assertActive, /unavailable/);
+  plugins.configure('jiyong-bridge', { conversationRuntimes: { 'plugin:ops': 'not-installed' } });
+  await plugins.idle();
+  assert.equal((await call('invalid', { method: 'conversation.open' })).code, 'APP_RUNTIME_UNAVAILABLE');
+  assert.equal(f.states.filter(([name]) => name === 'work-preview-app-request').length, 1);
+});
+
+test('reloading the app bridge cancels automation authorization without submitting a duplicate schedule', async t => {
+  const { f, call, plugins, enable } = await desktopApp(t);
+  await enable();
+  const source = { type: 'external', url: 'https://fixture.test/app', bridge: { capabilities: ['automation.create'] } };
+  const installed = { pluginId: 'ops', name: 'Test', jiyong: {}, ui: { contributions: [{ id: 'main', source }] } };
+  t.mock.method(require('../main/work-preview-app-connection.cjs'), 'authorize',
+    async () => ({ installed, assertCurrent() {} }));
+  const input = { method: 'automation.create', params: { requestId: 'once', text: 'Test schedule' } };
+  const pending = call('start', input);
+  await flush();
+  const forwarded = () => f.states.filter(([name]) => name === 'work-preview-app-request');
+  const receipt = forwarded()[0][1].id;
+  assert.equal(f.call('app-authorize', receipt).ok, true);
+  plugins.reload('jiyong-bridge');
+  assert.equal(f.call('app-authorize', receipt).ok, false);
+  assert.equal((await pending).uncertain, true);
+  await plugins.idle();
+  assert.equal((await call('retry', input)).uncertain, true);
+  assert.equal(forwarded().length, 1);
 });
 
 test('preview state distinguishes the displayed local file from its HTTP loading and external-browser URL', async t => {

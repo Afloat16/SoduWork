@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
 
 _tmp = tempfile.TemporaryDirectory(prefix="soduwork-smoke-work-catalog-")
@@ -14,11 +15,9 @@ os.environ["DATABASE_URL"] = (
 
 from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
-from sqlalchemy import select  # noqa: E402
 
 from app import automation_models as am, models  # noqa: E402
 from app.api import admin as admin_api  # noqa: E402
-from app.api import work_catalog as work_catalog_api  # noqa: E402
 from app.auth import hash_password  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.schemas import AdminLogin, UserUpdate, task_to_api  # noqa: E402
@@ -150,14 +149,6 @@ async def main() -> None:
             '"pi"', "opencode", "claude code", "codex")),
            "work scenarios are coupled to a concrete execution substrate")
 
-        options = work_catalog.effective_plugin_options([
-            {"id": "base", "orgId": None, "key": "same-flow",
-             "name": "平台流程", "updatedAt": 1},
-            {"id": "root", "orgId": root.id, "key": "same-flow",
-             "name": "企业流程", "updatedAt": 2},
-        ], [root.id, child.id])
-        ok(len(options) == 1 and options[0]["id"] == "root",
-           "nearest plugin override was not selected by stable key")
         guarded = tasks._apply_scene(
             {"scene": "software-delivery", "flow": "invented-flow"},
             [work_catalog.scenario_api(engineering)],
@@ -167,13 +158,10 @@ async def main() -> None:
         ok(guarded["flow"] == "" and guarded["recommendedFlow"] == "software-delivery",
            "invented workflow key must stay unselected while retaining the scene recommendation")
 
-        disabled_plugin = am.Plugin(
-            id="plugin-disabled", org_id=root.id, key="disabled-flow",
-            name="未启用流程", description="只用于预检", enabled=False)
         legacy_global = models.Position(
             id="legacy-global", org_id=None, name="历史全局职业",
             is_system=False)
-        session.add_all([disabled_plugin, legacy_global])
+        session.add(legacy_global)
         await session.commit()
         protected = await work_catalog.delete_profession(
             session, legacy_global)
@@ -183,54 +171,12 @@ async def main() -> None:
 
         denied_status = 0
         try:
-            await work_catalog_api._target_org(session, user, outsider.id)
+            await admin_api._assert_org_in_scope(session, user, outsider.id)
         except Exception as error:  # HTTPException without coupling the smoke to FastAPI
             denied_status = int(getattr(error, "status_code", 0) or 0)
         ok(denied_status == 403,
            "department admin could configure another tenant's catalog")
 
-        valid_contract = {
-            "kind": "artifact", "summary": "可验收成果",
-            "deliverables": ["成果文件"], "acceptance": ["内容完整"]}
-        disabled_error = ""
-        try:
-            await work_catalog.save_scenario(session, {
-                "key": "disabled-plugin-scene", "name": "禁用流程场景",
-                "positionIds": ["p_dev"], "intentHints": ["预检"],
-                "requiredCapabilities": ["files"],
-                "defaultPluginKey": "disabled-flow",
-                "outputContract": valid_contract, "enabled": True,
-            }, child.id)
-        except ValueError as error:
-            disabled_error = str(error)
-        ok("尚未启用" in disabled_error,
-           "enabled scenario accepted a disabled default workflow")
-
-        substrate_error = ""
-        try:
-            await work_catalog.save_scenario(session, {
-                "key": "substrate-scene", "name": "错误底座场景",
-                "positionIds": ["p_dev"], "intentHints": ["底座"],
-                "requiredCapabilities": ["pi"],
-                "outputContract": valid_contract, "enabled": True,
-            }, child.id)
-        except ValueError as error:
-            substrate_error = str(error)
-        ok("不要绑定" in substrate_error,
-           "scenario capability accepted a concrete execution substrate")
-
-        contract_error = ""
-        try:
-            await work_catalog.save_scenario(session, {
-                "key": "empty-contract-scene", "name": "空交付场景",
-                "positionIds": ["p_dev"], "intentHints": ["空交付"],
-                "requiredCapabilities": ["files"],
-                "outputContract": {}, "enabled": True,
-            }, child.id)
-        except ValueError as error:
-            contract_error = str(error)
-        ok("必须配置交付" in contract_error,
-           "enabled scenario accepted an empty delivery contract")
         other_profile = await work_catalog.save_profession(session, {
             "name": "其他企业专属职业", "category": "研发交付",
             "competencies": ["不可见"],
@@ -250,17 +196,18 @@ async def main() -> None:
             invalid_error = str(error)
         ok("不属于" in invalid_error,
            "cross-tenant profession id was accepted")
-        active = await work_catalog_api.create_profession(
+        active = await admin_api.create_position(
             {"orgId": child.id, "name": "Assigned before archiving"}, user, session)
         await admin_api.update_user(user.id, UserUpdate(positions=[active["id"]]), user, session)
         archived = await admin_api.update_position(active["id"], {"enabled": False}, user, session)
         test_profile = await admin_api.create_position(
             {"orgId": child.id, "name": "Explicit test profile", "dataSource": "test"}, user, session)
-        managed = await work_catalog_api.admin_catalog(child.id, user, session)
+        user._perms = {"work.catalog.manage", "org.manage"}
+        managed = await admin_api.list_positions(user, session, org_id=child.id, includeManaged=True)
         options = await admin_api.list_positions(user, session, org_id=child.id)
         hidden_ids = {archived["id"], test_profile["id"]}
         ok(archived["isArchived"] and not archived["enabled"] and
-           hidden_ids <= {r["id"] for r in managed["professions"]} and
+           hidden_ids <= {r["id"] for r in managed} and
            hidden_ids.isdisjoint(r["id"] for r in options),
            "profession availability differs between management and assignment")
         ok(all(r["dataSource"] == "business" for r in options if r["isSystem"]),
@@ -277,15 +224,6 @@ async def main() -> None:
         else:
             raise AssertionError("new test profile assignment succeeded")
         await admin_api.update_user(user.id, UserUpdate(positions=["p_dev"]), user, session)
-        try:
-            await work_catalog_api.update_profession(
-                active["id"], {"orgId": root.id, "enabled": True}, user, session)
-        except HTTPException as error:
-            # 400: legacy service-level mismatch check; 403: _target_org scope rejection —
-            # both mean the cross-org write is refused.
-            ok(error.status_code in (400, 403), "unexpected HTTP status on a mismatched catalog write")
-        else:
-            raise AssertionError("inherited profession was changed from another catalog")
         for org_state in ("archived", "test"):
             if org_state == "archived":
                 outsider.is_archived = True
@@ -304,26 +242,29 @@ async def main() -> None:
         base_research = next(
             row for row in await work_catalog.scenario_rows(session, root.id)
             if row.key == "research-analysis")
-        root_override = await work_catalog.save_scenario(session, {
-            "key": base_research.key,
-            "name": "企业研究分析",
-            "category": base_research.category,
-            "description": "总部统一的研究方法",
-            "positionIds": base_research.position_ids,
-            "intentHints": base_research.intent_hints,
-            "requiredCapabilities": base_research.required_capabilities,
-            "defaultPluginKey": base_research.default_plugin_key,
-            "outputContract": base_research.output_contract,
-            "enabled": True,
-        }, root.id)
+        root_override = models.WorkScenario(
+            id="root-override", org_id=root.id, key=base_research.key,
+            name='企业研究分析', category=base_research.category,
+            description=base_research.description, position_ids=base_research.position_ids,
+            intent_hints=base_research.intent_hints, required_capabilities=base_research.required_capabilities,
+            default_plugin_key=base_research.default_plugin_key, output_contract=base_research.output_contract,
+            enabled=True)
+        session.add(root_override)
+        await session.commit()
         inherited = next(
             row for row in await work_catalog.scenario_rows(session, child.id)
             if row.key == "research-analysis")
         ok(inherited.id == root_override.id
            and inherited.name == "企业研究分析",
            "child organization did not inherit the nearest override")
-        child_catalog = await work_catalog.catalog_for_user(
-            session, child.id, ["p_dev"], include_disabled=True)
+        with patch.object(work_catalog, "profession_rows", side_effect=AssertionError(
+                "parsing should not load a profession directory")):
+            child_catalog = await work_catalog.catalog_for_user(
+                session, child.id, ["p_dev"], text="修复一个软件问题")
+        expected = await work_catalog.recommend(session, "修复一个软件问题", child.id, ["p_dev"])
+        ok(set(child_catalog) == {"scenarios", "recommendation"}
+           and child_catalog["recommendation"] == expected,
+           "parsing must use the same task recommendation without a profile list")
         inherited_api = next(
             row for row in child_catalog["scenarios"]
             if row["key"] == "research-analysis")
@@ -334,27 +275,23 @@ async def main() -> None:
         base_solution = next(
             row for row in await work_catalog.scenario_rows(session, root.id)
             if row.key == "solution-design")
-        await work_catalog.save_scenario(session, {
-            "key": base_solution.key,
-            "name": base_solution.name,
-            "category": base_solution.category,
-            "description": base_solution.description,
-            "positionIds": base_solution.position_ids,
-            "intentHints": base_solution.intent_hints,
-            "requiredCapabilities": base_solution.required_capabilities,
-            "defaultPluginKey": base_solution.default_plugin_key,
-            "outputContract": base_solution.output_contract,
-            "enabled": False,
-        }, child.id)
+        child_override = models.WorkScenario(
+            id="child-override", org_id=child.id, key=base_solution.key,
+            name=base_solution.name, category=base_solution.category,
+            description=base_solution.description, position_ids=base_solution.position_ids,
+            intent_hints=base_solution.intent_hints, required_capabilities=base_solution.required_capabilities,
+            default_plugin_key=base_solution.default_plugin_key, output_contract=base_solution.output_contract,
+            enabled=False)
+        session.add(child_override)
+        await session.commit()
         child_keys = {
             row.key for row in await work_catalog.scenario_rows(session, child.id)}
         ok("solution-design" not in child_keys,
            "disabled child override did not hide the inherited scenario")
-        all_child = await work_catalog.scenario_rows(
-            session, child.id, include_disabled=True)
-        ok(any(row.key == "solution-design" and not row.enabled
-               for row in all_child),
-           "disabled override is missing from the admin catalog")
+        references = await admin_api.list_scenario_references(child.id, user, session)
+        ok(any(row["id"] == child_override.id and not row["enabled"]
+               for row in references["items"]),
+           "disabled override is missing from local scenario references")
 
         created = await tasks.create_task(session, client.id, {
             "title": "新增论坛分享功能",
@@ -392,41 +329,6 @@ async def main() -> None:
         scoped = await rbac.list_positions(session, scope)
         ok(other_profile.id not in {row["id"] for row in scoped},
            "scoped profession API leaked another organization")
-
-    async def create_competing_scenario():
-        async with SessionLocal() as session:
-            try:
-                result = await work_catalog_api.create_scenario(
-                    {"key": "concurrent", "orgId": child.id, "name": "Concurrent scenario", "enabled": False},
-                    user, session,
-                )
-            except HTTPException as error:
-                return error.status_code, error.detail
-            return 200, result["id"]
-
-    attempts = await asyncio.gather(*(create_competing_scenario() for _ in range(12)))
-    winners = [detail for status, detail in attempts if status == 200]
-    ok(len(winners) == 1 and attempts.count((409, "这个场景标识已经存在")) == 11,
-       f"concurrent scenario creates produced unexpected responses: {attempts}")
-    async with SessionLocal() as session:
-        stored = await session.scalars(select(models.WorkScenario.id).where(
-            models.WorkScenario.org_id == child.id, models.WorkScenario.key == "concurrent"))
-        ok(stored.all() == winners, "concurrent scenario creation did not preserve the winning row")
-
-    async with SessionLocal.begin() as session:
-        marker = models.OrgUnit(id="conflict-txn", name="Pending")
-        session.add(marker)
-        await session.flush()
-        try:
-            await work_catalog.save_scenario(
-                session, {"key": "concurrent", "name": "Duplicate", "enabled": False}, child.id)
-        except work_catalog.ScenarioKeyConflict:
-            marker.name = "Completed"
-        else:
-            raise AssertionError("duplicate scenario key unexpectedly succeeded")
-    async with SessionLocal() as session:
-        name = await session.scalar(select(models.OrgUnit.name).where(models.OrgUnit.id == "conflict-txn"))
-        ok(name == "Completed", "duplicate scenario rolled back the caller's transaction")
 
     await engine.dispose()
 

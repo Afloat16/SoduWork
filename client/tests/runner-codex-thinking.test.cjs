@@ -77,6 +77,16 @@ test('Codex reasoning preferences survive model selection and reopening without 
   assert.equal((await f.open(false, { ref: 'legacy', reasoningEffort: 'ultra' })).session.snapshot().thinking.level, 'medium');
 });
 
+test('explicitly replacing a same-name route drops the previous provider effort', async t => {
+  const f = await fixture(t);
+  await f.session.dispose();
+  const stored = preference(f.app, f.ref);
+  stored.write('balanced', 'high', 'retired-provider');
+  const restored = await f.open(true, { modelName: 'balanced', modelProviderId: '' });
+  assert.equal(restored.session.snapshot().thinking.level, 'medium');
+  assert.deepEqual(stored.readSelection(), { name: 'balanced', reasoningEffort: 'medium' });
+});
+
 test('each Codex queue item captures its effort and a same-model change sends executionSelection', async t => {
   const f = await fixture(t);
   f.hold(true);
@@ -150,7 +160,12 @@ for (const legacy of [false, true]) test('a rejected Codex model is not replayed
   await f.session.dispose();
 
   const reopened = await f.open(true);
-  assert.equal(reopened.session.snapshot().modelSelection.name, 'limited');
+  const selection = reopened.session.snapshot().modelSelection;
+  assert.equal(selection.name, 'balanced');
+  assert.equal(selection.model.missing, true);
+  assert.equal(selection.model.unavailable, true);
+  assert.equal(preference(f.app, f.ref).read(), 'balanced');
+  assert.equal(reopened.session.send({ text: 'Blocked until replacement' }).accepted, false);
   assert.equal((await reopened.handle.selectModel('balanced')).ok, false);
   assert.equal(f.requests().length, 1, 'opening a failed archive cannot run another turn');
   assert.equal((await reopened.handle.selectModel('')).ok, true);
@@ -169,12 +184,16 @@ test('missing catalog evidence preserves a saved model and a verified empty cata
   preference(f.app, f.ref).write('balanced', 'high');
   const unknown = await f.open(true, { modelName: 'balanced' });
   assert.equal(unknown.session.snapshot().modelSelection.name, 'balanced');
+  assert.equal(unknown.session.snapshot().modelSelection.model.missing, undefined);
   assert.deepEqual(preference(f.app, f.ref).readSelection(), { name: 'balanced', reasoningEffort: 'high' });
   await unknown.session.dispose();
   available = true;
   const removed = await f.open(true);
-  assert.equal(removed.session.snapshot().modelSelection.name, '');
-  assert.equal(preference(f.app, f.ref).read(), '');
+  const selection = removed.session.snapshot().modelSelection;
+  assert.equal(selection.name, 'balanced');
+  assert.equal(selection.model.missing, true);
+  assert.equal(selection.model.unavailable, true);
+  assert.deepEqual(preference(f.app, f.ref).readSelection(), { name: 'balanced', reasoningEffort: 'high' });
   assert.equal(removed.session.send({ text: 'No models available' }).accepted, false);
   assert.equal(f.requests().length, 0);
 });

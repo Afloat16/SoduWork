@@ -63,11 +63,8 @@
   }
   const MAX_PACKAGE_BYTES = 10 * 1024 * 1024;
   async function preflightArchive(api, file) {
-    if (api && typeof api.preflightPluginArchive === 'function') {
-      try { return await api.preflightPluginArchive(file); }
-      catch (_) { /* Enterprise adapters still use the Hub preflight below. */ }
-    }
-    return api.preflightPlugin(file);
+    if (typeof api?.preflightPluginArchive !== 'function') throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装插件。');
+    return api.preflightPluginArchive(file);
   }
   async function choosePackage(api, callbacks) {
     const bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
@@ -107,30 +104,11 @@
     input.click();
   }
   const repairs = new Set();
-  function confirmSkillPreflight(name, ctx) {
-    const layer = ctx.openModal('将完整技能包提交到当前 Hub 预检？', '包含全部文件和脚本。预检不会安装、运行或共享技能。',
-      '<div class="cap-import-card"><b data-user-content>' + html(name) + '</b></div>',
-      '<button class="btn-mini" id="capModalCancel">取消</button><span class="push"></span>' +
-      '<button class="btn-mini primary" id="capSkillPreflight">提交 Hub 预检</button>');
-    return new Promise(resolve => {
-      const marker = { cancel: () => resolve(false) };
-      layer._skillView = marker;
-      layer.querySelector('#capModalCancel').onclick = ctx.closeModal;
-      layer.querySelector('#capSkillPreflight').onclick = () => {
-        if (layer.hidden || layer._skillView !== marker) return;
-        layer._skillView = null;
-        ctx.closeModal();
-        resolve(true);
-      };
-    });
-  }
   async function openSkillPackage(result, ctx, isCurrent = () => true, receipt) {
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const packet = result.skillPackage;
     if (!packet?.base64 || !packet.name || typeof ctx.openSkillImport !== 'function') throw Error('技能安装入口不可用，请更新并重启 SoduWork');
     const current = () => isCurrent() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
-    if (!await confirmSkillPreflight(packet.name, ctx) || !current()) return false;
-    await receipt?.verify();
     if (!current()) return false;
     const bytes = Uint8Array.from(atob(packet.base64), char => char.charCodeAt(0));
     const file = new File([bytes], packet.name, { type: 'application/zip' });

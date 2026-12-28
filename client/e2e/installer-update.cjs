@@ -164,9 +164,9 @@ async function main() {
       try {
         const value = fs.readFileSync(path.join(installed, '.soduwork-update-progress'), 'ascii');
         const match = /^(\d+)\|(\d+)\|(\d+)$/.exec(value);
-        if (!match || progress.at(-1)?.value === value) return;
-        progress.push({ value, percent: Number(match[1]), elapsedMs: Date.now() - start,
-          phase: fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii') });
+        const phase = fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii');
+        if (!match || (progress.at(-1)?.value === value && progress.at(-1)?.phase === phase)) return;
+        progress.push({ value, percent: Number(match[1]), elapsedMs: Date.now() - start, phase });
       } catch (_) { /* an atomic replacement can be briefly busy */ }
     }
     const progressWatch = setInterval(sampleProgress, 25);
@@ -206,6 +206,15 @@ async function main() {
       for (let i = 0; i < progress.length; i++) {
         assert.ok(progress[i].percent >= (progress[i - 1]?.percent || 0), 'real installation progress went backwards');
         if (progress[i].percent === 100) assert.equal(progress[i].phase, 'committed');
+      }
+      if (!options.fail && !options.interrupt) {
+        await until(() => {
+          try { return fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii') === 'committed'; }
+          catch (_) { return false; }
+        }, 5000);
+        sampleProgress();
+        assert.equal(fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii'), 'committed',
+          'successful install did not publish committed phase');
       }
       if (queued) {
         await queued.done;

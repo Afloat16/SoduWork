@@ -108,7 +108,7 @@ if (typeof electron === 'string') {
       'window.Store={taskState:"ready"};window.initData=async()=>{};window.hideCtx=()=>{};' +
       'window.nativeCloseCalls=0;window.sheetClosed=0;window.soduWorkAPI={closeDeskWindow:()=>nativeCloseCalls++};' +
       'window.SoduWorkAPI={taskStorageKey:()=>"isolated-escape",listTeammates:async()=>({mates:[]}),' +
-      'taskExecutionOptions:async()=>({substrates:[],workflows:[],repos:[]}),workCatalog:async()=>({scenarios:[]}),' +
+      'taskExecutionOptions:async()=>({substrates:[],workflows:[],repos:[]}),' +
       'uploadLibraryFile:async file=>({ok:true,item:{id:file.name}}),listAIAgents:async()=>({agents:[]}),' +
       'listRepos:async()=>({repos:[]})};</script>' + scripts.map(scriptTag).join('') + '</body></html>');
     win = new BrowserWindow({ show: false, width: 1200, height: 1000,

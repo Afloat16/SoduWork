@@ -62,7 +62,7 @@
     if (!packet || typeof packet.text !== 'string') return false;
     if (packet.kind === 'business' && (!packet.scope || packet.scope !== scope())) return false;
     if (packet.scope && packet.scope !== scope()) return false;
-    if (channel === 'pet') return global.showPetNotice?.(packet.text, packet.duration) === true;
+    if (channel === 'pet') return global.showPetNotice?.(packet.text, packet.duration, packet.eventId) === true;
     return channel === 'toast' && localToast(packet.text, packet.duration);
   }
   function send(kind, message, duration, options) {

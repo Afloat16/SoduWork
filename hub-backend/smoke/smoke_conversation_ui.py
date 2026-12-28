@@ -27,7 +27,6 @@ def chk(name: str, cond: bool, extra="") -> None:
 compose_file = read(CLIENT / "components/panels/panels-compose.js")
 compose = compose_file + read(CLIENT / "components/panels/compose-surface.js")
 runtime = read(CLIENT / "components/panels/panels-compose-runtime.js")
-voice = read(CLIENT / "components/panels/panels-compose-voice.js")
 compose_caps = read(CLIENT / "components/panels/panels-compose-capabilities.js")
 compose_ui = compose + compose_caps
 chat_file = read(CLIENT / "components/panels/panels-chat.js")
@@ -59,6 +58,8 @@ session = session_file + "\n".join(session_modules)
 proxy = read(ROOT / "hub-backend/app/api/ai_proxy.py")
 office = read(ROOT / "skills/office/SKILL.md")
 
+chk("The desktop retains message read-aloud without loading voice input",
+    "panels-compose-voice.js" not in desk and "chat-read-aloud.js" in desk)
 chk("起手式展示三项基础能力并把选择传给会话",
     all(x in compose_ui for x in ("browser:", "computer:", "office:",
                                "capabilities: [..._pickedCapabilities]")))

@@ -4,17 +4,14 @@ runtime-independent.
 """
 from __future__ import annotations
 
-import re
 from typing import Iterable
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from fastapi import HTTPException
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am
 from .. import models
-from .agent_naming import cli_from_name
+from . import audit, catalog_names, rbac
 from .business_records import business_visible, creation_source, record_fields
 
 PROFILE_DEFINITIONS = [
@@ -190,10 +187,6 @@ SCENARIO_DEFINITIONS = [
 ]
 
 
-_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,79}$")
-_CAP_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
-
-
 def _validate_array_fields(body: dict, *fields: str) -> None:
     for field in fields:
         value = body.get(field)
@@ -267,41 +260,6 @@ async def _org_chain(session: AsyncSession, org_id: str | None) -> list[str]:
     return chain
 
 
-def effective_plugin_options(
-    rows: Iterable[dict], chain: Iterable[str]
-) -> list[dict]:
-    """Resolve same-key plugins from platform through ancestors to the current organization,
-    preferring the nearest configuration.
-    """
-    order = {None: -1, **{
-        org_id: index for index, org_id in enumerate(chain or [])}}
-    effective: dict[str, dict] = {}
-    for row in sorted(rows, key=lambda item: (
-        order.get(item.get("orgId"), -1), int(item.get("updatedAt") or 0))):
-        key = str(row.get("key") or "")
-        if key:
-            effective[key] = row
-    return sorted(effective.values(), key=lambda item: (
-        str(item.get("name") or item.get("key") or "").lower(),
-        str(item.get("key") or "")))
-
-
-async def _effective_plugin(
-    session: AsyncSession, org_id: str | None, key: str
-) -> am.Plugin | None:
-    chain = await _org_chain(session, org_id)
-    rows = list((await session.execute(select(am.Plugin).where(
-        am.Plugin.key == key,
-        or_(am.Plugin.org_id.is_(None),
-            am.Plugin.org_id.in_(chain or {"__none__"})),
-    ).order_by(am.Plugin.updated_at.desc()))).scalars().all())
-    if not rows:
-        return None
-    order = {None: -1, **{
-        item: index for index, item in enumerate(chain)}}
-    return max(rows, key=lambda row: order.get(row.org_id, -1))
-
-
 def assignable_professions():
     visible_orgs = select(models.OrgUnit.id).where(business_visible(models.OrgUnit))
     return select(models.Position).where(business_visible(models.Position), or_(
@@ -309,11 +267,10 @@ def assignable_professions():
 
 
 async def profession_rows(
-    session: AsyncSession, org_id: str | None, *, include_inactive: bool = False
+    session: AsyncSession, org_id: str | None
 ) -> list[models.Position]:
     chain = await _org_chain(session, org_id)
-    query = select(models.Position) if include_inactive else assignable_professions()
-    query = query.where(or_(
+    query = assignable_professions().where(or_(
         models.Position.org_id.is_(None),
         models.Position.org_id.in_(chain or {"__none__"}),
     ))
@@ -323,7 +280,7 @@ async def profession_rows(
 
 
 async def scenario_rows(
-    session: AsyncSession, org_id: str | None, *, include_disabled: bool = False
+    session: AsyncSession, org_id: str | None
 ) -> list[models.WorkScenario]:
     chain = await _org_chain(session, org_id)
     query = select(models.WorkScenario).where(or_(
@@ -335,7 +292,7 @@ async def scenario_rows(
     effective: dict[str, models.WorkScenario] = {}
     for row in sorted(rows, key=lambda item: order.get(item.org_id, -1)):
         effective[row.key] = row
-    out = [row for row in effective.values() if include_disabled or row.enabled]
+    out = [row for row in effective.values() if row.enabled]
     out.sort(key=lambda row: (row.sort, row.name.lower()))
     return out
 
@@ -416,25 +373,14 @@ async def catalog_for_user(
     org_id: str | None,
     position_ids: Iterable[str],
     *,
-    text: str = "",
-    explicit_key: str = "",
-    project_id: str = "",
-    include_disabled: bool = False,
+    text: str,
 ) -> dict:
-    mine = set(str(item) for item in position_ids or [])
-    profiles = await profession_rows(session, org_id, include_inactive=include_disabled)
-    scenarios = await scenario_rows(session, org_id, include_disabled=include_disabled)
-    result = recommend_from_rows(
-        text, [row for row in scenarios if row.enabled], mine,
-        explicit_key=explicit_key, project_id=project_id)
+    """Load the effective scenarios once for the parser and its recommendation."""
+    scenarios = await scenario_rows(session, org_id)
     return {
-        "professions": [profession_api(
-            row, mine=row.id in mine,
-            inherited=bool(org_id and row.org_id != org_id)) for row in profiles],
-        "myProfessionIds": sorted(mine),
-        "scenarios": [scenario_api(
-            row, inherited=bool(org_id and row.org_id != org_id)) for row in scenarios],
-        "recommendation": result,
+        "scenarios": [scenario_api(row, inherited=bool(org_id and row.org_id != org_id))
+                      for row in scenarios],
+        "recommendation": recommend_from_rows(text, scenarios, position_ids),
     }
 
 
@@ -504,6 +450,45 @@ async def enrich_task_data(
     return out
 
 
+async def _catalog_management_scope(
+    session: AsyncSession, actor: models.User, source_id: str, target_id: str,
+) -> set[str]:
+    """Even a platform administrator must keep historical data in its own company."""
+    scope = await rbac.scope_org_ids(session, actor)
+    if scope is not None and not {source_id, target_id} <= scope:
+        raise HTTPException(403, "只能在自己管辖的部门内操作")
+    source = await session.get(models.OrgUnit, source_id, populate_existing=True)
+    target = source if source_id == target_id else await session.get(
+        models.OrgUnit, target_id, populate_existing=True)
+    if not source or not target:
+        raise HTTPException(400, "部门不存在")
+    company = await rbac.company_org_ids_for_org(session, source_id)
+    if target_id not in company:
+        raise HTTPException(403, "不能跨企业迁移")
+    if source.is_archived or target.is_archived:
+        raise HTTPException(409, "请先恢复已归档的部门")
+    if (source.data_source == "test") != (target.data_source == "test"):
+        raise HTTPException(409, "测试部门与非测试部门之间不能迁移")
+    return company if scope is None else company.intersection(scope)
+
+
+async def _profession_blocker(
+    session: AsyncSession, position_id: str, target_id: str | None = None,
+) -> str:
+    """Moving preserves references in the new subtree. Deleting invalidates all of them."""
+    visible = await rbac.subtree_org_ids(session, target_id) if target_id else set()
+    for model, column, label in (
+        (models.User, models.User.positions, "员工"),
+        (models.WorkScenario, models.WorkScenario.position_ids, "历史工作场景"),
+    ):
+        query = select(column)
+        if visible:
+            query = query.where(or_(model.org_id.is_(None), model.org_id.not_in(visible)))
+        if any(position_id in (ids or []) for ids in await session.scalars(query)):
+            return label
+    return ""
+
+
 async def save_profession(
     session: AsyncSession,
     body: dict,
@@ -514,14 +499,29 @@ async def save_profession(
     """Save a professional profile without granting platform permissions."""
     from uuid import uuid4
 
+    moving = current is not None and current.org_id != org_id
     if current is not None:
-        # System profiles and org-less profiles are off-limits; moving a profile to
-        # another org is allowed here — the API layer validates the target org and
-        # the operator's scope (via _target_org) before calling this service.
         if current.is_system or not current.org_id:
             raise ValueError("只能修改本组织的职业画像")
         if "dataSource" in body and body["dataSource"] != current.data_source:
             raise ValueError("请通过数据来源管理修改来源")
+        if moving:
+            if actor is None or not org_id:
+                raise ValueError("请指定有效的所属部门")
+            await _catalog_management_scope(session, actor, current.org_id, org_id)
+            if current.is_archived or body.get("isArchived") is True or body.get("enabled") is False:
+                raise HTTPException(409, "不能迁移已归档的职业画像")
+            blocker = await _profession_blocker(session, current.id, org_id)
+            if blocker:
+                raise HTTPException(409, f"迁移后仍有{blocker}无法使用此职业画像，请先调整引用")
+    parent = await session.get(models.OrgUnit, org_id, populate_existing=True) if org_id else None
+    if org_id and not parent:
+        raise ValueError("部门不存在")
+    if parent and parent.is_archived:
+        raise ValueError("请先恢复所属部门")
+    if current is not None and not moving and body.keys() == {"orgId"}:
+        # Retrying a completed move must not normalize legacy values or add an audit event.
+        return current
     if "enabled" in body and type(body["enabled"]) is not bool:
         raise ValueError("enabled 必须是布尔值")
     if "isArchived" in body and type(body["isArchived"]) is not bool:
@@ -536,40 +536,21 @@ async def save_profession(
         raise ValueError("请填写职业名称")
     if len(name) > 48:
         raise ValueError("职位名称不能超过 48 个字符")
-    query = select(models.Position).where(
-        models.Position.org_id.is_(None) if org_id is None
-        else models.Position.org_id == org_id,
-        func.lower(models.Position.name) == name.lower(),
-    )
-    duplicate = (await session.execute(query.limit(1))).scalar_one_or_none()
-    if duplicate is not None and (current is None or duplicate.id != current.id):
-        raise ValueError("当前组织已经有同名职业画像")
+    await catalog_names.require_available(
+        session, models.Position, name, "当前组织已经有同名职业画像",
+        models.Position.org_id == org_id, exclude_id=current.id if current else None)
     row = current or models.Position(
         id="pos_" + uuid4().hex[:12], org_id=org_id, is_system=False)
-    # org_id equals the row's org on plain updates; a different value moves the
-    # profile to the target org (uniqueness already checked against that org).
-    row.org_id = org_id
-    parent = await session.get(models.OrgUnit, org_id, populate_existing=True) if org_id else None
-    if parent and parent.is_archived:
-        raise ValueError("请先恢复所属部门")
     if current is None:
         row.data_source = creation_source(actor, body.get("dataSource"), parent=parent)
-    if "enabled" in body:
-        row.is_archived = not body["enabled"]
-    elif "isArchived" in body:
-        row.is_archived = body["isArchived"]
-    row.name = name
     raw_category = body.get("category", current.category if current else "")
     if raw_category is not None and not isinstance(raw_category, str):
         raise ValueError("职位类别必须是字符串")
     category = (raw_category or "").strip()[:40]
     if not category:
         category = "经营与协作"
-    if category not in PROFILE_CATEGORIES:
+    if category not in PROFILE_CATEGORIES and (current is None or "category" in body):
         raise ValueError("职位类别不受支持")
-    row.category = category
-    row.description = str(body.get(
-        "description", current.description if current else "") or "").strip()[:400]
     _validate_array_fields(body, "competencies")
     try:
         competencies = _items(
@@ -577,14 +558,34 @@ async def save_profession(
             limit=30, length=80)
     except (TypeError, ValueError) as error:
         raise ValueError("competencies 必须是数组") from error
-    row.competencies = competencies
     try:
         sort = int(body.get("sort", current.sort if current else 0) or 0)
     except (TypeError, ValueError):
         raise ValueError("排序必须是整数") from None
-    row.sort = max(0, min(sort, 9999))
+    if "enabled" in body:
+        row.is_archived = not body["enabled"]
+    elif "isArchived" in body:
+        row.is_archived = body["isArchived"]
+    # Partial updates must not reformat omitted legacy attributes.
+    if current is None or "name" in body:
+        row.name = name
+    if current is None or "category" in body:
+        row.category = category
+    if current is None or "description" in body:
+        row.description = str(body.get(
+            "description", current.description if current else "") or "").strip()[:400]
+    if current is None or "competencies" in body:
+        row.competencies = competencies
+    if current is None or "sort" in body:
+        row.sort = max(0, min(sort, 9999))
     if current is None:
         session.add(row)
+    elif actor is not None:
+        detail: dict[str, object] = {"fields": sorted(body)}
+        if moving:
+            detail.update(orgFrom=row.org_id, orgTo=org_id)
+        audit.add(session, actor, "profession.update", "position", row.id, row.name, detail)
+    row.org_id = org_id
     await session.commit()
     await session.refresh(row)
     return row
@@ -594,17 +595,105 @@ async def delete_profession(session: AsyncSession, row: models.Position) -> str:
     """Delete an unused organization profile, returning empty on success."""
     if row.is_system or row.org_id is None:
         return "平台职业是只读基线，不能删除"
-    user_positions = list((await session.execute(select(
-        models.User.positions))).scalars().all())
-    if any(row.id in (positions or []) for positions in user_positions):
-        return "仍有员工使用这个职业画像"
-    scenario_positions = list((await session.execute(select(
-        models.WorkScenario.position_ids))).scalars().all())
-    if any(row.id in (positions or []) for positions in scenario_positions):
-        return "仍有工作场景引用这个职业画像"
+    blocker = await _profession_blocker(session, row.id)
+    if blocker:
+        return f"仍有{blocker}引用该职业画像，请先替换相关引用。"
     await session.delete(row)
     await session.commit()
     return ""
+
+
+def _reference_api(row: models.WorkScenario) -> dict:
+    return {
+        "id": row.id, "orgId": row.org_id, "key": row.key, "name": row.name,
+        "enabled": row.enabled, "positionIds": list(row.position_ids or []),
+    }
+
+
+async def scenario_references(
+    session: AsyncSession, actor: models.User, org_id: str, position_id: str | None,
+) -> list[dict]:
+    """List local blockers, including disabled overrides hidden by normal resolution."""
+    scene = models.WorkScenario
+    managed = await _catalog_management_scope(session, actor, org_id, org_id)
+    orgs = {org_id}
+    if position_id is not None:
+        profile = await session.get(models.Position, position_id)
+        if profile is None or profile.org_id != org_id or profile.is_system:
+            raise HTTPException(404, "该部门的职业画像不存在")
+        # A previous reorganization can leave a reference outside the current subtree.
+        orgs = managed
+    rows = await session.scalars(select(scene).where(
+        scene.org_id.in_(orgs), scene.is_system.is_(False)).order_by(scene.org_id, scene.key))
+    return [_reference_api(row) for row in rows
+            if position_id is None or position_id in (row.position_ids or [])]
+
+
+async def move_scenario_reference(
+    session: AsyncSession, actor: models.User, source_id: str, scenario_id: str,
+    target_id: str, replacements: dict[str, str],
+) -> dict:
+    """Move one local row and/or explicitly replace its profile references, atomically."""
+    managed = await _catalog_management_scope(session, actor, source_id, target_id)
+    scene = models.WorkScenario
+    row = await session.get(scene, scenario_id)
+    if row is None or row.is_system or row.org_id != source_id:
+        raise HTTPException(404, "该部门的历史工作场景不存在")
+    moving = source_id != target_id
+    if not moving and not replacements:
+        raise HTTPException(400, "请选择其他部门或指定需要替换的画像")
+    if moving:
+        # Test the physical key, never the effective catalog which hides disabled rows.
+        occupied = await session.scalar(select(scene.id).where(
+            scene.org_id == target_id, scene.key == row.key))
+        if occupied is not None:
+            raise HTTPException(409, "目标部门已有同键工作场景，不能覆盖")
+        if row.default_plugin_key:
+            from ..automation_models import Plugin
+            changed = (await rbac.ancestor_org_ids(session, source_id)
+                       ^ await rbac.ancestor_org_ids(session, target_id))
+            if await session.scalar(select(Plugin.id).where(
+                    Plugin.key == row.default_plugin_key, Plugin.org_id.in_(changed)).limit(1)):
+                raise HTTPException(409, "迁移会改变场景默认插件的所属范围")
+    before = row.position_ids
+    if not isinstance(before, list) or not all(isinstance(pid, str) for pid in before):
+        raise HTTPException(409, "场景中的职业画像引用格式异常")
+    invalid_ids = set()
+    if replacements:
+        if any(old not in before or old == new for old, new in replacements.items()):
+            raise HTTPException(400, "请仅替换该场景实际引用的职业画像")
+        editable = set(await session.scalars(select(models.Position.id).where(
+            models.Position.id.in_(replacements.keys()), models.Position.org_id.in_(managed),
+            models.Position.is_system.is_(False))))
+        invalid_ids = replacements.keys() - editable
+        if invalid_ids and (moving or not actor.is_super):
+            raise HTTPException(403, "只能替换管理范围内的自建职业画像")
+        if invalid_ids:
+            # Super admins may repair missing or foreign IDs in place. Never rewrite
+            # platform mappings or presume that an orphaned department belongs elsewhere.
+            protected = select(models.Position.id).where(
+                models.Position.id.in_(invalid_ids), or_(
+                    models.Position.is_system.is_(True), models.Position.org_id.is_(None),
+                    models.Position.org_id.not_in(select(models.OrgUnit.id))))
+            if await session.scalar(protected.limit(1)) is not None:
+                raise HTTPException(403, "不能替换平台画像或部门归属不明的画像")
+    after = [replacements.get(pid, pid) for pid in before]
+    if len(set(after)) != len(after):
+        raise HTTPException(409, "替换后存在重复的职业画像引用")
+    required = set(after if moving else replacements.values())
+    if required and not required <= {p.id for p in await profession_rows(session, target_id)}:
+        raise HTTPException(409, "场景引用的职业画像在目标部门不可用")
+    row.org_id = target_id
+    if replacements:
+        row.position_ids = after
+    audit.add(session, actor, "work_scenario.update", "work_scenario", row.id, row.name, {
+        "orgFrom": source_id, "orgTo": target_id, "key": row.key, "enabled": row.enabled,
+        "positionReplacements": replacements,
+        **({"invalidPositionIds": sorted(invalid_ids)} if invalid_ids else {}),
+    })
+    result = _reference_api(row)
+    await session.commit()
+    return result
 
 
 def check_profession_ids(value, visible_positions: set[str]) -> list[str]:
@@ -619,127 +708,6 @@ async def validate_profession_ids(
 ) -> list[str]:
     visible_positions = {row.id for row in await profession_rows(session, org_id)}
     return check_profession_ids(value, visible_positions.union(retained or ()))
-
-
-async def validate_scenario(
-    session: AsyncSession, body: dict, org_id: str | None,
-    current: models.WorkScenario | None = None,
-) -> dict:
-    key = str((current.key if current else body.get("key")) or "").strip().lower()
-    if not _KEY_RE.fullmatch(key):
-        raise ValueError("场景标识只用小写字母、数字和短横线，且以字母开头")
-    raw_name = body.get("name", current.name if current else "")
-    if raw_name is not None and not isinstance(raw_name, str):
-        raise ValueError("场景名称必须是字符串")
-    name = (raw_name or "").strip()[:100]
-    if not name:
-        raise ValueError("请填写工作场景名称")
-    enabled = bool(body.get("enabled", current.enabled if current else True))
-    _validate_array_fields(body, "positionIds", "intentHints", "requiredCapabilities")
-    incoming_contract = body.get("outputContract")
-    if incoming_contract is not None:
-        if not isinstance(incoming_contract, dict):
-            raise ValueError("outputContract 须为对象")
-        _validate_array_fields(incoming_contract, "deliverables", "acceptance")
-    position_ids = await validate_profession_ids(
-        session, org_id,
-        body.get("positionIds", current.position_ids if current else []),
-        retained=current.position_ids if current else ())
-
-    intent_hints = _items(
-        body.get("intentHints", current.intent_hints if current else []),
-        limit=40, length=60)
-    capabilities = _items(
-        body.get("requiredCapabilities", current.required_capabilities if current else []),
-        limit=50, length=64)
-    if any(not _CAP_RE.fullmatch(item) for item in capabilities):
-        raise ValueError("能力标识格式不正确")
-    if any(cli_from_name(item) for item in capabilities):
-        raise ValueError("请填写浏览、仓库、办公等能力，不要绑定具体 Agent 底座")
-    contract = _contract(body.get(
-        "outputContract", current.output_contract if current else {}))
-    if enabled and not (position_ids or intent_hints):
-        raise ValueError("启用的场景至少要配置适用职业或识别关键词")
-    if enabled and not (
-        contract["summary"] and contract["deliverables"] and contract["acceptance"]
-    ):
-        raise ValueError("启用的场景必须配置交付摘要、成果物和验收标准")
-
-    plugin_key = str(body.get(
-        "defaultPluginKey", current.default_plugin_key if current else "") or "").strip()[:100]
-    if plugin_key:
-        plugin = await _effective_plugin(session, org_id, plugin_key)
-        if plugin is None:
-            raise ValueError("默认工作流不存在，请先导入对应插件")
-        if enabled and not plugin.enabled:
-            raise ValueError("默认工作流尚未启用，请先启用或清空默认工作流")
-    try:
-        sort = int(body.get("sort", current.sort if current else 0) or 0)
-    except (TypeError, ValueError):
-        raise ValueError("排序必须是整数") from None
-    raw_category = body.get("category", current.category if current else "")
-    if raw_category is not None and not isinstance(raw_category, str):
-        raise ValueError("场景类别必须是字符串")
-    category = (raw_category or "").strip()[:40]
-    if category and category not in PROFILE_CATEGORIES:
-        raise ValueError("场景类别不受支持")
-    return {
-        "key": key, "name": name,
-        "category": category,
-        "description": str(body.get(
-            "description", current.description if current else "") or "").strip()[:500],
-        "position_ids": position_ids,
-        "intent_hints": intent_hints,
-        "required_capabilities": capabilities,
-        "default_plugin_key": plugin_key,
-        "output_contract": contract,
-        "enabled": enabled,
-        "sort": max(0, min(sort, 9999)),
-    }
-
-
-class ScenarioKeyConflict(ValueError):
-    """This organization already has a scenario with the requested key."""
-
-
-async def save_scenario(
-    session: AsyncSession,
-    body: dict,
-    org_id: str | None,
-    current: models.WorkScenario | None = None,
-) -> models.WorkScenario:
-    values = await validate_scenario(session, body, org_id, current)
-    if current is None:
-        # Platform scenarios have a NULL organization, outside the unique constraint.
-        if org_id is None and await session.scalar(select(models.WorkScenario.id).where(
-            models.WorkScenario.org_id.is_(None), models.WorkScenario.key == values["key"],
-        ).limit(1)):
-            raise ScenarioKeyConflict("这个场景标识已经存在")
-        insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
-        statement = insert(models.WorkScenario).values(org_id=org_id, **values).on_conflict_do_nothing(
-            index_elements=["org_id", "key"],
-        ).returning(models.WorkScenario)
-        row = await session.scalar(statement)
-        if row is None:
-            raise ScenarioKeyConflict("这个场景标识已经存在")
-    else:
-        row = current
-        # Moving an entry to another org (or renaming its key) must respect the
-        # target org's unique keys; the DB constraint alone would surface as 500.
-        duplicate = await session.scalar(select(models.WorkScenario.id).where(
-            models.WorkScenario.org_id == org_id,
-            models.WorkScenario.key == values["key"],
-            models.WorkScenario.id != row.id,
-        ).limit(1))
-        if duplicate is not None:
-            raise ScenarioKeyConflict("这个场景标识已经存在")
-        for field, value in values.items():
-            setattr(row, field, value)
-        # Support moving an existing scenario to another org.
-        row.org_id = org_id
-    await session.commit()
-    await session.refresh(row)
-    return row
 
 
 async def bootstrap(session: AsyncSession) -> None:

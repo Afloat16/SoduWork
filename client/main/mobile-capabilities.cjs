@@ -149,7 +149,6 @@ function create({ app, identityOf, conversation, pluginStore = plugins, fetchCat
         const sent = await conversation.send(opened.ref, args.text, [], { source: 'mobile-plugin',
           submissionId: 'mobile-' + body.requestId, plugins: [{ pluginId: plugin.pluginId }] });
         if (!sent?.ok) throw Error(sent?.reason || '电脑未接收这次工作');
-        await conversation.sync?.();
         result = { ok: true, sourceSessionId: opened.sessionId, sourceClientId: identity.clientId };
       }
       journal.write(key, { digest, result });

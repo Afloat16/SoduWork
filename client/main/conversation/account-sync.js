@@ -1,6 +1,5 @@
 'use strict';
 
-const crypto = require('node:crypto');
 const { fetchWithDeviceAuthRetry, accountScopeKey } = require('../device-auth-request');
 const runtime = require('../platform-connections/runtime.cjs');
 
@@ -9,87 +8,6 @@ const MAX_MESSAGES = 1000;
 
 function safeText(value, limit = MAX_TEXT) {
   return String(value == null ? '' : value).slice(0, limit);
-}
-
-function messageText(item) {
-  const directText = typeof item?.text === 'string' ? item.text : '';
-  const directContent = typeof item?.content === 'string' ? item.content : '';
-  if (directText) return directText;
-  if (directContent) return directContent;
-  const blocks = Array.isArray(item?.blocks) ? item.blocks :
-    Array.isArray(item?.content) ? item.content : [];
-  const blockText = blocks.filter(block => block && (!block.kind || block.kind === 'text'))
-    .map(block => typeof block.text === 'string' ? block.text : block.content)
-    .filter(value => typeof value === 'string').join('\n\n');
-  return blockText || directText || directContent;
-}
-
-function syncState(value) {
-  const state = String(value || '').trim().toLowerCase();
-  if (['streaming', 'running', 'queued', 'starting', 'dispatching', 'waiting-user', 'responding'].includes(state)) return 'responding';
-  if (['completed', 'done'].includes(state)) return 'completed';
-  if (['aborted', 'canceled', 'cancelled', 'interrupted'].includes(state)) return 'interrupted';
-  if (['unreachable', 'error', 'failed'].includes(state)) return 'failed';
-  if (['stopped'].includes(state)) return 'stopped';
-  return 'idle';
-}
-
-function sourceMessage(sessionId, item, position, messageTimes, now) {
-  const role = item && (item.role === 'assistant' || item.role === 'user') ? item.role : '';
-  if (!role) return null;
-  // Pi stores visible assistant prose in text blocks; reasoning and tool
-  // arguments must not become the cross-device reply body.
-  const text = safeText(messageText(item));
-  const id = safeText(item.id || `${sessionId}:${position}:${role}`, 240);
-  const rawTime = item.sentAt ?? item.createdAt ?? item.completedAt ?? item.timestamp ?? item.at;
-  const numericTime = typeof rawTime === 'number' ? rawTime :
-    typeof rawTime === 'string' && rawTime.trim() && Number.isFinite(Number(rawTime))
-      ? Number(rawTime) : NaN;
-  const parsedTime = Number.isFinite(numericTime) ? numericTime
-    : typeof rawTime === 'string' && rawTime.trim() ? Date.parse(rawTime) : NaN;
-  // Legacy messages without a timestamp keep their first observed time across
-  // polling and restarts; reading a transcript must not change its revision.
-  const createdAt = Number.isFinite(parsedTime) && Math.abs(parsedTime) <= 8640000000000000
-    ? parsedTime : messageTimes[id] ?? now();
-  messageTimes[id] = createdAt;
-  return { id, position, role, text, deleted: item.deleted === true, done: item.done === true,
-    createdAt: new Date(createdAt).toISOString() };
-}
-
-function snapshot(handle, messageTimes, now, metadataOnly = false) {
-  const sessionId = safeText(handle.sessionId, 180);
-  const raw = typeof handle.snapshot === 'function' ? handle.snapshot() : {};
-  const rows = Array.isArray(raw.messages) ? raw.messages : [];
-  // A silently truncated checkpoint is worse than a delayed checkpoint: the
-  // Hub would retain an incomplete transcript and other devices could render
-  // it as the source of truth. Refuse the snapshot and let the source device
-  // report the bounded-sync error instead.
-  if (!metadataOnly && rows.length > MAX_MESSAGES) throw Error('source conversation exceeds the sync message limit');
-  const messages = metadataOnly ? [] : rows.map((item, index) => sourceMessage(sessionId, item, index, messageTimes, now)).filter(Boolean);
-  const history = typeof handle.historyRow === 'function' ? handle.historyRow(raw) : {};
-  const title = safeText(history && history.title || raw.title || '本地会话', 200);
-  const state = syncState(raw.status || history && history.state || 'idle');
-  // A dedicated task view can have a native session id but no independent
-  // transcript. Preserve its explicit binding instead of cloning the task.
-  const taskIds = [...new Set([
-    ...(Array.isArray(history?.taskIds) ? history.taskIds : []),
-    history?.taskId, handle.taskRef,
-  ].filter(Boolean).map(String))];
-  const taskProjectionId = !handle.acceptanceSession && taskIds.length === 1 &&
-    rows.every(item => String(item?.taskId || '') === taskIds[0]) ? taskIds[0] : '';
-  return { sessionId, title, state, messages, taskProjectionId,
-    ...(metadataOnly ? { messageCount: rows.length,
-      tailDigest: digest(rows.slice(-10).map(item => [item.id, item.role, messageText(item)])) } : {}) };
-}
-
-function digest(value) {
-  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function isProjection(handle) {
-  if (handle.passiveCloudView || handle.localReplica) return true;
-  const view = typeof handle.snapshot === 'function' ? handle.snapshot() : {};
-  return view?.execution?.accountConversation === true || view?.cloudHandoff?.phase === 'committed';
 }
 
 function historyRow(item, identity) {
@@ -127,62 +45,22 @@ function linkCloudHistory(rows) {
   });
 }
 
-function disabledSync(store) {
-  let closing;
-  const lifecycle = async id => {
-    if (typeof id !== 'string' || !id.trim() || id.length > 512)
-      return { ok: false, disabled: true, reason: '会话标识无效' };
-    if (id.startsWith('acct-'))
-      return { ok: false, disabled: true, reason: '跨设备本地会话同步已停用，请在来源设备管理会话' };
-    // Native ownership and archive checks remain with the local lifecycle
-    // caller. Disabling directory sync must not block offline local actions.
-    return { ok: true, disabled: true, found: false, localOnly: true, aliasIds: [id], nativeIds: [] };
-  };
-  return {
-    bind: () => null,
-    flush: async () => ({ ok: true, disabled: true }),
-    history: async () => ({ ok: true, disabled: true, chats: [], lifecycle: [] }),
-    row: async () => null, openProjection: async () => null,
-    sourceProjection: () => null, isRemote: () => false, isAccountConversation: () => false,
-    onChange: () => () => {}, jobs: () => [], resolveLifecycle: lifecycle,
-    setLifecycle: async (id, action) => ['archive', 'restore', 'delete'].includes(action)
-      ? lifecycle(id) : { ok: false, disabled: true, reason: '会话操作无效' },
-    // Keep legacy checkpoints, queued content and directory caches intact.
-    // Closing an already-created store releases its worker without flushing.
-    close: () => closing ||= Promise.resolve().then(() => store?.close?.()),
-  };
+// Only local lifecycle handlers may modify native conversations. The desktop
+// can still read and explicitly branch a legacy copy on its original device.
+async function localLifecycle(id) {
+  if (typeof id !== 'string' || !id.trim() || id.length > 512)
+    return { ok: false, disabled: true, reason: '会话标识无效' };
+  if (id.startsWith('acct-'))
+    return { ok: false, disabled: true, reason: '跨设备本地会话同步已停用，请在来源设备管理会话' };
+  return { ok: true, disabled: true, found: false, localOnly: true, aliasIds: [id], nativeIds: [] };
 }
 
-function create({ app, identityOf, localIdentityOf, store, enabled = true, legacyOnly = false, resolveNativeSource, resolveDisplayLinks, retryMs = 5000,
+function create({ app, identityOf, localIdentityOf, store = {}, legacyOnly = false, resolveNativeSource, resolveDisplayLinks,
   fetch = fetchWithDeviceAuthRetry, now = () => Date.now(), realtime = false,
-  discovery = require('../native-discovery.cjs'), refreshOptions = {}, metadataOnly = false, preserveLegacyOutbox }) {
-  // Stop before reading even a persisted outbox: startup replay is also sync.
-  if (enabled === false && !legacyOnly) return disabledSync(store);
-  if (legacyOnly) store = {}; // Historical Hub reads never open the local upload outbox.
-  const bound = new Map();
-  let closed = false;
-  let timer = null;
-  let flushing = null;
-  let closing = null;
+  discovery = require('../native-discovery.cjs'), refreshOptions = {} }) {
+  if (legacyOnly) store = {}; // Source-only history never consults the former upload database.
+  let closed = false, closing = null;
   const lifetime = new AbortController();
-  const recordQueue = [];
-  let recordingScheduled = false;
-  function deferRecord(action) {
-    return new Promise((resolve, reject) => {
-      recordQueue.push({ action, resolve, reject });
-      if (recordingScheduled) return;
-      recordingScheduled = true;
-      const next = () => {
-        const job = recordQueue.shift();
-        if (!job) { recordingScheduled = false; return; }
-        // Bound both serialization bursts and payloads waiting for the worker.
-        // Start the next snapshot only after this durability operation settles.
-        Promise.resolve().then(job.action).then(job.resolve, job.reject)
-          .finally(() => setImmediate(next));
-      };
-      setImmediate(next);
-    });
-  }
   const accountIds = new Set();
   const accountRows = new Map();
   // Keep every authenticated directory alias addressable. A sidebar row may
@@ -263,14 +141,8 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
 
   function endpoint(identity, route) {
     const hub = String(identity && identity.hub || '').replace(/\/+$/, '');
-    if (!hub || !identity.clientId || !identity.session) throw Error('请先登录 SoduWork 后再同步本地会话');
+    if (!hub || !identity.clientId || !identity.session) throw Error('请先登录 SoduWork 后操作会话');
     return hub + '/api/v1' + route;
-  }
-
-  function schedule() {
-    if (closed || timer) return;
-    timer = setTimeout(() => { timer = null; flush().catch(() => {}); }, retryMs);
-    if (timer.unref) timer.unref();
   }
 
   async function projectedRow(item, identity) {
@@ -457,221 +329,6 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
       if (socket === current) socket = null;
       if (!closed && generation === socketGeneration) scheduleRealtime(identity, generation);
     };
-  }
-
-  function bind(handle, identity, options = {}) {
-    if (!handle || !identity || closed || isProjection(handle)) return null;
-    const sourceSessionId = safeText(handle.sessionId, 180), ownerKey = identityKey(identity);
-    if (!sourceSessionId) throw Error('本地会话标识无效');
-    if (!ownerKey) throw Error('当前账号身份无效');
-    const hub = String(identity.hub || '').replace(/\/+$/, '');
-    const key = JSON.stringify([hub, ownerKey, identity.clientId, sourceSessionId]);
-    const existing = bound.get(key);
-    if (existing?.handle === handle) { existing.identity = { ...identity }; return existing; }
-    existing?.dispose?.();
-    if (existing?.recordTimer) clearTimeout(existing.recordTimer);
-    const state = { handle, identity: { ...identity }, key, ownerKey, sourceSessionId,
-      sourceEpoch: safeText(sourceSessionId + ':desktop', 180), sourceRevision: 0, contentDigest: '', digest: '',
-      messageTimes: Object.create(null), recordTimer: null, dispose: null, pending: null };
-    bound.set(key, state);
-    handle.accountSync = { state: 'pending', sourceSessionId, ownerKey };
-    const record = (final = false) => {
-      if (closed && !final || bound.get(key) !== state) return;
-      try {
-        if (state.pending) return state.pending;
-        const result = store.asynchronous ? deferRecord(() => {
-          if (bound.get(key) === state) return enqueue(state);
-        }) : enqueue(state);
-        if (result?.then) {
-          state.pending = result.catch(error => { state.error = error.message;
-            handle.accountSync = { ...handle.accountSync, state: 'error', reason: error.message };
-          }).finally(() => { state.pending = null; });
-          return state.pending;
-        }
-      } catch (error) {
-        state.error = error.message;
-        handle.accountSync = { ...handle.accountSync, state: 'error', reason: error.message };
-      }
-    };
-    state.record = record;
-    const initialize = previous => {
-      if (bound.get(key) !== state) return;
-      previous ||= {};
-      if (previous.hub && String(previous.hub).replace(/\/+$/, '') !== hub ||
-          previous.clientId && previous.clientId !== identity.clientId) previous = {};
-      Object.assign(state, { deleted: previous.deleted === true, sourceEpoch: previous.sourceEpoch || state.sourceEpoch,
-        sourceRevision: Number(previous.sourceRevision || 0), contentDigest: previous.contentDigest || '',
-        digest: previous.digest || '', ackedRevision: Number(previous.ackedRevision || 0),
-        conversationId: previous.conversationId || '',
-        legacy: previous.legacy === true, messageTimes: Object.assign(Object.create(null), previous.messageTimes || {}) });
-      if (!closed && typeof handle.on === 'function') state.dispose = handle.on(() => {
-        if (state.recordTimer) clearTimeout(state.recordTimer);
-        state.recordTimer = setTimeout(() => { state.recordTimer = null; record(); schedule(); }, 200);
-        state.recordTimer.unref?.();
-      });
-      return record();
-    };
-    const previous = existing ? Promise.resolve(existing.ready).then(() => existing.pending)
-      .then(() => store.session(key)) : store.session(key);
-    if (previous?.then) {
-      state.ready = previous.then(async value => value || await store.session(ownerKey + ':' + sourceSessionId))
-        .then(initialize).catch(error => { state.error = error.message;
-          handle.accountSync = { ...handle.accountSync, state: 'error', reason: error.message }; });
-    } else state.ready = Promise.resolve(initialize(previous || store.session(ownerKey + ':' + sourceSessionId)));
-    connectRealtime(state.identity).catch(() => {}); scheduleReconcile(); schedule();
-    return state;
-  }
-
-  function enqueue(state) {
-    if (state.deleted || isProjection(state.handle)) return;
-    const times = { ...state.messageTimes };
-    const view = snapshot(state.handle, times, now, metadataOnly);
-    // Opening a review composer must not publish a durable empty chat.
-    // Existing checkpoints still reconcile; the first submitted turn starts sync.
-    if (!state.sourceRevision && state.handle.acceptanceSession && view.state === 'idle' &&
-        (metadataOnly ? view.messageCount === 0 : view.messages.length === 0)) return;
-    const content = { sourceClientId: state.identity.clientId, sourceSessionId: view.sessionId,
-      sourceEpoch: state.sourceEpoch, title: view.title, state: view.state,
-      archived: false, deleted: false, snapshotComplete: !metadataOnly, messages: view.messages,
-      ...(metadataOnly ? { storageMode: 'endpoint', messageCount: view.messageCount, tailDigest: view.tailDigest } : {}),
-      taskProjectionId: view.taskProjectionId };
-    const contentDigest = digest(content);
-    if (contentDigest === state.contentDigest && !state.legacy) return;
-    // An orphaned legacy checkpoint has no ACK proof. Replay its original
-    // revision; Hub's existing digest/epoch fences reject conflicting history.
-    const revision = state.legacy && contentDigest === state.contentDigest
-      ? state.sourceRevision : state.sourceRevision + 1;
-    const body = { ...content, sourceRevision: Math.max(1, revision) };
-    if (Buffer.byteLength(JSON.stringify(body)) > 2 * 1024 * 1024)
-      throw Error('source conversation exceeds the sync message limit');
-    const requestDigest = digest(body);
-    const checkpoint = { sourceEpoch: state.sourceEpoch, sourceRevision: body.sourceRevision,
-      contentDigest, digest: requestDigest, messageTimes: times, sourceSessionId: state.sourceSessionId,
-      ackedRevision: state.ackedRevision || 0, hub: state.identity.hub,
-      conversationId: state.conversationId || '',
-      clientId: state.identity.clientId, ownerKey: state.ownerKey };
-    const job = { id: state.key + ':' + body.sourceRevision + ':' + requestDigest.slice(0, 12),
-      ownerKey: state.ownerKey, hub: state.identity.hub, clientId: state.identity.clientId, body, createdAt: now() };
-    const commit = () => {
-      const ackedRevision = Math.max(state.ackedRevision || 0, checkpoint.ackedRevision);
-      const conversationId = state.conversationId || checkpoint.conversationId;
-      Object.assign(state, checkpoint, { ackedRevision, conversationId, legacy: false, error: '' });
-      state.handle.accountSync = { ...state.handle.accountSync, state: 'queued', sourceRevision: body.sourceRevision };
-    };
-    // The fallback supports external in-memory adapters; production always
-    // persists the checkpoint and outbox in one SQLite transaction.
-    const result = store.checkpointAndEnqueue ? store.checkpointAndEnqueue(state.key, checkpoint, job)
-      : (store.enqueue(job), store.setSession(state.key, checkpoint));
-    if (result?.then) return result.then(commit);
-    commit();
-  }
-
-  async function send(job, identity) {
-    // Older outboxes may contain native states rejected by the Hub. Normalize
-    // on every retry, preserving the source revision, epoch and message IDs.
-    const body = { ...job.body, state: syncState(job.body.state) };
-    if (metadataOnly && body.storageMode !== 'endpoint') {
-      if (body.messages?.length) {
-        if (!preserveLegacyOutbox) throw Error('Legacy conversation content requires durable local migration');
-        await preserveLegacyOutbox(job, identity);
-      }
-      body.storageMode = 'endpoint'; body.snapshotComplete = false; body.messages = [];
-    }
-    const response = await fetch(identity, endpoint(identity, '/account-conversations/sync'), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30000)]),
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.ok !== true || data.sourceRevision !== job.body.sourceRevision || !data.conversationId ||
-        job.conversationId && data.conversationId !== job.conversationId) {
-      const error = Error(typeof data.detail === 'string' ? data.detail : '本地会话同步未确认');
-      error.status = response.status; throw error;
-    }
-    return data;
-  }
-
-  async function deletedHistory(id, row, identity) {
-    if (historyPromise) await historyPromise;
-    const current = await (localIdentityOf || identityOf)?.(app);
-    const scope = directoryScope(identity);
-    if (closed || directoryScope(current) !== scope) return;
-    const tombstone = { ...directoryRow(id), ...row, id, deleted: true };
-    const cursor = (await store.directory?.(scope))?.cursor ?? (historyScope === scope ? historyCursor : 0);
-    if (store.saveDirectory) await store.saveDirectory(scope, [tombstone], cursor);
-    if (closed || directoryScope(await (localIdentityOf || identityOf)?.(app)) !== scope) return;
-    selectDirectory(identity);
-    rememberDirectory(tombstone);
-    for (const state of bound.values()) if (directoryScope(state.identity) === scope &&
-        state.sourceSessionId === row.sourceSessionId) state.deleted = true;
-    historyAt = 0;
-    await emitChanged(id, tombstone, identity);
-  }
-
-  async function flush() {
-    if (closed) return { ok: false, closed: true };
-    if (flushing) return flushing;
-    flushing = (async () => {
-      let inspected = 0;
-      for (const state of bound.values()) {
-        await state.ready;
-        if (state.pending) await state.pending;
-        await state.record();
-        if (++inspected % 8 === 0) await new Promise(resolve => setImmediate(resolve));
-      }
-      let activeIdentity;
-      try { activeIdentity = await identityOf?.(app); } catch (_) {}
-      const jobs = store.batch && typeof identityOf === 'function'
-        ? activeIdentity ? await store.batch({ ...activeIdentity, ownerKey: identityKey(activeIdentity) }) : []
-        : await store.jobs(100);
-      for (const job of jobs) {
-        if (closed) break;
-        const state = [...bound.values()].find(item => item.ownerKey === job.ownerKey &&
-          item.identity.clientId === job.clientId && item.sourceSessionId === job.body.sourceSessionId &&
-          String(item.identity.hub).replace(/\/+$/, '') === String(job.hub).replace(/\/+$/, ''));
-        let identity = state && state.identity;
-        if (typeof identityOf === 'function') {
-          try { identity = await identityOf(app); } catch (_) { identity = null; }
-          if (!identity || identityKey(identity) !== job.ownerKey || identity.clientId !== job.clientId ||
-              String(identity.hub).replace(/\/+$/, '') !== String(job.hub).replace(/\/+$/, '')) continue;
-        }
-        if (!identity) continue;
-        if (job.blocked) continue;
-        try {
-          const receipt = await send(job, identity);
-          await store.ack(job.id, receipt);
-          if (job.body.deleted === true) await deletedHistory(receipt.conversationId,
-            { ...job.body, id: receipt.conversationId, deleted: true }, identity);
-          if (state && state.sourceEpoch === job.body.sourceEpoch) {
-            state.conversationId = receipt.conversationId;
-            state.ackedRevision = Math.max(state.ackedRevision || 0, job.body.sourceRevision);
-            if (!state.pending && state.sourceRevision === job.body.sourceRevision)
-              state.handle.accountSync = { ...state.handle.accountSync, state: 'synced', sourceRevision: job.body.sourceRevision };
-          }
-        } catch (error) {
-          const blocked = [409, 413, 422].includes(error.status);
-          await store.fail(job.id, blocked);
-          if (state) state.handle.accountSync = { ...state.handle.accountSync,
-            state: blocked ? 'error' : 'queued', reason: error.message };
-          if (blocked) continue;
-          schedule();
-          break;
-        }
-      }
-      const remaining = await (store.pending ? store.pending() : store.jobs());
-      // Login can become available after startup. Keep pending jobs durable
-      // and retry without requiring another native conversation event.
-      if (remaining.some(job => !job.blocked) || [...bound.values()].some(state => state.error)) schedule();
-      for (const state of bound.values()) {
-        const waiting = remaining.some(job => job.ownerKey === state.ownerKey &&
-          job.clientId === state.identity.clientId && job.body.sourceSessionId === state.sourceSessionId &&
-          String(job.hub).replace(/\/+$/, '') === String(state.identity.hub).replace(/\/+$/, ''));
-        if (!waiting && !state.pending && !state.error && state.ackedRevision === state.sourceRevision && state.sourceRevision > 0) {
-          state.handle.accountSync = { ...state.handle.accountSync, state: 'synced',
-            sourceRevision: state.sourceRevision };
-        }
-      }
-      return { ok: remaining.length === 0 && ![...bound.values()].some(state => state.error), pending: remaining.length };
-    })().catch(error => { schedule(); throw error; }).finally(() => { flushing = null; });
-    return flushing;
   }
 
   async function loadHistory(options = {}) {
@@ -875,11 +532,6 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
     return { ...result, chats: rows.filter(item => !item.deleted && item.archived === archived), lifecycle };
   }
 
-  function sameRoute(value, identity) {
-    return value.ownerKey === identityKey(identity) && value.clientId === identity.clientId &&
-      String(value.hub || '').replace(/\/+$/, '') === String(identity.hub || '').replace(/\/+$/, '');
-  }
-
   async function lifecycleTarget(id, identity, prepare) {
     const wanted = String(id || '').trim();
     if (!wanted || wanted.length > 512) throw Error('会话标识无效');
@@ -889,59 +541,12 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
         throw Error('账号或服务已切换，请重新打开会话');
     };
     const aliases = require('./account-native-source.cjs').aliases({ app, id: wanted, identity });
-    const states = [...bound.values()].filter(state => sameRoute({ ...state.identity, ownerKey: state.ownerKey }, identity) &&
-      aliases.includes(state.sourceSessionId));
-    const pending = async () => (await (store.pending ? store.pending() : store.jobs())).filter(job =>
-      sameRoute(job, identity) && aliases.includes(job.body?.sourceSessionId));
-    let jobs = await pending();
-    if (prepare && (states.length || jobs.length)) {
-      for (const state of states) {
-        await state.ready;
-        if (state.pending) await state.pending;
-        await state.record();
-        if (state.error) throw Error('本地会话尚未同步，请重试后再操作：' + state.error);
-      }
-      await check();
-      await flush();
-      await check();
-      jobs = await pending();
-      if (jobs.length || states.some(state => state.error))
-        throw Error('本地会话尚未同步成功，本次操作未完成，请联网后重试');
-    }
-    const checkpointIds = new Set(states.map(state => state.conversationId).filter(Boolean));
-    for (const sourceSessionId of aliases) {
-      const key = JSON.stringify([String(identity.hub).replace(/\/+$/, ''), identityKey(identity), identity.clientId, sourceSessionId]);
-      const saved = await store.session?.(key) || await store.session?.(identityKey(identity) + ':' + sourceSessionId);
-      if (saved?.conversationId && (!saved.hub || String(saved.hub).replace(/\/+$/, '') === String(identity.hub).replace(/\/+$/, '')) &&
-          (!saved.clientId || saved.clientId === identity.clientId)) checkpointIds.add(saved.conversationId);
-    }
     await check();
     const loaded = await loadHistory({ force: true });
     await check();
-    let item = historyScope === captured && [...accountRows.values()].find(value => value.id === wanted ||
-      value.sourceClientId === identity.clientId && (aliases.includes(value.sourceSessionId) || checkpointIds.has(value.id)));
-    if (checkpointIds.size) {
-      // ACK may arrive before a directory page. Resolve its authenticated ID
-      // directly rather than treating the native archive as local-only.
-      for (const accountId of checkpointIds) {
-        if (accountRows.has(accountId)) continue;
-        const response = await fetch(identity, endpoint(identity, '/account-conversations/' + encodeURIComponent(accountId) + '/source'),
-          { method: 'GET', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]) });
-        const data = await response.json().catch(() => ({}));
-        await check();
-        if (!response.ok || data.conversation?.id !== accountId) throw Error('无法确认账号会话状态，请稍后重试');
-        const value = data.conversation;
-        if (value.sourceClientId !== identity.clientId || !aliases.includes(value.sourceSessionId))
-          throw Error('账号会话来源不匹配，请刷新后重试');
-        rememberDirectory(value); item ||= accountRows.get(accountId);
-      }
-    }
+    const item = historyScope === captured && [...accountRows.values()].find(value => value.id === wanted ||
+      value.sourceClientId === identity.clientId && aliases.includes(value.sourceSessionId));
     if (!item) {
-      if (states.length || jobs.length) {
-        if (prepare) throw Error('本地会话同步尚未确认，本次操作未完成，请稍后重试');
-        return { ok: true, found: true, pending: true, conversation: null, projection: null,
-          aliasIds: aliases, nativeIds: aliases };
-      }
       if (!loaded.ok || loaded.stale || loaded.partial)
         throw Error('账号会话目录尚未完整确认，本次操作未完成，请稍后重试');
       return { ok: true, found: false, aliasIds: [wanted], nativeIds: [] };
@@ -951,7 +556,7 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
     const sourceAliases = item.sourceClientId === identity.clientId
       ? require('./account-native-source.cjs').aliases({ app, id: item.sourceSessionId, identity }) : [];
     if (prepare && sourceAliases.length && (!loaded.ok || loaded.stale || loaded.partial))
-      throw Error('这条本地会话的同步来源尚未完整确认，本次操作未完成，请稍后重试');
+      throw Error('无法核对账号会话状态，请稍后重试');
     if (prepare && sourceAliases.some(alias => !aliases.includes(alias)))
       return lifecycleTarget(sourceAliases[0], identity, true);
     const conversations = [item, ...[...accountRows.values()].filter(value => value.id !== item.id &&
@@ -1049,8 +654,7 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
         if (closed || generation !== historyGeneration || captured !== directoryScope(await (localIdentityOf || identityOf)?.(app)))
           throw Error('账号或服务已切换，请重新打开会话');
       };
-      if (!resolved.found) return { ok: false, reason: '该会话尚未同步到账号，暂时无法创建分支' };
-      if (resolved.pending) return { ok: false, reason: '本地会话同步尚未确认，本次操作未完成，请稍后重试' };
+      if (!resolved.found) return { ok: false, reason: '未找到可用于创建分支的历史会话' };
       const target = accountRows.get(resolved.conversation.id) || resolved.conversation;
       if (!target?.id || target.deleted === true) return { ok: false, reason: '该会话已关闭，无法创建分支' };
       if ((target.storageMode || 'legacy') !== 'legacy')
@@ -1229,25 +833,15 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
     stopRealtime();
     if (reconcileTimer) clearTimeout(reconcileTimer);
     reconcileTimer = null;
-    if (timer) clearTimeout(timer);
-    closing = (async () => {
-      let inspected = 0;
-      for (const state of bound.values()) {
-        if (state.recordTimer) clearTimeout(state.recordTimer);
-        try { state.dispose && state.dispose(); } catch (_) {}
-        await state.ready;
-        if (state.pending) await state.pending;
-        await state.record(true);
-        if (++inspected % 8 === 0) await new Promise(resolve => setImmediate(resolve));
-      }
-      if (flushing) await flushing.catch(() => {});
-      bound.clear();
-      await store.close?.();
-    })();
+    closing = Promise.resolve().then(() => store.close?.());
     return closing;
   }
 
-  if (legacyOnly) return { ...disabledSync(), history, row, openProjection, branch, close,
+  if (legacyOnly) return { history, row, openProjection, branch, close,
+    sourceProjection: () => null, isRemote: () => false,
+    resolveLifecycle: localLifecycle,
+    setLifecycle: async (id, action) => ['archive', 'restore', 'delete'].includes(action)
+      ? localLifecycle(id) : { ok: false, disabled: true, reason: '会话操作无效' },
     canBranch(id, identity) {
       const item = directoryRow(id);
       if (!item) return false;
@@ -1258,8 +852,7 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
     isAccountConversation: id => Boolean(accountIds.has(String(id))),
   };
 
-  Promise.resolve(store.jobs(1)).then(jobs => { if (jobs.length) schedule(); }).catch(() => {});
-  return { bind, flush, close, history, row, openProjection, resolveLifecycle, setLifecycle, branch,
+  return { close, history, row, openProjection, resolveLifecycle, setLifecycle, branch,
     sourceProjection(id, identity) {
       if (directoryScope(identity) !== historyScope) return null;
       const row = sourceRows.get(JSON.stringify([identity.clientId, id]));
@@ -1271,7 +864,7 @@ function create({ app, identityOf, localIdentityOf, store, enabled = true, legac
     isAccountConversation: id => {
       const row = directoryRow(id);
       return Boolean(row && !row.deleted && accountIds.has(String(row.id)));
-    }, jobs: () => store.jobs() };
+    } };
 }
 
 module.exports = { create, linkCloudHistory };

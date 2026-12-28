@@ -73,7 +73,7 @@ if (typeof electron === 'string') {
       'components/panels/chat-work-intent.js', 'components/panels/panels-chat-work-actions.js', 'components/panels/panels-misc.js',
       'components/panels/message-follow-up.js', 'components/panels/panels-desk.js'])
       await js(win, read(file) + '\nvoid 0;');
-    await js(win, `SoduWorkAPI.parseTaskText=async()=>({title:'转交缺陷清单',note:'仅模型摘要，不含完整缺陷',assignee:'接收验收',checklist:['完整保留缺陷清单']});SoduWorkAPI.taskExecutionOptions=async()=>({substrates:[],workflows:[],repos:[]});SoduWorkAPI.workCatalog=async()=>({scenarios:[]});SoduWorkAPI.registerClient=async()=>({ok:true});SoduWorkAPI.connectWS=onEvent=>{window.fixtureSocket=new WebSocket(${JSON.stringify(url.replace('http:', 'ws:') + '/fixture/ws/e2e-' + identity)});fixtureSocket.onmessage=e=>onEvent(JSON.parse(e.data));fixtureSocket.onopen=()=>dispatchEvent(new Event('soduwork-ws-open'));return()=>fixtureSocket.close()};initData();void 0;`);
+    await js(win, `SoduWorkAPI.parseTaskText=async()=>({title:'转交缺陷清单',note:'仅模型摘要，不含完整缺陷',assignee:'接收验收',checklist:['完整保留缺陷清单']});SoduWorkAPI.taskExecutionOptions=async()=>({substrates:[],workflows:[],repos:[]});SoduWorkAPI.registerClient=async()=>({ok:true});SoduWorkAPI.connectWS=onEvent=>{window.fixtureSocket=new WebSocket(${JSON.stringify(url.replace('http:', 'ws:') + '/fixture/ws/e2e-' + identity)});fixtureSocket.onmessage=e=>onEvent(JSON.parse(e.data));fixtureSocket.onopen=()=>dispatchEvent(new Event('soduwork-ws-open'));return()=>fixtureSocket.close()};initData();void 0;`);
     await until(win, 'Store._remoteReady');
     return win;
   }

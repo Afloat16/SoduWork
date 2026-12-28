@@ -295,7 +295,7 @@ if (typeof electron === 'string') {
     for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
       await js(`localStorage.setItem('soduwork.locale',${JSON.stringify(locale)})`); await win.reload()
       await until("!!document.querySelector('.legal-fields')", 'locale editor')
-      const title = await js("document.querySelector('.legal-heading h2').textContent")
+      const title = await js("document.querySelector('#legal-document-title').innerText")
       assert.equal(title, { 'en-US': 'Terms of Service', 'ja-JP': '利用規約', 'ko-KR': '이용약관', 'zh-CN': '用户协议' }[locale])
       await importFile('invalid')
       assert.equal(await js("document.querySelector('.legal-import .legal-error').textContent"), {

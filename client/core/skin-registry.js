@@ -49,9 +49,9 @@ const SkinRegistry = (function () {
       bearColor:'#4f9be0', tubeColor:'rgba(140,185,250,.55)', bg:'linear-gradient(135deg,#eef4ff,#dfeaff)' },
     { id:'jade-orb', character:'flatball', material:'flat', palette:'jade', tube:'glass', name:'青玉',
       bearColor:'#368870', tubeColor:'rgba(145,210,188,.55)', bg:'#eef8f4' },
-    /* Local branded pet assets use the four-color mark and respond to task state. */
-    { id:'soduwork-signature', character:'soduwork', material:'glass', palette:'signature', tube:'glass', name:'品牌伙伴',
-      desc:'SoduWork 原生桌宠 · 随工作状态回应', shot:false, previewType:'soduwork',
+    /* Keep the signature ID and palette for saved appearance preferences. */
+    { id:'soduwork-signature', character:'soduwork', material:'glass', palette:'signature', tube:'glass', name:'极光贝',
+      shot:false, previewType:'soduwork',
       bearColor:'#4f8ff5', tubeColor:'rgba(140,185,250,.55)', bg:'linear-gradient(135deg,#f4f8ff,#e9f1ff)',
       cssVars:{'--soduwork-pet-blue':'#4f8ff5','--soduwork-pet-orange':'#ffac2f','--soduwork-pet-mint':'#20c79a','--soduwork-pet-pink':'#ef5f92'} },
   ];

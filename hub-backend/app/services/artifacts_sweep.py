@@ -4,10 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from .. import models
 
 log = logging.getLogger("uvicorn.error")
 
@@ -18,22 +15,15 @@ async def sweep(session: AsyncSession) -> dict:
     """
     from . import ai_exec
 
-    rows = (await session.execute(
-        select(models.Task).where(models.Task.status.in_(("todo", "doing"))))).scalars().all()
+    rows = await ai_exec.pending_dispatches(session)
     if not rows:
         return {"checked": 0, "pulled": 0}
     ctx = await ai_exec.load(session)
-    if not ai_exec.configured(ctx):
+    if not await ai_exec.configured_async(ctx):
         return {"checked": 0, "pulled": 0, "skipped": "AI 执行没配好"}
 
     checked = pulled = 0
-    for t in rows:
-        ev_row = await ai_exec.last_dispatch_event(session, t.id)
-        if ev_row is None:
-            continue
-        ref = (ev_row.detail or {}).get("ref") or (ev_row.detail or {}).get("issueId", "")
-        if not ref:
-            continue
+    for t, _, ref in rows:
         try:
             info = await asyncio.to_thread(ai_exec.runner_info_sync, ctx, ref)
         except Exception:                      # noqa: BLE001 - Skip failed status probes without aborting the sweep.

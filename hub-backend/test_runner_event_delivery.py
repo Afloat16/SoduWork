@@ -79,6 +79,58 @@ def snapshot(ref="fixture-ref", task_id="fixture-task", seqs=(1,), *, round_no=1
 
 
 class OutboxTests(unittest.TestCase):
+    def test_forbidden_head_survives_restart_without_skipping_or_starving(self):
+        with tempfile.TemporaryDirectory() as root, patch("app.services.runner_event_outbox.time") as clock:
+            clock.time.return_value = 1000
+            box = Outbox(root, "fixture", max_packets=3)
+            box.append(snapshot(ref="a"), ("a", 1, "running"))
+            box.append(snapshot(ref="b"), ("b", 1, "done"))
+            first, other = box.pending()
+            rejected = {**first, "code": "DELIVERY_FORBIDDEN"}
+            self.assertEqual(box.defer_forbidden(rejected), 5)
+            box.append(snapshot(ref="a", seqs=(2,)), ("a", 2, "done"))
+            box = Outbox(root, "fixture", max_packets=3)
+            self.assertTrue(box.at_capacity())
+            self.assertEqual(box.marks()["a"], (2, "done"))
+            self.assertEqual(box.pending(limit=1), [other])
+            self.assertEqual([p for _, p in box.replay_pending()], [other])
+            self.assertTrue(box.acknowledge(other))
+            self.assertFalse(box.at_capacity())
+            self.assertEqual(box.pending(), [])
+            for i, delay in enumerate((5, 30, 300, 1800, 3600, 3600)):
+                if i:
+                    self.assertEqual(box.defer_forbidden(rejected), delay)
+                clock.time.return_value += delay - 1
+                self.assertEqual(box.defer_forbidden(rejected), 0)
+                self.assertEqual(box.pending(), [])
+                clock.time.return_value += 1
+                self.assertEqual(box.pending(), [first])
+            self.assertTrue(box.acknowledge(first))
+            self.assertEqual(box.defer_forbidden(rejected), 0)
+            second, = box.pending()
+            self.assertEqual((second["streamId"], second["deliverySeq"]), (first["streamId"], 2))
+            self.assertEqual(box.defer_forbidden({**second, "code": "DELIVERY_FORBIDDEN"}), 5)
+            # A delayed exact ACK still wins while the retry is deferred.
+            self.assertTrue(box.acknowledge(second))
+            with box._connect() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM forbidden_retries").fetchone(), (0,))
+
+    def test_only_matching_forbidden_head_can_defer_a_stream(self):
+        with tempfile.TemporaryDirectory() as root, patch("app.services.runner_event_outbox.time") as clock:
+            clock.time.return_value = 100
+            box = Outbox(root, "fixture")
+            for seq in (1, 2):
+                box.append(snapshot(seqs=(seq,)), ("fixture-ref", seq, "running"))
+            first, second = [packet for _, packet in box.replay_pending()]
+            rejected = {**first, "code": "DELIVERY_FORBIDDEN"}
+            for change in (second, {"code": "DELIVERY_BACKPRESSURE"}, {"digest": "wrong"},
+                           {"streamId": "wrong"}, {"ref": "another"}, {"deliverySeq": True}):
+                self.assertEqual(box.defer_forbidden({**rejected, **change}), 0)
+            self.assertEqual(box.pending(), [first])
+            self.assertEqual(box.defer_forbidden(rejected), 5)
+            clock.time.return_value = 90
+            self.assertEqual(box.pending(), [first], "wall clock rollback must not strand the stream")
+
     def test_local_recovery_archives_exact_packets_and_preserves_hub_and_marks(self):
         import base64
         import json
@@ -1144,6 +1196,42 @@ class RunnerTransportTests(unittest.IsolatedAsyncioTestCase):
                 await machine._queue_message({**message, "op": "session.ack"}, machine.ws)
             self.assertEqual(machine._event_outbox.pending(), [])
             self.assertEqual(machine._event_outbox.marks()["fixture-ref"][0], 14)
+
+    async def test_only_live_forbidden_receipt_defers_an_attempted_head(self):
+        with tempfile.TemporaryDirectory() as root:
+            machine = runner_main.Runner.__new__(runner_main.Runner)
+            machine.id, machine.boot_id, machine.ws = "runner", "boot", object()
+            machine._snap_lock, machine._admission_wake = asyncio.Lock(), asyncio.Event()
+            machine._send_strict = AsyncMock()
+            machine._session_ack, machine._delivery_attempts = True, {}
+            box = machine._event_outbox = Outbox(root, "fixture")
+            box.append(snapshot(), ("fixture-ref", 1, "done"))
+            packet, = box.pending()
+            # The current Hub omits the digest in its rejection envelope.
+            nack = {key: packet[key] for key in ("ref", "streamId", "deliverySeq")}
+            nack.update(op="session.nack", version=1, runnerId="runner", bootId="boot",
+                        code="DELIVERY_FORBIDDEN")
+            await machine._queue_message(nack, machine.ws)
+            self.assertEqual(box.pending(), [packet])
+            await machine._deliver_sessions()
+            await machine._queue_message(nack, object())
+            for change in ({"bootId": "old"}, {"runnerId": "other"}, {"streamId": []},
+                           {"code": "DELIVERY_BACKPRESSURE"}, {"code": "DELIVERY_GAP"}):
+                await machine._queue_message({**nack, **change}, machine.ws)
+            with patch.object(box, "defer_forbidden", side_effect=OSError("disk")):
+                await machine._queue_message(nack, machine.ws)
+            self.assertEqual(box.pending(), [packet])
+            await machine._queue_message(nack, machine.ws)
+            with patch.object(box, "defer_forbidden") as duplicate:
+                await machine._queue_message(nack, machine.ws)
+                duplicate.assert_not_called()
+            machine._delivery_attempts.clear()  # Reconnect cannot reset the durable hold.
+            await machine._deliver_sessions()
+            machine._send_strict.assert_awaited_once()
+            self.assertFalse(machine._admission_wake.is_set())
+            await machine._queue_message({**nack, "op": "session.ack", "digest": packet["digest"]}, machine.ws)
+            self.assertTrue(machine._admission_wake.is_set())
+            self.assertEqual(box.replay_pending(), [])
 
     async def test_send_success_is_not_ack_and_stale_connection_cannot_delete_packet(self):
         with tempfile.TemporaryDirectory() as root:

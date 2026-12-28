@@ -44,6 +44,27 @@ test('offline installed pages serve only declared UI/assets and reject other app
   assert.equal((await f.request(opened.url)).status, 403, 'disabling an app revokes subsequent resource reads');
   await assert.rejects(f.open(), /安装并启用/);
 });
+test('an editable enterprise copy rechecks use before opening and serving cached inline resources', async t => {
+  const f = fixture(t);
+  f.setOwner('hub/editor');
+  f.deps.identityOf = () => ({ hub: 'https://fixture.invalid', clientId: 'editor', session: 'isolated' });
+  let canUse = false;
+  f.deps.fetchImpl = async url => {
+    assert.equal(url, 'https://fixture.invalid/api/v1/plugins/source-app/permissions');
+    return Response.json({ canUse, canEdit: true });
+  };
+  const { plugin } = await personal.service(f.deps).create({ ...f.body, version: '1.1.0', sourcePluginId: 'source-app' });
+  assert.equal(plugin.pluginId, f.pluginId);
+  assert.equal(personal.catalog(f.app).find(item => item.pluginId === f.pluginId).sourcePluginId, 'source-app');
+  await assert.rejects(f.open(), /使用权限/);
+  canUse = true;
+  const opened = await f.open();
+  assert.equal((await f.request(opened.url)).status, 200);
+  canUse = false;
+  assert.equal((await f.request(opened.url)).status, 403);
+  assert.equal((await f.request(new URL('app.js', opened.url), 'HEAD')).status, 403);
+  await assert.rejects(f.open(), /使用权限/);
+});
 test('account changes separate persistent storage and stop resources from the previous account', async t => {
   const f = fixture(t); f.setOwner('hub/account-a');
   const first = await f.open();

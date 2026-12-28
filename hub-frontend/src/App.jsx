@@ -8,6 +8,8 @@ import { Icon, Loading, ThemeToggle, ToastHost } from './ui.jsx'
 import { getLocale, t } from './i18n.js'
 import { healthReleaseLabel } from './health-version.js'
 import { createAdminHistory } from './admin-history.js'
+import { observeSelections } from './admin-motion.js'
+import { accountSettingsAccess, canOpenAccountSettings } from './account-settings-access.js'
 import { MAX_STEP, MIN_STEP, readScaleStep, stepScale, subscribeScale } from './enlarge-theme.js'
 
 // Lazy-load management pages so the login introduction does not bundle all plugin, automation, and organization code.
@@ -31,7 +33,7 @@ const OperationsCenter = lazy(() => import('./screens/OperationsCenter.jsx'))
 const OperationsInsights = lazy(() => import('./screens/OperationsInsights.jsx'))
 const AutomationTemplates = lazy(() => import('./screens/AutomationTemplates.jsx'))
 const IdentityCenter = lazy(() => import('./screens/IdentityCenter.jsx'))
-const MailSettings = lazy(() => import('./screens/MailSettings.jsx'))
+const AccountSettings = lazy(() => import('./screens/AccountSettings.jsx'))
 const OrgMemory = lazy(() => import('./screens/OrgMemory.jsx'))
 
 const savedScreenKey = 'soduwork-hub-screen'
@@ -71,16 +73,16 @@ try {
  */
 const NAV = localeMap(() => ([
   { id: 'overview', label: '治理总览', sub: '企业 AI 运行与协同状态', icon: 'grid', Comp: Overview, group: '总览', perm: 'task.view' },
-  { id: 'insights', label: '运营分析', sub: '采用度、插件使用、自动化健康与产出', icon: 'activity', Comp: OperationsInsights, group: '总览', perm: 'operations.view' },
+  { id: 'insights', label: '运营分析', sub: '采用度、插件使用、自动化健康与产出', icon: 'insightPie', Comp: OperationsInsights, group: '总览', perm: 'operations.view' },
   { id: 'automation-templates', label: '自动化模板', sub: '配置员工可直接套用的自动化工作模板', icon: 'sparkle', Comp: AutomationTemplates, group: 'AI 运行', perm: 'task.dispatch' },
   { id: 'operations', label: '运行监控', sub: 'Hub、Runner、请求与执行链路健康', icon: 'pulse', Comp: OperationsCenter, group: 'AI 运行', perm: 'operations.view' },
   { id: 'clients', label: '执行网络', sub: '集中管理员工终端、Runner 执行机与接单状态', icon: 'monitor', Comp: Clients, group: 'AI 运行', perm: 'client.view' },
   { id: 'client-releases', label: '客户端发布', sub: '上传安装包、自动签名并管理各平台版本', icon: 'send', Comp: ClientReleases, group: 'AI 运行', perm: 'client.update' },
   { id: 'usage', label: '用量与成本', sub: '按成员、场景、Agent 与模型治理企业 AI 消耗', icon: 'chart', Comp: UsageCenter, group: 'AI 运行', perm: 'client.view' },
-  { id: 'quotas', label: '额度管理', sub: '套餐、模型额度与成员分配', icon: 'chart', Comp: QuotaManagement, group: 'AI 运行', perm: 'quota.manage' },
+  { id: 'quotas', label: '额度管理', sub: '套餐、模型额度与成员分配', icon: 'quotaGauge', Comp: QuotaManagement, group: 'AI 运行', perm: 'quota.manage' },
   // Treat automation as a plugin execution mode rather than a separate capability catalog.
   { id: 'projects', label: '项目与仓库', sub: '项目、代码仓库、流程和发布目标的治理入口', icon: 'box', Comp: Projects, group: 'AI 运行', perm: 'task.view' },
-  { id: 'repositories', label: '仓库目录', sub: '企业代码资产全量目录、同步健康与项目挂载', icon: 'file', Comp: Repositories, group: 'AI 运行', perm: 'task.view' },
+  { id: 'repositories', label: '仓库目录', sub: '企业代码资产全量目录、同步健康与项目挂载', icon: 'repositoryBook', Comp: Repositories, group: 'AI 运行', perm: 'task.view' },
   { id: 'models', label: '模型目录', sub: '模型服务与企业模型配置', icon: 'key', Comp: ModelCatalog, group: '能力配置', perm: 'integration.manage' },
   { id: 'plugins', label: '插件与应用', sub: '企业能力、工作流与运行治理', icon: 'plug', Comp: PluginCenter, group: '能力配置', perm: 'plugin.manage' },
   { id: 'capabilities', label: '能力目录', sub: '统一治理 Skill、连接器与企业开放策略', icon: 'layers', Comp: Capabilities, group: '能力配置', perm: 'integration.manage' },
@@ -89,7 +91,7 @@ const NAV = localeMap(() => ([
   { id: 'org-memory', label: '\u7ec4\u7ec7\u8bb0\u5fc6', sub: '\u7ef4\u62a4\u4f01\u4e1a\u5171\u4eab\u7684\u89c4\u5219\u3001\u65b9\u6cd5\u4e0e\u4ea4\u4ed8\u7ecf\u9a8c\u6458\u8981', icon: 'memory', Comp: OrgMemory, group: '\u7ec4\u7ec7\u6cbb\u7406', perm: 'org.manage' },
   { id: 'users', label: '用户管理', sub: '成员、部门与角色归属', icon: 'users', Comp: Users, group: '组织治理', perm: 'user.manage' },
   { id: 'roles', label: '角色权限', sub: '角色和最小权限策略', icon: 'shield', Comp: Roles, group: '组织治理', perm: 'role.manage' },
-  { id: 'account-security', label: '邮件与协议设置', sub: '注册邮件、协议与个人数据处理', icon: 'shield', Comp: MailSettings, group: '组织治理', perm: 'identity.manage' },
+  { id: 'account-security', label: '账户与安全', sub: '注册邮件、协议与个人数据处理', icon: 'mailEnvelope', Comp: AccountSettings, group: '组织治理', available: canOpenAccountSettings },
   { id: 'legal-documents', label: '协议与隐私政策', sub: '协议草稿、多语言发布与历史记录', icon: 'file', Comp: LegalDocuments, group: '组织治理', superOnly: true },
   { id: 'identity', label: '身份接入', sub: '企业 OIDC、账号映射与登录安全', icon: 'lock', Comp: IdentityCenter, group: '组织治理', perm: 'identity.manage' },
   { id: 'audit', label: '审计日志', sub: '关键操作与责任追溯', icon: 'ticket', Comp: Audit, group: '组织治理', perm: 'audit.view' },
@@ -100,7 +102,21 @@ const LEGACY_SCREEN = {
   tasks: 'overview', inbox: 'overview', subs: 'overview', 'work-catalog': 'overview',
 }
 const normalizeScreen = id => Object.hasOwn(LEGACY_SCREEN, id) ? LEGACY_SCREEN[id] : id
-const navLabel = item => t('nav.' + item.id, item.label)
+function navLabel(item) {
+  if (item.id === 'account-security') {
+    const { login, mail } = accountSettingsAccess(can)
+    if (!mail) return tx('登录策略')
+    if (!login) return tx('邮件与协议设置')
+  }
+  return t('nav.' + item.id, item.label)
+}
+function navSummary(item) {
+  const summary = t('sub.' + item.id, item.sub)
+  if (item.id !== 'account-security') return summary
+  const { login, mail } = accountSettingsAccess(can)
+  if (!mail) return tx('员工注册')
+  return login ? tx('登录策略') + ' · ' + summary : summary
+}
 const canLeavePage = proceed => {
   let resumed = false
   return window.dispatchEvent(new CustomEvent('soduwork-before-admin-leave', {
@@ -142,8 +158,12 @@ export default function App() {
   const [hash, setHash] = useState(() => window.location.hash)
   const active = normalizeScreen(adminHash(hash) ? hash.slice(2) : savedScreen())
   const visible = useMemo(() => NAV.filter(n => (!n.perm || can(n.perm)) &&
-    (!n.perms || n.perms.some(can)) && (!n.superOnly || me?.isSuper)), [me, uiLocale])
+    (!n.perms || n.perms.some(can)) && (!n.available || n.available(can)) && (!n.superOnly || me?.isSuper)), [me, uiLocale])
   const cur = visible.find(n => n.id === active) || visible[0]
+
+  useEffect(() => {
+    if (authed && permissionsReady) return observeSelections()
+  }, [authed, permissionsReady])
 
   // Deep links, history and cross-page actions can land in a collapsed group.
   useEffect(() => {
@@ -159,7 +179,7 @@ export default function App() {
     const nav = menu.current
     if (!nav || navQuery.trim()) return
     const reveal = () => {
-      const row = nav.querySelector('[aria-current="page"]')
+      const row = nav.querySelector('.nav-fold[aria-hidden="false"] [aria-current="page"]')
       if (!row?.offsetHeight || !nav.clientHeight) return
       // Only move the menu, keeping the page and keyboard focus in place.
       const bounds = nav.getBoundingClientRect()
@@ -313,7 +333,7 @@ export default function App() {
     const adminTitle = t('brand.admin')
     document.title = authed ? (permissionsReady && cur ? navLabel(cur) + ' · ' + adminTitle : adminTitle)
       : loginVisible ? t('brand.login') : t('brand.title')
-  }, [authed, permissionsReady, cur?.id, loginVisible, uiLocale])
+  }, [authed, permissionsReady, cur?.id, loginVisible, uiLocale, me])
   useEffect(() => { if (authed) window.scrollTo(0, 0) }, [authed, hash])
 
   useEffect(() => {
@@ -347,7 +367,7 @@ export default function App() {
   const healthOk = health.state === 'ok'
   const healthTitle = healthOk ? t('health.ok') : health.state === 'checking' ? t('health.checking') : t('health.error')
   const healthVersion = healthReleaseLabel(health.version)
-  const healthSub = healthOk ? healthVersion || t('health.hub') :
+  const healthSub = healthOk ? healthVersion :
     health.state === 'checking' ? tx("正在读取真实健康状态") :
       tx("请检查后台地址或网络")
 
@@ -359,7 +379,14 @@ export default function App() {
   const accountRole = me?.isSuper ? tx("超级管理员") : tx("管理员")
   const accountName = me?.displayName || me?.username || accountRole
   const query = navQuery.trim().toLocaleLowerCase()
-  const matchingItems = visible.filter(item => navLabel(item).toLocaleLowerCase().includes(query))
+  const matchesQuery = label => label.toLocaleLowerCase().includes(query)
+  const matchingItems = visible.filter(item => {
+    if (matchesQuery(navLabel(item))) return true
+    if (item.id !== 'account-security') return false
+    const { login, mail } = accountSettingsAccess(can)
+    return (login && [tx('登录策略'), tx('员工注册')].some(matchesQuery)) ||
+      (mail && matchesQuery(tx('邮件与协议设置')))
+  })
   const logout = () => {
     const proceed = () => { setProfileOpen(false); setToken(''); setUser(null); setAuthed(false); setMe(null); setPermissionsReady(false); setLoginPrompt(null); routes.replace('') }
     if (canLeavePage(proceed)) proceed()
@@ -372,7 +399,7 @@ export default function App() {
         <div className="landing">
           <img src="/soduwork.png" alt="" className="logo-box" style={{ width: 44, height: 44 }} />
           <h2>{t('brand.admin')}</h2>
-          <p>{tx("你好，")}{(me && (me.displayName || me.username)) || tx("同事")}{tx("。日常需求、收件箱认领和工作日报都在")}<b>{tx("桌面端「SoduWork」")}</b>{tx("里完成；")}<br />{tx("这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。")}</p>
+          <p>{tx("你好，")}{(me && (me.displayName || me.username)) || tx("同事")}{tx("。日常需求和收件箱认领都在")}<b>{tx("桌面端「SoduWork」")}</b>{tx("里完成。")}<br />{tx("这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。")}</p>
           <a className="btn btn-ghost" href={publicHomeHref} target="_blank" rel="noreferrer">{tx("查看公开首页")}</a>
           <button className="btn btn-ghost" onClick={logout}>{tx("退出登录")}</button>
         </div>
@@ -406,7 +433,7 @@ export default function App() {
           onKeyDown={event => {
             if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
                 !['ArrowDown', 'ArrowUp'].includes(event.key)) return
-            const targets = [navSearch.current, ...menu.current.querySelectorAll('div:not([hidden]) > .nav-item')]
+            const targets = [navSearch.current, ...menu.current.querySelectorAll('.nav-fold[aria-hidden="false"] .nav-item')]
             const index = targets.indexOf(event.target)
             if (index < 0 || targets.length === 1) return
             event.preventDefault()
@@ -441,21 +468,23 @@ export default function App() {
             return <section className="nav-group" key={g}>
               <button type="button" className="nav-label" aria-expanded={expanded} aria-controls={id} disabled={!!query}
                 onClick={() => setCollapsedGroups(old => ({ ...old, [g]: old[g] !== true }))}>{groupLabel(g)}</button>
-              <div id={id} hidden={!expanded}>
-                {items.map(n => (
-                  <a key={n.id} href={screenHash(n.id)} title={navLabel(n) + ' · ' + t('sub.' + n.id, n.sub)} aria-current={cur && n.id === cur.id ? 'page' : undefined}
-                    className={'nav-item' + (cur && n.id === cur.id ? ' active' : '')} onClick={event => {
-                      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-                      event.preventDefault()
-                      navigate(n.id)
-                      if (query && collapsedGroups[g]) setCollapsedGroups(old => ({ ...old, [g]: false }))
-                      setMenuOpen(false)
-                      setNavQuery('')
-                      if (menuOpen) menuButton.current?.focus()
-                    }}>
-                    <span className="ico"><Icon name={n.icon} /></span><span className="nav-copy">{navLabel(n)}</span>
-                  </a>
-                ))}
+              <div id={id} className="nav-fold" aria-hidden={!expanded} inert={expanded ? undefined : ''}>
+                <div className="nav-links">
+                  {items.map(n => (
+                    <a key={n.id} href={screenHash(n.id)} title={navLabel(n) + ' · ' + navSummary(n)} aria-current={cur && n.id === cur.id ? 'page' : undefined}
+                      className={'nav-item' + (cur && n.id === cur.id ? ' active' : '')} onClick={event => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+                        event.preventDefault()
+                        navigate(n.id)
+                        if (query && collapsedGroups[g]) setCollapsedGroups(old => ({ ...old, [g]: false }))
+                        setMenuOpen(false)
+                        setNavQuery('')
+                        if (menuOpen) menuButton.current?.focus()
+                      }}>
+                      <span className="ico"><Icon name={n.icon} /></span><span className="nav-copy">{navLabel(n)}</span>
+                    </a>
+                  ))}
+                </div>
               </div>
             </section>
           })}
@@ -500,16 +529,19 @@ export default function App() {
       </aside>
       <div className="main">
         <header className="topbar">
+          <div className="hub-ribbon" aria-hidden="true" />
           <div className="topbar-inner">
             <div className="page-title">
               <span className="page-route">{cur && groupLabel(cur.group)}</span>
               <h1>{cur && navLabel(cur)}</h1>
+              {cur && <small className="page-summary">{navSummary(cur)}</small>}
             </div>
             <div className="top-actions">
+              <ThemeToggle />
               <a className="icon-btn top-home" href={publicHomeHref} target="_blank" rel="noreferrer"
                 title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}><Icon name="home" /></a>
               <details ref={healthRef} className={`env is-${health.state}`}>
-                <summary aria-label={healthTitle + " · " + tx("服务版本信息")}><span className={healthOk ? "dot" : "dot off"} aria-hidden="true" /><span className="env-copy"><b>{healthTitle}</b><small>{healthSub}</small></span></summary>
+                <summary aria-label={healthTitle + " · " + tx("服务版本信息")}><span className={healthOk ? "dot" : "dot off"} aria-hidden="true" /><span className="env-copy"><b>{healthTitle}</b>{healthSub && <small>{healthSub}</small>}</span></summary>
                 <dl className="env-details" data-status={healthOk ? healthTitle : healthTitle + ' · ' + healthSub}>
                   <div><dt>{tx("版本")}</dt><dd>{healthVersion || '—'}</dd></div>
                   <div><dt>{tx("构建")}</dt><dd>{health.commit || health.version || '—'}</dd></div>
@@ -518,7 +550,9 @@ export default function App() {
             </div>
           </div>
         </header>
-        <main className="content" id="admin-main" tabIndex={-1} ref={mainContent}><Suspense fallback={<Loading />}>{cur ? <Comp me={me} /> : null}</Suspense></main>
+        <main className="content" id="admin-main" tabIndex={-1} ref={mainContent}>
+          <Suspense fallback={<Loading />}>{cur ? <Comp me={me} /> : null}</Suspense>
+        </main>
       </div>
       <ToastHost />
     </div>

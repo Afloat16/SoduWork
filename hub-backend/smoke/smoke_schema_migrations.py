@@ -202,6 +202,13 @@ with tempfile.TemporaryDirectory(prefix="soduwork-schema-") as directory:
     run_python(CREATE_LEGACY, legacy)
     with closing(sqlite3.connect(legacy)) as connection:
         connection.execute("ALTER TABLE automation_runner_node DROP COLUMN management_state")
+        connection.execute("DROP INDEX ix_plugin_publisher_owner_org")
+        connection.execute("ALTER TABLE automation_plugin_publisher_key DROP COLUMN owner_user_id")
+        connection.execute("ALTER TABLE automation_plugin_publisher_key DROP COLUMN signer_kind")
+        connection.execute(
+            "INSERT INTO automation_plugin_publisher_key "
+            "(id, org_id, key_id, publisher_name, description, public_key, fingerprint, status, created_by) "
+            "VALUES ('old', 'org-a', 'legacy', 'Publisher', '', 'key', 'digest', 'active', 'reviewer')")
         connection.execute("DROP INDEX uq_memory_record_org_current")
         for rid, org, key in (("memory-current", "org-a", "default"),
                               ("memory-legacy", "org-a", "legacy"),
@@ -268,6 +275,11 @@ with tempfile.TemporaryDirectory(prefix="soduwork-schema-") as directory:
     run_python(INIT_TWICE, legacy)
     ok(revision(legacy) == EXPECTED_REVISION, "legacy database was not stamped at head")
     with closing(sqlite3.connect(legacy)) as connection:
+        ok(connection.execute(
+            "SELECT created_by, owner_user_id, signer_kind FROM automation_plugin_publisher_key WHERE id = 'old'"
+        ).fetchone() == ("reviewer", None, "legacy"), "legacy publisher was incorrectly assigned an owner")
+        ok([row[2] for row in connection.execute("PRAGMA index_info(ix_plugin_publisher_owner_org)")] ==
+           ["owner_user_id", "org_id"], "legacy publisher owner index was not installed")
         migrated_domains = connection.execute(
             "SELECT id, name, sort, typeof(sort) FROM domain ORDER BY sort").fetchall()
         domain_repair_audit = [json.loads(row[0]) for row in connection.execute(

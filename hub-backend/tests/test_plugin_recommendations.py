@@ -201,6 +201,16 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         await self.engine.dispose()
 
+    async def test_placement_change_hints_only_after_changes(self):
+        from app.realtime import hub
+        with patch.object(hub, "online_devices", return_value={"desk-1"}), patch.object(hub, "publish") as send:
+            for value in (True, True, False):
+                result = await self.patch_policy("p-both", {"composeRecommended": value, "sidebarRecommended": value})
+                self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(send.await_count, 2)
+            for call in send.await_args_list:
+                self.assertEqual(call.args, ("desk-1", {"type": "plugins.recommendations"}))
+
     async def patch_policy(self, plugin_id, body):
         return await self.client.patch(f"/api/v1/admin/plugins/{plugin_id}/catalog-policy",
                                        json=body)
@@ -381,6 +391,27 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
         r = await self.patch_policy("p-nocover", {"featured": False, "composeRecommended": True})
         self.assertEqual(r.status_code, 200, r.text)
         self.assertTrue(r.json()["composeRecommended"])
+
+    async def test_all_eligible_placements_per_surface(self):
+        async with self.sessions() as session:
+            ids = [f"placement-{i}" for i in range(13)]
+            session.add_all([_plugin(key, key) for key in ids])
+            session.add_all([_approved_version(key) for key in ids])
+            for surface, keys in (("compose", ids[:-1]), ("sidebar", ids[1:])):
+                for i, key in enumerate(keys):
+                    session.add(am.PluginRecommendation(
+                        id=f"{surface}-{i}", target_type="plugin", target_id=key,
+                        surface=surface, kind="app", sort=i))
+                for i, key in enumerate((keys[-1], "p-gone", "p-other-org")):
+                    session.add(am.PluginRecommendation(
+                        id=f"tail-{surface}-{i}", target_type="plugin", target_id=key,
+                        surface=surface, kind="app", sort=100+i,
+                        org_id="org-2" if key == "p-other-org" else None))
+            await session.commit()
+        for surface, keys in (("compose", ids[:-1]), ("sidebar", ids[1:])):
+            result = await self.client.get(f"/api/v1/plugins/recommendations?surface={surface}")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([r["targetId"] for r in result.json()["items"]], keys)
 
     async def test_client_recommendations_listing(self):
         async with self.sessions() as session:

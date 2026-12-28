@@ -5,14 +5,6 @@
  */
 .cr-page { display: flex; flex-direction: column; gap: 14px; }
 
-/* Sparse release management needs a readable measure. On very wide monitors,
-   keeping the page at the full shell width separates the explanation, primary
-   action and empty states so far that they stop reading as one workflow. */
-.cr-page { width: 100%; max-width: none; margin-inline: 0; }
-/* The shared content guard caps direct children at the shell width. Keep this
-   page's readable measure effective on wide admin viewports. */
-.app .content > .cr-page { width: 100%; max-width: none; margin-inline: 0; }
-.app .content > .cr-page:has(.cr-empty) { max-width: 1180px; margin-inline: auto; }
 
 .cr-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
   padding-block: 2px; }

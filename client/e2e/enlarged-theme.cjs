@@ -10,7 +10,9 @@ app.disableHardwareAcceleration();
 let win, overlay, server;
 const results = [], errors = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const js = code => win.webContents.executeJavaScript(code, true);
+const js = code => win.webContents.executeJavaScript(code, true).catch(error => {
+  throw new Error('Workspace check failed: ' + code.slice(0, 180), { cause: error });
+});
 async function until(source, label) {
   for (let i = 0; i < 120; i++) { if (await js(source)) return; await sleep(50); }
   throw Error('Timed out: ' + label);
@@ -74,25 +76,25 @@ app.whenReady().then(async () => {
   })()`);
   assert.ok(guide.below && guide.singleRow && guide.height <= 36 && guide.inset >= 24, JSON.stringify(guide));
   fs.writeFileSync(path.join(output, 'upgrade-guide.png'), (await win.webContents.capturePage()).toPNG());
-  await sleep(10500); // Beyond the former 10-second dismissal timer.
-  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain alongside the glow');
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true);
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
-  await js("document.querySelector('.skin-flow-guide .sw-btn-subtle:not([aria-label])').click()");
-  await until("!document.querySelector('.skin-flow-guide')", 'cancel restores minimal');
+  await sleep(10500); // The idle timeout starts after the guide appears.
+  await until("!document.querySelector('.skin-flow-guide')", 'idle timeout restores minimal');
   assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'minimal');
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false);
   await win.loadURL(origin + '/desk.html?panel=workspace');
   await js(`SoduWorkAPI.hubBase=()=> 'fixture';
     dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
   await sleep(1400);
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on reload');
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false, 'cancel survives reload');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false, 'timeout survives reload');
   await js(`delete cfg.visualStyle; SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true, 'default style shows flow');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), false, 'default style starts minimal');
   await until("!!document.querySelector('.skin-flow-guide:not([hidden])')", 'independent account');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true, 'guide previews flow');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true, 'guide previews motion');
   await js("document.querySelector('.skin-flow-guide .sw-btn-primary').click()");
   assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).titlebarMotion"), true);
   // The glow extends into the empty workspace, but must never intercept input
   // or move the shell down with it. Sample actual pixels below the caption.
   for (const width of [800, 1920, 1280]) {
@@ -134,6 +136,8 @@ app.whenReady().then(async () => {
   await select('soduwork-logo');
   await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
   assert.equal(await js("document.documentElement.dataset.flowSkin"), 'soduwork-logo');
+  // Wait for the entry transition to finish before counting the two looping layers.
+  await until("getComputedStyle(document.querySelector('.wm-flow')).opacity === '1'", 'flow ribbon fully visible');
   const before = await sample();
   assert.ok(before.label >= 12, 'standard label remains readable');
   assert.equal(await js("document.querySelector('.skin-card[data-id=soduwork-enlarged]') === null"),true);
@@ -149,6 +153,10 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.documentElement.dataset.flowSkin"), id);
     assert.equal(await js("document.querySelector('.wm-flow').offsetHeight"), chatFlowHeight,
       id + ' keeps the chat glow height in settings');
+    // Switching styles also briefly animates opacity. Count the steady-state
+    // work after the transition finishes, including on fast renderers.
+    await until("!document.querySelector('.wm-flow').getAnimations({subtree:true}).some(a => a instanceof CSSTransition)",
+      id + ' finishes the titlebar transition');
     assert.equal(await js("document.querySelector('.wm-flow').getAnimations({subtree:true}).length"),
       await js("matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 2"));
     assert.equal(enlarged.cfg.fontScale, 'large');
@@ -195,15 +203,38 @@ app.whenReady().then(async () => {
     })()`);
     assert.deepEqual(layer, {behindControls:true, transparent:true, interactive:true, layers:1}, view);
     if (view === 'settings') {
-      await js("document.querySelector('#settingsPanel').scrollTop = 200");
-      await until(`getComputedStyle(document.querySelector('${selector}')).backgroundColor !== 'rgba(0, 0, 0, 0)'`, 'sticky heading covers scrolled rows');
-      await js("document.querySelector('#settingsPanel').scrollTop = 0");
+      const scrolled = await js(`(async () => {
+        const panel = document.querySelector('#settingsPanel');
+        const body = panel.querySelector('.set-body') || panel;
+        const head = panel.querySelector('.set-page-head');
+        const top = head.getBoundingClientRect().top;
+        body.scrollTop = 200;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rect = head.getBoundingClientRect();
+        const result = {
+          moved: body.scrollTop > 0,
+          fixed: rect.top === top,
+          transparent: getComputedStyle(head).backgroundColor === 'rgba(0, 0, 0, 0)',
+          clipped: body.getBoundingClientRect().top >= rect.bottom
+        };
+        body.scrollTop = 0;
+        return result;
+      })()`);
+      assert.deepEqual(scrolled, { moved:true, fixed:true, transparent:true, clipped:true });
     }
   }
   results.push({ name:'workspace controls paint above a single shared titlebar animation', ok:true });
   win.setContentSize(1280, 900);
   await appearance();
   await select('bear-vivid');
+  assert.ok(await js(`(() => {
+    const hero = document.querySelector('.skin-hero[data-id="bear-vivid"]');
+    const image = hero.querySelector('.skin-scene');
+    const outer = hero.getBoundingClientRect(), inner = image.getBoundingClientRect();
+    return !getComputedStyle(hero).backgroundImage.includes('url(') &&
+      getComputedStyle(image).objectFit === 'cover' &&
+      ['left','right','top','bottom'].every(edge => Math.abs(outer[edge]-inner[edge]) < 1);
+  })()`), 'The glass hero uses one edge-to-edge image');
   const animated = "document.querySelector('.window-menu').getAnimations({subtree:true}).some(a=>a.animationName?.startsWith('wm-'))";
   assert.equal(await js(motion + '.checked'), true);
   await js(motion + '.click()');
@@ -253,13 +284,27 @@ app.whenReady().then(async () => {
     const preview = await js(`(()=>{
       const hero=document.querySelector('.skin-hero'), image=hero.querySelector('img');
       const bounds=hero.getBoundingClientRect(), badge=hero.querySelector('.skin-in-use').getBoundingClientRect();
-      const controls=document.querySelector('.display-prefs').getBoundingClientRect();
-      return {sideBySide:controls.left >= bounds.right, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
-        badge.top>=bounds.top && badge.bottom<=bounds.bottom, overflow:hero.closest("#skinBody").scrollWidth-hero.closest("#skinBody").clientWidth};
+      // The inline-size query uses the content box, excluding the scroll gutter and padding.
+      const skinBody=document.querySelector('#skinPreview').getBoundingClientRect();
+      const heading=document.querySelector('.skin-section-head .skin-section-title').getBoundingClientRect();
+      const panel=hero.closest('#skinBody').getBoundingClientRect();
+      const controls=document.querySelector('.skin-section-head #skinAppearanceControls').getBoundingClientRect();
+      return {belowHero:controls.top >= bounds.bottom && controls.height > 0,
+        controlsFit:controls.left>=panel.left && controls.right<=panel.right+1,
+        besideHeading:controls.left >= heading.right && controls.top < heading.bottom && controls.bottom > heading.top,
+        wrapped:controls.top >= heading.bottom, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
+        badge.top>=bounds.top && badge.bottom<=bounds.bottom, overflow:hero.closest("#skinBody").scrollWidth-hero.closest("#skinBody").clientWidth,
+        skinBodyWidth:skinBody.width, heroRatio:bounds.width / bounds.height};
     })()`);
-    assert.equal(preview.sideBySide, width >= 1280, 'appearance columns at ' + width);
+    assert.ok(preview.belowHero, 'style controls stay below the full-width banner at ' + width);
+    assert.ok(preview.controlsFit, 'appearance controls fit inside the panel at ' + width);
+    assert.ok(preview.skinBodyWidth > 920 ? preview.besideHeading : preview.wrapped, 'style controls follow the skin heading at ' + width);
     assert.equal(preview.fit, 'cover');
     assert.ok(preview.visible && preview.overflow<=1, JSON.stringify(preview));
+    if (preview.skinBodyWidth > 920 && preview.skinBodyWidth <= 1200) {
+      assert.ok(Math.abs(preview.heroRatio - 1303 / 306) < .08,
+        'narrow hero must preserve artwork ratio: ' + JSON.stringify(preview));
+    }
     fs.writeFileSync(path.join(output, 'preview-' + width + '.png'), (await win.webContents.capturePage()).toPNG());
     const geometry = await js(`(()=>{const els=[...document.querySelectorAll('.skin-card')];const bad=els.filter(el=>{const r=el.getBoundingClientRect();return r.left<0||r.right>innerWidth+1||el.scrollWidth>el.clientWidth+1});return {width:innerWidth,pageWidth:document.documentElement.scrollWidth,bad:bad.map(el=>el.dataset.id),bodyHeight:document.querySelector('#skinBody').clientHeight,scrollHeight:document.querySelector('#skinBody').scrollHeight};})()`);
     assert.ok(geometry.pageWidth <= geometry.width + 1, JSON.stringify(geometry));
@@ -281,9 +326,15 @@ app.whenReady().then(async () => {
   await js(motion + '.click()');
   assert.equal(await js(animated), await js("!matchMedia('(prefers-reduced-motion:reduce)').matches"));
   results.push({name:'titlebar motion persists and respects system motion preferences',ok:true});
-  for (const [locale, label] of [['en-US','Jade'],['ja-JP','翡翠'],['ko-KR','청옥']]) {
+  await select('soduwork-signature');
+  for (const [locale, label, shell] of [
+    ['en-US','Jade','Aurora Shell'], ['ja-JP','翡翠','オーロラシェル'], ['ko-KR','청옥','오로라 조개']
+  ]) {
     await js(`SoduWorkI18n.setLocale('${locale}');renderSkinGrid()`);
-    await until(`document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent===${JSON.stringify(label)}`, 'translated theme name');
+    const currentLabel = `document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent`;
+    await until(currentLabel + '===' + JSON.stringify(label), locale + ' translated theme name, observed ' + await js(currentLabel));
+    await until(`document.querySelector('.skin-card.active .skin-label').textContent===${JSON.stringify(shell)} &&
+      document.querySelector('.skin-hero strong').textContent===${JSON.stringify(shell)}`, locale + ' Aurora Shell name');
   }
   await select('soduwork-logo');
   const restored = await sample();

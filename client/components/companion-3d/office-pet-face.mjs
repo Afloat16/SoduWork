@@ -6,7 +6,7 @@ import { profile } from './tianqing/Surface.mjs'
 const { abs, sin, cos, PI, max } = Math
 const { smoothstep } = MathUtils
 const ink = 0x392031
-export const silver = 0x9495a4, graphite = 0x46465c
+export const silver = 0x919bad, graphite = 0x455168
 export const teal = 0x16baa9
 
 export function oval(g, color, x, y, z, w, h, d, detail = 14) {
@@ -19,88 +19,109 @@ export function oval(g, color, x, y, z, w, h, d, detail = 14) {
 }
 
 function cheeks(head) {
-  const rows = [[-207,1,1],[-194,90,91],[-159,197,158],[-112,258,191],[-44,288,209],
-       [8,281,209],[82,252,198],[169,182,155],[217,103,97],[232,2,1]]
-  const n = head.userData.compact ? 31 : 60
+  const rows = [[-218,1,1],[-201,107,100],[-162,211,176],[-110,272,212],
+    [-44,294,227],[20,284,218],[96,250,190],[165,183,149],[211,108,95],[227,2,1]]
+  const n = head.userData.compact ? 34 : 62
   const mesh = loft(head, silver,
-    Array.from({length:n+1}, (_,i) => profile(rows, i / n)), {steps:92})
+    Array.from({length:n+1}, (_,i) => profile(rows, i / n)), {steps:96})
   const {color, position:pos} = mesh.geometry.attributes
-  const light = new Color(0xfff7ee)
-  const blush = new Color(0xf98e9b)
-  const tint = new Color()
+  const light = new Color(0xfff2dd), blush = new Color(0xffa599)
+  const tint = new Color(), ash = new Color(0x636b83)
   for (let i = 0; i < pos.count; i++) {
     const x = abs(pos.getX(i)), y = pos.getY(i), z = pos.getZ(i)
-    const height = -43 + 19*cos(x*.036)
-    const front = smoothstep(z, 22, 143)
-    const cheek = Math.exp(-(((x-180)/47)**2 + ((y+48)/32)**2))
-    tint.fromBufferAttribute(color,i)
-    tint.lerp(light, front * (1-smoothstep(y, height - 24, height + 6)))
-    tint.lerp(blush, .57 * cheek * front)
+    const height = -51 + 36*Math.exp(-(x*x)/3900) - 18*Math.exp(-(((x-108)/50)**2))
+    const front = smoothstep(z, 18, 125)
+    const cheek = Math.exp(-(((x-176)/52)**2 + ((y+70)/31)**2))
+    const socket = Math.exp(-(((x-107)/73)**2 + ((y+17)/64)**2))
+    tint.set(silver).lerp(ash, socket * front + .15*(1-smoothstep(y, -66, 171)))
+    tint.lerp(light, front * (1-smoothstep(y, height - 21, height + 16)))
+    tint.lerp(blush, .69 * cheek * front)
     color.setXYZ(i,tint.r,tint.g,tint.b)
   }
 }
 
 function eye(head, side) {
-  const socket = joint(head,side*103,14,193)
-  socket.rotation.y = .26*side
-  const white = joint(socket,0,0,0)
-  const iris = joint(white,0,-2,0)
-  oval(white,ink,0,1,0,46,53,16,22)
-  oval(white,0xfffdf8,0,-2,3,44,48,16,22)
-  oval(iris,0x673728,0,-2,17,31,37,12,20)
-  oval(iris,0x21182b,0,2,20,27,31,13,20)
-  oval(iris,0xffffff,-9,16,33,8,9,3)
-  oval(iris,0xffdeb9,12,-13,32,4,4,2)
+  const socket = joint(head,side*108,-17,207)
+  socket.scale.set(1.06,1.06,1)
+  socket.rotation.y = .29*side
+  const white = joint(socket,0,0)
+  const iris = joint(white,0,-2)
+  oval(white,ink,0,2,0,50,55,17,20)
+  oval(white,0xffefd8,0,-2,1,47,50,20,20)
+  oval(iris,0x774332,0,-1,11,42,43,21,20)
+  oval(iris,0x221622,0,4,18,35,37,19,20)
+  oval(iris,0xffffff,-13,17,36,12,12,5)
+  oval(iris,0xffdfb6,13,-20,29,5,5,3)
   const lid = joint(socket,0,-4,15)
-  cord(lid,ink,5,[[-42,4,0],[-18,-6,2],[3,-8,3],[24,-5,2],[41,6,0]])
-  const brow = joint(socket,0,68,-7)
-  oval(brow,graphite,0,0,0,34,8,7)
+  cord(lid,ink,5.6,[[-42,4,0],[-18,-8,4],[3,-10,6],[24,-7,4],[41,6,0]])
+  const brow = joint(socket,0,76,-14)
+  cord(brow,graphite,6.1,[[-26,-4,0],[-12,5,3],[3,9,4],[17,6,3],[26,0,0]])
   return (x,y,blink,smile,work) => {
     white.scale.y = max(.02,1-blink)
     white.visible = blink < .8
     lid.visible = !white.visible
     lid.rotation.z = smile * PI
-    iris.position.set(10*x-side*4,-4+10*y-4*work,0)
-    brow.position.y = 73 + 9*smile - 5*work
-    brow.rotation.z = side * (.08 + .13*work - .18*smile)
+    iris.position.set(6*x-side*4,-2+5*y-work,0)
+    brow.position.y = 78 + 6*smile - 3*work
+    brow.rotation.z = side * (.05 + .10*work - .14*smile)
+  }
+}
+
+// Taper the whiskers into the muzzle rather than ending in open tube caps.
+function whiskers(head, side) {
+  for (const k of [-1,1]) {
+    loft(head,0xffecd2,Array.from({length:11}, (_,i) => [i,1,1]), {
+      steps:6,
+      shape(p,a,i) {
+        const u = i/10, r = 4.1 - 3.8*u
+        p[0] = side*(78+230*u)
+        p[1] = -98 + 24*u - 9*u*u + k*(9+11*u) + r*cos(a)
+        p[2] = 231-34*u-98*u*u + r*sin(a)
+      }
+    })
   }
 }
 
 export function makeOtterHead(parent) {
-  const head = joint(parent,0,693,24)
-  cheeks(head)
+  const head = joint(parent,0,614,42)
+  const face = joint(head,0,0)
+  cheeks(face)
   const ears = [], eyes = []
   for (const side of [-1,1]) {
-    const ear = joint(head,side*184,143,-6)
-    ear.rotation.y = side*.4
-    oval(ear,graphite,0,0,0,61,62,42,28)
-    oval(ear,0xd77876,0,0,19,45,46,31,24)
+    const ear = joint(head,side*207,146,6)
+    ear.scale.setScalar(1.09)
+    ear.rotation.y = side*.41
+    oval(ear,graphite,0,0,0,64,65,49,24)
+    oval(ear,0xffaaa1,0,1,24,45,45,33,22)
     ears.push(ear)
     eyes.push(eye(head,side))
-    oval(head,0xfff8ee,side*39,-60,214,55,34,34,28)
-    for (let k=0;k<2;k++) {
-      cord(head,0xeeeeee,2.7,[[side*97,-57-13*k,214],[side*205,-45-38*k,190],[side*305,-51-56*k,93]])
-    }
+    oval(head,0xfff5e6,side*38,-70,221,61,40,37,22)
+    whiskers(head,side)
   }
-  for(let i=0;i<3;i++){
-    const lock=oval(head,0x818399,(i-1)*33,221-abs(i-1)*6,9,13,31+i*3,22)
-    lock.rotation.z=-.48-i*.12
+  // Three overlapping tapered locks share the colour of the crown.
+  for (let i=0;i<3;i++) {
+    const x = -49 + i*33, h = i===1 ? 30 : 23
+    const lock = [[189,26,46,42,.91,x], [214,29,40,35,1,x],
+      [222+h*.6,23,28,21,1.03,x+13],[222+h,11,15,18,1,x+31],
+      [222+h+4,1,1,14,1,x+45]]
+    loft(head,silver,Array.from({length:11},(_,j) => profile(lock,j/10)),{steps:24})
   }
-  for(let i=-2;i<=2;i++) {
-    const streak=oval(head,0x61627a,i*25,116-abs(i)*6,179+abs(i)*2,5,27-abs(i)*5,5)
-    streak.rotation.set(-.43,0,-.24*i)
+  loft(head,0x291c27,Array.from({length:16},(_,i) => profile([
+    [-65,1,1,255],[-61,18,12,256],[-46,37,21,257],[-34,39,22,257],
+    [-21,29,17,255],[-17,1,1,253]],i/15)),{steps:38})
+  oval(head,0xbfa5a2,-11,-29,277,11,5,3)
+  cord(head,ink,2.6,[[0,-57,255],[0,-75,253],[0,-91,246]])
+  for (const side of [-1,1]) {
+    cord(head,ink,3.3,[[0,-88,247],[side*18,-99,243],[side*37,-102,243],[side*56,-94,248]])
   }
-  oval(head,0x272431,0,-28,247,46,30,23,26)
-  oval(head,0x827383,-13,-17,267,12,5,2)
-  const mouth = joint(head,0,-88,197)
-  oval(mouth,0x632632,0,-10,0,61,41,20,22)
-  oval(mouth,0xff8886,0,-25,13,42,21,11,18)
-  for(const side of [-1,1]) oval(mouth,0xfffdf7,side*11,17,15,12,13,7)
-  return { head, express(t,x,y,blink,smile,talk,work,sleep) {
+  const mouth = joint(head,0,-96,232)
+  oval(mouth,0x5b2330,0,-10,0,43,35,22,20)
+  oval(mouth,0xff8b88,0,-23,15,30,16,12,18)
+  return { head, face, express(t,x,y,blink,smile,talk,work,sleep) {
     for(const eye of eyes) eye(x,y,blink,smile,work)
     for(const [i,ear] of ears.entries()) ear.rotation.z = (i ? 1 : -1)*(-.08+.35*sleep+.1*sin(t*3+i)+.23*smile)
-    mouth.scale.y = .09 + .53*smile + .37*talk + .43*(1-sleep)*(1-.45*work)
-    mouth.position.y = -85 - 20*mouth.scale.y
+    mouth.scale.y = .12 + .5*smile + .36*talk + .47*(1-sleep)*(1-.38*work)
+    mouth.position.y = -93 - 12*mouth.scale.y
     mouth.visible = sleep<.85 || smile+talk>.08
   } }
 }

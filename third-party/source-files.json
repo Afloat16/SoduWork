@@ -153,28 +153,24 @@
       ]
     },
     {
-      "id": "diff2html-3.4.56",
-      "license": "MIT",
-      "source": "https://github.com/rtfpessoa/diff2html/tree/41fdbdb9cb226a88b5eeafe5231121a7eea91983",
-      "reviewBasis": "Version and transformation recorded in client/vendor/markdown/README.md; original notice and license headers preserved. DOMPurify uses its Apache-2.0 licensing option where applicable.",
+      "id": "pierre-diffs-1.7.3",
+      "license": "Apache-2.0",
+      "source": "https://www.npmjs.com/package/@pierre/diffs/v/1.7.3",
+      "reviewBasis": "Offline browser build using client/scripts/build-pierre-diffs.cjs. Includes Highlights and Pierre themes. Retained upstream notices and dependency licenses (Apache-2.0, MIT, BSD-3-Clause).",
       "notices": [
         {
-          "path": "client/vendor/markdown/LICENSE.diff2html",
-          "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+          "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+          "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
         }
       ],
       "files": [
         {
-          "path": "client/vendor/markdown/LICENSE.diff2html",
-          "sha256": "6de794566a8feb4233594420299cec2dbfba51ae57201763541a5e7d627cb245"
+          "path": "client/vendor/markdown/LICENSE.pierre-diffs",
+          "sha256": "c902bab174f884e6e9d90107e06cf7cc3b6e00e840ce5090ca1133019b44f3b8"
         },
         {
-          "path": "client/vendor/markdown/d2h-theme.js",
-          "sha256": "f1cd252c9614ea9f5c8f8c12fe1189b8179b27f187f990b481e2a19cd8ae23ce"
-        },
-        {
-          "path": "client/vendor/markdown/diff2html.min.js",
-          "sha256": "a2110a09cee157bd5466da77be02107ac81a0baa2bc1f3fe81aac8183314598e"
+          "path": "client/vendor/markdown/pierre-diffs.min.js",
+          "sha256": "1c14415ab958de52552bdd6b449b257edce0c5d77105906940546c9a972e2c17"
         }
       ]
     },
@@ -214,7 +210,7 @@
       "files": [
         {
           "path": "client/vendor/markdown/README.md",
-          "sha256": "2192f1cca9ec9f4286ac65ecf6b2fd7f405f729a9f6f1a1dc01d0a13d741fc9f"
+          "sha256": "95661b5095c4440374a9f531f92bdb0e8324ca55dca0f7d4215ebf572ecb1ba4"
         }
       ]
     },

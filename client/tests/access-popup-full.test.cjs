@@ -78,6 +78,11 @@ test('questions present each opaque choice and cancellation without permission g
     options: [{ optionId: 'q0_first', name: 'First', kind: 'allow_once' },
       { optionId: 'q0_"second', name: '<Second>', kind: 'allow_once' }, { optionId: 'skip', name: 'Skip', kind: 'reject_once' }] };
   const html = controls.render(request, escape, { ref: 'chat-a', fullRevision: 3 });
+  assert.match(html, /class="access-request access-question ask-panel"/);
+  assert.deepEqual([...html.matchAll(/class="ask-option-key" aria-hidden="true">(\d+)/g)].map(row => row[1]), ['1', '2', '3']);
+  assert.equal(html.match(/class="ask-option-arrow" aria-hidden="true"/g)?.length, 3);
+  assert.match(html, /class="ask-option-label" data-user-content>&lt;Second>/);
+  assert.doesNotMatch(html, /<input|<textarea|data-ask-action|data-ask-option/);
   assert.match(html, /Pick &lt;one>/); assert.match(html, /&lt;Second>/);
   assert.match(html, /data-permission-option="q0_&quot;second"/);
   assert.deepEqual([...html.matchAll(/data-ui-value="([^"]+)"/g)].map(row => row[1]), ['answer', 'answer', 'answer', 'deny']);
@@ -112,6 +117,48 @@ test('localized question attributes remain plain text so chat ownership survives
   const opening = html.slice(0, html.indexOf('>') + 1);
   assert.match(opening, /aria-label="Choose &quot;one&quot;" data-permission-ref="chat-a">$/);
   assert.match(html, /role="group" aria-label="Choose &quot;one&quot;">/);
-  assert.match(html, /<b><span data-i18n="请选择">/);
+  assert.match(html, /<span data-user-content>Pick one<\/span>/);
+  assert.match(html, /<span data-i18n="取消">/);
+  assert.doesNotMatch(html, /<span data-i18n="请选择">/);
   assert.doesNotMatch(opening, /<span/);
+});
+
+test('native questions show localized answer errors and keep choices available for retry', async () => {
+  const f = fixture('answer');
+  f.card.classList = { contains: cls => cls === 'access-question' };
+  f.window.SoduWorkI18n = { t: key => ({ '提交回答失败，请重试': 'Answer failed', '提交回答超时，请重试': 'Answer timed out' })[key] };
+  for (const [answerUi, expected] of [[async () => ({ ok: false }), 'Answer failed'],
+    [() => new Promise(() => {}), 'Answer timed out']]) {
+    await f.controls.answer(f.button, { answerUi }, 'chat-a', { timeoutMs: 10 });
+    assert.equal(f.error.textContent, expected);
+    assert.equal(f.error.hidden, false);
+    assert.equal(f.button.disabled, false);
+  }
+});
+
+test('native keyboard navigation marks exactly one choice until the pointer moves', () => {
+  const events = {}, group = { dataset: {} };
+  const count = { dataset: {}, setAttribute() {} };
+  const layer = { addEventListener(key, fn) { events[key] = fn; }, querySelector: () => count, remove() {} };
+  const dock = { dataset: {}, appendChild() {}, setAttribute() {}, removeAttribute() {} };
+  const root = { querySelector: selector => selector === '.nchat' ? null : dock,
+    querySelectorAll: () => [], addEventListener() {} };
+  const window = { addEventListener() {} };
+  const document = { createElement: () => layer };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/access-controls.js'), 'utf8'),
+    { window, document, AbortController, queueMicrotask() {} });
+  const options = ['first', 'second', 'third'].map(name => ({ name, optionId: name, kind: 'allow_once' }));
+  const panel = { dataset: {}, querySelectorAll: () => buttons };
+  const buttons = options.map(() => ({ parentNode: group, focus() { document.activeElement = this; },
+    closest: selector => selector === '.access-question-options' ? group : panel }));
+  window.AccessControls.sync(root, 'chat-a', { pendingPermissions: [
+    { requestId: 'acp', action: 'native.question', title: 'Pick one', policyRevision: 1, options },
+  ] }, String);
+  events.keydown({ key: 'ArrowDown', target: buttons[0], preventDefault() {} });
+  assert.equal(document.activeElement, buttons[1]);
+  assert.deepEqual(buttons.map(button => button.tabIndex), [-1, 0, -1]);
+  assert.equal(group.dataset.keyboard, '');
+  events.pointermove({ target: buttons[2] });
+  assert.equal(group.dataset.keyboard, undefined);
+  window.AccessControls.destroy(root);
 });

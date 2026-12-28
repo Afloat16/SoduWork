@@ -8,11 +8,8 @@ import asyncio
 import base64
 import hashlib
 import json
-import os
-from io import BytesIO
 from datetime import datetime, timezone
-from pathlib import Path
-from uuid import uuid4
+from io import BytesIO
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -161,22 +158,6 @@ async def records(connection, schema, method, params):
 def asset_id(name, kind, data):
     return 'asset_' + hashlib.sha256((name + '\0' + kind + '\0').encode() + data).hexdigest()
 
-
-def write_asset(file, data):
-    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if file.exists():
-        if file.read_bytes() != data:
-            raise database.CloudError('素材存储校验失败', 'JIYONG_ASSET_CORRUPT', 500)
-        return
-    temporary = file.with_name(file.name + '.next-' + uuid4().hex)
-    try:
-        with temporary.open('xb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, file)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 _object_client = None
 

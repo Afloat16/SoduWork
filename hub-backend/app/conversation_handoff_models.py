@@ -1,7 +1,18 @@
 """Durable transfer fences. Execution remains owned by Task/ExecutionSession."""
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -14,6 +25,8 @@ class ConversationHandoff(Base):
     owner_user_id: Mapped[str] = mapped_column(String(36))
     transfer_id: Mapped[str] = mapped_column(String(80))
     task_id: Mapped[str] = mapped_column(String(36), unique=True)
+    # History belongs to the handoff's account, independently of the source device.
+    history_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     phase: Mapped[str] = mapped_column(String(16), default="prepared")
     sha256: Mapped[str] = mapped_column(String(64), default="")
     request_hash: Mapped[str] = mapped_column(String(64), default="")

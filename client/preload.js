@@ -113,6 +113,7 @@ const conversationSession = {
   revokeNewChatAccess: (opts) => ipcRenderer.invoke('pi-session-revoke-new-chat-access', opts || {}),
   bindTask: (ref, taskId, title) => ipcRenderer.invoke('pi-session-bind-task', ref, taskId, title),
   send: (ref, text, attachments, options) => ipcRenderer.invoke('pi-session-send', ref, text, attachments || [], options || {}),
+  reviewFailed: attempt => ipcRenderer.invoke('pi-session-review-failed', attempt),
   cancelQueued: (ref, id) => ipcRenderer.invoke('pi-session-queue-cancel', ref, id),
   updateQueue: (ref, id, action, value) => ipcRenderer.invoke('pi-session-queue-update', ref, id, action, value),
   selectAgent: (ref, agentId, selection) => ipcRenderer.invoke('pi-session-select-agent', ref, agentId, selection),
@@ -300,6 +301,7 @@ let overlayShapeRevision = 0;
 let lastOverlayShapeRects = null;
 let lastOverlayVisualRects;
 let lastOverlayPetPriorityRects = [];
+let lastOverlayKeyboardRects;
 let pendingOverlayBlur = false;
 let deliveredOverlayBlurRevision = -1;
 const overlayBlurConsumers = new Set();
@@ -337,12 +339,17 @@ function observeOverlayShapeState(info) {
      * revision query returns. Main correctly rejects that revision-zero packet;
      * replay the cached geometry once the current main-process revision is known.
      */
-    ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
+    publishOverlayShape();
   }
   return info;
 }
 
-function sendOverlayShape(rects, visualRects, petPriorityRects = []) {
+function publishOverlayShape() {
+  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision,
+    lastOverlayVisualRects, lastOverlayPetPriorityRects, lastOverlayKeyboardRects);
+}
+
+function sendOverlayShape(rects, visualRects, petPriorityRects = [], keyboardRects) {
   lastOverlayShapeRects = Array.isArray(rects)
     ? rects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect)
     : rects;
@@ -351,7 +358,9 @@ function sendOverlayShape(rects, visualRects, petPriorityRects = []) {
     : undefined;
   lastOverlayPetPriorityRects = Array.isArray(petPriorityRects)
     ? petPriorityRects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect) : [];
-  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
+  lastOverlayKeyboardRects = Array.isArray(keyboardRects)
+    ? keyboardRects.map(rect => ({ ...rect })) : undefined;
+  publishOverlayShape();
 }
 
 ipcRenderer.on('overlay-window-blur', (_event, revision) => {
@@ -391,7 +400,7 @@ const soduWorkBridge = {
 
   /* Overlay recovery channels. */
   // Send periodic heartbeats for main-process health checks.
-  sendHeartbeat: () => ipcRenderer.send('renderer-heartbeat'),
+  sendHeartbeat: visible => ipcRenderer.send('renderer-heartbeat', typeof visible === 'boolean' ? visible : undefined),
   // Report renderer readiness after initialization.
   notifyReady: () => ipcRenderer.send('renderer-ready'),
   // Query emergency-mode state.
@@ -540,6 +549,10 @@ const soduWorkBridge = {
     set: input => ipcRenderer.invoke('automation-models-set', input || {}),
     remove: input => ipcRenderer.invoke('automation-models-remove', input || {}),
   },
+  personalSkill: (action, input, owner) => timedPageInvoke('personal-skill', action, input, owner),
+  dshExtensions: {
+    request: (action, data) => ipcRenderer.invoke('dsh-extension-request', action, data || {}),
+  },
   personalPlugins: {
     debug: (ref, options) => ipcRenderer.invoke('personal-plugin-debug', ref || '', options || {}),
     choosePackage: () => ipcRenderer.invoke('personal-plugin-choose-package'),
@@ -659,6 +672,7 @@ const soduWorkBridge = {
   }),
   /* Show work windows after their first page layout is ready to avoid overlay-style flashes. */
   deskContentReady: () => ipcRenderer.send('desk-content-ready'),
+  workspacePageOpened: () => ipcRenderer.send('workspace-page-opened'),
   /* Close the requesting work window after explicit page completion. */
   closeDeskWindow: () => ipcRenderer.send('close-desk-window'),
 

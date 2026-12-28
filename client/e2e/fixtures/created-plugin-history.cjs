@@ -102,7 +102,8 @@ async function verify({ app, root, activate, click, js, until, report }) {
     const archived = await readPackage();
     assert.equal(archived.ok, true);
     assert.deepEqual(archived.body, original.body, 'Workspace edits cannot change the archived package');
-    assert.equal(await activate(id), 1, 'Reopening restores the original installation action');
+    assert.equal(await activate(id), 0, 'Reopening must not offer to install the archived version again');
+    assert.equal(await js("document.querySelector('#delivery .nplugin-draft button:disabled')?.innerText"), '已安装');
     report.cases.push('Historical ' + id + ' preflight and explicit installation preserve the original archive after workspace changes');
   }
   assert.equal(await activate('history-unrecorded'), 0, 'An unreceipted resource cannot be collected from a neighboring folder');

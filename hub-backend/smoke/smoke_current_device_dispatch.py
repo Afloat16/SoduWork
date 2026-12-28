@@ -284,7 +284,7 @@ def t_entrypoint_contracts():
     compose = read("client/components/panels/panels-compose-draft.js")
     add = read("client/components/panels/panels-add.js")
 
-    chk("Agent directory and AI Team share current-device scope",
+    chk("Agent directory and dispatch use the current device scope",
         tasks_api.count("with_client_runner_scope") >= 2)
     chk("client dispatch without a selected seat resolves the project default",
         "return await dispatch(tid, body, client, session)" in tasks_api

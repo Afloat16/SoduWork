@@ -300,6 +300,54 @@ test('artifact listing, opening and library export use async session inventory a
   assert.equal((await handlers.get('pi-session-outputs')({}, 'missing')).ok, false);
 });
 
+test('historical output and reply indexes share one resolved session and overlap without retaining stale links', async t => {
+  const { cwd } = fixture(t), handlers = new Map(), ref = 'history-preview';
+  const sender = { mainFrame: {}, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
+  const event = { sender, senderFrame: sender.mainFrame };
+  const original = { attachedWindow: { webContents: sender }, usageIdentity: {} };
+  const sessions = new Map([[ref, original]]);
+  const links = [{ token: 'a'.repeat(64), messageIndex: 1, relative: 'example.js' }];
+  let resolved = 0, authorized = 0, reads = 0, deny = false;
+  const lifetime = new AbortController();
+  t.mock.method(require('../main/device-auth'), 'lifetimeSignal', () => lifetime.signal);
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const handle = { historyArtifacts: {
+    async snapshotAsync() { await ready; return { items: [], delivery: { items: [] } }; },
+    async authorize() { authorized++; if (deny) throw Error('expired'); },
+  } };
+  runtime.bindReplyFiles(handle, async () => { reads++; return links; });
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => cwd }, BrowserWindow: {},
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, session: sessions, workDir: () => cwd,
+    resolveSession: async value => { assert.equal(value, original); resolved++; return handle; } });
+  const list = () => handlers.get('pi-session-outputs')(event, ref, { replyFiles: true });
+  const pending = list();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1, 'the reply index starts while the gallery is still pending');
+  assert.equal(authorized, 0);
+  original.detached = true;
+  release();
+  const stale = await pending;
+  assert.equal(stale.ok, false);
+  assert.ok(!stale.replyFiles?.length);
+  original.detached = false;
+  const fresh = await list();
+  assert.deepEqual(fresh.replyFiles, links);
+  assert.equal(resolved, 2);
+  assert.equal(authorized, 2);
+  deny = true;
+  assert.equal((await list()).ok, false);
+  deny = false;
+  const otherFrame = await handlers.get('pi-session-outputs')({ sender, senderFrame: {} }, ref, { replyFiles: true });
+  assert.deepEqual(otherFrame.replyFiles, []);
+  assert.equal(reads, 3);
+  handle.historyArtifacts.authorize = async () => lifetime.abort();
+  assert.equal((await list()).ok, false, 'a late sign-out invalidates the early reply index');
+  sessions.delete(ref);
+  assert.equal((await list()).ok, false);
+});
+
 test('closing a conversation while its async inventory loads cannot start a preview server later', async t => {
   const { cwd, write } = fixture(t); write('index.html', Date.now(), '<h1>Result</h1>');
   const inventory = outputs.scan(cwd, 0);

@@ -28,7 +28,7 @@ os.environ.update(_isolated_env(dict(os.environ), ROOT, 0, "cloud-admin-browser"
 USER, PASSWORD = "cloud-e2e-admin", "IsolatedCloudReview2026!"
 settings = config.Settings(_env_file=None,
     auth_secret="isolated-cloud-admin-signing-key-never-production",
-    admin_user=USER, admin_pass=PASSWORD, report_auto=False,
+    admin_user=USER, admin_pass=PASSWORD,
     repository_sync_interval_seconds=0)
 config.get_settings = lambda: settings
 

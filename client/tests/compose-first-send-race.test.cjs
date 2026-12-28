@@ -299,6 +299,128 @@ test('a normal accepted first send consumes only its original draft and plugin s
   assert.equal(f.input.value, ''); assert.equal(f.draft(), ''); assert.deepEqual(f.plugins(), []);
 });
 
+test('an explicit plugin-only first send waits for missing fields once without editing the composer', async t => {
+  const f = fixture(t), pending = deferred(), resolutions = [];
+  const picker = f.compose._pluginMention;
+  picker.pluginOnlyText = () => 'Use the selected plugin.';
+  picker.resolve = async (_chat, _project, text, context) => {
+    resolutions.push({ text, context });
+    return pending.promise;
+  };
+  f.type('', [newPlugin]);
+  assert.equal(resolutions.length, 0);
+  const first = f.submit();
+  await until(() => resolutions.length);
+  await f.submit();
+  assert.equal(resolutions.length, 1);
+  assert.equal(resolutions[0].context.inputText, '');
+  assert.equal(f.input.value, '');
+  assert.equal(f.calls.length, 0);
+  pending.resolve({ items: [{ ...newPlugin, inputValues: { goal: 'private answer' } }] });
+  await first;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][1], 'Use the selected plugin.');
+  assert.equal(f.calls[0][3].plugins[0].inputValues.goal, 'private answer');
+  assert.equal(f.calls[0][3].inputPreparation.userText, '');
+});
+
+test('empty sends without eligible plugins or outside ordinary local chat do not enter plugin resolution', async t => {
+  const f = fixture(t);
+  f.type('', [newPlugin]);
+  let resolutions = 0;
+  f.compose._pluginMention.resolve = () => { resolutions++; return null; };
+  await f.submit();
+  f.compose._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  for (const mode of ['goal', 'task', 'schedule', 'chat']) {
+    f.compose._intent = { current: () => ({ mode }), reset() {} };
+    if (mode === 'chat') f.location('cloud');
+    await f.submit();
+  }
+  assert.equal(resolutions, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.opens.length, 0);
+  assert.deepEqual(f.plugins(), [newPlugin]);
+});
+
+test('a skill label is visible on the first turn but cannot answer a plugin question', async t => {
+  const f = fixture(t);
+  f.type('', [newPlugin]);
+  f.compose._skillPicker = { selected: () => ['summarize'], consume() {} };
+  f.g.ComposeSkills = { submission: (text, skills) => ({ text: text || '#summarize', skills }) };
+  let plan;
+  f.compose._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plan = { text, inputText: context.inputText };
+    return null;
+  };
+  await f.submit();
+  assert.deepEqual(plan, { text: '#summarize', inputText: '' });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.input.value, '');
+  assert.deepEqual(f.plugins(), [newPlugin]);
+});
+
+for (const text of ['', 'original request']) test('a first send cannot ask about a replacement plugin: ' + (text || 'empty'), async t => {
+  const ready = deferred(), f = fixture(t, { modelReady: ready.promise });
+  const plans = [];
+  f.compose._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  f.compose._pluginMention.resolve = async () => { plans.push(f.plugins()); return null; };
+  f.type(text, [oldPlugin]);
+  const pending = f.submit();
+  await until(() => f.readyCalls());
+  f.type(text, [newPlugin]);
+  ready.resolve(true);
+  await pending;
+  assert.deepEqual(plans, []);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.plugins(), [newPlugin]);
+});
+
+test('a first send waits for the plugin selected by a pending trial', async t => {
+  const f = fixture(t), ready = deferred();
+  f.compose._pluginMention.select = async id => {
+    await ready.promise;
+    const item = { pluginId: id };
+    f.compose._pluginMention.restore([item]);
+    return item;
+  };
+  f.g.openComposePanel({ newSession: true, pluginId: newPlugin.pluginId, pluginTrial: true });
+  f.type('trial request');
+  const pending = f.submit();
+  await until(() => f.readyCalls());
+  ready.resolve();
+  await pending;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][3].plugins[0].pluginId, newPlugin.pluginId);
+});
+
+test('binding annotations cannot re-fold the submitted starter body into the next draft', async t => {
+  const saved = deferred(), text = '长文本'.repeat(520);
+  let admitted, tray;
+  const f = fixture(t, { firstSendApi: {
+    async startFirstSend(req) { admitted = req; await saved.promise; return { ok: true, row: { title: 'first' } }; },
+    async waitFirstSend() { return { ok: true, row: { status: 'accepted', sessionId: 'native' } }; },
+    async attachFirstSend() { return { ok: true, ref: 'native-ref', sessionId: 'native', snapshot: { messages: [] } }; },
+  } });
+  new Function('window', fs.readFileSync(path.join(ROOT, 'components/panels/conversation-attachments.js'), 'utf8'))(f.g);
+  const controller = f.g.ConversationAttachments;
+  const previous = globalThis.ConversationAttachments;
+  t.after(() => { globalThis.ConversationAttachments = previous; });
+  f.g.ConversationAttachments = globalThis.ConversationAttachments = {
+    ...controller, create: options => (tray = controller.create(options)),
+  };
+  // Annotation sync dispatches input as the newly mounted chat binds its controls.
+  f.g.ChatWorkbenchAnnotations.bind = el => el.querySelector('#nchatInput').dispatchEvent(new Event('input'));
+  f.type(text);
+  const pending = f.submit();
+  await until(() => admitted);
+  assert.equal(admitted.text, text);
+  assert.equal(tray.files().length, 0);
+  assert.ok(tray.foldInput(text), 'a new draft can intentionally repeat the same text');
+  saved.resolve(); await pending;
+  assert.equal(tray.files().length, 1);
+  assert.equal(f.draft('native'), text);
+});
+
 test('click and Enter during starter checks share one submission', async t => {
   const ready = deferred(), f = fixture(t, { modelReady: ready.promise });
   const button = f.panel.appendChild(new El('button', 'cpGo'));
@@ -360,6 +482,22 @@ test('a refused first send retains the unsent input in its original conversation
   assert.equal(f.calls.length, 1);
   assert.equal(f.document.getElementById('nchatInput').value, 'unsent original request');
   assert.equal(f.draft('first-chat'), 'unsent original request');
+});
+
+test('a refused first send restores explicit answers without freezing fields inferred from the message', async t => {
+  const f = fixture(t, { send: async () => ({ ok: false, reason: 'Synthetic refusal' }) });
+  const restored = [];
+  f.g.ChatPluginMention = globalThis.ChatPluginMention = { create: () => ({
+    selected: () => [], draft: () => [], clear() {}, destroy() {}, restore: rows => restored.push(...rows),
+  }) };
+  const plugin = { ...newPlugin, inputValues: { format: 'video' } };
+  f.type('first story', [plugin]);
+  f.compose._pluginMention.resolve = async (_chat, _project, text) => ({
+    text, items: [{ ...plugin, inputValues: { format: 'video', storyText: text } }],
+  });
+  await f.submit();
+  assert.equal(f.calls[0][3].plugins[0].inputValues.storyText, 'first story');
+  assert.deepEqual(restored[0].inputValues, { format: 'video' });
 });
 
 

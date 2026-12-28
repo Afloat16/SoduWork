@@ -24,12 +24,13 @@ app.whenReady().then(async () => {
   await win.loadURL('data:text/html,<html><body></body></html>');
   const client = path.resolve(__dirname, '..');
   const desktop = fs.readFileSync(path.join(client, 'desk.html'), 'utf8');
+  await win.webContents.insertCSS(fs.readFileSync(path.join(client, 'components/panels/panels-schedules.css'), 'utf8'));
   const scripts = [...desktop.matchAll(/<script src="(components\/panels\/chat-(?:dom-patch|decorate-carry|plugin-draft-placement|output-links)\.js)"><\/script>/g)];
   if (scripts.length !== 4) throw Error('Desktop plugin script set must be complete');
   for (const [, file] of scripts) {
     await win.webContents.executeJavaScript(fs.readFileSync(path.join(client, file), 'utf8'));
   }
-  const cases = await win.webContents.executeJavaScript(`(() => {
+  const cases = await win.webContents.executeJavaScript(`(async () => {
     const check = (value, message) => { if (!value) throw Error(message); };
     const cases = [];
     const html = '<div class="nmsg user" data-chat-node="message:0">用户一</div>' +
@@ -94,6 +95,50 @@ app.whenReady().then(async () => {
     rerendered.innerHTML = ChatOutputLinks.decorate(html, repairedFiles, 'repair', snapshot, repair);
     check(rerendered.querySelector('.nplugin-draft').dataset.pluginDraftOwner === '4', 'subsequent rendering preserves the repaired turn');
     cases.push('resource-only repair, error reset and stable placement');
+
+    const list = create();
+    document.body.appendChild(list);
+    list.style.cssText = '--bg-2:rgb(235,235,235);--ink-4:rgb(120,120,120);--accent:blue';
+    const checkInstalled = () => {
+      const card = list.querySelector('.nplugin-draft');
+      check(list.querySelectorAll('.nplugin-draft').length === 1 && card.offsetHeight > 0, 'one visible install card');
+      const button = card.querySelector('button');
+      check(button.disabled && button.textContent === '已安装', 'installed label and native disabled state');
+      check(!card.querySelector('[data-install-plugin-draft],[data-plugin-draft-ref]'), 'no delegated or auto-review action');
+      const style = getComputedStyle(button);
+      check(style.color === 'rgb(120, 120, 120)' && style.backgroundColor === 'rgb(235, 235, 235)', 'muted disabled theme');
+    };
+    const checksum = 'a'.repeat(64), installed = [{ checksum }];
+    const draft = { ...files[0], pluginRevision: 'v1', pluginValidation: { state: 'ready', checksum } };
+    const paint = async (ref, rows, items, snap) => {
+      const state = await ChatPluginDraftPlacement.withInstallState(rows, { list: async () => ({ ok: true, items }) });
+      ChatDomPatch.patchList(list, ChatOutputLinks.decorate(html, state, ref, snap, list.dataset.ref === ref ? list : null));
+      list.dataset.ref = ref;
+      return list.querySelectorAll('.nplugin-draft').length;
+    };
+    for (const snap of [snapshot, shifted]) {
+      check(await paint('a', [draft], [], snap) === 1, 'new package offers review');
+      check(list.querySelector('[data-install-plugin-draft]:enabled'), 'review enabled');
+      list.querySelector('.nplugin-draft').style.display = 'none'; // Creation dialogue hides its source during review.
+      const captured = ChatDecorateCarry.capture(list);
+      await paint('a', [draft], installed, snap);
+      checkInstalled();
+      const current = await ChatPluginDraftPlacement.withInstallState([draft], { list: async () => ({ items: installed }) });
+      ChatDecorateCarry.reconcile(list, current, captured, snap);
+      checkInstalled();
+      const retained = ChatDecorateCarry.capture(list);
+      list.innerHTML = html;
+      ChatDecorateCarry.reconcile(list, current, retained, snap);
+      checkInstalled();
+      check(await paint('b', [], [], snapshot) === 0, 'another chat has no package');
+      await paint('a', [draft], installed, snap);
+      checkInstalled();
+      await paint('a', [draft], [], snap);
+      check(list.querySelector('[data-install-plugin-draft]:enabled'), 'uninstalled package can be installed again');
+      await paint('a', [{ ...draft, pluginRevision: 'v2', pluginValidation: { state: 'ready', checksum: 'b'.repeat(64) } }], installed, snap);
+      check(list.querySelector('[data-install-plugin-draft]:enabled'), 'new version can be reviewed');
+    }
+    cases.push('installed reply and historical cards across chat switches, streaming and uninstall');
     return cases;
   })()`);
   console.log(JSON.stringify({ ok: true, electron: process.versions.electron, cases }));

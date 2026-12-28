@@ -2,10 +2,6 @@
  * Repository-catalog styles use shared design tokens across themes.
  */
 .rc-page { display: flex; flex-direction: column; }
-/* Empty repository directories should keep their banner and controls in the
-   same readable column as the other sparse admin pages on ultra-wide shells. */
-.app .content > .rc-page { width: 100%; max-width: none; margin-inline: 0; }
-.app .content > .rc-page:has(.pg-empty) { max-width: 1180px; margin-inline: auto; }
 
 /* Provider badges use 26px list and 34px source-card sizes. */
 .rc-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;

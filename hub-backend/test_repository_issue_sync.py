@@ -24,7 +24,7 @@ os.environ.update({
     "AUTH_SECRET": "isolated-repository-issues-test-signing-secret",
     "ADMIN_PASS": "isolated-repository-issues-bootstrap-password",
     "SODUWORK_ENV": "development", "CLUSTER_REDIS_URL": "",
-    "POLL_INTERVAL_SECONDS": "0", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0", "REPORT_AUTO": "false",
+    "POLL_INTERVAL_SECONDS": "0", "REPOSITORY_SYNC_INTERVAL_SECONDS": "0",
 })
 
 import httpx

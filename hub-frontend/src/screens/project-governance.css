@@ -1,5 +1,6 @@
 /* Project asset lists, detail dashboards, and repository configuration. */
 .project-governance{color:var(--ink);font-family:var(--sans)}
+.app .content .pg-index-filters { margin-bottom: clamp(14px, 1.3vw, 22px); }
 .project-governance button,.project-governance input,.project-governance select,.project-governance textarea{font-family:inherit}
 .project-governance button:focus-visible,.project-governance [role="button"]:focus-visible,.project-governance a:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:2px}
 .pg-panel-head small,.pg-detail-title>div,.pg-readiness header small,.pg-repo-editor header>div>small{display:block;font:650 14.5px/1.2 var(--mono);letter-spacing:1.35px;color:var(--ink-3)}
@@ -102,3 +103,9 @@
 .pg-graph > .pg-stage:only-child > header { grid-column: 1 / -1; margin-bottom: 2px; }
 .pg-graph > .pg-stage:only-child > .pg-task-node { margin: 0; }
 .pg-task-node > small { overflow-wrap: anywhere; }
+
+
+/* Keep project index tool rows on one shared right edge. */
+.app .content .pg-index > .admin-filter-options { margin: 0 14px 12px auto; justify-content: flex-end; gap: clamp(20px, 1.4vw, 28px); }
+.app .content .pg-index > .admin-filter-options .business-record-actions { gap: clamp(14px, 1vw, 20px); }
+@media (max-width: 760px) { .app .content .pg-index > .admin-filter-options { margin: 0 0 10px; justify-content: flex-start; } }

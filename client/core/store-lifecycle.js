@@ -20,7 +20,9 @@
     catch (_) { return {}; }
   }
   const hasSkinChoice = config => 'theme' in config || 'character' in config || '_lastSkinId' in config;
-  const appearanceFields = ['theme', 'character', 'tube', '_lastSkinId', '_defaultLogoVersion', 'petVisible'];
+  const skinFields = ['theme', 'character', 'tube', '_lastSkinId', '_defaultLogoVersion'];
+  const appearanceFields = [...skinFields, 'petVisible'];
+  const personalConfigFields = [...skinFields, 'remind'];
   // Older settings identified the skin only by character and palette. Do not
   // let the current window's ID override that choice when merging a snapshot.
   function mergeCfg(target, incoming) {
@@ -209,7 +211,7 @@
         editScope = key;
         for (const field of editedFields) localEdits.set(field, JSON.stringify(this._cfg[field]));
         this._cfgRevision++; global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); markConfig(key, this._cfg);
-        global.WinSync?.pushCfg();
+        global.WinSync?.pushCfg(editedFields);
         clearTimeout(this._syncC);
         this._syncC = setTimeout(() => { this._syncC = null; if (current(epoch, key)) this._syncCfgToHub(); }, 400);
       },
@@ -268,7 +270,10 @@
         catch (_) { done(false); finish(); }
       },
       _applyConfigPatch(patch) {
-        if (!patch || typeof patch !== 'object') return;
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+        // Reject the entire administrative push from older Hubs. Personal config
+        // reads and conflict resolution still merge these preferences normally.
+        if (personalConfigFields.some(field => Object.hasOwn(patch, field))) return;
         this._mergeConfigPatch(patch);
         global.petSay?.('管理员更新了设置～');
       },
@@ -387,7 +392,8 @@
         this._loadConfig(startedCfgRevision == null ? this._cfgRevision : startedCfgRevision);
         const job = (async () => {
           try {
-            const snapshot = api().getTasksSnapshot ? await api().getTasksSnapshot() :
+            // Reconciliation must cover writes before this event buffer was opened.
+            const snapshot = api().getTasksSnapshot ? await api().getTasksSnapshot({ fresh: true }) :
               { items: await api().getTasks(), online: api().online === true };
             if (!current(epoch, key) || snapshot?.stale) return { online: false, stale: true };
             if (snapshot?.online !== true || !Array.isArray(snapshot.items)) {
@@ -505,6 +511,7 @@
     global.addEventListener?.('soduwork-device-auth', syncAuthLifecycle);
     global.addEventListener?.('soduwork-client-auth-required', syncAuthLifecycle);
     global.addEventListener?.('soduwork-ws-open', () => {
+      store.scheduleRecommendationRefresh?.();
       if (store._remoteReady && !store._waitingHeartbeat) void store.refreshTasks();
       global.MateNoticeSync?.tick(true);
     });

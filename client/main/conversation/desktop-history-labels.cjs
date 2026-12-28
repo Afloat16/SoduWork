@@ -3,7 +3,6 @@
 // Presentation only. Never restore a grant, resolve an account's model
 // preference or start discovery while opening an on-device transcript.
 const fs = require('node:fs/promises');
-const nativeFs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readAsync } = require('./metadata-snapshot.cjs');
@@ -14,6 +13,8 @@ const { MODES, SCHEMA } = require('../access-control/policy');
 const { OPAQUE_REFERENCE } = require('../pi-session/local-model-runtime-privacy.cjs');
 
 const MAX_BYTES = 256 * 1024;
+const FIRST_PAINT_MS = 25;
+const LABEL_TIMEOUT_MS = 3000;
 const piBadges = new Map();
 const text = value => typeof value === 'string' && value.length <= 512 && !/[\u0000-\u001f]/.test(value) ? value.trim() : '';
 const fileName = id => createHash('sha256').update(id).digest('hex') + '.json';
@@ -33,7 +34,7 @@ async function json(root, file) {
 
 // Compare historical modes without resolving workspace paths (which may be
 // offline shares). Only execution restores and validates the actual policies.
-function modeOf(policy, pending, cwd) {
+async function modeOf(policy, pending, cwd) {
   const chosen = pending?.revision > policy?.revision ? pending : policy;
   if (chosen?.schema === SCHEMA && MODES.has(chosen.mode) &&
       Number.isSafeInteger(chosen.revision) && chosen.revision > 0 && path.isAbsolute(cwd || '') &&
@@ -43,8 +44,7 @@ function modeOf(policy, pending, cwd) {
     // only, so canonicalize both existing paths before comparing them.
     if (!path.relative(chosen.workspaceRoot, cwd)) return chosen.mode;
     try {
-      const workspaceRoot = nativeFs.realpathSync.native(chosen.workspaceRoot);
-      const actualCwd = nativeFs.realpathSync.native(cwd);
+      const [workspaceRoot, actualCwd] = await Promise.all([fs.realpath(chosen.workspaceRoot), fs.realpath(cwd)]);
       if (!path.relative(workspaceRoot, actualCwd)) return chosen.mode;
     } catch { /* An offline workspace keeps its conservative unlabeled state. */ }
   }
@@ -59,13 +59,22 @@ async function piLabels(root, row, id) {
   // Reuse Pi's branch-aware reader for this one known path only. Looking up
   // an absent path by ID via historyEntry would trigger directory discovery.
   const key = JSON.stringify([file, id, row.cwd, stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs]);
-  if (piBadges.has(key)) return piBadges.get(key);
+  const cached = piBadges.get(key);
+  if (cached && Date.now() < cached.retryAt) return cached.reading;
   // Coalesce repeated opens, including a second click after the soft deadline.
   // Retain labels only, never the archive object or its access policies.
-  const reading = projectPi(root, file, stat, row, id).catch(() => { piBadges.delete(key); return {}; });
-  piBadges.set(key, reading);
+  // A read that never settles must not poison every subsequent reopen.
+  const entry = { retryAt: Date.now() + LABEL_TIMEOUT_MS };
+  entry.reading = projectPi(root, file, stat, row, id).then(labels => {
+    entry.retryAt = Infinity;
+    return labels;
+  }, () => {
+    if (piBadges.get(key) === entry) piBadges.delete(key);
+    return {};
+  });
+  piBadges.set(key, entry);
   if (piBadges.size > 16) piBadges.delete(piBadges.keys().next().value);
-  return reading;
+  return entry.reading;
 }
 
 async function projectPi(root, file, stat, row, id) {
@@ -74,8 +83,10 @@ async function projectPi(root, file, stat, row, id) {
   const after = await smallFile(root, file);
   if (!after || ['dev', 'ino', 'size', 'ctimeMs', 'mtimeMs'].some(key => stat[key] !== after[key])) return {};
   const cwd = row.cwd === root ? await fs.realpath(root) : row.cwd || summary.cwd;
-  const branch = modeOf(summary.accessPolicy, summary.pendingAccessPolicy, cwd);
-  const last = modeOf(summary.lastAccessPolicy, summary.lastPendingAccessPolicy, cwd);
+  const [branch, last] = await Promise.all([
+    modeOf(summary.accessPolicy, summary.pendingAccessPolicy, cwd),
+    modeOf(summary.lastAccessPolicy, summary.lastPendingAccessPolicy, cwd),
+  ]);
   // A later restriction on another branch must also be reflected in the badge.
   const modes = ['readonly', 'standard', 'full'];
   const previewAccessMode = modes[Math.min(modes.indexOf(branch), modes.indexOf(last))];
@@ -93,7 +104,7 @@ async function runnerLabels(root, row, id) {
   const local = meta?.ref === id && meta.cli === row.adapterId && meta.eventDestination === 'local' &&
     meta.taskId?.startsWith('chat-') && !meta.detached && meta.ws === row.cwd;
   return { modelName: choice?.name, modelProviderId: choice?.providerId,
-    previewAccessMode: local ? modeOf(meta.accessPolicy, meta.nextAccessPolicy, row.cwd) : undefined };
+    previewAccessMode: local ? await modeOf(meta.accessPolicy, meta.nextAccessPolicy, row.cwd) : undefined };
 }
 
 async function archiveLabels(root, row) {
@@ -103,7 +114,7 @@ async function archiveLabels(root, row) {
       !text(record.active.sessionId) || record.deviceShared)) return {};
   const id = switched ? record.active.sessionId : row.id;
   const labels = !row.adapterId || row.adapterId === 'pi' ? { ...await piLabels(root, row, id) } : await runnerLabels(root, row, id);
-  if (switched && record.accessPolicy) labels.previewAccessMode = modeOf(record.accessPolicy, null, row.cwd);
+  if (switched && record.accessPolicy) labels.previewAccessMode = await modeOf(record.accessPolicy, null, row.cwd);
   if (switched && record.active.modelName) {
     labels.modelName = record.active.modelName;
     labels.modelProviderId = record.active.modelProviderId;
@@ -124,7 +135,7 @@ function labels(row, indexed, mode, archive = {}) {
   return result;
 }
 
-async function readLabels(app, row, page = {}) {
+async function readLabels(app, row, page = {}, onPending) {
   if (!isLocalHistoryRow(row) || !text(row.id)) return {};
   const root = path.resolve(app.getPath('userData'));
   const indexed = text(page.modelName) ? page : row;
@@ -132,24 +143,39 @@ async function readLabels(app, row, page = {}) {
   const basic = labels(row, indexed, mode);
   let timer, expired = false;
   const deadline = new Promise(resolve => {
-    timer = setTimeout(() => { expired = true; resolve(basic); }, 25);
+    timer = setTimeout(() => { expired = true; resolve(basic); }, LABEL_TIMEOUT_MS);
   });
   const enrich = async () => {
     const archive = mode && basic.modelSelection ? {} : await archiveLabels(root, row).catch(() => ({}));
     const result = labels(row, indexed, mode, archive);
     const model = result.modelSelection?.model;
-    if (!expired && model?.label === '本地模型' && OPAQUE_REFERENCE.test(model.id)) {
+    if (!expired && model && OPAQUE_REFERENCE.test(model.id)) {
       // historyModel reads the presentation label from the profile's device
       // catalog, without migration, model resolution or a Hub request.
       try {
-        if (await smallFile(root, path.join(root, 'local-models.secure.json')) && !expired)
-          model.label = text(require('../local-model-store.cjs').historyModel(model.id)?.label) || model.label;
+        if (await smallFile(root, path.join(root, 'local-models.secure.json')) && !expired &&
+            path.resolve(app.getPath('userData')) === root) {
+          const info = require('../local-model-store.cjs').historyModel(model.id, model.label);
+          model.label = text(info?.label) || model.label;
+          if (info?.missing) Object.assign(model, { unavailable: true, missing: true });
+        }
       } catch { /* An unavailable local catalog never prevents reading. */ }
     }
     return result;
   };
-  try { return await Promise.race([enrich(), deadline]); }
-  finally { clearTimeout(timer); }
+  const complete = Promise.race([enrich().catch(() => basic), deadline]).finally(() => clearTimeout(timer));
+  if (!onPending) return complete;
+  // A slow disk may miss the first paint. Keep this exact read for the
+  // mounted page so it can update without a second click or a second scan.
+  let paintTimer;
+  try {
+    const first = await Promise.race([complete, new Promise(resolve => {
+      paintTimer = setTimeout(resolve, FIRST_PAINT_MS);
+    })]);
+    if (first) return first;
+    onPending(complete);
+    return basic;
+  } finally { clearTimeout(paintTimer); }
 }
 
 module.exports = { readLabels };

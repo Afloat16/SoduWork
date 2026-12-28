@@ -9,19 +9,19 @@
   const join = parts => parts.filter(Boolean).join(' · ');
 
   async function skillState(api, skill) {
-    const catalog = await api.mySkills({ strict: true });
+    const catalog = await api.mySkills({ strict: true, deviceOnly: true, verifyName: skill.name });
     if (!Array.isArray(catalog?.skills)) throw Error('Invalid skill catalog');
     const existing = catalog.skills.find(row => row.name === skill.name);
-    if (existing?.sourceKey === 'builtin' || existing?.builtIn) return { blocked: '不能覆盖内置技能' };
+    if (skill.builtIn || existing?.sourceKey === 'builtin' || existing?.builtIn) return { blocked: '不能覆盖内置技能' };
     if (!existing) return { key: 'new' };
     if (existing.scope !== 'personal') {
       if (!['company', 'local'].includes(existing.scope)) throw Error('Unknown skill scope');
       return { key: JSON.stringify([existing.scope, existing.checksum, existing.enabled]), scoped: true };
     }
     if (!existing.checksum) throw Error('Missing skill checksum');
-    if (existing.checksum === skill.checksum) return existing.enabled
+    if (existing.checksum === skill.checksum && existing.installed !== false) return existing.enabled
       ? { installed: '已安装并启用' } : { blocked: '已安装（未启用）' };
-    return { key: JSON.stringify([existing.checksum, existing.enabled]), previous: existing.checksum.slice(0, 12),
+    return { key: JSON.stringify([existing.checksum, existing.enabled]), previous: existing.checksum,
       disabled: !existing.enabled };
   }
 
@@ -47,17 +47,15 @@
       previous: label(existing.version), disabled: !existing.enabled };
   }
 
-  function pluginSummary(preview) {
+  function pluginAccess(preview) {
     const cap = preview.capabilities || {}, manifest = preview.manifest;
     const resources = manifest.resources || cap.resources || [];
     const runtime = { files: '文件', terminal: '运行命令', browser: '浏览器' };
     const permissions = [t(cap.network ? '网络访问' : '无需网络访问'),
       ...(cap.runtime || []).map(key => Object.hasOwn(runtime, key) ? t(runtime[key]) : label(key)),
       ...(cap.skills || []).map(label), ...(cap.mcpServers || []).map(label), ...(cap.platforms || []).map(label)];
-    return join([label(manifest.name), label(manifest.key), 'v' + label(manifest.version),
-      ...permissions, resources.length && (t('随包资源') + ' × ' + resources.length),
-      (cap.hasScript || resources.some(row => row.kind === 'script')) && t('包含脚本，安装时不会运行。'),
-      t('仅安装到本机，不会自动试用或发布。')]);
+    return join([...permissions, resources.length && (t('随包资源') + ' × ' + resources.length),
+      (cap.hasScript || resources.some(row => row.kind === 'script')) && t('包含脚本，安装时不会运行。')]);
   }
 
   function skillSummary(preview) {
@@ -92,7 +90,7 @@
   }
   function setup(plugin, flow, api, current, prompt) {
     const fields = plugin.setup?.preferences;
-    const done = detail => flow.finish('插件已安装到本机。', detail);
+    const done = detail => flow.finish(detail ? '插件已安装到本机。' : '', detail);
     if (plugin.setupConfigured || !fields?.length) return done('');
     if (!plugin.personal || plugin.builtIn || !plugin.enabled || !plugin.pluginId || !plugin.checksum ||
         !Array.isArray(fields) || fields.length > 40 || fields.some(f => !f?.key || !label(f.label) || f.sensitive ||
@@ -171,6 +169,7 @@
     const api = global.SoduWorkAPI, bridge = global.soduWorkAPI;
     const session = bridge?.conversationSession || bridge?.piSession;
     const owner = api.taskStorageKey('ops');
+    const reviewSkill = global.SoduWorkCapabilities?.reviewSkillDraft;
     let disposed = false, step = 0;
     const current = () => !disposed && flow.current() && owner === api.taskStorageKey('ops');
     flow.onDispose(() => { disposed = true; });
@@ -178,17 +177,22 @@
       if (current()) flow.finish('成果已变化，请重新打开最新草稿', '', false);
     }
     // Confirmation is single-use even when a click and a typed reply arrive together.
-    function prompt(title, detail, choices, onText) {
+    function prompt(title, detail, choices, onText, review) {
       const token = ++step;
       const once = action => async value => {
         if (!current() || token !== step) return;
         step++;
         await action(value);
       };
-      flow.ask(title, detail, choices.map(choice => ({ ...choice, run: once(choice.run) })), onText && once(onText));
+      const actions = choices.map(choice => ({ ...choice, run: once(choice.run) }));
+      const openReview = review && (cancel => skill
+        ? reviewSkill(review, () => flow.choose(actions[0]), cancel)
+        : global.SoduWorkCapabilities.reviewPluginDraft(review, useNow => flow.choose(actions[useNow ? 1 : 0]), cancel));
+      flow.ask(title, detail, actions, onText && once(onText), undefined, openReview);
     }
-    function ask(title, detail, id, action, run, aliases = []) {
-      prompt(title, detail, [{ id, label: action, primary: true, aliases: aliases.flatMap(value => [value, t(value)]), run }]);
+    function ask(title, detail, id, action, run, aliases = [], review) {
+      prompt(title, detail, [{ id, label: action, primary: true, aliases: aliases.flatMap(value => [value, t(value)]), run }],
+        null, review);
     }
     function retry() {
       if (current()) ask('没有完成安装核对。', '请重新检查当前版本和安装状态。', 'retry', '重新检查', begin);
@@ -207,11 +211,7 @@
       try {
         const packet = await read();
         if (!current() || !packet) return;
-        if (skill) {
-          ask('将完整技能包提交到当前 Hub 预检？',
-            join([label(packet.name), t('包含全部文件和脚本。预检不会安装、运行或共享技能。')]),
-            'preflight', '提交 Hub 预检', () => check(packet), ['同意预检']);
-        } else await check(packet);
+        await check(packet);
       } catch { retry(); }
     }
     async function verify(packet) {
@@ -227,13 +227,13 @@
     async function check(packet) {
       flow.busy('正在预检…');
       try {
-        if (skill && !await verify(packet) || !current()) return;
+        if (!current()) return;
         const file = skill && new File([Uint8Array.from(atob(packet.base64), c => c.charCodeAt(0))],
           packet.name, { type: 'application/zip' });
         const preview = await (skill ? api.preflightMySkill(file) : api.preflightPluginDraft(packet));
         if (!current()) return;
         const info = skill ? preview?.skill : preview?.manifest;
-        // The Hub uses a negative script check as an advisory on an otherwise valid skill.
+        // A negative script check is treated as an advisory on an otherwise valid skill.
         if (preview?.ok !== true || !info?.name || (skill ? !info.checksum : !info.key || !info.version) ||
             preview.checks?.some(row => row.ok === false && !(skill && row.key === 'scripts'))) {
           flow.finish('预检未通过，请在本对话中修改后重试。', '', false);
@@ -244,22 +244,51 @@
         if (current()) review({ packet, file, preview, state }, status);
       } catch { retry(); }
     }
+    async function confirmInstalled(candidate) {
+      if (!current()) return;
+      // A read-only review can outlive the installed version on another device.
+      flow.busy('正在检查安装状态…');
+      try {
+        const latest = await candidate.state();
+        if (!current()) return;
+        if (latest.installed) return flow.finish(latest.installed, '');
+        flow.finish('安装状态已变化，请再次确认。', '', false);
+      } catch { retry(); }
+    }
     function review(candidate, status, changed = false) {
+      const modalSkill = skill && reviewSkill && { file: candidate.file, preview: candidate.preview, current };
       if (status.blocked || status.installed) {
-        flow.finish(status.blocked || status.installed, status.disabled ? '已安装（未启用）' : '', !!status.installed);
-        return;
+        const caption = status.blocked || status.installed;
+        if (!modalSkill) return flow.finish(caption, status.disabled ? '已安装（未启用）' : '', !!status.installed);
+        return flow.ask(caption, '', [], null, undefined, cancel =>
+          reviewSkill({ ...modalSkill, label: caption, warning: caption }, null,
+            status.installed ? () => confirmInstalled(candidate) : cancel));
       }
       const replace = !!status.previous;
-      const detail = join([changed && t('安装状态已变化，请再次确认。'),
-        skill ? skillSummary(candidate.preview) : pluginSummary(candidate.preview),
+      const warning = join([changed && t('安装状态已变化，请再次确认。'),
         status.scoped && t('其他范围有同名技能。本次仅安装个人版本。'),
-        replace && (t('将替换当前版本') + ' ' + status.previous),
+        replace && (t('将替换当前版本') + ' ' + (skill ? status.previous.slice(0, 12) : status.previous)),
         status.disabled && t('当前已停用，替换后将启用。')]);
-      ask(skill ? '确认安装并启用此技能？' : '确认安装此插件？', detail,
-        replace ? 'replace' : 'install', replace ? '替换并启用' : skill ? '安装并启用' : '仅安装',
-        () => commit(candidate, status), replace ? ['确认替换并启用'] : ['确认安装']);
+      const alias = replace ? '确认替换并启用' : '确认安装';
+      if (skill) {
+        const action = replace ? '替换并启用' : '安装并启用';
+        return ask('确认安装并启用此技能？', join([skillSummary(candidate.preview), warning]),
+          replace ? 'replace' : 'install', action, () => commit(candidate, status), [alias],
+          modalSkill && { ...modalSkill, label: action, warning });
+      }
+      const { preview } = candidate, { manifest } = preview;
+      const access = pluginAccess(preview);
+      const detail = join([label(manifest.name), label(manifest.key), 'v' + label(manifest.version), access, warning]);
+      const modal = global.SoduWorkCapabilities?.reviewPluginDraft && { preview, access, warning, replace };
+      if (!modal) flow.compact?.();
+      prompt('确认安装此插件？', detail, [
+        { id: replace ? 'replace' : 'install', label: replace ? '替换并启用' : '仅安装',
+          aliases: [alias, t(alias)], run: () => commit(candidate, status) },
+        { id: 'use', label: manifest.template === 'app' ? '安装并打开' : '安装并试用',
+          primary: true, run: () => commit(candidate, status, true) },
+      ], null, modal);
     }
-    async function commit(candidate, previous) {
+    async function commit(candidate, previous, useNow = false) {
       flow.busy('正在检查安装状态…');
       let result;
       try {
@@ -268,7 +297,7 @@
         if (!current()) return;
         if (status.key !== previous.key) return review(candidate, status, true);
         flow.busy('正在安装…');
-        result = await (skill ? api.importMySkill(candidate.file) : api.createPluginDraft(candidate.packet));
+        result = await (skill ? api.importMySkill(candidate.file, candidate.preview.skill.checksum, status.previous) : api.createPluginDraft(candidate.packet));
       } catch { retry(); return; }
       if (!current()) return;
       // A saved application can fail its separate initialization after the commit.
@@ -283,7 +312,22 @@
         flow.finish('请重新检查当前版本和安装状态。', '', false);
         return;
       }
-      if (skill) return flow.finish('技能已安装并启用。', '');
+      if (skill) return flow.finish('', '');
+      if (useNow) {
+        // The normal launch path handles preferences, platform connections and MCP.
+        // Complete the originating chat before navigating. A launch failure must never retry the write.
+        flow.finish('', '');
+        if (owner !== api.taskStorageKey('ops')) return;
+        try {
+          if (!result.plugin.pluginId || result.plugin.enabled === false ||
+              (expected.template === 'app') !== (result.plugin.template === 'app')) throw Error();
+          await global.SoduWorkCapabilities.tryPlugin(result.plugin);
+        } catch {
+          if (owner === api.taskStorageKey('ops')) global.petSay?.(t(expected.template === 'app'
+            ? '即用已安装，暂时无法打开' : '插件已安装，暂时无法开始试用'));
+        }
+        return;
+      }
       flow.installed?.(result.plugin);
       setup(result.plugin, flow, api, current, prompt);
     }

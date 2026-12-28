@@ -202,6 +202,7 @@
     if (legacyClaim) next.legacyClaim = true;
     const old = state.jobs.find(j => j.key === next.key);
     if (old && !(manual && (['blocked','canceled'].includes(old.status) || previousReview(old)))) return false;
+    if (mode === 'review' && old?.reviewAttempt) next.reviewAttempt = old.reviewAttempt;
     if (old) state.jobs.splice(state.jobs.indexOf(old), 1);
     state.jobs.push(next);
     if (!save(state, scope)) return false;
@@ -256,6 +257,8 @@
     ['ISSUE_UNAVAILABLE','暂时无法查询来源 Issue'], ['BRANCH_UNAVAILABLE','暂时无法读取远端分支'],
   ]);
   const preflightReasons = new Map([...transient,
+    ['PROBE_UNAVAILABLE','暂时无法确认执行底座状态'],
+    ['REVIEW_FAILED','自动验收失败，可在需求卡片中重试'],
     ['START_UNCONFIRMED','启动结果不明，请先核对执行记录再手动重试'],
     ['DETAIL_UNAVAILABLE','暂时无法读取需求详情'],
     ['ISSUE_FORBIDDEN','无权读取来源 Issue'], ['ISSUE_NOT_FOUND','找不到来源 Issue'],
@@ -271,7 +274,7 @@
     return state.jobs.filter(item => {
       const t = currentTasks.get(item.id);
       return item.mode === 'execute' && !item.manual && item.status === 'waiting' && item.retryAt > Date.now() &&
-        (transient.has(item.preflightCode) || item.preflightCode === 'DETAIL_UNAVAILABLE') && sameOptions(state.execute, item) &&
+        (transient.has(item.preflightCode) || ['DETAIL_UNAVAILABLE','PROBE_UNAVAILABLE'].includes(item.preflightCode)) && sameOptions(state.execute, item) &&
         eligible('execute', t, false, item.agentId) && idleClaim(t) && keyFor('execute', t) === item.key;
     });
   }
@@ -323,12 +326,25 @@
         item.version !== task.requirementVersion)
       return {ok:false, reason:'需求或权限已变更，请重新确认'};
     const options = {isCurrent, beforeOpen:begin, adapterId, accessMode:item.accessMode, pluginId:item.pluginId};
-    if (item.mode === 'review') return review().run(task, options);
+    if (item.mode === 'review') return review().run(task, {...options, retryOf:item.reviewAttempt});
     if (route(task) === 'issue') {
       let health;
+      // A local probe cannot dispatch. Only a verified idle claim can keep
+      // waiting, and every retry must pass the full Hub claim check above.
+      const waitForProbe = !item.manual && idleClaim(task) &&
+        {ok:false, retry:retryPreflight, code:'PROBE_UNAVAILABLE'};
       try { health = await global.soduWorkAPI?.conversationSession?.probe(adapterId); }
-      catch (error) { return readFailure(error); }
-      if (!available(adapterId, health, item.accessMode)) return {ok:false, reason:'执行底座不可用，请重新选择'};
+      catch (error) {
+        if (waitForProbe && temporaryReadError(error)) return waitForProbe;
+        return readFailure(error);
+      }
+      if (!available(adapterId, health, item.accessMode)) {
+        if (waitForProbe && health && health.retryable !== false &&
+            !['bad','missing','nollm','unauthed'].includes(health.state) && health.authStatus !== 'unauthed' &&
+            (health.state === 'unknown' || health.authStatus === 'unknown' || health.ok === false && !health.state))
+          return waitForProbe;
+        return {ok:false, reason:'执行底座不可用，请重新选择'};
+      }
       if (!begin()) return {ok:false, reason:'接单设置已变化'};
       const requireClaim = !item.manual && task.claimedByMe === true;
       // The project workflow owns permissions on unclaimed manual assignments.
@@ -411,6 +427,28 @@
       if (currentPlan()) { pickupStatus = message; pickupState = phase; global.RequirementBotPanel?.sync(); }
     }
   }
+  const trackedReview = j => j.mode === 'review' && j.status === 'started' && j.reviewAttempt;
+  async function reconcileReviews(scope, generation, jobs) {
+    // A delivery can remain pending after an accepted turn. Only a native
+    // failure receipt for this exact turn unlocks an explicit card retry.
+    const pending = new Map(tasksNow().filter(t => review().eligible(t)).map(t => [keyFor('review',t), t]));
+    for (const job of jobs) {
+      if (!trackedReview(job)) continue;
+      const task = pending.get(job.key);
+      if (!task || task.requirementVersion !== job.version) continue;
+      const failed = await review().failed(task, job.reviewAttempt);
+      if (!ready() || generation !== epoch || storage() !== scope) return;
+      if (!failed || !tasksNow().some(t => t.id === job.id && t.requirementVersion === job.version &&
+          review().eligible(t) && keyFor('review',t) === job.key)) continue;
+      const live = read(scope);
+      const current = live.jobs.find(j => trackedReview(j) && j.key === job.key &&
+        j.reviewAttempt.submissionId === job.reviewAttempt.submissionId);
+      if (!current) continue;
+      current.status = 'blocked';
+      current.preflightCode = 'REVIEW_FAILED';
+      save(live, scope);
+    }
+  }
   async function step(scope, generation, locked = false) {
     if (!ready() || !scope || generation !== epoch || storage() !== scope) return;
     let state = read(scope);
@@ -450,7 +488,15 @@
     }
     const waiting = j => j.status === 'waiting' && !(j.retryAt > Date.now());
     const item = state.jobs.find(j => waiting(j) && !j.retries) || state.jobs.find(waiting);
-    if (!item) return pickup(scope, generation, state);
+    if (!item) {
+      // Reconcile once after draining the queue, not once per queued launch.
+      if (state.jobs.some(trackedReview)) {
+        await reconcileReviews(scope, generation, state.jobs);
+        if (!ready() || generation !== epoch || storage() !== scope) return;
+        state = read(scope);
+      }
+      return pickup(scope, generation, state);
+    }
     // An interrupted read is repeatable under a current, verified automatic
     // grant. One-off decisions and legacy claims never carry over on restart.
     if (item.manual || item.legacyClaim) item.status = 'starting';
@@ -484,6 +530,8 @@
       latest.status = retry ? 'waiting' : result?.ok ? 'started' : 'blocked';
       if (result?.ok) {
         latest.startedAt = Date.now();
+        if (item.mode === 'review' && result.submissionId)
+          latest.reviewAttempt = {sessionId:result.sessionId, submissionId:result.submissionId, timelineRevision:result.timelineRevision};
         if (item.allowRework && result.conversationId) latest.conversationId = result.conversationId;
       }
       delete latest.retryAt;
@@ -548,7 +596,7 @@
       }
       if (!item || item.status === 'canceled' || item.version !== task.requirementVersion) continue;
       if (item.status === 'blocked') {
-        show('attention', reasons.get(key) || preflightReasons.get(item.preflightCode) ||
+        show(item.preflightCode === 'REVIEW_FAILED' ? 'failed' : 'attention', reasons.get(key) || preflightReasons.get(item.preflightCode) ||
           (pending ? '返修未启动，请查看需求详情' : '请核对执行记录'));
       } else if (item.status === 'waiting' && item.retryAt > now) {
         show('waiting', reviewMode ? '验收材料暂不可用' :
@@ -578,7 +626,7 @@
     if (running) { again = true; return; }
     const scope = storage(), generation = epoch, state = read(scope);
     if (!state.execute.enabled && !state.review.enabled &&
-        !state.jobs.some(j => j.status === 'waiting' || j.status === 'starting')) return;
+        !state.jobs.some(j => j.status === 'waiting' || j.status === 'starting' || trackedReview(j))) return;
     running = true; again = false;
     try {
       if (global.navigator?.locks) await global.navigator.locks.request('requirement-bots:' + scope, () => step(scope, generation, true));
@@ -591,7 +639,10 @@
   async function wake() {
     if (running || !authorized(api()?.clientAuthSnapshot?.()) || Store.taskState === 'loading') return;
     const scope = storage(), generation = epoch, state = read(scope);
-    if (!state.execute.enabled && !state.review.enabled) return;
+    if (!state.execute.enabled && !state.review.enabled) {
+      if (state.jobs.some(trackedReview)) schedule();
+      return;
+    }
     try {
       const snapshot = await Store.refreshTasks?.({ reconnect:true });
       if (snapshot?.online === false || generation !== epoch || scope !== storage()) return;

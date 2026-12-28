@@ -332,7 +332,7 @@ async def update_account_conversation_lifecycle(
     return {"ok": True, "conversation": _conversation_json(row, client.id)}
 
 
-@router.post("/sync")
+@router.post("/sync", deprecated=True)
 async def sync_account_conversation(client: Client = Depends(current_client)):
     """Retire automatic local history publication without removing old copies."""
     _owner(client)

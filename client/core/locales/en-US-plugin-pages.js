@@ -98,7 +98,6 @@
     "任务正在执行": "Issue running",
     "没有匹配的需求": "No matching issues",
     "你还没有提出需求": "You have not submitted any issues yet",
-    "归属项目": "Project",
     "提出人": "Requester",
     "未记录": "Not recorded",
     "重新打开": "Reopen",

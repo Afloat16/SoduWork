@@ -24,7 +24,11 @@ if (typeof electron === 'string') {
     const url = 'http://127.0.0.1:' + server.address().port;
     const plugin = require('../main/personal-plugins').create(app, { key: 'sidebar-app', name: '侧栏应用', description: 'Isolated fixture', version: '0.1.0', template: 'app', instructions: 'Fixture only',
       ui: { contributions: [{ id: 'app', title: '侧栏应用', slot: 'workspace.navigation', source: { type: 'external', url } }] } }).plugin;
-    fs.writeFileSync(path.join(temp, 'host.html'), '<!doctype html><style>body{margin:0}#workspaceAppPanel{position:fixed;left:52px;right:0;top:0;bottom:0;display:none}#workspaceAppPanel.show{display:block}</style><div id="wsSidebarApps"></div>');
+    const navigation = fs.readFileSync(path.resolve(__dirname, '../components/workspace/workspace-navigation.css'), 'utf8');
+    fs.writeFileSync(path.join(temp, 'host.html'), `<!doctype html><style>${navigation}
+      :root{--ws-main-left:52px;--ws-panel-top:36px}body{margin:0}</style><div class="ws-rail" style="height:540px;width:44px"><div class="ws-rail-top">
+      <button class="ws-rail-button"></button><div id="wsSidebarApps" class="ws-sidebar-apps"></div>
+      </div><div class="ws-rail-bottom" style="height:60px"></div></div>`);
     fs.writeFileSync(path.join(temp, 'composer.html'), '<!doctype html><textarea id="draft">Composer draft</textarea>');
     require('../main/work-preview').install({ app,
       ipcMain: { handle(name, fn) { handlers[name] = fn; ipcMain.handle(name, fn); }, on: (...args) => ipcMain.on(...args) },
@@ -35,20 +39,64 @@ if (typeof electron === 'string') {
     host = new BrowserWindow({ show: false, width: 1100, height: 750, webPreferences: { preload: path.resolve(__dirname, '../preload.js'), contextIsolation: true, sandbox: true } });
     host.webContents.on('console-message', details => console.log('renderer:', details.message));
     await host.loadFile(path.join(temp, 'host.html'));
-    for (const file of ['components/panels/plugin-ui-host.js', 'components/panels/panels-apps.js', 'components/workspace/workspace-apps.js']) await js(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8') + '\n;void 0;');
+    for (const file of ['components/panels/plugin-ui-host.js', 'components/panels/panels-apps.js', 'components/workspace/workspace-apps.js', 'components/panels/app-composer-bridge.js']) await js(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8') + '\n;void 0;');
     await js(`window.item=${JSON.stringify(plugin)};item.personal=false;item.installed=true;item.listed=true;item.permissions={canUse:true};
       window.fixtureScope='account-a';window.allowed=true;window.placed=true;window.installs=0;
       window.SoduWorkAPI={taskStorageKey:()=>fixtureScope,sidebarRecommendations:async()=>({items:placed?[{targetId:item.pluginId,surface:'sidebar',kind:'app'}]:[]}),pluginCatalog:async()=>{if(window.catalogGate)await catalogGate;return {items:[{...item,permissions:{canUse:allowed}},{...item,pluginId:'denied',permissions:{canUse:false}}]}}};
       SoduWorkAPI.setEnterprisePluginInstalled=async()=>{installs++;item.installed=true;return {ok:true}};
-      window.WorkspaceHost={view:'',open(view,payload){this.view=view;return view==='sidebarapp'?WorkspaceSidebarApps.open(payload):WorkspaceSidebarApps.close()}};
+      window.WorkspaceHost={view:'skills',open(view,payload){
+        const result=view==='sidebarapp'?WorkspaceSidebarApps.open(payload):WorkspaceSidebarApps.close();
+        this.view=view;return result;
+      }};
       WorkspaceSidebarApps.mount();await WorkspaceSidebarApps.refresh();`);
     assert.equal(await js('document.querySelectorAll("[data-sidebar-app]").length'), 1);
+    assert.ok(await js('document.querySelector(".ws-rec-more").hidden'));
+    await js(`window.originalAPI = SoduWorkAPI;
+      const many = Array.from({length:12}, (_,i)=>({...item,pluginId:String(i)}));
+      window.SoduWorkAPI={...originalAPI,pluginCatalog:async()=>({items:many}),
+        sidebarRecommendations:async()=>({items:many.map(x=>({targetId:x.pluginId,surface:'sidebar',kind:'app'}))})};
+      await WorkspaceSidebarApps.refresh();`);
+    assert.equal(await js('document.querySelectorAll("[data-sidebar-app]:not([inert])").length'),5);
+    await js('document.querySelector(".ws-rec-more").click();wsSidebarApps.scrollTop=wsSidebarApps.scrollHeight');
+    assert.ok(await js('wsSidebarApps.scrollTop>0&&!wsSidebarApps.lastChild.inert'));
+    await js('document.querySelector(".ws-rec-more").click()');
+    assert.ok(await js('!wsSidebarApps.scrollTop&&wsSidebarApps.lastChild.inert'));
+    await js(`document.body.style.cssText='margin:0;display:grid;height:186px';
+      document.querySelector('.ws-rail').style.height='auto'`);
+    await until(() => js('wsSidebarApps.clientHeight===36'));
+    assert.ok(await js(`(() => {
+      const rail = document.querySelector('.ws-rail');
+      const bottom = rail.querySelector('.ws-rail-bottom').getBoundingClientRect();
+      const top = rail.querySelector('.ws-rail-top');
+      top.scrollTop = top.scrollHeight;
+      return bottom.height === 60 && bottom.bottom <= rail.getBoundingClientRect().bottom &&
+        rail.querySelector('.ws-rec-more').getBoundingClientRect().bottom <= bottom.top;
+    })()`), 'short rail keeps account controls and the expansion button reachable');
+    await js(`document.body.style.cssText='margin:0';
+      document.querySelector('.ws-rail').style.height='540px'`);
+    await until(() => js('document.querySelectorAll("[data-sidebar-app]:not([inert])").length===5'));
+    await js('window.SoduWorkAPI=originalAPI;await WorkspaceSidebarApps.refresh()');
+    await js('placed=false;window.dispatchEvent(new Event("soduwork-recommendations-changed"));void 0');
+    await until(() => js('!document.querySelector("[data-sidebar-app]")'));
+    await js('placed=true;window.dispatchEvent(new Event("soduwork-recommendations-changed"));void 0');
+    await until(() => js('document.querySelectorAll("[data-sidebar-app]").length===1'));
     await js('document.querySelector("[data-sidebar-app]").click()');
     await until(() => views.length === 3 && views[0].getVisible());
     assert.equal(windows.length, 0, 'sidebar opening creates no new BrowserWindow');
     const [page, chrome, composer] = views;
     assert.equal(page.getBounds().x, 62, 'page respects host rail and app margin');
     assert.equal(chrome.getBounds().x, 52);
+    assert.equal(chrome.getBounds().y, 36, 'the native app leaves the host title bar accessible');
+    assert.equal(page.getBounds().y, chrome.getBounds().y + 30);
+    const chromeJS = source => chrome.webContents.executeJavaScript(source);
+    assert.ok(await chromeJS('back.disabled && refresh.getBoundingClientRect().right <= tabs.getBoundingClientRect().left'));
+    await page.webContents.executeJavaScript('location.hash="next"', true);
+    await until(() => chromeJS('!back.disabled'));
+    await chromeJS('back.click()');
+    await until(() => page.webContents.getURL() === url + '/');
+    const reloaded = new Promise(resolve => page.webContents.once('did-finish-load', resolve));
+    await chromeJS('refresh.click()');
+    await reloaded;
     assert.equal(await chrome.webContents.executeJavaScript('document.documentElement.dataset.embedded'), 'true');
     await until(() => !composer.webContents.isLoading());
     assert.ok(composer.webContents.getURL().endsWith('app-composer-launcher.html'));
@@ -75,6 +123,8 @@ if (typeof electron === 'string') {
     assert.ok(page.getBounds().x + page.getBounds().width <= composer.getBounds().x, 'pinned composer does not overlap app');
     host.setContentSize(900, 600);
     await until(() => chrome.getBounds().width === 848);
+    assert.equal(chrome.getBounds().y, 36);
+    assert.equal(chrome.getBounds().height, 564);
     assert.ok(composer.getBounds().x + composer.getBounds().width <= 900, 'resize stays inside content region');
     await page.webContents.executeJavaScript('popup.click()');
     await until(() => views.length === 4 && views[3].getVisible());
@@ -83,12 +133,14 @@ if (typeof electron === 'string') {
     await until(() => views.every(view => !view.webContents || view.webContents.isDestroyed()));
     assert.equal(host.isDestroyed(), false, 'permission removal never destroys main window');
     assert.equal(await js('document.querySelectorAll("[data-sidebar-app]").length'), 0);
-    await js('allowed=true;item.installed=false;await WorkspaceSidebarApps.refresh();await WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId})');
+    await js('WorkspaceHost.open("skills");allowed=true;item.installed=false;await WorkspaceSidebarApps.refresh();await WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId})');
     assert.equal(await js('installs'), 1, 'uninstalled sidebar app uses the existing installation chain');
     const chrome2 = views[5];
     await until(() => !chrome2.webContents.isLoading());
-    const state = await handlers['work-preview-chrome-action']({ sender: chrome2.webContents }, { action: 'state' });
-    await handlers['work-preview-chrome-action']({ sender: chrome2.webContents }, { action: 'close', tabId: state.state.activeId });
+    await until(() => chrome2.webContents.executeJavaScript('!!document.querySelector(".tab-close")'));
+    await chrome2.webContents.executeJavaScript('document.querySelector(".tab-close").click()');
+    await until(() => js('WorkspaceHost.view === "skills"'));
+    assert.ok(!chrome2.webContents || chrome2.webContents.isDestroyed(), 'the native surface closed');
     assert.equal(host.isDestroyed(), false, 'closing last tab preserves host');
     const beforeLateOpen = views.length;
     await js('window.catalogGate=new Promise(resolve=>window.releaseCatalog=resolve);window.pendingOpen=WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId});void 0;');

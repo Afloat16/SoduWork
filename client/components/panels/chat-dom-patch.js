@@ -70,7 +70,7 @@
      * Delivery/media decorations have stable business keys. Positional keys would rebuild
      * later blocks after insertion, losing intrinsic-height measurements and scroll position.
      */
-    const decoKey = node && (node.getAttribute('data-delivery') || node.getAttribute('data-cloud-artifact-url') ||
+    const decoKey = node && (node.getAttribute('data-delivery') || node.getAttribute('data-history-file') || node.getAttribute('data-cloud-artifact-url') ||
       node.getAttribute('data-output-image') || node.getAttribute('data-output-video') ||
       node.getAttribute('data-install-plugin-draft') ||
       (node.dataset && node.dataset.chatNode && node.dataset.chatNode.startsWith('plugin-draft:') ? node.dataset.chatNode : ''));

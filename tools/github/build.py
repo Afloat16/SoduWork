@@ -47,6 +47,7 @@ def download(url, file, digest):
     require(actual == digest, "Downloaded dependency or baseline digest differs")
 
 
+@phase("Prepare the native Python toolchain")
 def prepare_python(scratch, shard):
     python = sys.executable
     if shard == "linux":
@@ -64,10 +65,14 @@ def prepare_python(scratch, shard):
     run(python, "-m", "pip", "install", "-r", ROOT / "hub-backend/requirements-runner-build.txt")
 
 
-def build_signed_windows(ctx, scratch, env):
+def windows_credentials():
     credentials = {key: os.environ.get(key) for key in
                    ("SSLTRUS_ACCESS_KEY", "SSLTRUS_ACCESS_SECRET", "SSLTRUS_CERT_CODE")}
     require(all(credentials.values()), "Windows packaging requires all three sslTrus signing secrets")
+    return credentials
+
+
+def build_signed_windows(ctx, scratch, env, credentials):
     archive = scratch / "signtool.zip"
     download("https://github.com/ssltrus-official/code-sign-action/releases/download/cli-v1.7.0/"
              "signtool-windows-amd64-v1.7.0.zip", archive,
@@ -108,8 +113,7 @@ def package_native(ctx, shard, scratch, *, validation=False):
     require(actual_arch == target_arch, "Native host architecture mismatch")
     if shard == "linux" and not validation:
         linux_signing.settings(os.environ)
-    with phase("Prepare the native Python toolchain"):
-        prepare_python(scratch, shard)
+    credentials = windows_credentials() if shard == "windows" and not validation else None
     # A narrow bridge for the retained generic inventory/acceptance tools.
     # Values come from the real GitHub context, never a fabricated GitLab run.
     env = {**os.environ, "CI_COMMIT_SHA": ctx["commit"], "CI_PIPELINE_ID": ctx["runId"],
@@ -135,14 +139,23 @@ def package_native(ctx, shard, scratch, *, validation=False):
     if shard.startswith("macos-"):
         configure_macos_signing(env, validation=validation)
     npm = "npm.cmd" if shard == "windows" else "npm"
-    with phase("Install client dependencies"):
-        run(npm, "ci", cwd=ROOT / "client", env=env)
+    # These write separate directories. Do not build or sign while a toolchain
+    # installation or the integrity check of a previous installer is outstanding.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        toolchain = pool.submit(prepare_python, scratch, shard)
+        if not validation:
+            baselines = pool.submit(download_baselines, ctx, shard, scratch)
+        with phase("Install client dependencies"):
+            run(npm, "ci", cwd=ROOT / "client", env=env)
+        toolchain.result()
+        if not validation:
+            env["SODUWORK_ACCEPT_BASELINES_FILE"] = str(baselines.result())
     with phase("Build and sign the native installer"):
         if shard.startswith("macos-"):
             env["SODUWORK_MACOS_ARCH"] = target_arch
             run(npm, "run", "build:mac", cwd=ROOT / "client", env=env)
         elif shard == "windows" and not validation:
-            build_signed_windows(ctx, scratch, env)
+            build_signed_windows(ctx, scratch, env, credentials)
         else:
             run(npm, "run", "build" if shard == "windows" else "build:linux", "--", "--publish", "never", cwd=ROOT / "client", env=env)
     python = ROOT / ("hub-backend/.venv/Scripts/python.exe" if shard == "windows" else "hub-backend/.venv/bin/python")
@@ -156,7 +169,7 @@ def package_native(ctx, shard, scratch, *, validation=False):
     return env
 
 
-def download_baselines(ctx, shard, scratch, target_arch):
+def download_baselines(ctx, shard, scratch):
     keys = {"windows": ["windows-x64-exe"], "linux": ["linux-x64-deb", "linux-x64-rpm", "linux-x64-tar.gz"],
             "macos-arm64": ["macos-arm64-dmg"], "macos-x64": ["macos-x64-dmg"]}[shard]
     baselines = read(ROOT / "tools/ci/soduwork-acceptance-baselines.json")
@@ -182,11 +195,7 @@ def native(ctx, shard, folder, scratch, *, preserve_release_history=False):
     else:
         notes_digest = release_notes.bundle(ctx, ROOT / "release-evidence" / release_notes.NAME, ROOT)
     target_arch = "arm64" if shard == "macos-arm64" else "x64"
-    # The pinned previous installers can download while the new one is built.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        baselines = pool.submit(download_baselines, ctx, shard, scratch, target_arch)
-        env = package_native(ctx, shard, scratch)
-        env["SODUWORK_ACCEPT_BASELINES_FILE"] = str(baselines.result())
+    env = package_native(ctx, shard, scratch)
     with phase("Verify native installation and upgrade"):
         if shard.startswith("macos-"):
             run("node", "tools/ci/accept-macos.cjs", target_arch, env=env)

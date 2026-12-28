@@ -38,7 +38,7 @@ function fixture(t, overrides = {}) {
         sameApp: options.app === app, allowLocal: options.allowLocal });
     }, ...overrides });
   t.after(() => app.emit('before-quit'));
-  return { app, warm, calls, configs, login(id) { active = id; issued?.(id); } };
+  return { app, warm, calls, configs, subscribed: () => Boolean(issued), login(id) { active = id; issued?.(id); } };
 }
 
 test('SDK starts independently of skills, late sign-in warms all installed runtimes without a composer', async t => {
@@ -90,10 +90,58 @@ test('restored login warms Pi before Runner starts, replacement Runner and catal
   assert.equal(f.calls.filter(x => x === 'discovery').length, 3);
   assert.equal(f.calls.filter(x => x === 'pi').length, 2);
   f.app.emit('before-quit');
+  assert.equal(f.subscribed(), false);
+  f.warm.dispose();
   f.login(identity('two'));
   f.warm.runnerStarted();
   await flush();
   assert.equal(f.calls.filter(x => x === 'discovery').length, 3);
+});
+
+test('disposing warmup removes subscriptions and ignores late resource and discovery results', async t => {
+  let resolveResources, resolveRuntimes;
+  const resources = new Promise(resolve => { resolveResources = resolve; });
+  const runtimes = new Promise(resolve => { resolveRuntimes = resolve; });
+  let probes = 0;
+  const f = fixture(t, {
+    initial: identity(), resources: () => resources,
+    session: { availableRuntimes() { ++probes; return runtimes; } },
+  });
+  f.warm.runnerStarted();
+  await flush();
+  assert.equal(probes, 1);
+  assert.equal(f.subscribed(), true);
+  assert.equal(f.app.listenerCount('before-quit'), 1);
+  f.warm.dispose();
+  f.warm.dispose();
+  assert.equal(f.subscribed(), false);
+  assert.equal(f.app.listenerCount('before-quit'), 0);
+  resolveResources({});
+  resolveRuntimes({ ok: true, availableRuntimes: [catalog.runtime('qwen')] });
+  f.login(identity('two'));
+  f.warm.refresh();
+  f.warm.runnerStarted();
+  await flush();
+  assert.deepEqual(f.calls, ['sdk', 'pi']);
+  assert.equal(probes, 1);
+  assert.deepEqual(f.configs, []);
+});
+
+test('a synchronous install failure rolls back hooks and queued warmup work', async () => {
+  const app = new EventEmitter();
+  let released = 0, warmed = 0;
+  const auth = {
+    onSessionIssued(schedule) { schedule(); return () => { released++; }; },
+    authenticatedIdentity() { throw Error('identity unavailable'); },
+    localOwner() { warmed++; },
+  };
+  assert.throws(() => install({ app, auth, pi: {
+    async loadSdk() {}, async prewarmResources() { warmed++; },
+  }, resources: async () => ({}) }), /identity unavailable/);
+  assert.equal(app.listenerCount('before-quit'), 0);
+  assert.equal(released, 1);
+  await flush();
+  assert.equal(warmed, 0);
 });
 
 test('a cold Runner gets a background retry without a user opening the picker', async t => {

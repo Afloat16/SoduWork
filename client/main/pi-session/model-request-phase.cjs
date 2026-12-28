@@ -50,7 +50,8 @@ function recoveryOptions(session, model, options) {
     ['zai', 'deepseek', 'qwen', 'qwen-chat-template', 'openrouter', 'together', 'string-thinking'].includes(format);
   if (explicitOff && levels.includes('off')) {
     result.reasoning = undefined;
-  } else if (model.compat?.supportsReasoningEffort) {
+  } else if (model.compat?.supportsReasoningEffort || format === 'openrouter') {
+    // OpenRouter uses reasoning.effort independently of reasoning_effort.
     result.reasoning = recoveryEffort(model, levels, options?.reasoning);
   }
   return result;
@@ -121,6 +122,10 @@ function subscribe(session, listener, getFailureTarget, forkReference, recallMes
       catch { /* Optional recall cannot change the original request on failure. */ }
     }
     request = current;
+    // Compaction shares the stream function, but only foreground agent-loop
+    // requests carry the transcript converter. Never replace a history summary.
+    const lookup = typeof options?.convertToLlm === 'function' && require('./fresh-answer.cjs').current(session);
+    if (lookup) return lookup(model, options, (input, settings) => stream.call(this, model, input, settings));
     if (!toolResultId || last?.role !== 'toolResult' || last.toolCallId !== toolResultId ||
         model.api !== 'openai-completions') return stream.call(this, model, context, options);
     current.toolId = toolResultId;

@@ -88,6 +88,20 @@ app.whenReady().then(async () => {
     assert.deepEqual(await js('claimEvents'), ['claim:assigned', 'claim:assigned', 'bind:assigned', 'bind:assigned', 'send:assigned']);
     assert.equal(await js('sent.length'), 1);
     report.checks.push('a failed claim keeps selection and error visible; retry binds the same task and sends exactly once');
+    await js(`configureAssigned();
+      ctx._snap={status:'idle',messages:[],devicePage:true,localReplica:true,execution:{readOnly:true,canContinueOnDevice:true}};
+      ctx._ensure=async()=>{ctx._ref='checked';ctx._snap={...ctx._snap,devicePage:false,sharedOnDevice:true};return true};
+      void 0;`);
+    await click('#add'); await click('[data-collab-task-select="assigned"]'); await click('[data-collab-picker-submit]');
+    assert.deepEqual(await js('claimEvents'), []);
+    assert.match(await js('document.body.innerText'), /共享会话.*需求.*新建会话/);
+    assert.equal(await js('Boolean(document.querySelector(".ncollab-session-notice"))'), false);
+    if (await js('ctx._collabPicker.open')) await click('[data-collab-picker-close]');
+    await click('#add');
+    assert.equal(await js('document.querySelector("[data-collab-task-select=assigned]").disabled'), true);
+    assert.match(await js('document.querySelector(".ncollab-picker-reason").textContent'), /共享会话/);
+    assert.equal(await js('Boolean(document.querySelector(".ncollab-session-notice"))'), false);
+    report.checks.push('a shared history explains the restriction immediately and cannot claim, bind, send or offer a stale reconnect');
     assert.deepEqual(await js('errors'), []);
     report.ok = true; finish(0);
   } catch (error) { finish(1, error); }

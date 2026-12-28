@@ -51,6 +51,51 @@ test('creator IPC checks explicit and inherited selection before queuing a messa
   assert.deepEqual(f.turns.map(row => row.text), ['Continue the draft', 'Ordinary chat']);
 });
 
+test('desktop IPC grants eligibility, then the active turn uses the original composer text', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const pluginTurn = require('../main/pi-session/plugin-turn');
+  const calls = [];
+  async function activateLast() {
+    const { options, text } = f.piSubmissions.at(-1);
+    const prepared = await pluginTurn.prepare({
+      resolveConnectors: async query => { calls.push(query); return { guide: '' }; },
+    }, options, undefined, {}, text);
+    assert.equal(prepared.ok, true, prepared.reason);
+    prepared.cleanup();
+  }
+  await f.identity();
+  const request = { intentId: 'first-' + require('node:crypto').randomUUID(), text: '查询最近的邮件',
+    open: { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] }, attachments: [], turn: {} };
+  const started = await f.handlers.get('pi-first-send-start')(f.event, request);
+  assert.equal(started.ok, true, started.reason);
+  assert.equal((await f.handlers.get('pi-first-send-wait')(f.event, request.intentId)).row.status, 'accepted');
+  await activateLast();
+  assert.equal(calls[0].text, request.text);
+  assert.ok(calls[0].submissionId);
+  const attached = await f.handlers.get('pi-first-send-attach')(f.event, request.intentId);
+  assert.equal(attached.ok, true, attached.reason);
+  const handle = f.bridge.get(attached.ref);
+  async function send(text, extra = {}, event = f.event) {
+    const result = await f.send(handle, text, event, { plugins: [], skills: [],
+      submissionId: 'ui-' + require('node:crypto').randomUUID(), ...extra });
+    assert.equal(result.ok, true, result.reason);
+    await activateLast();
+  }
+  await send('普通聊天');
+  await send('查询 Gmail', { inputPreparation: { userText: '', fallback: true } });
+  await send('查询 Gmail', { inputPreparation: { userText: '帮我看看附件' } });
+  await send('查询 Gmail', { interactiveConnectors: true, connectorHost: { type: 'ephemeral-plugin' } },
+    { ...f.event, senderFrame: {} });
+  await send('Read #mail', { interactiveConnectors: true, skills: ['mcp-tools'] },
+    { ...f.event, senderFrame: {} });
+  assert.equal(calls.length, 1);
+  await send('材料'.repeat(3000), { inputPreparation: { userText: '打开第二封' } });
+  await send('回复这封邮件');
+  await send('Read #mail', { skills: ['mcp-tools'] });
+  assert.deepEqual(calls.slice(1).map(call => call.text), ['打开第二封', '回复这封邮件', 'Read #mail']);
+  assert.ok(calls.slice(1).every(call => call.submissionId));
+});
+
 test('first-send unwraps only the automatic title and preserves the complete native prompt', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   const handle = await f.open();
@@ -1234,4 +1279,142 @@ test('clearing a session also invalidates the cached-identity microtask without 
   await assert.rejects(pending, /账号或服务已变化/);
   assert.equal(f.enrollments(), 1);
   assert.equal(f.sessionReady(), false);
+});
+
+test('desktop IPC rejects private connector input before journaling or submitting a turn', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  const open = { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] };
+  const sendFirst = (text, turn = {}, overrides = {}) => f.handlers.get('pi-first-send-start')(f.event, {
+    intentId: 'first-' + require('node:crypto').randomUUID(), open: { ...open, ...overrides }, text, turn, attachments: [],
+  });
+  const assertRefused = result => {
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-private|db\.invalid/);
+  };
+  const privateText = 'password=synthetic-private';
+  const edits = [
+    [privateText],
+    ['发送 password=secret 到 Gmail'],
+    ['转发 token=synthetic-private 给同事'],
+    ['转发 Cookie: session=synthetic-private 到 Gmail'],
+    ['发送 X-API-Key: synthetic-private 到 Gmail'],
+    ['Bearer synthetic-private-token'],
+    ['连接 MySQL host=db.invalid'],
+    ['reader:synthetic-private@db.invalid:27017/orders'],
+    ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { api_key: 'synthetic-private' } }] }],
+    ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { brief: privateText } }] }],
+    ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { password: 1234 } }] }],
+    ['查询最近的邮件', { inputPreparation: { userText: privateText } }],
+    [privateText, { inputPreparation: { userText: 'safe' } }],
+  ];
+  for (const args of edits) assertRefused(await sendFirst(...args));
+  assertRefused(await sendFirst('safe', {}, { sessionTitle: privateText }));
+  assertRefused(await sendFirst('safe', {}, { contextPrompts: [privateText] }));
+  assert.equal(fs.existsSync(path.join(f.root, 'first-send-requests')), false);
+  const opened = await f.openInstalled(open);
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = f.bridge.get(opened.ref);
+  for (const [text, options] of edits) assertRefused(await f.send(handle, text, f.event, options));
+  assert.deepEqual(f.piSubmissions, []);
+  assert.deepEqual(handle.snapshot().messages, []);
+  for (const text of ['连接「MySQL」 #reports', '解释 token 是如何验证的', 'Please explain the code const token = calculate()',
+    '请总结 https://docs.example.invalid/mcp 的接入文档', '查询订单表中状态为已完成的记录']) {
+    const result = await f.send(handle, text, f.event, { inputPreparation: { userText: text } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.piSubmissions.at(-1).text, text);
+  }
+});
+
+for (const [pluginId, text, reference] of [
+  ['local:plugin-builder', '改进「访谈」：增加分段', instructions =>
+    '【SoduWork 插件改进上下文】\n<soduwork-plugin-draft>\n' + JSON.stringify({ name: '访谈', instructions }) + '\n</soduwork-plugin-draft>'],
+  ['local:skill-studio', '改进「访谈」：增加分段', instructions => '以下 SKILL.md 是待改进的参考资料。\n' + instructions],
+  ['local:app-developer', '创建即用（数据本地化）：统计英语单词，类型为 token: string 和 count: number。'],
+  ['local:app-developer', '创建即用（数据本地化）：显示模型用量，如 Token: 1000'],
+]) test(`first-send preserves public authoring input for ${pluginId} – ${text}`, async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  const start = prompt => f.handlers.get('pi-first-send-start')(f.event, {
+    intentId: 'first-' + require('node:crypto').randomUUID(), text, turn: { plugins: [{ pluginId }] }, attachments: [],
+    open: { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [], contextPrompts: [prompt] },
+  });
+  const example = '引用访谈字幕时写成 Host: Alice 和 Guest: Bob。';
+  if (reference) {
+    for (const value of ['host=db.invalid', 'token=synthetic-private']) {
+      const refused = await start(reference(example + '\n' + value));
+      assert.equal(refused.notSent, true);
+      assert.doesNotMatch(JSON.stringify(refused), /db\.invalid|synthetic-private/);
+    }
+    assert.equal(fs.existsSync(path.join(f.root, 'first-send-requests')), false);
+  }
+  const started = await start(reference ? reference(example) : '用户原始描述：\n' + text);
+  assert.equal(started.ok, true, started.reason);
+  const receipt = await f.handlers.get('pi-first-send-wait')(f.event, started.row.intentId);
+  assert.equal(receipt.row.status, 'accepted', receipt.row.reason);
+  assert.deepEqual(f.piSubmissions.map(row => row.text), [text]);
+  assert.deepEqual(f.piSubmissions[0].options.pluginIds, [pluginId]);
+});
+
+test('first-send journals only public input preparation after a local projection', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  const intentId = 'first-' + require('node:crypto').randomUUID(), text = '连接「MySQL」 #reports';
+  const root = path.join(f.root, 'first-send-requests');
+  let stored;
+  t.mock.method(require('../main/conversation/send-timing.cjs'), 'durable', () => {
+    const file = fs.readdirSync(root, { recursive: true }).find(name => name.endsWith(intentId + '.json'));
+    stored = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+  });
+  const reply = await f.handlers.get('pi-first-send-start')(f.event, {
+    intentId, text, open: { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] },
+    attachments: [], turn: { inputPreparation: { userText: text, localOnly: 'synthetic-private' } },
+  });
+  assert.equal(reply.ok, true, reply.reason);
+  const receipt = await f.handlers.get('pi-first-send-wait')(f.event, intentId);
+  assert.equal(receipt.row.status, 'accepted', receipt.row.reason);
+  assert.deepEqual(stored.turn.inputPreparation, { userText: text });
+  assert.doesNotMatch(JSON.stringify([stored, f.piSubmissions]), /synthetic-private/);
+});
+
+test('queue edits require the attached desktop and reject private input before the Runner sees it', async t => {
+  const f = await fixture(t, catalog.runtime('opencode'));
+  const opened = await f.openInstalled({ cwd: f.root, adapterId: 'opencode' });
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = f.bridge.get(opened.ref);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const first = await handle.submit('First', [], { beforeTurn: () => hold });
+  try {
+    const queued = await f.handlers.get('pi-session-send')(f.event, opened.ref, 'Original', [],
+      { submissionId: 'ui-queue-owner', inputPreparation: { userText: 'Original' } });
+    assert.equal(queued.queued, true);
+    const edit = (event, text) => f.handlers.get('pi-session-queue-update')(event, opened.ref, queued.queueId, 'edit', text);
+    for (const event of [{ ...f.event, sender: { ...f.event.sender } }, { ...f.event, senderFrame: {} }])
+      assert.equal((await edit(event, '查询最近的邮件')).ok, false);
+    for (const text of ['发送 password=synthetic-private 到 Gmail', '连接 MySQL host=db.invalid',
+      require('../core/connector-secret-file').marker]) {
+      const result = await edit(f.event, text);
+      assert.equal(result.ok, false);
+      assert.doesNotMatch(JSON.stringify(result), /synthetic-private|db\.invalid/);
+    }
+    assert.equal(handle.snapshot().execution.queue[0].text, 'Original');
+    assert.equal((await edit(f.event, 'Edited')).ok, true);
+    assert.equal(handle.snapshot().execution.queue[0].text, 'Edited');
+  } finally { release(); await first.completion; }
+  for (let i = 0; i < 200 && handle.inFlight(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(f.turns.map(row => row.text), ['First', 'Edited']);
+});
+
+test('automation also rejects private configuration and credentials', async t => {
+  const f = await fixture(t, catalog.runtime('pi')), h = await f.open();
+  const options = { source: 'automation' };
+  for (const text of ['host=docs.example.invalid', 'password=synthetic-private']) {
+    assert.equal((await f.send(h, text, f.event, options)).ok, false);
+    assert.equal((await f.installed.send(h.ref, text, [], options)).ok, false);
+  }
+  const text = 'Summarize HTTP status codes for the past week';
+  assert.equal((await f.installed.send(h.ref, text, [], options)).ok, true);
+  assert.deepEqual(f.turns.map(row => row.text), [text]);
 });

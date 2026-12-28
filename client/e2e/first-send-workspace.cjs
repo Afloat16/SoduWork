@@ -40,6 +40,9 @@ function configure(data) {
   Object.assign(window.SoduWorkAPI, {hubBase:()=> 'https://workspace.invalid',
     clientAuthSnapshot:()=>({state:'active',clientId:'fixture-device',user:{id:'fixture-user'}})});
   window.validation = { opened: [], sends: [] };
+  // Let the starter paint before the (empty) application catalog arrives.
+  const recommendations = new Promise(resolve => { window.finishRecommendations = resolve; });
+  window.fixtureOverrides.composeRecommendations = () => recommendations;
   window.fixtureData.myModels = { usable: [{name:'GLM-5',label:'GLM-5',providerName:'本地模型'}], defaultModel:'GLM-5' };
   const support = { supported:true, modes:['standard','readonly','full'], schema:'soduwork.access-policy/v1' };
   const runtimes = [{id:'kimi',displayName:'Kimi Code',modelMode:'managed',accessControl:support,
@@ -240,6 +243,22 @@ app.whenReady().then(async () => {
     webPreferences:{offscreen:true,backgroundThrottling:false,contextIsolation:true,nodeIntegration:false}});
   await win.loadFile(desk,{query:{panel:'workspace',view:'create'}});
   await until('fixtureReady && WorkspaceHost.view==="create" && document.querySelector("#cpInput")');
+  await until('document.getElementById("cpRecs") && document.activeElement.id==="cpInput"');
+  report.starterFrames = await js(`(async () => {
+    const frames = [];
+    for (let i = 0; i < 6; i++) {
+      await new Promise(requestAnimationFrame);
+      frames.push(['.cp-hero', '#cpTask .cp-box', '#cpInput'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect().top));
+      if (i === 1) finishRecommendations({items:[]});
+    }
+    return frames;
+  })()`);
+  assert.equal(await js('document.getElementById("cpRecs") === null && document.activeElement.id === "cpInput"'), true);
+  for (const frame of report.starterFrames) {
+    assert.ok(frame.every((top, i) => Math.abs(top - report.starterFrames[0][i]) < 0.5),
+      'An empty recommendations response moved the starter: ' + JSON.stringify(report.starterFrames));
+  }
   await js("SoduWorkI18n.setLocale('zh-CN'); WorkspaceShell.refreshConversationHistory(); void 0");
   const button=id=>'.ws-chat[data-first-send="'+id+'"]', edit=button(rows[0].intentId), unknown=button(rows[1].intentId);
   await click(edit);

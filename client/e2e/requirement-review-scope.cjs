@@ -106,12 +106,40 @@ app.whenReady().then(async()=>{
     assert.deepEqual(await ids(),personal);
     await js("fixtureIdentity='fixture:reviewer:tasks';tasks=[{...tasks.find(row=>row.id==='submitted-manual'),myRoles:['creator'],canReview:true}];fixtureApprovals=[];dispatchEvent(new Event('soduwork-data-scope-changed'))");
     assert.deepEqual(await ids(),['submitted-manual']);
-    await js(`Object.assign(tasks[0],{myRoles:[],readOnly:true,canViewExecution:false});
-      fixtureApprovals=[{id:'assigned-gate',taskId:tasks[0].id,action:'review',status:'pending'}];
+    await js(`Object.assign(tasks[0],{myRoles:[],readOnly:true,canViewExecution:false,reviewRequestId:'assigned-gate',reviewArtifactId:'v1'});
+      fixtureApprovals=[{id:'assigned-gate',taskId:tasks[0].id,action:'review',status:'pending',artifactVersionId:'v1'}];
       RequirementsBoard.render(true);RequirementsBoard.move(tasks[0].id,'delivered')`);
     assert.equal(await js("document.querySelector('[data-rq-approval-card] [data-tfd-approval-id]')?.dataset.tfdApprovalId"),'assigned-gate');
     assert.equal(await js("document.querySelector('[data-rq-execution]')"),null);
     report.checks.push('Moving a review-only task to Delivered opens its assigned approval without an execution write');
+    // In a long requirement the card starts below the fold. Only the companion
+    // shortcut should reveal it, without focusing a decision or submitting one.
+    await js("tasks[0].note='Review the attached evidence. '.repeat(400);RequirementsDetail.open(tasks[0].id)");
+    const reviewPosition = () => js(`(()=>{
+      const card=document.querySelector('[data-rq-approval-card]'), area=document.querySelector('.rq-detail-content');
+      const box=area.getBoundingClientRect(), rect=card.getBoundingClientRect();
+      return {visible:rect.top>=box.top-1 && rect.top+Math.min(rect.height,240)<=box.bottom+1,
+        focused:card.contains(document.activeElement), scroll:area.scrollTop};
+    })()`);
+    assert.deepEqual(await reviewPosition(),{visible:false,focused:false,scroll:0});
+    await js("RequirementsDetail.open(tasks[0].id,{focusApproval:true})");
+    await screenshot('companion-review');
+    const review = await reviewPosition();
+    assert.ok(review.visible && review.scroll>0 && !review.focused,JSON.stringify(review));
+    report.checks.push('The companion reveals the assigned review in a long requirement without focusing an action');
+    // A task update can replace the card while the first permission read is in flight.
+    await js(`const readApproval = SoduWorkAPI.approvalDetail, pendingReads = [];
+      SoduWorkAPI.approvalDetail = id => new Promise(resolve => pendingReads.push(() => resolve(readApproval(id))));
+      RequirementsDetail.open(tasks[0].id,{focusApproval:true,reviewRequestId:'assigned-gate',reviewArtifactId:'v1'})`);
+    await until("pendingReads.length===1",'initial review read');
+    await js("RequirementsDetail.refresh(tasks[0].id)");
+    await until("pendingReads.length===2",'replacement review read');
+    assert.equal((await reviewPosition()).scroll,0);
+    await js("pendingReads.splice(0).forEach(resolve=>resolve()); SoduWorkAPI.approvalDetail=readApproval; void 0");
+    await until("document.querySelector('[data-tfd-approval-id]')?.dataset.approvalAccess==='allowed'",'verified replacement');
+    const refreshed = await reviewPosition();
+    assert.ok(refreshed.visible && refreshed.scroll>0 && !refreshed.focused,JSON.stringify(refreshed));
+    report.checks.push('A refresh during verification reveals the replacement card for the same delivery');
     assert.deepEqual(await js("fixtureCalls.filter(row=>['patch','review','assign'].includes(row[0]))"),[]);
     assert.deepEqual(await js('fixtureErrors'),[]);
     report.checks.push('Returned rework becomes an executor action again; an account switch shows only the new reviewer projection even before the approval inbox refreshes');

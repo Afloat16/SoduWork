@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am
@@ -152,6 +152,39 @@ class PublisherScopeTests(unittest.IsolatedAsyncioTestCase):
                 self.session, version, plugin, self.user, {})
         self.assertEqual((await plugin_signatures.inspect(
             self.session, parsed, None))["state"], "unknown-key")
+
+    async def test_account_key_cannot_be_used_by_a_different_personal_submitter(self):
+        plugin, version, parsed = await self.candidate("org-a")
+        version.created_by = "second-author"
+        version.provenance = {**version.provenance, "channel": "personal-publish"}
+        await plugin_signatures.create_key(
+            self.session, self.body, self.user, "org-a", owner_user_id="first-author")
+        proof = await plugin_signatures.inspect(self.session, parsed, "org-a", personal_user_id="first-author")
+        self.assertEqual(proof["publisherId"], "first-author")
+        with self.assertRaisesRegex(ValueError, "其他账号"):
+            await plugin_signatures.inspect(self.session, parsed, "org-a", personal_user_id="second-author")
+        with self.assertRaisesRegex(ValueError, "其他账号"):
+            await plugin_signatures.register_candidate(self.session, version, plugin, self.user, {})
+        self.assertEqual(await plugin_signatures.account_keys(self.session, "second-author", "org-a"), [])
+
+    async def test_profile_hides_shadowed_platform_keys_and_does_not_claim_legacy_keys(self):
+        await plugin_signatures.create_key(self.session, self.body, self.user, None, owner_user_id="author")
+        legacy = await plugin_signatures.create_key(self.session, {
+            **self.body, "ownerUserId": "author", "signerKind": "cloud"}, self.user, "org-a")
+        self.assertIsNone(legacy.owner_user_id)
+        self.assertEqual(legacy.signer_kind, "legacy")
+        self.assertEqual(await plugin_signatures.account_keys(self.session, "author", "org-a"), [])
+        outside = await plugin_signatures.account_keys(self.session, "author", "org-b")
+        self.assertEqual([k["keyId"] for k in outside], [self.body["keyId"]])
+
+    async def test_registration_reloads_the_review_state_after_acquiring_the_lock(self):
+        plugin, version, _ = await self.candidate("org-a")
+        await self.session.execute(update(am.PluginVersion).where(am.PluginVersion.id == version.id)
+            .values(trust_state="revoked").execution_options(synchronize_session=False))
+        self.assertEqual(version.trust_state, "quarantined")
+        with self.assertRaisesRegex(ValueError, "隔离待审"):
+            await plugin_signatures.register_candidate(self.session, version, plugin, self.user, {})
+        self.assertIsNone(await self.session.scalar(select(am.PluginPublisherKey.id)))
 
     async def test_candidate_cannot_restore_revoked_organization_key(self):
         await plugin_signatures.create_key(self.session, self.body, self.user, None)

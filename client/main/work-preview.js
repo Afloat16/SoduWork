@@ -149,8 +149,13 @@ function appRequestContext(event, id) {
   if (!owner || owner.sender !== sender || !pending || pending.parentId !== sender.id ||
       !pending.assertActive || !pending.item) throw Error('Application request is unavailable');
   pending.assertActive();
-  return { pluginId: String(pending.item.appBridge.appId || '').replace(/^plugin:/, ''),
-    assertActive: pending.assertActive };
+  const appId = String(pending.item.appBridge.appId || '');
+  return { appId, pluginId: appId.replace(/^plugin:/, ''),
+    method: pending.method, adapterId: pending.adapterId, params: pending.params,
+    assertActive() {
+      if (owner.pendingAppRequests.get(pending.id) !== pending) throw Error('Application request is unavailable');
+      pending.assertActive();
+    } };
 }
 
 function resolveAppResponse(event, payload) {
@@ -172,21 +177,50 @@ async function appRequest(event, raw) {
   const found = childFor(event);
   if (!found || !found.item.appBridge) return { ok: false, code: 'APP_BRIDGE_UNAVAILABLE', reason: '该页面未获准使用 SoduWork 能力' };
   const { owner, item } = found;
-  appOwner.assertCurrent(item);
+  const { sender, senderFrame } = event;
+  const desktop = Object.hasOwn(DEPS, 'capabilityContext');
+  const { appId, contributionId, origin } = item.appBridge;
   let request;
   try { request = appBridgeContract.normalizeRequest(raw); }
   catch (error) { return { ok: false, code: 'APP_REQUEST_INVALID', reason: error.message }; }
   const capability = appBridgeContract.METHOD_CAPABILITY[request.method];
-  if (!appBridgeContract.hasCapability(item.appBridge.capabilities, capability)) {
-    return { ok: false, code: 'APP_CAPABILITY_DENIED', reason: '应用未获准使用此能力' };
+  const assertCurrent = () => {
+    const bridge = item.appBridge;
+    if (liveContents(owner, item) !== sender || ((desktop || senderFrame !== undefined) && senderFrame !== sender.mainFrame) ||
+        !bridge || bridge.appId !== appId || bridge.contributionId !== contributionId || bridge.origin !== origin) {
+      throw Object.assign(Error('该页面未获准使用 SoduWork 能力'), { code: 'APP_BRIDGE_UNAVAILABLE' });
+    }
+    appOwner.assertCurrent(item);
+    if (!appBridgeContract.hasCapability(bridge.capabilities, capability)) {
+      throw Object.assign(Error('应用未获准使用此能力'), { code: 'APP_CAPABILITY_DENIED' });
+    }
+    let currentOrigin = '';
+    try { currentOrigin = new URL(sender.getURL()).origin; } catch (_) {}
+    if (!appBridgeContract.validateOrigin(currentOrigin, origin)) {
+      throw Object.assign(Error('页面来源已变化，能力已关闭'), { code: 'APP_ORIGIN_DENIED' });
+    }
+  };
+  // Standalone preview hosts do not mount Cordis. A configured desktop must
+  // always use the bridge, including when the plugin has been disabled.
+  if (desktop) {
+    return require('./desktop-plugins/jiyong-bridge.cjs').invoke(DEPS.capabilityContext, request, found, assertCurrent);
   }
-  let currentOrigin = '';
-  try { currentOrigin = new URL(item.view.webContents.getURL()).origin; } catch (_) {}
-  if (!appBridgeContract.validateOrigin(currentOrigin, item.appBridge.origin)) {
-    return { ok: false, code: 'APP_ORIGIN_DENIED', reason: '页面来源已变化，能力已关闭' };
-  }
+  assertCurrent();
+  return dispatchAppRequest(found, request, capability, assertCurrent);
+}
+
+async function dispatchAppRequest(found, request, capability, assertView, signal) {
+  const { owner, item } = found;
+  const assertActive = () => {
+    if (signal?.aborted) throw Object.assign(Error('即用能力桥接器已关闭'), { code: 'APP_BRIDGE_UNAVAILABLE' });
+    assertView();
+  };
   if (['ai.generate','directory.list','composer.mention','user.getCurrent','notifications.list','library.list','library.read','conversations.list','conversations.messages'].includes(request.method)) {
-    try { request.assertCurrent=(await require('./work-preview-app-connection.cjs').authorize(item,DEPS,capability)).assertCurrent; }
+    try {
+      const grant = await require('./work-preview-app-connection.cjs').authorize(item, DEPS, capability);
+      assertActive();
+      request.assertCurrent = () => { assertActive(); grant.assertCurrent(); };
+    }
     catch(error) {return {ok:false,reason:error.message};}
   }
   if (request.method === 'ai.generate') return DEPS.appAI(item, request.params, request.assertCurrent);
@@ -194,7 +228,7 @@ async function appRequest(event, raw) {
     try{return await require('./app-readonly-history.cjs').handle(DEPS.app,request.method,request.params,request.assertCurrent);}
     catch(error){return {ok:false,code:'APP_HISTORY_READ_FAILED',reason:error.message};}
   }
-  if (request.method === 'automation.create') return require('./work-preview-app-automation.cjs').submit({ owner, item, request, deps: {...DEPS,expandComposer:(owner,root)=>composerControl(owner,root,{method:'composer.expand',params:{}})} });
+  if (request.method === 'automation.create') return require('./work-preview-app-automation.cjs').submit({ owner, item, request, signal, assertActive, deps: {...DEPS,expandComposer:(owner,root)=>composerControl(owner,root,{method:'composer.expand',params:{}})} });
   if (request.method.startsWith('attachments.')) return require('./work-preview-app-attachments.cjs').handle(item, request.method, request.params, DEPS);
   if (request.method.startsWith('composer.')) return composerControl(owner, item.appWindowRoot || item, request, item);
   if (request.method === 'mcp.connect') return require('./work-preview-app-connection.cjs').connect(found, request.params, DEPS);
@@ -208,18 +242,25 @@ async function appRequest(event, raw) {
     return { ok: false, code: 'APP_DUPLICATE_REQUEST', reason: '应用请求 id 已在处理中' };
   }
   if (owner.pendingAppRequests.size >= 32) return { ok: false, code: 'APP_BUSY', reason: '应用请求过多，请稍后重试' };
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       owner.pendingAppRequests.delete(id);
-      resolve({ ok: false, code: 'APP_TIMEOUT', reason: 'SoduWork 响应超时，请稍后重试' });
-    }, 15000);
-    owner.pendingAppRequests.set(id, { id, parentId: owner.sender.id, resolve, timer, item,
-      assertActive: () => appOwner.assertCurrent(item) });
-    owner.sender.send('work-preview-app-request', {
-      version: 1, id, tabId: (item.appWindowRoot || item).id, appId: item.appBridge.appId,
-      contributionId: item.appBridge.contributionId, method: request.method,
-      params: request.params,
-    });
+    }
+    function finish(value) { cleanup(); resolve(value); }
+    const abort = () => finish({ ok: false, code: 'APP_BRIDGE_UNAVAILABLE', reason: '即用能力桥接器已关闭', uncertain: true });
+    const timer = setTimeout(() => finish({ ok: false, code: 'APP_TIMEOUT', reason: 'SoduWork 响应超时，请稍后重试' }), 15000);
+    owner.pendingAppRequests.set(id, { id, parentId: owner.sender.id, resolve: finish, timer, item, assertActive,
+      method: request.method, adapterId: request.adapterId, params: request.params });
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      owner.sender.send('work-preview-app-request', {
+        version: 1, id, tabId: (item.appWindowRoot || item).id, appId: item.appBridge.appId,
+        contributionId: item.appBridge.contributionId, method: request.method,
+        params: request.params,
+      });
+    } catch (error) { cleanup(); reject(error); }
   }).then(result=>{try{request.assertCurrent?.();return result;}catch(error){return {ok:false,reason:error.message};}});
 }
 
@@ -890,7 +931,7 @@ function install(deps) {
   });
   deps.ipcMain.handle('work-preview-app-request', async (event, payload) => {
     try { return await appRequest(event, payload); }
-    catch (error) { return { ok: false, code: 'APP_BRIDGE_ERROR', reason: String(error && error.message || error) }; }
+    catch (error) { return { ok: false, code: /^APP_[A-Z_]+$/.test(error?.code) ? error.code : 'APP_BRIDGE_ERROR', reason: String(error && error.message || error) }; }
   });
   if (typeof deps.ipcMain.on === 'function') {
     deps.ipcMain.on('work-preview-app-response', (event, payload) => {
@@ -989,6 +1030,7 @@ function install(deps) {
 
 module.exports = {
   appConversationOrigin, openAppConversation,
+  dispatchAppRequest,
   appContextFor,
   appRequestContext,
   appContextForPlugin,

@@ -5,14 +5,16 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const replacement = require('./update-macos-replace.cjs');
 
 const POLL_MS = 250;
 const READY_TIMEOUT_MS = 5000;
 const EXIT_TIMEOUT_MS = 60000;
 const HANDOFF_ID = /^macos-handoff-[a-zA-Z0-9]{6}$/;
-const RESULT_STATUSES = new Set(['opened', 'open-failed', 'timed-out', 'cancelled', 'process-check-failed']);
+const RESULT_STATUSES = new Set(['opened', 'open-failed', 'timed-out', 'cancelled', 'process-check-failed',
+  'launched', 'rolled-back', 'rollback-failed', 'replace-failed', 'target-changed', 'invalid-package', 'launch-unconfirmed']);
 
-// Only the shell and system tools run after Electron exits. Paths are passed
+// Only the shell, system tools and the bundled swap tool run after Electron exits. Paths are passed
 // as arguments so neither the shell nor awk interprets path characters as code.
 const HELPER = String.raw`
 umask 077
@@ -26,12 +28,25 @@ checks_left=$6
 target_bundle=$7
 target_launch_bundle=$8
 
+${replacement.script}
+
 finish() {
   if printf '{"status":"%s","revealed":%s}\n' "$1" "$2" > "$state_dir/result.tmp" &&
     /bin/mv -f "$state_dir/result.tmp" "$state_dir/result.json"; then
     /bin/rm -f "$state_dir/ready" "$state_dir/commit" "$state_dir/cancel"
   fi
-  exit
+  # A launch can be acknowledged between the final process check and
+  # publication of the timeout result. Either party can claim cleanup.
+  if [ "$1" = launch-unconfirmed ] && [ -f "$state_dir/launched" ] &&
+    /bin/mkdir "$state_dir/cleanup"; then
+    discard_id=$original_id
+  fi
+  cleanup_stage
+  case "$3" in
+    relaunch) launch_bundle_app || /usr/bin/open -R "$installer" ;;
+    reveal) /usr/bin/open -R "$installer" ;;
+  esac
+  exit 0
 }
 
 processes() {
@@ -84,6 +99,7 @@ while [ "$checks_left" -gt 0 ]; do
         *'|yes') ;;
         *)
           [ ! -f "$state_dir/cancel" ] || finish cancelled false
+          if [ -n "$stage_root" ]; then start_update; fi
           if [ -f "$installer" ] && /usr/bin/open "$installer"; then
             finish opened false
           fi
@@ -106,12 +122,20 @@ function inside(directory, file) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-async function handoffDirectory(root, handoffId) {
+async function handoffDirectory(root, handoffId, { create = false } = {}) {
   if (typeof root !== 'string' || !path.isAbsolute(root) ||
       typeof handoffId !== 'string' || !HANDOFF_ID.test(handoffId)) return null;
   try {
     const directory = path.join(await fsp.realpath(root), handoffId);
-    return (await fsp.lstat(directory)).isDirectory() && await fsp.realpath(directory) === directory ? directory : null;
+    if (create) {
+      // The helper polls an absolute path. Restore a missing private directory
+      // there so a cache cleanup cannot silently skip launch acknowledgement.
+      try { await fsp.mkdir(directory, { mode: 0o700 }); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    const stat = await fsp.lstat(directory);
+    if (create && process.getuid && stat.uid !== process.getuid()) return null;
+    return stat.isDirectory() && await fsp.realpath(directory) === directory ? directory : null;
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
     throw error;
@@ -147,8 +171,27 @@ async function cancelPending(root, handoffId) {
   }
 }
 
+// Only the target app may acknowledge a launch. The caller has verified its
+// version and installation path. A Hub outage must not trigger a rollback.
+async function acknowledge(root, handoffId, bundle) {
+  const directory = await handoffDirectory(root, handoffId, { create: true });
+  if (!directory) throw new Error('Invalid macOS update acknowledgement directory');
+  const marker = path.join(directory, 'launched');
+  try { await fsp.writeFile(marker, '', { mode: 0o600, flag: 'wx' }); }
+  catch (error) {
+    if (error.code !== 'EEXIST' || !(await fsp.lstat(marker)).isFile()) throw error;
+  }
+  // Cleanup failure must never undo successful local acknowledgement.
+  try {
+    if (bundle && (await readResult(root, handoffId))?.status === 'launch-unconfirmed') {
+      await replacement.retireBackup(directory, bundle);
+    }
+  } catch { /* Keep a backup whose identity or ownership cannot be verified. */ }
+}
+
 async function prepare({ installer, bundlePath, targetBundlePath, root, pid = process.pid, timeoutMs = EXIT_TIMEOUT_MS,
-  readyTimeoutMs = READY_TIMEOUT_MS, spawnHelper = spawn }) {
+  readyTimeoutMs = READY_TIMEOUT_MS, spawnHelper = spawn, update, recheck, launchTimeoutMs = 60000,
+  stage = options => require('./update-macos-stage.cjs').stage(options) }) {
   if (![installer, bundlePath, root].every(value => typeof value === 'string' && path.isAbsolute(value)) ||
       path.extname(installer).toLowerCase() !== '.dmg' || path.extname(bundlePath).toLowerCase() !== '.app' ||
       (targetBundlePath !== undefined && (typeof targetBundlePath !== 'string' || !path.isAbsolute(targetBundlePath) ||
@@ -171,6 +214,10 @@ async function prepare({ installer, bundlePath, targetBundlePath, root, pid = pr
     throw new Error('The macOS installer must be in the update cache outside the app bundle');
   }
 
+  if (update && (bundle !== bundlePath || bundle !== targetBundle || targetBundlePath !== bundle ||
+      !Number.isFinite(launchTimeoutMs) || launchTimeoutMs <= 0)) {
+    throw new Error('Invalid macOS replacement target');
+  }
   const directory = await fsp.mkdtemp(path.join(updateRoot, 'macos-handoff-'));
   const resultPath = path.join(directory, 'result.json');
   const readyPath = path.join(directory, 'ready');
@@ -197,10 +244,19 @@ async function prepare({ installer, bundlePath, targetBundlePath, root, pid = pr
 
   let child;
   let startupError;
+  let plan;
   try {
+    if (update) {
+      plan = await replacement.prepareReplacement({ installer: installerPath, bundlePath, directory, update, stage, recheck });
+      if (!plan) {
+        await fsp.rm(directory, { recursive: true, force: true });
+        return null;
+      }
+    }
     child = spawnHelper('/bin/sh', ['-c', HELPER, 'soduwork-macos-update', directory, String(pid),
       bundle, path.resolve(bundlePath), installerPath, String(Math.ceil(timeoutMs / POLL_MS)),
-      targetBundle || '', targetBundlePath ? path.resolve(targetBundlePath) : ''], {
+      targetBundle || '', targetBundlePath ? path.resolve(targetBundlePath) : '',
+      ...(plan ? [...plan.args, String(Math.ceil(launchTimeoutMs / POLL_MS))] : [])], {
       cwd: directory, detached: true, stdio: 'ignore',
     });
     child.once('error', error => { startupError = error; });
@@ -219,12 +275,21 @@ async function prepare({ installer, bundlePath, targetBundlePath, root, pid = pr
     }
     return { commit, cancel, resultPath };
   } catch (error) {
-    try { cancel(); } catch (_) { /* No commit was written. */ }
-    await fsp.rm(directory, { recursive: true, force: true }).catch(() => {});
+    if (child) {
+      try { cancel(); } catch (_) { /* No commit was written. */ }
+    }
+    if (plan) await fsp.rm(plan.stageRoot, { recursive: true, force: true }).catch(() => {});
+    // A failed detach may leave a read-only mount inside the private directory.
+    if (!child && !plan) {
+      for (const name of ['continuity.json', 'backup.json']) {
+        await fsp.unlink(path.join(directory, name)).catch(() => {});
+      }
+      await fsp.rmdir(directory).catch(() => {});
+    } else await fsp.rm(directory, { recursive: true, force: true }).catch(() => {});
     throw error;
   } finally {
     child?.unref();
   }
 }
 
-module.exports = { prepare, readResult, cancelPending };
+module.exports = { prepare, readResult, cancelPending, acknowledge };

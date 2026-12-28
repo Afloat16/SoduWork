@@ -21,12 +21,16 @@ function fixture(options = {}) {
 test('macOS packages compile, verify and package each matching Runner in order', () => {
   const { calls, config } = fixture(); build(config);
   assert.deepEqual(calls.filter(row => row[0] === 'prepare'), [['prepare', '/python/arm64'], ['prepare', '/python/x64']]);
-  assert.match(calls[1][1], /verify-runner-skills\.py$/);
-  assert.ok(calls[2].includes('--arm64'));
-  assert.match(calls[4][1], /verify-runner-skills\.py$/);
-  assert.ok(calls[5].includes('--x64'));
-  assert.ok(calls[2].includes('--config.mac.identity=-'));
-  assert.deepEqual(calls[2].slice(-3, -1), ['--publish', 'never']);
+  const helper = require('../package.json').build.mac.extraFiles.find(file => file.to === 'MacOS/soduwork-update-swap');
+  for (const [index, arch] of ['arm64', 'x64'].entries()) {
+    const [, verify, compile, builder] = calls.slice(index * 4);
+    assert.match(verify[1], /verify-runner-skills\.py$/);
+    assert.deepEqual(compile.slice(0, 3), ['/usr/bin/clang', '-arch', arch === 'x64' ? 'x86_64' : arch]);
+    assert.deepEqual(compile.slice(-3), ['scripts/macos-update-swap.c', '-o', helper.from]);
+    assert.ok(builder.includes('--' + arch));
+    assert.ok(builder.includes('--config.mac.identity=-'));
+    assert.deepEqual(builder.slice(-3, -1), ['--publish', 'never']);
+  }
 });
 test('Intel Mac builds only x64 and never probes or prepares ARM Python', () => {
   const f = fixture();

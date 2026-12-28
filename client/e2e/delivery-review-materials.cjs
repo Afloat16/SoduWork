@@ -24,40 +24,61 @@ app.whenReady().then(async()=>{try{
   await win.loadFile(path.join(__dirname,'fixtures/requirements-board.html'));
   const styles=[...fs.readFileSync(path.join(client,'desk.html'),'utf8').matchAll(/<link\b[^>]*href="([^"]+\.css)"/g)].map(m=>m[1]);
   await js(`Promise.all(${JSON.stringify(styles.map(p=>pathToFileURL(path.join(client,p)).href))}.map(href=>new Promise(resolve=>{const link=document.createElement('link');link.rel='stylesheet';link.href=href;link.onload=link.onerror=resolve;document.head.append(link)})))`);
-  for(const file of ['components/panels/chat-dom-patch.js','components/panels/panels-chat-tools.js','components/panels/chat-composer-bindings.js','components/panels/chat-deliveries.js','components/panels/chat-output-links.js','components/panels/library-transfer.js','components/panels/chat-acceptance-results.js'])await js(fs.readFileSync(path.join(client,file),'utf8'));
+  for(const file of ['components/panels/panels-icons.js','components/panels/chat-dom-patch.js','components/panels/panels-chat-tools.js','components/panels/chat-composer-bindings.js','components/panels/chat-deliveries.js','components/panels/chat-output-links.js','components/panels/library-transfer.js','components/panels/chat-acceptance-results.js'])await js(fs.readFileSync(path.join(client,file),'utf8'));
   await js(`window.uiErrors=[];addEventListener('error',e=>uiErrors.push(e.message));document.body.innerHTML='<main class="nchat" style="width:780px;margin:24px auto"><div id="fixture"></div></main>';
-    window.files=Array.from({length:5},(_,i)=>({artifactId:'art'+i,name:'deliverable-'+i+'.md',relative:'deliverable-'+i+'.md',primary:true,changedInTurn:true,kind:'document',size:120}));
+    window.files=['images/lake.jpg','images/tea.jpg','guide.pdf','draft/notes.md','final/notes.md'].map((relative,i)=>({
+      artifactId:'art'+i,name:relative.split('/').pop(),relative,primary:true,changedInTurn:true,kind:'document',size:[111,30,2048,3,7][i]*1024}));
     window.snapshot={status:'idle'};window.paint=()=>{document.querySelector('#fixture').innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-current="true" data-delivery-final="true" data-chat-node="message:1"><div class="nmd">完成交付</div></div>',files,'chat',snapshot)};paint();void 0;`);
-  assert.equal(await js(`document.querySelectorAll('[data-delivery-file-list]>ul>li').length`),3);
-  assert.equal(await js(`document.querySelector('.ndelivery-more').open`),false);
-  assert.equal(await js(`document.querySelectorAll('.ndelivery-more li').length`),2);
+  assert.equal(await js(`document.querySelectorAll('[data-delivery-file-list]>ul>li').length`),5);
+  assert.equal(await js(`document.querySelectorAll('.ndelivery-package summary').length`),1);
+  assert.equal(await js(`document.querySelectorAll('.ndelivery-package .ndelivery-more').length`),0);
   assert.ok((await js(`document.querySelector('[data-delivery-title]').textContent`)).endsWith('.zip'));
-  assert.equal((await disclosure('.ndelivery-more')).label,'更多');
-  assert.ok((await disclosure('.ndelivery-more')).centerOffset<2);
-  await click('.ndelivery-more>summary');
-  assert.deepEqual(await disclosure('.ndelivery-more'),{open:true,label:'收起',centerOffset:0,belowFiles:true,visible:2});
-  await js(`ChatDeliveries.decorate(document.querySelector('#fixture'),files,'chat',snapshot);void 0;`);
-  assert.equal((await disclosure('.ndelivery-more')).open,true,'Refreshing the same delivery preserves expansion');
+  await js(`ChatDeliveries.hydrate(fixture,{api:{},ref:'chat',snapshot:{...snapshot,deliverySync:{
+    artifactVersions:files.map(f=>({id:f.artifactId,size:f.size})),manifest:{title:'海滨城市旅行指南 · 周末行程安排和景区照片',
+    files:files.map(f=>({path:f.relative,size:f.size}))}}}});void 0;`);
+  assert.equal(await js(`fixture.querySelector('[data-delivery-count]').textContent`),'5 个文件 · 保留目录结构');
+  assert.equal(await js(`fixture.querySelector('[data-delivery-title]').textContent`),'海滨城市旅行指南 · 周末行程安排和景区照片.zip');
+  assert.equal(await js(`fixture.querySelectorAll('.ndelivery-package .ndelivery-member-icon svg').length`),5);
+  assert.deepEqual(await js(`[...fixture.querySelectorAll('.ndelivery-package li')].map(row=>[
+    row.querySelector('[data-open-app]').dataset.openApp,row.querySelector('[data-user-content]').textContent,
+    row.querySelector('.ndelivery-directory')?.textContent,row.querySelector('small').textContent])`),[
+    ['art0','images/lake.jpg','images/','111 KB'],['art1','images/tea.jpg','images/','30 KB'],
+    ['art2','guide.pdf',undefined,'2.0 MB'],['art3','draft/notes.md','draft/','3 KB'],['art4','final/notes.md','final/','7 KB']]);
+  for(const width of [260,560]){
+    assert.equal(await js(`(()=>{
+      document.querySelector('main').style.width='${width}px';
+      const card=fixture.querySelector('.ndelivery-package');
+      return card.scrollWidth<=card.clientWidth && [...card.querySelectorAll('header,li,[data-delivery-title]')]
+        .every(node=>node.scrollWidth<=node.clientWidth+1);
+    })()`),true,'Archive title, actions and paths fit at '+width+'px');
+  }
+  report.checks.push('Archive title, paths, sizes and distinct preview targets survive inspection and narrow layouts');
+  assert.equal((await disclosure('.ndelivery-files')).visible,5);
   fs.writeFileSync(path.join(output,'delivery-files-expanded.png'),(await win.webContents.capturePage()).toPNG());
-  await click('.ndelivery-more>summary');
-  assert.equal((await disclosure('.ndelivery-more')).visible,0);
-  assert.equal((await disclosure('.ndelivery-more')).label,'更多');
+  await click('[data-delivery-count]');
+  assert.equal((await disclosure('.ndelivery-files')).visible,0);
+  await js(`ChatDeliveries.decorate(document.querySelector('#fixture'),files,'chat',snapshot);void 0;`);
+  assert.equal((await disclosure('.ndelivery-files')).open,false,'Refreshing the same delivery preserves collapse');
   fs.writeFileSync(path.join(output,'delivery-files.png'),(await win.webContents.capturePage()).toPNG());
-  report.checks.push('Multi-file delivery shows an archive and exactly three loose files; native click expands and collapses the remaining two');
+  await click('[data-delivery-count]');
+  assert.equal((await disclosure('.ndelivery-files')).visible,5);
+  report.checks.push('A single archive summary toggles all members and preserves its state on refresh');
   const literalName = '<img src=x onerror="window.fileNameExecuted=true">.md';
-  await js(`files=files.map((f,i)=>i===0?{...f,name:${JSON.stringify(literalName)},relative:${JSON.stringify(literalName)}}:f);paint();void 0;`);
+  await js(`files=files.map((f,i)=>i===0?{...f,artifactId:'literal-name',name:${JSON.stringify(literalName)},relative:${JSON.stringify(literalName)}}:f);paint();void 0;`);
   assert.equal(await js(`document.querySelector('[data-delivery-file-list] [data-user-content]').textContent`),literalName);
-  await click('.ndelivery-more>summary');
   await js(`ChatDeliveries.hydrate(document.querySelector('#fixture'),{api:{},ref:'chat',snapshot:{...snapshot,deliverySync:{
     artifactVersions:files.map(f=>({id:f.artifactId,size:f.size})),manifest:{files:[...files.map(f=>({path:f.relative,size:f.size})),{path:${JSON.stringify(literalName + '.css')},size:80}]}}}});void 0;`);
   assert.equal(await js(`document.querySelectorAll('[data-delivery-file-list] li').length`),6);
   assert.equal(await js(`document.querySelector('.ndelivery-supporting [data-user-content]').textContent`),literalName+'.css');
-  assert.equal((await disclosure('.ndelivery-more')).open,true);
+  assert.equal((await disclosure('.ndelivery-files')).visible,6);
+  assert.equal(await js(`fixture.querySelectorAll('.ndelivery-package summary').length`),1);
   assert.equal(await js(`!!window.fileNameExecuted||!!document.querySelector('[data-delivery-file-list] img,[data-delivery-file-list] [onerror]')`),false);
   report.checks.push('Initial filenames and refreshed manifest paths remain literal text; refreshing packaged dependencies preserves expansion');
-   await js(`window.shot={artifactId:'shot',name:'verify.png',relative:'.soduwork/evidence/verify.png',kind:'image',processEvidence:true,primary:false};
-    const result=ChatAcceptanceResults.create({esc:String},{rich:String,invalidate(){}}).html('【验收分析结果】<p>验证截图：<button data-open-app="shot">verify.png</button></p>','3:0');
-    document.querySelector('#fixture').innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-current="false" data-delivery-final="true" data-chat-node="message:3">'+result+'</div>',[shot],'review-chat',{status:'idle'});void 0;`);
+  // A previous reply can only display evidence from its own archived turn.
+  await js(`window.shot={artifactId:'shot',versionId:'shot-v1',turnId:'review',name:'verify.png',relative:'.soduwork/evidence/verify.png',kind:'image',processEvidence:true,primary:false};
+    const result=ChatAcceptanceResults.create({esc:String},{rich:String,invalidate(){}}).html('【验收分析结果】<p>验证截图：<button data-open-app="shot">verify.png</button></p>','1:0');
+    document.querySelector('#fixture').innerHTML=ChatOutputLinks.decorate('<div class="nmsg ai" data-delivery-current="false" data-delivery-final="true" data-chat-node="message:1">'+result+'</div>',[shot],'review-chat',
+      {status:'idle',messages:[{role:'user',submissionId:'review'},{role:'assistant',done:true}]});void 0;`);
   assert.equal(await js(`document.querySelectorAll('.nacceptance-result [data-acceptance-evidence] .noutput-image').length`),1);
   assert.equal(await js(`document.querySelectorAll('.nmsg>.noutput-image').length`),0);
   assert.equal(await js(`document.querySelector('.noutput-image').checkVisibility()`),false);
@@ -112,7 +133,7 @@ app.whenReady().then(async()=>{try{
   await js(`LibraryTransfer.decorateOutputs(fixture,[{...files[0],attachmentId:'replacement'}],'task-chat',{status:'idle'});void 0;`);
   assert.equal(await js(`fixture.querySelector('.noutput-library-row').dataset.outputAttachmentId`),'replacement',
     'A new immutable attachment refreshes the click target even when filename, length and local ID are identical');
-  report.checks.push('Local and task file lists use centered More and bottom Collapse controls; metadata refresh, keyboard input, three/four/twenty files and a narrow layout preserve the expected behavior');
+  report.checks.push('Task library lists keep centered More and bottom Collapse controls through metadata refresh and keyboard input at narrow widths');
   for (const remote of [false, true]) {
     await js(`files=['index.html','style.css','script.js','delivery.ZIP','readme.md'].map((name,i)=>({artifactId:'ordered-'+i,
       name,relative:name,primary:true,changedInTurn:true,kind:i===3?'archive':'document',size:120,
@@ -121,7 +142,7 @@ app.whenReady().then(async()=>{try{
       ${remote ? "LibraryTransfer.decorateOutputs(document.querySelector('#fixture'),files,'ordered-chat',{status:'idle'});" : "ChatDeliveries.decorate(document.querySelector('#fixture'),files,'ordered-chat',{status:'idle'});"}void 0;`);
     const selector = remote ? '.noutput-library-row .noutput-library-name' : '[data-delivery-file-list] li [data-user-content]';
     assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).textContent`),'delivery.ZIP');
-    const toggle = remote ? '.noutput-library-more' : '.ndelivery-more';
+    const toggle = remote ? '.noutput-library-more' : '.ndelivery-files';
     await click(toggle+'>summary');
     assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).textContent`),'delivery.ZIP');
     await click(toggle+'>summary');

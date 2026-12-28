@@ -6,18 +6,24 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-test('the durable outbox keeps only the newest complete checkpoint per source session', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-account-sync-'));
+test('new directory stores never import retired queues or create upload tables', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-directory-storage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'outbox.json');
-  const store = require('./account-sync-store').create(file);
-  const job = revision => ({
-    id: 'job-' + revision, ownerKey: 'account', clientId: 'desktop',
-    body: { sourceSessionId: 'session', sourceRevision: revision, snapshotComplete: true },
-  });
-  store.enqueue(job(1));
-  store.enqueue(job(2));
-  assert.deepEqual(store.jobs().map(item => item.body.sourceRevision), [2]);
-  fs.rmSync(root, { recursive: true, force: true });
+  const previous = 'opaque retained legacy data';
+  fs.writeFileSync(file, previous);
+  const store = require('./account-sync-store').createWorker(file);
+  try {
+    await store.saveDirectory('owner', [{ id: 'copy' }], 1);
+    assert.equal((await store.directory('owner')).items[0].id, 'copy');
+    for (const method of ['jobs', 'enqueue', 'checkpointAndEnqueue', 'clear']) assert.equal(method in store, false);
+  } finally { await store.close(); }
+  assert.equal(fs.readFileSync(file, 'utf8'), previous);
+  const db = new (require('node:sqlite').DatabaseSync)(file + '.sqlite', { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all()
+      .map(row => row.name), ['cursors', 'directory', 'metadata']);
+  } finally { db.close(); }
 });
 
 test('lifecycle tombstones survive reopen without advancing the directory cursor or accepting older rows', t => {
@@ -43,20 +49,26 @@ test('upgrading discarded tombstones resets only directory cursors once and pres
   const file = path.join(root, 'outbox.json'), factory = require('./account-sync-store').create;
   const old = factory(file);
   old.saveDirectory('account-a', [{ id: 'active', revision: 8 }], 10);
-  old.setSession('checkpoint', { sourceSessionId: 'native', conversationId: 'deleted-account-row' });
-  old.enqueue({ id: 'pending', ownerKey: 'owner', clientId: 'device', body: { sourceSessionId: 'native', sourceRevision: 1 } });
-  const db = new (require('node:sqlite').DatabaseSync)(file + '.sqlite');
-  db.exec("DELETE FROM metadata WHERE key='lifecycle-tombstones'"); db.close();
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file + '.sqlite');
+  db.exec(`CREATE TABLE checkpoints(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE jobs(id TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO checkpoints VALUES('checkpoint', 'legacy checkpoint');
+    INSERT INTO jobs VALUES('pending', 'private synthetic payload');
+    DELETE FROM metadata WHERE key='lifecycle-tombstones';`);
+  db.close();
   const upgraded = factory(file);
   assert.equal(upgraded.directory('account-a').cursor, 0);
   assert.equal(upgraded.directory('account-a').items[0].id, 'active');
-  assert.equal(upgraded.session('checkpoint').conversationId, 'deleted-account-row');
-  assert.equal(upgraded.jobs()[0].id, 'pending');
   upgraded.saveDirectory('account-a', [{ id: 'deleted-account-row', revision: 9, deleted: true }], 10);
   const restarted = factory(file);
   assert.equal(restarted.directory('account-a').cursor, 10, 'the migration does not trigger a full scan on every startup');
   assert.equal(restarted.directory('account-a').items.find(item => item.id === 'deleted-account-row').deleted, true);
-  assert.equal(restarted.jobs().length, 1);
+  const retained = new DatabaseSync(file + '.sqlite', { readOnly: true });
+  try {
+    assert.equal(retained.prepare('SELECT value FROM checkpoints').get().value, 'legacy checkpoint');
+    assert.equal(retained.prepare('SELECT value FROM jobs').get().value, 'private synthetic payload');
+  } finally { retained.close(); }
 });
 
 test('directory pages retain row ordering, account isolation and atomic rollback', async t => {

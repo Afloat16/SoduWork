@@ -96,6 +96,23 @@ test('same version is immutable while a raised version becomes current', () => {
   } finally { f.close(); }
 });
 
+test('chat can read just installed checksums, including inactive and disabled versions, through the catalog worker', async () => {
+  const f = fixture();
+  try {
+    personal.install(f);
+    const first = personal.create(f.app, body).plugin;
+    const next = personal.create(f.app, { ...body, version: '0.2.0' }).plugin;
+    await f.handlers.get('personal-plugin-enable')(null, first.pluginId, false);
+    const list = options => f.handlers.get('personal-plugin-list')(null, options);
+    const options = { includeDisabled: true, versionChecksumsOnly: true };
+    const [all, normal] = await Promise.all([list(options), list({ includeDisabled: true })]);
+    assert.deepEqual(all.items, [{ checksum: next.checksum }, { checksum: first.checksum }]);
+    assert.equal(normal.items.find(item => item.pluginId === first.pluginId).enabled, false);
+    await f.handlers.get('personal-plugin-delete')(null, first.pluginId);
+    assert.deepEqual((await list(options)).items, []);
+  } finally { f.close(); }
+});
+
 test('personal plugin can switch between immutable versions without rewriting history', () => {
   const f = fixture();
   try {
@@ -258,13 +275,14 @@ test('publisher identity stays local, is stable, and signs only canonical plugin
       app: f.app, ipcMain: f.ipcMain, safeStorage: f.safeStorage,
       dialog: { showSaveDialog: async () => ({ canceled: true }) },
     });
-    const identityCall = f.handlers.get('personal-plugin-publisher-identity');
-    const signCall = f.handlers.get('personal-plugin-sign');
-    const first = (await identityCall()).identity;
-    const second = (await identityCall()).identity;
+    await assert.rejects(f.handlers.get('personal-plugin-publisher-identity')(), /登录/);
+    const identityCall = () => personal.publisherIdentity(f.app);
+    const first = identityCall().identity;
+    const second = identityCall().identity;
     assert.deepEqual(second, first);
     assert.match(first.keyId, /^soduwork\.[a-f0-9]{24}$/);
     assert.equal(Buffer.from(first.publicKey, 'base64').length, 32);
+    assert.equal(first.fingerprint, crypto.createHash('sha256').update(Buffer.from(first.publicKey, 'base64')).digest('hex'));
     assert.equal(first.privateKey, undefined);
     assert.equal(first.privateKeyCipher, undefined);
 
@@ -279,7 +297,9 @@ test('publisher identity stays local, is stable, and signs only canonical plugin
       pluginKey: 'weekly-report', version: '0.1.0',
       signedAt: new Date().toISOString(),
     };
-    const envelope = (await signCall(null, payload)).signature;
+    const { signature: envelope, publisher } = personal.signPayload(f.app, payload);
+    await assert.rejects(f.handlers.get('personal-plugin-sign')(null, payload), /登录/);
+    assert.deepEqual(publisher, { keyId: first.keyId, publicKey: first.publicKey });
     assert.equal(Buffer.from(envelope.signature, 'base64').length, 64);
     const publicKey = crypto.createPublicKey({
       key: {
@@ -294,5 +314,68 @@ test('publisher identity stays local, is stable, and signs only canonical plugin
     assert.throws(() => personal.signPayload(f.app, {
       ...payload, keyId: 'soduwork.' + '0'.repeat(24),
     }), /不一致/);
+
+    const stored = JSON.parse(storedText);
+    const filename = path.join(f.root, 'plugin-publisher-identity.json');
+    const other = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+    fs.writeFileSync(filename, JSON.stringify({ ...stored,
+      privateKeyCipher: f.safeStorage.encryptString(other).toString('base64') }));
+    assert.throws(() => personal.signPayload(f.app, payload), /公钥与私钥不匹配/);
+    for (const change of [{ fingerprint: first.fingerprint.slice(0, 16) }, { keyId: 'soduwork.' + '0'.repeat(24) }]) {
+      const corrupt = JSON.stringify({ ...stored, ...change });
+      fs.writeFileSync(filename, corrupt);
+      assert.throws(() => identityCall(), /已损坏/);
+      assert.equal(fs.readFileSync(filename, 'utf8'), corrupt);
+    }
   } finally { f.close(); }
+});
+
+test('publisher IPC isolates accounts and Hubs on one installation without adopting the legacy identity', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const login = (uid, revision, hub = 'https://hub.invalid', clientId = 'device-a') => ({
+    hub, clientId, session: Buffer.from(JSON.stringify({ typ:'device', cid:clientId, uid, revision })).toString('base64url') + '.fixture',
+  });
+  const first = login('author-one', 1);
+  let active = first;
+  personal.install({ app:f.app, ipcMain:f.ipcMain, identityOf:() => active,
+    safeStorage:require('./helpers/device-safe-storage-fixture.cjs').createSafeStorage() });
+  const legacy = personal.publisherIdentity(f.app).identity;
+  const filename = path.join(f.root, 'plugin-publisher-identity.json');
+  const original = fs.readFileSync(filename);
+  const identity = async () => (await f.handlers.get('personal-plugin-publisher-identity')(null, first)).identity;
+  const sign = keyId => f.handlers.get('personal-plugin-sign')(null, {
+    keyId, schema:'soduwork.plugin-signature/v1', algorithm:'Ed25519', signedAt:new Date().toISOString(),
+    pluginKey:'weekly-report', version:'1.0.1', contentChecksum:'a'.repeat(64),
+  }, first);
+  const owner = await identity();
+  assert.notEqual(owner.keyId, legacy.keyId);
+  await assert.rejects(sign(legacy.keyId), /不一致/);
+  active = login('author-one', 2);
+  assert.deepEqual(await identity(), owner);
+  assert.deepEqual((await sign(owner.keyId)).publisher, { keyId:owner.keyId, publicKey:owner.publicKey });
+  for (active of [login('author-two', 1), login('author-one', 1, 'https://another.invalid'),
+    login('author-one', 1, first.hub, 'device-b')]) {
+    const other = await identity();
+    assert.notEqual(other.keyId, owner.keyId);
+    await assert.rejects(sign(owner.keyId), /不一致/);
+    assert.equal((await sign(other.keyId)).publisher.publicKey, other.publicKey);
+  }
+  for (active of [null, undefined, { ...first, session:'' }, { ...first, session:'unbound' }, { ...first, clientId:'another' }]) {
+    await assert.rejects(identity(), /登录/);
+    await assert.rejects(sign(owner.keyId), /登录/);
+  }
+  active = first;
+  assert.deepEqual(await identity(), owner);
+  assert.deepEqual(fs.readFileSync(filename), original);
+  const dir = path.join(f.root,'plugin-publisher-identities');
+  const records = fs.readdirSync(dir).map(file => JSON.parse(fs.readFileSync(path.join(dir,file),'utf8')));
+  assert.equal(records.length, 4);
+  const ownRow = records.find(row => row.keyId === owner.keyId);
+  const otherRow = records.find(row => row.keyId !== owner.keyId);
+  const ownFile = path.join(dir, ownRow.scope + '.json');
+  fs.writeFileSync(ownFile, JSON.stringify(otherRow));
+  await assert.rejects(identity(), /已损坏/);
+  fs.writeFileSync(ownFile, JSON.stringify({ ...otherRow, scope:ownRow.scope }));
+  await assert.rejects(sign(otherRow.keyId), /无法读取/);
 });

@@ -88,7 +88,7 @@ test('bundled authoring check uses installer rules, rejects root scripts and mis
   }
 });
 
-test('built-in app developer inherits the current plugin contract and exact public SDK, without installation side effects', t => {
+test('built-in app developer ships the app contract and exact public SDK, without installation side effects', t => {
   const f = fixture(t), detail = personal.get(f.app, personal.APP_DEVELOPER_ID);
   assert.equal(detail.builtIn, true);
   assert.equal(detail.name, '即用开发');
@@ -98,7 +98,11 @@ test('built-in app developer inherits the current plugin contract and exact publ
   assert.ok(personal.catalog(f.app).some(x => x.pluginId === personal.APP_DEVELOPER_ID));
   const bundle = resources.materialize(detail.localDraft.resources, f.root, detail.key);
   const folder = path.join(bundle.directory, 'references/developer');
-  assert.equal(fs.readFileSync(path.join(folder, 'plugin-development.md'), 'utf8'), require('../main/plugin-builder-plugin.cjs').body().instructions);
+  const appGuide = fs.readFileSync(path.join(folder, 'plugin-development.md'), 'utf8');
+  assert.match(appGuide, /template 必须为 app/);
+  assert.match(appGuide, /source\.type=package.*entry=ui\/index\.html/);
+  assert.match(appGuide, /appWindow/);
+  assert.doesNotMatch(appGuide, /template 仅限 method/);
   assert.deepEqual(fs.readFileSync(path.join(folder, 'sdk/soduwork-app.js')), fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.js')));
   const entryGuide = fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8');
   // Apply the same Markdown character budget on LF and CRLF checkouts.
@@ -279,6 +283,27 @@ test('app entry selects the built-in developer in a new conversation while retai
   assert.ok(build.extraResources.some(x => x.from === '../skills'));
 });
 
+
+test('electron-builder includes each App Developer SDK resource exactly once on every desktop platform', () => {
+  const { getMainFileMatchers } = require('app-builder-lib/out/fileMatcher');
+  const root = path.resolve(__dirname, '..'), output = path.join(root, 'dist');
+  const target = path.join(output, 'resources', 'app');
+  const config = require('../package.json').build;
+  const info = { projectDir: root, buildResourcesDir: 'build', config, debugLogger: { isEnabled: false } };
+  // Inspect the final filters, including the default exclusion of *.d.ts from the main file set.
+  for (const platform of ['mac', 'win', 'linux']) {
+    const matchers = getMainFileMatchers(root, target, s => s, config[platform], { info }, output, false);
+    for (const name of ['soduwork-app.js', 'soduwork-app.d.ts', 'README.md']) {
+      const source = path.join(root, 'sdk', name);
+      const destinations = matchers.flatMap(matcher => {
+        const file = path.relative(matcher.from, source);
+        if (file.startsWith('..') || !matcher.createFilter()(source, fs.statSync(source))) return [];
+        return [path.relative(target, path.join(matcher.to, file))];
+      });
+      assert.deepEqual(destinations, [path.join('sdk', name)], platform + ': ' + name);
+    }
+  }
+});
 
 test('authoring validator compiles packaged scripts and modules without executing either', t => {
   const f = fixture(t); scaffold({out:f.out,key:'syntax-demo',name:'语法检查'});
